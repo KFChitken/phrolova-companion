@@ -28,6 +28,8 @@ export const CAST_COLORS = ["#5b8cff", "#ff6b9a", "#3ccf8e", "#f0a45a"];
 export interface FileMotion {
     name: string;
     animation: MmdAnimation;
+    /** Face / lip-sync files played on top of it */
+    faces?: string[];
 }
 
 export interface Actor {
@@ -504,14 +506,14 @@ export class Cast {
     private project(p: Vector3): { x: number; y: number; visible: boolean } {
         const scene = this.deps.scene;
         const c = scene.canvas;
-        const s = Vector3.Project(p, Matrix.IdentityReadOnly, scene.camera.getTransformationMatrix(), scene.camera.viewport.toGlobal(c.clientWidth, c.clientHeight));
+        const s = Vector3.Project(p, Matrix.IdentityReadOnly, scene.view.getTransformationMatrix(), scene.view.viewport.toGlobal(c.clientWidth, c.clientHeight));
         return { x: s.x, y: s.y, visible: s.z > 0 && s.z < 1 };
     }
 
     private ground(e: PointerEvent): Vector3 | null {
         const scene = this.deps.scene;
         const rect = scene.canvas.getBoundingClientRect();
-        const ray = scene.scene.createPickingRay(e.clientX - rect.left, e.clientY - rect.top, Matrix.Identity(), scene.camera);
+        const ray = scene.scene.createPickingRay(e.clientX - rect.left, e.clientY - rect.top, Matrix.Identity(), scene.view);
         if (Math.abs(ray.direction.y) < 1e-4) return null;
         const t = -ray.origin.y / ray.direction.y;
         if (t <= 0) return null;

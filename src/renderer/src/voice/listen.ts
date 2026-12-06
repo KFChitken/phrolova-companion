@@ -1,8 +1,8 @@
 // Her ears: records one sentence from the microphone and asks the local voice service what was said.
 //
-// Two ways to talk: press once (the shortcut or the mic button) and just speak; she stops listening after
-// 0.6 s of quiet. Or hold the mic button and let go when done. Audio never leaves the computer.
-import { FRAME_SAMPLES, type Heard, LISTEN_RATE, rms, toPcm16, Vad } from "../../../shared/listen";
+// How a sentence ends is up to the caller (see EndBy): a second press, a pause, or letting go of the
+// held mic button. Audio never leaves the computer.
+import { type EndBy, FRAME_SAMPLES, type Heard, LISTEN_RATE, rms, toPcm16, Vad, type VadOptions } from "../../../shared/listen";
 
 export type ListenPhase = "idle" | "opening" | "waiting" | "speech" | "thinking";
 
@@ -56,8 +56,13 @@ export class Listener {
         for (const cb of this.watchers) cb(phase);
     }
 
-    /** Listen for one sentence. `hold`: until finish() (button released), not until a pause */
-    async listen(hold = false): Promise<ListenOutcome> {
+    /** How the sentence being heard ends (null when not listening) */
+    get endBy(): EndBy | null {
+        return this.vad?.endBy ?? null;
+    }
+
+    /** Listen for one sentence, until it ends the way `endBy` says */
+    async listen(endBy: EndBy = "pause", vad: Partial<VadOptions> = {}): Promise<ListenOutcome> {
         if (this.active) this.cancel();
         const ep = this.opts.endpoint();
         if (!ep) return { kind: "error", message: "voice service not ready" };
@@ -89,7 +94,7 @@ export class Listener {
             this.node.onaudioprocess = (e) => this.onAudio(e.inputBuffer.getChannelData(0));
             source.connect(this.node);
             this.node.connect(this.ctx.destination); // silent: we never write to the output
-            this.vad = new Vad(!hold);
+            this.vad = new Vad(endBy, vad);
             this.frames = [];
             this.pending = new Float32Array(0);
             this.setPhase("waiting");
@@ -102,15 +107,15 @@ export class Listener {
         return done;
     }
 
-    /** The button was released or pressed again: what has been said so far is the sentence */
+    /** The key or button was pressed again, or the button let go: what has been said so far is the sentence */
     finish(): void {
         if (!this.vad || (this.phase !== "waiting" && this.phase !== "speech")) return;
         this.decide(this.vad.finish());
     }
 
-    /** It was a tap, not a hold: listen until a pause after all */
-    untilPause(): void {
-        this.vad?.untilPause();
+    /** It was a tap on the button, not a hold: end the sentence like that instead */
+    endOn(by: EndBy): void {
+        this.vad?.endOn(by);
     }
 
     /** Stop without asking what was said */

@@ -220,6 +220,7 @@ try {
     check(statusText.includes("测试模型"), "panel shows the model name");
     check(statusText.includes("手臂骨骼"), "panel shows live status from the pet");
     check(statusText.includes("胸部：自动：模型没有胸部物理，用自然晃动"), "panel says what moves the chest (the test model has no chest physics: the spring)");
+    check(!statusText.includes("物理："), "a model whose physics is sound gets no repair note in the panel");
     if (shots) await panel.screenshot({ path: join(shots, "panel.png") });
 
     await setSlider(panel, 0, 40);
@@ -1030,6 +1031,14 @@ try {
         }, 20);
     });
     await voiceHooks("h.listen()");
+    // by default the sentence ends when the shortcut is pressed again: the 2.5 s of quiet after the
+    // fake sentence (the first version sent it after 0.6 s) must not end it
+    await run.pet
+        .waitForFunction(() => window.__phrolova.ears.listener.phase === "speech", null, { timeout: 10_000, polling: 20 })
+        .catch(() => undefined);
+    await sleep(2500);
+    const afterPause = await run.pet.evaluate(() => window.__phrolova.ears.listener.phase);
+    await voiceHooks("h.listen()"); // pressed again: send it
     // done when she has heard it, answered, and finished saying the answer
     await run.pet
         .waitForFunction(
@@ -1055,6 +1064,8 @@ try {
     const order = ["waiting", "speech", "thinking", "idle"].map((ph) => listened.phases.indexOf(ph));
     check(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `listening goes waiting → speech → thinking (${listened.phases.join(", ")})`);
     check(listened.open && listened.placeholders.some((t) => t.includes("在听")), `the input bar shows she is listening (${listened.placeholders.join(" / ")})`);
+    check(afterPause === "speech", `a pause does not end the sentence: it waits for the second press (${afterPause})`);
+    check(listened.placeholders.some((t) => t.includes("再按一次 Alt+Shift+Space")), "the input bar says to press again when done");
     check(
         listened.ended === "done" && listened.sentences > 0 && listened.started >= listened.sentences && listened.mouthMax > 0.1,
         `she answers what she heard, out loud (${listened.sentences} sentences, ${listened.started} played, end ${listened.ended}, mouth ${listened.mouthMax.toFixed(2)})`
@@ -1065,6 +1076,49 @@ try {
     check(!!heardLine && heardLine.includes('"voice"'), `the heard sentence is in the chat log as a voice message (${heardLine?.slice(0, 120)})`);
     check(/"role":"assistant"/.test(heardLog.split("今天下雪了")[1] ?? ""), "her answer to it is in the chat log");
 
+    // chosen in the settings instead: a pause ends the sentence by itself
+    await voiceHooks("h.updateVoice({ listenEnd: 'pause', listenPause: 1 })");
+    await run.pet
+        .waitForFunction(() => document.querySelector("#chat-accessories .mic")?.title.includes("停一下"), null, { timeout: 5000 })
+        .catch(() => undefined);
+    await run.pet.evaluate(() => {
+        const rec = { phases: [], placeholders: [], turn: null, ended: null };
+        window.__pauseRec = rec;
+        rec.unwatch = window.__phrolova.ears.listener.watch((ph) => {
+            rec.phases.push(ph);
+            rec.placeholders.push(document.getElementById("chat-text").placeholder);
+        });
+        // wait for her answer to end too, or it would still be under way when her voice is switched off
+        rec.unlisten = window.companion.chat.onEvent((e) => {
+            if (e.type === "user" && e.source === "voice") rec.turn = "next";
+            else if (e.type === "start" && rec.turn === "next") rec.turn = e.turnId;
+            else if (e.type === "end" && e.turnId === rec.turn) rec.ended = e.reason;
+        });
+    });
+    await voiceHooks("h.listen()");
+    await run.pet
+        .waitForFunction(
+            () => {
+                const p = window.__phrolova;
+                return window.__pauseRec.ended !== null && p.ears.listener.phase === "idle" && !p.voice.speaking && !p.chatUi.talking();
+            },
+            null,
+            { timeout: 35_000, polling: 100 }
+        )
+        .catch(() => undefined);
+    const byPause = await run.pet.evaluate(() => {
+        const rec = window.__pauseRec;
+        rec.unwatch();
+        rec.unlisten?.();
+        return { phases: rec.phases, placeholders: rec.placeholders, ended: rec.ended };
+    });
+    const pauseOrder = ["waiting", "speech", "thinking", "idle"].map((ph) => byPause.phases.indexOf(ph));
+    check(
+        pauseOrder.every((at, i) => at >= 0 && (i === 0 || at > pauseOrder[i - 1])) && !byPause.placeholders.some((t) => t.includes("再按一次")) && byPause.ended === "done",
+        `with "停一下自动发" a pause sends it without a second press (${byPause.phases.join(", ")}; answer ${byPause.ended})`
+    );
+    check(readConfig().voice?.listenEnd === "pause" && readConfig().voice?.listenPause === 1, "the way a sentence ends is saved");
+
     // switching her voice off: the service stops, lines show as text straight away, and it is saved
     await voiceHooks("h.updateVoice({ enabled: false })");
     await run.pet.waitForFunction(() => !window.__phrolova.voice.ready, null, { timeout: 5000 });
@@ -1073,7 +1127,7 @@ try {
         window.__phrolova.speak("好。");
         return document.getElementById("bubble").textContent;
     });
-    check(textOnly === "好。", "with her voice off a line shows as text at once");
+    check(textOnly === "好。", `with her voice off a line shows as text at once (${textOnly})`);
     check(readConfig().voice?.enabled === false, "the voice setting is saved");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self' mmd-local:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' mmd-local: data: blob:; connect-src 'self' mmd-local: data: blob: ws:; worker-src 'self' blob:" />
+      content="default-src 'self' mmd-local:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' mmd-local: data: blob:; connect-src 'self' mmd-local: data: blob: ws:; worker-src 'self' blob:; media-src 'self' mmd-local: blob:" />
     <title>工坊 · 弗洛洛</title>
     <style>
       /* Follows the system's light / dark appearance; the 3D background is chosen separately (灯光 tab) */
@@ -196,17 +196,25 @@
       #tl-controls label, #tl-controls button { white-space: nowrap; flex: none; }
       #tl-frame { font: 11px var(--mono); color: var(--dim); min-width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       #tl-body { position: relative; flex: 1; display: flex; min-height: 0; }
-      #tl-labels { flex: none; width: 176px; display: flex; flex-direction: column; padding-top: 18px; border-right: 1px solid var(--line); }
+      #tl-labels { flex: none; width: 214px; display: flex; flex-direction: column; padding-top: 18px; border-right: 1px solid var(--line); }
       .tl-label { flex: 1; min-height: 0; display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 11.5px; cursor: pointer; white-space: nowrap; overflow: hidden; }
       .tl-label.sel { background: var(--accent-soft); }
       .tl-label .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
       .tl-label .who { font-weight: 600; }
-      .tl-label .what { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+      .tl-label .what { color: var(--dim); overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+      .tl-label.media { cursor: default; gap: 4px; padding-right: 6px; }
+      .tl-label .mini { display: flex; align-items: center; gap: 2px; font-size: 11px; color: var(--dim); flex: none; cursor: pointer; }
+      .tl-label .mini input { margin: 0; }
+      .tl-label button { flex: none; padding: 0 5px; height: 18px; min-width: 0; font-size: 11px; line-height: 16px; }
+      .tl-label button.x { color: var(--dim); }
       #tl-track { position: relative; flex: 1; margin: 0 14px; cursor: pointer; }
       .tl-row { position: absolute; left: 0; right: 0; }
       .tl-row.sel { background: var(--accent-soft); }
       .tl-file { position: absolute; left: 0; top: 50%; height: 16px; margin-top: -8px; border-radius: 4px; background: var(--accent-soft); border: 1px solid var(--accent);
         color: var(--accent); font-size: 10.5px; line-height: 14px; padding: 0 6px; overflow: hidden; white-space: nowrap; pointer-events: none; }
+      .tl-file.cam { background: rgba(74, 163, 255, 0.18); border-color: #4aa3ff; color: #3a8fe6; }
+      .tl-file.music { background: rgba(63, 191, 127, 0.18); border-color: #3fbf7f; color: #2f9f68; cursor: ew-resize; pointer-events: auto; }
+      .tl-file.off { opacity: 0.45; border-style: dashed; }
       .tl-hint { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; color: var(--dim); font-size: 12px; pointer-events: none; white-space: nowrap; overflow: hidden; }
       .tl-file + .tl-hint { top: calc(50% + 12px); transform: none; }
       #tl-ruler { position: absolute; left: 0; right: 0; top: 0; height: 18px; border-bottom: 1px solid var(--line); }
@@ -294,6 +302,7 @@
           <span id="tl-frame"></span>
           <span class="grow"></span>
           <button id="tl-take" title="把播放到这一帧的姿势取出来接着改">取出这一帧</button>
+          <button id="tl-music" title="选一首音乐，跟着动作一起放（舞蹈文件夹里有音乐时会自动一起打开）">音乐…</button>
           <button id="tl-clear" title="清空时间轴，开始做新动作">新动作</button>
         </div>
         <div id="tl-body">

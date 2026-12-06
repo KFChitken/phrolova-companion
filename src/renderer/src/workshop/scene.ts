@@ -11,6 +11,7 @@ import "@babylonjs/core/PostProcesses/RenderPipeline/postProcessRenderPipelineMa
 import "@babylonjs/core/Rendering/geometryBufferRendererSceneComponent"; // ambient occlusion reads depth and normals
 
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
+import type { Camera } from "@babylonjs/core/Cameras/camera";
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
@@ -47,6 +48,7 @@ import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdB
 
 import type { Placement } from "../../../shared/cast";
 import type { ModelParts } from "../../../shared/parts";
+import { describeRepair, repairPhysics } from "../../../shared/physicsRepair";
 import type { LightSettings, RenderSettings } from "../../../shared/workshop";
 import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
 import { partsOf, toLocalUrl } from "../stage";
@@ -86,6 +88,8 @@ export interface ModelInfo {
     morphs: number;
     rigidBodies: number;
     textures: string[];
+    /** Broken physics values repaired when the model loaded, in words ("" = none) */
+    physicsFix: string;
 }
 
 export interface LoadedModel {
@@ -201,12 +205,33 @@ export class WorkshopScene {
         this.grid = this.makeGrid();
 
         this.pipeline = new DefaultRenderingPipeline("post", true, scene, [cam]);
+        this.viewCameras.push(cam);
         this.pipeline.imageProcessingEnabled = true;
         this.pipeline.imageProcessing.toneMappingEnabled = false;
         this.pipeline.imageProcessing.colorCurvesEnabled = true;
         this.pipeline.imageProcessing.colorCurves = new ColorCurves();
         this.pipeline.bloomThreshold = 0.75;
         this.pipeline.bloomKernel = 64;
+    }
+
+    /** The camera the view is seen through: the orbiting one, or a dance's camera while it is followed */
+    get view(): Camera {
+        return this.scene.activeCamera ?? this.camera;
+    }
+
+    /** Every camera the view can be seen through, all with the same post effects */
+    private readonly viewCameras: Camera[] = [];
+
+    /** Another camera the view can be seen through (a dance's camera): it gets the post effects too */
+    addViewCamera(cam: Camera): void {
+        this.viewCameras.push(cam);
+        this.pipeline.addCamera(cam);
+        // ambient occlusion has to come before the others: made again with every camera
+        if (this.ssao && this.renderSettings) {
+            this.ssao.dispose(true);
+            this.ssao = null;
+            this.applyAo(this.renderSettings);
+        }
     }
 
     static async create(canvas: HTMLCanvasElement): Promise<WorkshopScene> {
@@ -264,6 +289,9 @@ export class WorkshopScene {
         container.addAllToScene();
         const mesh = container.meshes[0] as MmdMesh;
         const meta = mesh.metadata;
+        // before anything reads the physics: values the engine cannot simulate (hair that vanishes or falls off)
+        const physicsFix = describeRepair(repairPhysics(meta));
+        if (physicsFix) console.info(`[工坊] 物理：${physicsFix}`);
 
         const physicsBones = new Set<number>();
         for (const body of meta.rigidBodies) if (body.physicsMode !== 0 && body.boneIndex >= 0) physicsBones.add(body.boneIndex);
@@ -314,7 +342,8 @@ export class WorkshopScene {
             bones: meta.bones.length,
             morphs: meta.morphs.length,
             rigidBodies: meta.rigidBodies.length,
-            textures: [...textures].sort()
+            textures: [...textures].sort(),
+            physicsFix
         };
 
         const model = this.runtime.createMmdModel(mesh, {
@@ -521,9 +550,10 @@ export class WorkshopScene {
         const mgr = this.scene.postProcessRenderPipelineManager;
         if (r.ao > 0 && SSAO2RenderingPipeline.IsSupported) {
             if (!this.ssao) {
-                mgr.detachCamerasFromRenderPipeline(this.pipeline.name, this.camera);
-                this.ssao = new SSAO2RenderingPipeline("ao", this.scene, { ssaoRatio: 1, blurRatio: 1 }, [this.camera], true);
-                mgr.attachCamerasToRenderPipeline(this.pipeline.name, this.camera);
+                const cams = this.viewCameras;
+                mgr.detachCamerasFromRenderPipeline(this.pipeline.name, cams);
+                this.ssao = new SSAO2RenderingPipeline("ao", this.scene, { ssaoRatio: 1, blurRatio: 1 }, cams, true);
+                mgr.attachCamerasToRenderPipeline(this.pipeline.name, cams);
                 this.ssao.samples = 16;
                 this.ssao.expensiveBlur = true;
                 this.ssao.base = 0.1;
@@ -564,7 +594,7 @@ export class WorkshopScene {
 
     /** Whose body is under the mouse, and where */
     pickAt(x: number, y: number): { point: Vector3; model: LoadedModel } | null {
-        const ray = this.scene.createPickingRay(x, y, Matrix.Identity(), this.camera);
+        const ray = this.scene.createPickingRay(x, y, Matrix.Identity(), this.view);
         let best = Number.POSITIVE_INFINITY;
         let hit: Vector3 | null = null;
         let who: LoadedModel | null = null;
@@ -610,9 +640,9 @@ export class WorkshopScene {
         return hit && who ? { point: hit, model: who } : null;
     }
 
-    /** Depth of field focuses on what the camera looks at */
-    updateFocus(): void {
-        if (this.pipeline.depthOfFieldEnabled) this.pipeline.depthOfField.focusDistance = this.camera.radius * 1000;
+    /** Depth of field focuses on what the camera looks at, `distance` away */
+    updateFocus(distance = this.camera.radius): void {
+        if (this.pipeline.depthOfFieldEnabled) this.pipeline.depthOfField.focusDistance = distance * 1000;
     }
 
     // ---------- screenshots ----------

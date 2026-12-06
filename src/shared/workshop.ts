@@ -609,6 +609,22 @@ export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 8, motion: 8, 
 /** Pictures a pack may ship beside a pose (same name): the workshop's own .png first, then a pack's .jpg */
 export const THUMB_EXT = [".png", ".jpg", ".jpeg"] as const;
 
+/**
+ * What comes with a dance in its folder: the camera file, a face (expressions / lip-sync) file, the music. Found by the
+ * main process when a .vmd is opened; `ref` asks it for the file's bytes (the window never sees paths).
+ */
+export interface StageCompanion {
+    kind: "camera" | "face" | "audio";
+    /** File name without the extension */
+    name: string;
+    /** Lower case, with the dot: ".wav" */
+    ext: string;
+    ref: string;
+}
+
+/** Music the workshop plays (what Chromium can decode) */
+export const AUDIO_EXTS: readonly string[] = [".wav", ".mp3", ".ogg", ".m4a", ".aac", ".flac", ".opus"];
+
 export interface LibraryItem {
     kind: LibraryKind;
     /** File name without extension (what is shown) */

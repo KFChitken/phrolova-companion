@@ -2,20 +2,35 @@
 // Nothing here touches the pet: the workshop keeps its settings in userData/workshop.json and its files in
 // ~/Documents/弗洛洛工坊/ (姿势 / 动作 / 预设 / 截图).
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } from "electron";
-import { existsSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { existsSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 
 import { type AppConfig, type ArmPose, armPoseFor } from "../shared/config";
 import {
+    AUDIO_EXTS,
     isLibraryKind,
     type LibraryKind,
     type LibraryListing,
     LIBRARY_KINDS,
     normalizeWorkshop,
+    type StageCompanion,
     type WorkshopSettings,
     type WorkshopState
 } from "../shared/workshop";
-import { besideFile, ensureLibrary, kindFolder, libraryEntry, libraryFile, libraryFolder, listFolder, newFileName, readSidecar, shotName, thumbBeside } from "./workshopFiles";
+import {
+    besideFile,
+    ensureLibrary,
+    findCompanions,
+    kindFolder,
+    libraryEntry,
+    libraryFile,
+    libraryFolder,
+    listFolder,
+    newFileName,
+    readSidecar,
+    shotName,
+    thumbBeside
+} from "./workshopFiles";
 
 export interface WorkshopDeps {
     getConfig: () => AppConfig;
@@ -49,7 +64,12 @@ export interface WorkshopFile {
     data: Uint8Array;
     /** The workshop's own .json beside it (names MMD files cannot hold, the timeline), when there is one */
     sidecar: Record<string, unknown> | null;
+    /** For a motion: the camera, face file and music in its folder (a dance's set) */
+    companions: StageCompanion[];
 }
+
+/** Music can be long (a WAV of a whole song): this much at most */
+const COMPANION_MAX_BYTES = 400 * 1024 * 1024;
 
 export function setupWorkshop(deps: WorkshopDeps): Workshop {
     const settingsPath = (): string => join(app.getPath("userData"), "workshop.json");
@@ -211,11 +231,31 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         return img.isEmpty() ? null : img.resize({ width: 160, quality: "good" }).toDataURL();
     }
 
-    /** A pose or motion file; what it is goes by its extension (a .vmd in 姿势 is read as a motion: it may be one frame) */
-    function readFile(file: string, name: string): WorkshopFile | null {
+    // files that came with a dance (camera, face, music) may be anywhere the user opened a motion from: the window
+    // gets a ref for each, and only those can be read back
+    const companionRefs = new Map<string, string>();
+    const companionFiles = new Map<string, string>();
+    const companionRef = (file: string): string => {
+        let ref = companionRefs.get(file);
+        if (!ref) {
+            ref = `c${companionRefs.size + 1}`;
+            companionRefs.set(file, ref);
+            companionFiles.set(ref, file);
+        }
+        return ref;
+    };
+
+    /**
+     * A pose or motion file; what it is goes by its extension (a .vmd in 姿势 is read as a motion: it may be one frame).
+     * `pair`: look for the camera / face file / music that came with it in its folder (not among the loose files of
+     * the library's own folders: those are the user's own, not one dance's set), and in its pack's folders below `top`.
+     */
+    function readFile(file: string, name: string, pair: boolean, top?: string): WorkshopFile | null {
         const kind = extname(file).toLowerCase() === ".vpd" ? "pose" : "motion";
         try {
-            return { kind, name, data: new Uint8Array(readFileSync(file)), sidecar: readSidecar(file, kind) };
+            const data = new Uint8Array(readFileSync(file));
+            const companions = kind === "motion" && pair ? findCompanions(file, top).map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) })) : [];
+            return { kind, name, data, sidecar: readSidecar(file, kind), companions };
         } catch {
             return null;
         }
@@ -249,7 +289,29 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         });
         const path = r.canceled ? null : r.filePaths[0];
         if (!path) return null;
-        return readFile(path, basename(path, extname(path)));
+        return readFile(path, basename(path, extname(path)), true);
+    });
+    /** The bytes of a camera / face file / music handed out with a motion (or picked with 「音乐…」) */
+    ipcMain.handle("workshop:companion", (_e, ref: unknown): Uint8Array | null => {
+        const file = typeof ref === "string" ? companionFiles.get(ref) : undefined;
+        if (!file) return null;
+        try {
+            if (statSync(file).size > COMPANION_MAX_BYTES) return null;
+            return new Uint8Array(readFileSync(file));
+        } catch {
+            return null;
+        }
+    });
+    ipcMain.handle("workshop:pick-audio", async (): Promise<StageCompanion | null> => {
+        const r = await openDialog({
+            title: "选一首音乐（跟着动作一起放）",
+            filters: [{ name: "音乐", extensions: AUDIO_EXTS.map((e) => e.slice(1)) }],
+            properties: ["openFile"]
+        });
+        const path = r.canceled ? null : r.filePaths[0];
+        if (!path) return null;
+        const ext = extname(path).toLowerCase();
+        return { kind: "audio", name: basename(path, extname(path)), ext, ref: companionRef(path) };
     });
     /** One folder of a tab (`folder` from the kind's folder, "" for the top): its folders, then its own files */
     ipcMain.handle("workshop:list", (_e, kind: unknown, folder: unknown = ""): LibraryListing | null => {
@@ -281,7 +343,8 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
             }
         }
         if (kind === "shot") return null;
-        return readFile(file, basename(file, extname(file)));
+        const top = resolve(kindFolder(libraryDir(), kind));
+        return readFile(file, basename(file, extname(file)), dirname(file) !== top, top);
     });
     /**
      * A picture for a pose / motion that came from elsewhere (no .png beside it): taken the first time it is opened.

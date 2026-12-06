@@ -13,10 +13,32 @@ export interface VoiceSettings {
     bert: boolean;
     /** Global shortcut that starts listening to you (Electron accelerator syntax; "" = none) */
     listenHotkey: string;
+    /**
+     * How a spoken sentence ends: "press" = press the shortcut or the mic button again (pauses never
+     * cut you off); "pause" = by itself after `listenPause` seconds of quiet
+     */
+    listenEnd: ListenEnd;
+    /** Seconds of quiet that end a sentence in "pause" mode */
+    listenPause: number;
 }
 
-/** Breeze picked CPU with BERT after listening to the speed-test recordings (2026-12-06) */
-export const DEFAULT_VOICE: VoiceSettings = { enabled: true, volume: 0.7, device: "cpu", bert: true, listenHotkey: "Alt+Shift+Space" };
+export type ListenEnd = "press" | "pause";
+
+export const LISTEN_PAUSES = [1, 1.5, 2, 3];
+
+/**
+ * Breeze picked CPU with BERT after listening to the speed-test recordings (2026-12-06).
+ * Listening ends on a second press: with the first version (0.6 s pause) a pause mid-sentence sent it.
+ */
+export const DEFAULT_VOICE: VoiceSettings = {
+    enabled: true,
+    volume: 0.7,
+    device: "cpu",
+    bert: true,
+    listenHotkey: "Alt+Shift+Space",
+    listenEnd: "press",
+    listenPause: 1.5
+};
 
 export const VOLUME_PRESETS: { label: string; volume: number }[] = [
     { label: "小", volume: 0.4 },
@@ -27,12 +49,15 @@ export const VOLUME_PRESETS: { label: string; volume: number }[] = [
 export function normalizeVoice(raw: unknown): VoiceSettings {
     const r = raw && typeof raw === "object" ? (raw as Partial<Record<keyof VoiceSettings, unknown>>) : {};
     const volume = Number(r.volume);
+    const pause = typeof r.listenPause === "number" && Number.isFinite(r.listenPause) ? r.listenPause : null;
     return {
         enabled: typeof r.enabled === "boolean" ? r.enabled : DEFAULT_VOICE.enabled,
         volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : DEFAULT_VOICE.volume,
         device: r.device === "mps" || r.device === "cpu" ? r.device : DEFAULT_VOICE.device,
         bert: typeof r.bert === "boolean" ? r.bert : DEFAULT_VOICE.bert,
-        listenHotkey: typeof r.listenHotkey === "string" ? r.listenHotkey.trim().slice(0, 60) : DEFAULT_VOICE.listenHotkey
+        listenHotkey: typeof r.listenHotkey === "string" ? r.listenHotkey.trim().slice(0, 60) : DEFAULT_VOICE.listenHotkey,
+        listenEnd: r.listenEnd === "pause" || r.listenEnd === "press" ? r.listenEnd : DEFAULT_VOICE.listenEnd,
+        listenPause: pause === null ? DEFAULT_VOICE.listenPause : Math.round(Math.min(5, Math.max(0.6, pause)) * 10) / 10
     };
 }
 

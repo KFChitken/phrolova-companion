@@ -191,4 +191,6 @@ export interface PetStatus {
     missing: string[];
     /** What moves her chest, in words (see shared/chest.ts) */
     chest?: string;
+    /** Broken physics values repaired when the model loaded, in words (see shared/physicsRepair.ts) */
+    physicsFix?: string;
 }

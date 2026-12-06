@@ -1,7 +1,7 @@
 // The chat history window (#history) and the chat settings window (#settings).
 import type { CompanionApi } from "../../preload/index";
 import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry, MEMORY_MODELS } from "../../shared/chat";
-import type { VoiceStatus } from "../../shared/voice";
+import { LISTEN_PAUSES, type VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 
 declare global {
@@ -325,7 +325,26 @@ function setupSettings(): void {
         const msg = $("listen-hotkey-msg");
         msg.className = "msgline " + (s.listenHotkeyOk === false ? "warn" : "dim");
         msg.textContent = s.listenHotkeyOk === false ? "开口说话的快捷键被别的软件占用了，换一个吧。" : "";
+        listenEnd.value = s.settings.listenEnd;
+        $("listen-end-note").textContent =
+            s.settings.listenEnd === "press"
+                ? "说完再按一次快捷键或点一下麦克风才发出去，中间停多久都不会被打断"
+                : "说完停一会儿就自动发出去，不用再按";
+        $("listen-pause-row").style.display = s.settings.listenEnd === "pause" ? "" : "none";
+        if (!LISTEN_PAUSES.includes(s.settings.listenPause) && !listenPause.querySelector(`option[value="${s.settings.listenPause}"]`)) {
+            listenPause.append(new Option(`${s.settings.listenPause} 秒`, String(s.settings.listenPause)));
+        }
+        listenPause.value = String(s.settings.listenPause);
     };
+    const listenEnd = $<HTMLSelectElement>("listen-end");
+    const listenPause = $<HTMLSelectElement>("listen-pause");
+    for (const sec of LISTEN_PAUSES) listenPause.append(new Option(`${sec} 秒`, String(sec)));
+    listenEnd.addEventListener("change", () => {
+        void voice.setSettings({ listenEnd: listenEnd.value === "pause" ? "pause" : "press" }).then(renderListen);
+    });
+    listenPause.addEventListener("change", () => {
+        void voice.setSettings({ listenPause: Number(listenPause.value) }).then(renderListen);
+    });
     listenHotkey.addEventListener("focus", () => {
         listenHotkey.value = "按下新的组合键……（Esc 取消）";
     });

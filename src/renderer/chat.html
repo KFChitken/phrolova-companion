@@ -192,8 +192,19 @@
             <input class="field" id="hotkey" type="text" readonly title="点一下，然后按下新的组合键" />
           </div>
           <div class="row">
-            <div class="label">开口跟她说话的快捷键<span class="note">按一下开始听，说完停一下就发出；输入框里的麦克风按钮也可以，按住说、松开发</span></div>
+            <div class="label">开口跟她说话的快捷键<span class="note">按一下开始听；输入框里的麦克风按钮也可以，点一下和快捷键一样，或者按住说、松开发</span></div>
             <input class="field" id="listen-hotkey" type="text" readonly title="点一下，然后按下新的组合键" />
+          </div>
+          <div class="row">
+            <div class="label">说完怎么发出去<span class="note" id="listen-end-note"></span></div>
+            <select class="field" id="listen-end">
+              <option value="press">再按一次才发</option>
+              <option value="pause">停一下自动发</option>
+            </select>
+          </div>
+          <div class="row" id="listen-pause-row">
+            <div class="label">停多久算说完<span class="note">越长越不会在你想词时被打断，但说完要多等一会儿</span></div>
+            <select class="field" id="listen-pause"></select>
           </div>
         </div>
         <div class="msgline" id="hotkey-msg"></div>
