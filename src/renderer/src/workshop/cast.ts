@@ -30,6 +30,9 @@ export interface FileMotion {
     animation: MmdAnimation;
     /** Face / lip-sync files played on top of it */
     faces?: string[];
+    /** The files, for a combo to point at (the main process's refs; null: not known) */
+    ref?: string | null;
+    faceRefs?: string[];
 }
 
 export interface Actor {
@@ -135,8 +138,13 @@ export class Cast {
     async start(members: CastMember[], selected: number): Promise<void> {
         const list = members.slice(0, MAX_CAST);
         this.deps.settings.cast = list;
-        const actors = list.map((m) => this.makeActor(m));
-        this.actors.push(...actors);
+        // one at a time, so each gets a colour of her own
+        const actors: Actor[] = [];
+        for (const m of list) {
+            const a = this.makeActor(m);
+            this.actors.push(a);
+            actors.push(a);
+        }
         this.sel = actors[Math.max(0, Math.min(actors.length - 1, selected))] ?? null;
         this.deps.settings.selected = this.sel ? actors.indexOf(this.sel) : 0;
         this.renderBar();
@@ -147,6 +155,24 @@ export class Cast {
         }
         this.renderBar();
         this.deps.changed();
+    }
+
+    /**
+     * A whole new stage (a combo): everyone now on it goes (their models unloaded), the people given come on, one at a
+     * time. Resolves once all of them are loaded (someone whose model will not open is left out).
+     */
+    async replaceAll(members: CastMember[], selected: number): Promise<void> {
+        await this.enqueue(async () => undefined);
+        this.closeMenu();
+        this.armed = null;
+        for (const a of this.actors) {
+            this.deps.forget(a);
+            if (a.rig) this.deps.scene.removeModel(a.rig.loaded);
+            a.rig = null;
+        }
+        this.actors.length = 0;
+        this.sel = null;
+        await this.start(members, selected);
     }
 
     private makeActor(member: CastMember): Actor {
@@ -379,12 +405,12 @@ export class Cast {
     }
 
     /** 并排站 / 面对面 / 围一圈 / 按动作里的位置站 */
-    lineUp(kind: LineUp): void {
+    lineUp(kind: LineUp, quiet = false): void {
         const people = this.actors;
         const height = Math.max(18, ...people.map((a) => a.rig?.height ?? 18));
         const spots = lineUp(kind, people.length, height);
         people.forEach((a, i) => this.setPlace(a, spots[i]!));
-        if (kind === "motion") toast("大家都站回台子中间，由各自的动作决定站在哪（双人舞的动作文件会把每个人带到自己的位置）", 5200);
+        if (kind === "motion" && !quiet) toast("大家都站回台子中间，由各自的动作决定站在哪（双人舞的动作文件会把每个人带到自己的位置）", 5200);
     }
 
     /** The nearest other person who is drawn (for 看对方) */
