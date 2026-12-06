@@ -641,7 +641,7 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     const dir = join(workshopDir, "动作", "舞蹈包");
     mkdirSync(dir, { recursive: true });
     copyFileSync(join(workshopDir, "动作", "别处的动作.vmd"), join(dir, "dance.vmd"));
-    writeFileSync(join(dir, "camera.vmd"), cameraVmd([[0, -50], [240, -20]]));
+    writeFileSync(join(dir, "camera.vmd"), cameraVmd([[0, -75], [240, -40]]));
     writeFileSync(join(dir, "face.vmd"), faceVmd());
     writeFileSync(join(dir, "music.wav"), wav(3));
     const media = () =>
@@ -667,6 +667,8 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
             };
         });
     const label = (kind) => ws.locator(`#tl-labels .tl-label[data-media="${kind}"]`);
+    // she faces the front, where a dance's camera starts (the line-ups above turned her)
+    await ws.evaluate(() => window.__workshop.cast.setPlace(window.__workshop.cast.selected, { x: 0, z: 0, yaw: 0 }, true));
 
     await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
     await sleep(1000);
