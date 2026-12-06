@@ -589,6 +589,25 @@ try {
     check(existsSync(loosePath), "without the option, files stay where they are");
     cfg = readConfig();
     check(![ownPath, pairPath, loosePath].some((p) => cfg.models.some((m) => m.path === p)), "all three left the wardrobe");
+
+    // adding a whole folder: every model below it, grouped by character, identical copies once
+    const bulk = join(fakeHome, "Downloads", "尘白合集");
+    for (const rel of ["芬妮-辉耀 疾速耀星/芬妮-辉耀 疾速耀星a1.0.pmx", "【尘白禁区】辉夜-东流映荷_by_神帝宇_0b48/辉夜-东流映荷.pmx", "深/一/层/晴-霆光 剑意逍遥/晴-霆光 剑意逍遥a1.0.pmx"]) {
+        mkdirSync(join(bulk, rel, ".."), { recursive: true });
+        makeTestModel(join(bulk, rel));
+        // test models are byte-identical; a different tail keeps them apart (these three are never loaded)
+        writeFileSync(join(bulk, rel), Buffer.concat([readFileSync(join(bulk, rel)), Buffer.from(rel)]));
+    }
+    mkdirSync(join(bulk, "copy"), { recursive: true });
+    writeFileSync(join(bulk, "copy", "辉夜.pmx"), readFileSync(join(bulk, "【尘白禁区】辉夜-东流映荷_by_神帝宇_0b48/辉夜-东流映荷.pmx")));
+    const wearingBefore = readConfig().currentModel;
+    const bulkResult = await hooks("return h.addModelsFrom([a])", bulk);
+    check(bulkResult.added.length === 3 && bulkResult.duplicates.length === 1, `folder import adds 3 models and skips the copy (${bulkResult.added.length} added, ${bulkResult.duplicates.length} copies)`);
+    check(readConfig().currentModel === wearingBefore, "folder import does not change what she wears");
+    const again = await hooks("return h.addModelsFrom([a])", bulk);
+    check(again.added.length === 0 && again.already === 3, "importing the same folder again adds nothing");
+    const tree = JSON.stringify(await hooks("return h.wardrobeLabels()"));
+    check(tree.includes('"芬妮（1）":["辉耀 疾速耀星"]') && tree.includes('"安卡希雅（1）":["辉夜-东流映荷"]') && tree.includes('"晴（1）"'), `wardrobe is grouped by character (${tree})`);
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 
