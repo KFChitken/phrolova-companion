@@ -46,6 +46,7 @@ class RefClip:
 # emotion the chat core uses. Long lines are cut to one sentence or two (cut points sit in
 # silences and were checked with speech recognition). Her timbre always comes from the calm
 # clip; the emotion's clip only sets the delivery. Emotions without a clip fall back to calm.
+# A replaced clip takes a new file name, so installs fetch it instead of keeping the old file.
 _WIKI = "https://web-static.kurobbs.com/wiki_audio/"
 REFERENCE_CLIPS: tuple[RefClip, ...] = (
     # 弗洛洛的烦恼
@@ -60,9 +61,9 @@ REFERENCE_CLIPS: tuple[RefClip, ...] = (
     # 心声 5, its first two sentences
     RefClip("害羞", "shy.wav", _WIKI + "1753324765759507165.wav",
             "好了，全部说出来了……别想太多，这些话已经存在很久了。", start=1.54, end=10.59),
-    # 讨厌的食物
-    RefClip("不悦", "displeased.wav", _WIKI + "1753324975821439442.wav",
-            "肉经过烟熏火烤之后，味道有点像……没什么。"),
+    # 关于伤痕, its first sentence (讨厌的食物 was tried first: its long pause made her drop words)
+    RefClip("不悦", "displeased-2.wav", _WIKI + "1753325289374278836.wav",
+            "不按常理出牌的疯子总是即兴的毫无美感，轻易毁掉精心编排好的一切。", start=0.0, end=7.79),
     # 生日祝福, its first part
     RefClip("惊讶", "surprised.wav", _WIKI + "1753325424693703056.wav",
             "你的生日？今天？哦。", start=1.30, end=6.83),

@@ -7,9 +7,9 @@ use it.
 An engine streams Chunks: 16-bit mono PCM plus the subtitles whose timing became
 final in that chunk. Subtitle times are seconds from the start of the stream.
 
-GsvEngine cuts the text the way gsv-tts-lite would and synthesises one segment per
-call, so that a segment the model ended too early can be made again before any of
-it is sent (see `cut_short`).
+GsvEngine splits the text into sentences, cuts each the way gsv-tts-lite would and
+synthesises one segment per call. A segment the model ended too early is made again
+before any of it is sent (see `_segment_clips`).
 """
 
 from __future__ import annotations
@@ -41,11 +41,18 @@ _SPEAKABLE = re.compile(r"[\w㐀-䶿一-鿿]", re.UNICODE)
 # Units of speech for the length check: each CJK character, each Latin word or number.
 _SYLLABLE = re.compile(r"[぀-ヿ㐀-䶿一-鿿]|[A-Za-z0-9]+")
 
+# Sentence ends. Inside one segment the model tends to stop at the first of them
+# ("下雪了？这么早？" came out as "下雪了"), so each sentence gets its own segment.
+_SENTENCE = re.compile(r"(?:[。！？!?…]|\.{2,})+[”’」』）)】\]\"']*")
+
 # The model sometimes ends a segment early: "我在这里等你。" comes out as a short "呵".
-# When a segment arrives whole in its first clip (under about a second of audio) with
-# less speech than this per unit, it is made again, up to RETRIES times.
+# A segment's clips are held back until they carry HOLD_SPEECH of speech (the first
+# clip, about a second of audio, normally does), so a segment that ends before that
+# can be judged whole: with less speech than MIN_SPEECH_PER_UNIT per unit it is made
+# again, up to RETRIES times.
 MIN_SPEECH_PER_UNIT = 0.12  # seconds; she speaks about 0.2 s per character
 MIN_SPEECH = 0.25
+HOLD_SPEECH = 0.5
 RETRIES = 2
 
 
@@ -109,16 +116,31 @@ def is_whole(clip) -> bool:
     return bool(subs) and subs[-1].get("end_s") is not None
 
 
-def cut_short(clip, text: str) -> bool:
-    """Whether a segment that arrived whole in one clip has too little speech for its text.
+def needed_speech(text: str) -> float:
+    """The least speech a segment of this text should have; less means the model stopped early."""
+    return max(MIN_SPEECH, MIN_SPEECH_PER_UNIT * speech_units(text))
 
-    Only a whole first clip can be judged before anything is sent; a segment that streams
-    past its first clip is long enough to trust.
+
+def split_sentences(text: str) -> list[str]:
+    """Split after each run of sentence-ending punctuation (closing quotes stay with it).
+
+    The pieces join back into the text. A piece with nothing to say ("……" at the start)
+    goes with its neighbour.
     """
-    if not is_whole(clip):
-        return False
-    need = max(MIN_SPEECH, MIN_SPEECH_PER_UNIT * speech_units(text))
-    return speech_seconds(clip.audio_data, int(clip.samplerate)) < need
+    pieces: list[str] = []
+    pos = 0
+    for m in _SENTENCE.finditer(text):
+        pieces.append(text[pos : m.end()])
+        pos = m.end()
+    if pos < len(text):
+        pieces.append(text[pos:])
+    out: list[str] = []
+    for piece in pieces:
+        if out and (not is_speakable(piece) or not is_speakable(out[-1])):
+            out[-1] += piece
+        else:
+            out.append(piece)
+    return out
 
 
 @dataclass(frozen=True)
@@ -243,7 +265,7 @@ class GsvEngine:
         self.error: str | None = None
         self.load_seconds: float | None = None
         self._tts = None
-        self._cut: Callable[[str], list[str]] = lambda text: [text]
+        self._cut: Callable[[str], list[str]] = split_sentences  # with gsv-tts-lite's cutter once loaded
         self._lock = threading.Lock()
 
     def info(self) -> dict:
@@ -275,7 +297,7 @@ class GsvEngine:
                     log.exception("could not refresh reference clips; using the ones on disk")
             from gsv_tts import TTS, cut_text
 
-            self._cut = lambda text: cut_text(text, CUT_MINLEN)
+            self._cut = lambda text: [c for s in split_sentences(text) for c in cut_text(s, CUT_MINLEN)]
             self.device = self._resolve_device()
             log.info("loading voice on %s (BERT %s)", self.device, "on" if self.bert else "off")
             tts = TTS(models_dir=str(self.models_dir), device=self.device, use_bert=self.bert)
@@ -320,24 +342,31 @@ class GsvEngine:
 
     def _segment_clips(self, text: str, emotion, speed: float, cancel):
         """One segment's clips, made again (at most RETRIES times) when it comes out cut short."""
-        best = None
+        need = needed_speech(text)
+        best: list = []
+        best_speech = -1.0
         for attempt in range(RETRIES + 1):
             if cancel is not None and cancel.is_set():
                 raise Cancelled()
             with contextlib.closing(self._synth(text, emotion, speed, cancel)) as gen:
-                first = next(gen, None)
-                if first is None:
-                    return
-                if not cut_short(first, text):
-                    yield first
-                    yield from gen
-                    return
-            log.warning("segment came out cut short (attempt %d): %r", attempt + 1, text[:20])
-            if best is None or speech_seconds(first.audio_data, int(first.samplerate)) > speech_seconds(
-                best.audio_data, int(best.samplerate)
-            ):
-                best = first
-        yield best  # every attempt was short: send the fullest one
+                held: list = []
+                speech = 0.0
+                for clip in gen:
+                    held.append(clip)
+                    speech += speech_seconds(clip.audio_data, int(clip.samplerate))
+                    if speech >= min(need, HOLD_SPEECH) and not is_whole(clip):
+                        # enough real speech and still going: trust it and stream the rest
+                        yield from held
+                        yield from gen
+                        return
+            if speech >= need:
+                yield from held
+                return
+            log.warning("segment came out cut short (attempt %d, %.2f of %.2f s speech): %r",
+                        attempt + 1, speech, need, text[:20])
+            if speech > best_speech:
+                best, best_speech = held, speech
+        yield from best  # every attempt was short: send the fullest one
 
     def stream(self, text, emotion=None, speed=1.0, cancel=None):
         if self.state != "ready":

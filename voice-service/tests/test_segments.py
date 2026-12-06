@@ -9,11 +9,12 @@ from phrolova_voice.assets import Installed
 from phrolova_voice.engine import (
     GsvEngine,
     Segment,
-    cut_short,
     locate_segments,
+    needed_speech,
     shift_subtitles,
     speech_seconds,
     speech_units,
+    split_sentences,
 )
 
 RATE = 32000
@@ -63,12 +64,15 @@ class ScriptedTTS:
     def __init__(self, script):
         self.script = {k: list(v) for k, v in script.items()}
         self.calls = []
+        self.pulled = 0  # clips handed out so far
 
     def infer_stream(self, **kw):
         self.calls.append(kw)
         attempts = self.script[kw["text"]]
         clips = attempts.pop(0) if len(attempts) > 1 else attempts[0]
-        yield from clips
+        for clip in clips:
+            self.pulled += 1
+            yield clip
 
 
 def engine(script, cuts=None):
@@ -88,11 +92,21 @@ def test_speech_units_and_seconds():
     assert abs(speech_seconds(audio, RATE) - 0.5) < 0.03
 
 
-def test_cut_short_only_judges_a_whole_first_clip():
-    assert cut_short(whole("我在这里等你。", 0.2)[0], "我在这里等你。")
-    assert not cut_short(whole("我在这里等你。", 1.3)[0], "我在这里等你。")
-    assert not cut_short(streamed("我在这里等你。", 0.2)[0], "我在这里等你。")
-    assert not cut_short(whole("嗯。", 0.3)[0], "嗯。")
+def test_needed_speech_grows_with_the_text():
+    assert needed_speech("嗯。") == 0.25
+    assert abs(needed_speech("我在这里等你。") - 0.72) < 1e-9
+
+
+def test_split_sentences_keeps_each_sentence_end_with_its_sentence():
+    assert split_sentences("下雪了？这么早？") == ["下雪了？", "这么早？"]
+    assert split_sentences("让我想想……也许换个调会更好。") == ["让我想想……", "也许换个调会更好。"]
+    assert split_sentences("他说“好。”然后走了") == ["他说“好。”", "然后走了"]
+    assert split_sentences("等等!!真的?") == ["等等!!", "真的?"]
+    assert split_sentences("3.5 米，好吧...再见。") == ["3.5 米，好吧...", "再见。"]
+    assert split_sentences("……嗯。") == ["……嗯。"]
+    assert split_sentences("你的生日？今天？哦。") == ["你的生日？", "今天？", "哦。"]
+    for text in ("下雪了？这么早？", "……嗯。", "没有句号"):
+        assert "".join(split_sentences(text)) == text
 
 
 def test_locate_segments_places_cuts_and_skips_silent_ones():
@@ -143,11 +157,32 @@ def test_stream_keeps_the_fullest_attempt_when_every_one_is_short():
     assert abs(sum(c.seconds for c in chunks) - 0.9) < 0.01
 
 
-def test_stream_never_retries_a_segment_that_streamed():
+def test_stream_sends_a_streaming_segment_as_soon_as_it_has_speech():
     text = "我在这里等你，等雪停下来。"
-    e = engine({text: [streamed(text, 0.6)]})
-    list(e.stream(text))
+    e = engine({text: [streamed(text, 2.4)]})
+    chunks = e.stream(text)
+    next(chunks)
+    assert e._tts.pulled == 1  # the first clip went out before the model made the second
+    list(chunks)
     assert len(e._tts.calls) == 1
+
+
+def test_stream_judges_a_segment_whole_when_its_first_clip_is_nearly_silent():
+    text = "我在这里等你，等雪停下来。"
+    mumble = [Clip(np.concatenate([quiet(0.8), tone(0.2)]), char_subs(text[:3], 1.0, open_last=True)),
+              Clip(np.concatenate([tone(0.1), quiet(0.4)]), char_subs(text, 1.5)[2:])]
+    e = engine({text: [mumble, streamed(text, 2.4)]})
+    chunks = list(e.stream(text))
+    assert len(e._tts.calls) == 2
+    assert abs(sum(c.seconds for c in chunks) - 2.8) < 0.01
+
+
+def test_stream_gives_each_sentence_its_own_segment():
+    a, b = "下雪了？", "这么早？"
+    e = engine({a: [whole(a, 0.7)], b: [whole(b, 0.7)]})
+    subs = [s for c in e.stream(a + b) for s in c.subtitles]
+    assert [c["text"] for c in e._tts.calls] == [a, b]
+    assert [s["index"] for s in subs] == list(range(8))
 
 
 def test_stream_stops_when_cancelled_between_segments():
