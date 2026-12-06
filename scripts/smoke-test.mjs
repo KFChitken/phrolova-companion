@@ -910,28 +910,51 @@ try {
         await sleep(2500);
         await homePage.screenshot({ path: join(shots, "home-layout.png") });
     }
-    // dragging the gizmo's red arrow with the mouse moves the selected point along it
+    // dragging the gizmo's red arrow with the mouse moves the selected point along it. Software rendering draws a
+    // few frames a second, so every step waits for frames to be drawn rather than for a fixed time.
+    const frameNow = () => homePage.evaluate(() => window.__home.stage.scene.getFrameId());
+    const waitFrames = async (n) => {
+        const start = await frameNow();
+        for (let i = 0; i < 300 && (await frameNow()) < start + n; i++) await sleep(50);
+    };
     await homePage.evaluate((id) => window.__home.layoutMode.test.select(id), ids.win);
-    await sleep(3000);
+    // the camera glides to the selection (turning to the open side of the room, since the window point is by a
+    // wall): let it get there at once, then let the gizmo be drawn where it is
+    await homePage.evaluate(() => {
+        window.__home.cam.update(1);
+        window.__home.cam.update(1);
+    });
+    await waitFrames(3);
     const winBefore = await homePage.evaluate((id) => [...window.__home.layout.points.find((p) => p.id === id).pos], ids.win);
     const centre = await homePage.evaluate((p) => window.__home.screenOf(p), winBefore);
     const alongX = await homePage.evaluate((p) => window.__home.screenOf([p[0] + 1, p[1], p[2]]), winBefore);
-    const axis = { x: alongX.x - centre.x, y: alongX.y - centre.y };
-    const axisLength = Math.hypot(axis.x, axis.y) || 1;
+    const axisLength = Math.hypot(alongX.x - centre.x, alongX.y - centre.y) || 1;
+    const axis = { x: (alongX.x - centre.x) / axisLength, y: (alongX.y - centre.y) / axisLength };
+    const view = await homePage.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+    check(
+        centre.x > 0 && centre.x < view.w && centre.y > 0 && centre.y < view.h,
+        `selecting a point by the wall brings it into view (at ${centre.x.toFixed(0)}, ${centre.y.toFixed(0)} in ${view.w}×${view.h})`
+    );
+    // find the arrow: move along its axis until the gizmo says the mouse is over it
+    let grab = null;
+    for (let d = 20; d <= 160 && !grab; d += 10) {
+        await homePage.mouse.move(centre.x + axis.x * d, centre.y + axis.y * d);
+        await waitFrames(2);
+        if (await homePage.evaluate(() => window.__home.layoutMode.test.gizmoHovered())) grab = { x: centre.x + axis.x * d, y: centre.y + axis.y * d };
+    }
+    check(!!grab, "the gizmo's arrow is found under the mouse");
     let winAfter = winBefore;
-    for (const d of [30, 45, 60, 80, 100]) {
-        const sx = centre.x + (axis.x / axisLength) * d;
-        const sy = centre.y + (axis.y / axisLength) * d;
-        await homePage.mouse.move(sx, sy);
-        await sleep(300);
+    if (grab) {
         await homePage.mouse.down();
-        await sleep(200);
-        await homePage.mouse.move(sx + (axis.x / axisLength) * 50, sy + (axis.y / axisLength) * 50, { steps: 5 });
-        await sleep(300);
+        await waitFrames(2);
+        for (let i = 1; i <= 5; i++) {
+            await homePage.mouse.move(grab.x + axis.x * 12 * i, grab.y + axis.y * 12 * i);
+            await waitFrames(1);
+        }
         await homePage.mouse.up();
-        await sleep(600);
+        await waitFrames(2);
+        await sleep(300);
         winAfter = await homePage.evaluate((id) => [...window.__home.layout.points.find((p) => p.id === id).pos], ids.win);
-        if (Math.abs(winAfter[0] - winBefore[0]) > 0.3) break;
     }
     check(
         Math.abs(winAfter[0] - winBefore[0]) > 0.3 && near(winAfter[2], winBefore[2], 0.05),

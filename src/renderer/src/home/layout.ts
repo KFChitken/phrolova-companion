@@ -84,6 +84,8 @@ export interface LayoutMode {
         select(id: string | null): void;
         nudge(dx: number, dz: number, dy?: number, dyaw?: number): void;
         setDoor(pos: Vec3): void;
+        /** Whether a gizmo arrow or ring is under the mouse */
+        gizmoHovered(): boolean;
     };
 }
 
@@ -591,7 +593,8 @@ export function setupLayout(host: LayoutHost): LayoutMode {
             },
             select: (id) => select(id ? { type: "point", id } : null),
             nudge,
-            setDoor
+            setDoor,
+            gizmoHovered: gizmoBusy
         }
     };
 }

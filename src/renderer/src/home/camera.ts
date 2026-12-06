@@ -28,6 +28,10 @@ export interface HomeCamera {
 
 const MIN_RADIUS = 6;
 const MAX_RADIUS = 140;
+/** Looking at something being edited: at least this far down from straight overhead (radians), so its arrows on the floor stay in view */
+const FOCUS_BETA = 0.95;
+/** ...and from a side of it with at least this much room behind the camera */
+const FOCUS_ROOM = 24;
 
 export function setupCamera(scene: Scene, opts: { chest: () => Vector3; head: () => Vector3; height: number }): HomeCamera {
     const camera = new ArcRotateCamera("home-camera", -Math.PI / 2, 1.15, 42, opts.chest().clone(), scene);
@@ -48,24 +52,40 @@ export function setupCamera(scene: Scene, opts: { chest: () => Vector3; head: ()
     let blockAt = Infinity;
     let sinceCheck = 0;
     let focusOn: Vector3 | null = null;
+    /** Where the camera is turning to by itself (to look at the selection); dragging cancels it */
+    let turnTo: { alpha: number; beta: number } | null = null;
     const target = camera.target.clone();
     const ray = new Ray(Vector3.Zero(), Vector3.Forward(), 1);
 
     /** How far the camera can be from the target before something is in the way */
-    function freeDistance(): number {
-        const dir = new Vector3(
-            Math.cos(camera.alpha) * Math.sin(camera.beta),
-            Math.cos(camera.beta),
-            Math.sin(camera.alpha) * Math.sin(camera.beta)
-        );
+    function freeDistance(alpha = camera.alpha, beta = camera.beta, from: Vector3 = target): number {
+        const dir = new Vector3(Math.cos(alpha) * Math.sin(beta), Math.cos(beta), Math.sin(alpha) * Math.sin(beta));
         // looking at a piece of furniture (layout mode): the target is inside it, so only what is past it counts
         const skip = focusOn ? 6 : 0;
-        ray.origin.copyFrom(target).addInPlace(dir.scale(skip));
+        ray.origin.copyFrom(from).addInPlace(dir.scale(skip));
         ray.direction.copyFrom(dir);
         ray.length = wantRadius + 2 - skip;
         const set = new Set(obstacles);
         const hit = scene.pickWithRay(ray, (m) => set.has(m) && m.isEnabled() && m.isVisible);
         return hit?.hit ? hit.distance + skip : Infinity;
+    }
+
+    /**
+     * A view of something being edited: a little from above, and from the open side of the room. Furniture stands
+     * by the walls, and seen from the wall side the camera would be squeezed against it with the arrows off screen.
+     * Tries the current direction first, then turns a step at a time to either side.
+     */
+    function viewOf(goal: Vector3): { alpha: number; beta: number } {
+        const beta = Math.min(camera.beta, FOCUS_BETA);
+        const enough = Math.min(wantRadius, FOCUS_ROOM);
+        let best = { alpha: camera.alpha, room: -1 };
+        for (const step of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6]) {
+            const alpha = camera.alpha + (step * Math.PI) / 6;
+            const room = Math.min(freeDistance(alpha, beta, goal), wantRadius);
+            if (room >= enough) return { alpha, beta };
+            if (room > best.room) best = { alpha, room };
+        }
+        return { alpha: best.alpha, beta };
     }
 
     return {
@@ -74,6 +94,7 @@ export function setupCamera(scene: Scene, opts: { chest: () => Vector3; head: ()
             return close;
         },
         drag(dx, dy) {
+            turnTo = null;
             camera.alpha -= dx * 0.006;
             camera.beta = Math.min(camera.upperBetaLimit!, Math.max(camera.lowerBetaLimit!, camera.beta - dy * 0.005));
             sinceCheck = 1; // check walls right away
@@ -109,6 +130,8 @@ export function setupCamera(scene: Scene, opts: { chest: () => Vector3; head: ()
         },
         focus(pos) {
             focusOn = pos ? pos.clone() : null;
+            turnTo = pos && obstacles.length ? viewOf(pos) : null;
+            sinceCheck = 1;
         },
         setObstacles(meshes) {
             obstacles = meshes;
@@ -120,6 +143,12 @@ export function setupCamera(scene: Scene, opts: { chest: () => Vector3; head: ()
             const k = Math.min(1, dt * (close ? 6 : 3.5));
             target.addInPlace(goal.subtract(target).scaleInPlace(k));
             camera.target.copyFrom(target);
+            if (turnTo) {
+                const t = Math.min(1, dt * 4);
+                camera.alpha += (turnTo.alpha - camera.alpha) * t;
+                camera.beta += (turnTo.beta - camera.beta) * t;
+                if (Math.abs(turnTo.alpha - camera.alpha) < 0.003 && Math.abs(turnTo.beta - camera.beta) < 0.003) turnTo = null;
+            }
             // walls: checked a few times a second (picking a whole room every frame costs too much)
             sinceCheck += dt;
             if (sinceCheck > 0.12 && obstacles.length) {
