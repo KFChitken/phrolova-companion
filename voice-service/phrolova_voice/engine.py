@@ -46,13 +46,14 @@ _SYLLABLE = re.compile(r"[぀-ヿ㐀-䶿一-鿿]|[A-Za-z0-9]+")
 _SENTENCE = re.compile(r"(?:[。！？!?…]|\.{2,})+[”’」』）)】\]\"']*")
 
 # The model sometimes ends a segment early: "我在这里等你。" comes out as a short "呵".
-# A segment's clips are held back until they carry HOLD_SPEECH of speech (the first
-# clip, about a second of audio, normally does), so a segment that ends before that
-# can be judged whole: with less speech than MIN_SPEECH_PER_UNIT per unit it is made
-# again, up to RETRIES times.
+# A segment's clips are held back until they carry HOLD_SPEECH of speech. The first
+# clip (under a second of audio) normally does, so this costs no time; a segment that
+# ends before that is judged whole: with less speech than MIN_SPEECH_PER_UNIT per unit
+# it is made again, up to RETRIES times. (Holding 0.5 s made her start a second later:
+# the first clip often has less, and the wait then lasted the whole segment.)
 MIN_SPEECH_PER_UNIT = 0.12  # seconds; she speaks about 0.2 s per character
 MIN_SPEECH = 0.25
-HOLD_SPEECH = 0.5
+HOLD_SPEECH = 0.3
 RETRIES = 2
 
 
@@ -296,7 +297,13 @@ class GsvEngine:
                 except Exception:
                     log.exception("could not refresh reference clips; using the ones on disk")
             from gsv_tts import TTS, cut_text
+            from gsv_tts.LangSegment import LangSegment
 
+            # py3langid sometimes labels plain Chinese as another language ("也许换个调会更好"
+            # comes out as Wu Chinese) and LangSegment then drops that text, because only
+            # zh/en/ja/ko pass its filter. With text_language="zh" every part that is not
+            # English is read as Chinese anyway, so let every part through.
+            LangSegment.Langfilters = ["*"]
             self._cut = lambda text: [c for s in split_sentences(text) for c in cut_text(s, CUT_MINLEN)]
             self.device = self._resolve_device()
             log.info("loading voice on %s (BERT %s)", self.device, "on" if self.bert else "off")

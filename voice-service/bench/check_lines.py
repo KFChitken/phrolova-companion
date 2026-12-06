@@ -148,11 +148,18 @@ def main() -> None:
                 before = counter.count
                 t0 = time.perf_counter()
                 first = None
+                first_speech = None
+                clips = 0
                 pcm = bytearray()
                 for chunk in eng.stream(text, emotion=emotion):
-                    if chunk.pcm and first is None:
-                        first = time.perf_counter() - t0
+                    if chunk.pcm:
+                        clips += 1
+                        if first is None:
+                            first = time.perf_counter() - t0
+                            part = np.frombuffer(chunk.pcm, dtype="<i2").astype(np.float32) / 32767.0
+                            first_speech = engine_mod.speech_seconds(part, chunk.sample_rate)
                     pcm += chunk.pcm
+                synth = time.perf_counter() - t0
                 audio = np.frombuffer(bytes(pcm), dtype="<i2").astype(np.float32) / 32767.0
                 wav = out / "wav" / emotion / f"{n + 1}-{run + 1}.wav"
                 wav.parent.mkdir(parents=True, exist_ok=True)
@@ -161,7 +168,10 @@ def main() -> None:
                 row = {
                     "emotion": emotion, "text": text, "run": run + 1, "wav": str(wav.relative_to(out)),
                     "firstAudio": None if first is None else round(first, 2),
+                    "synthSeconds": round(synth, 2),
                     "seconds": round(len(audio) / engine_mod.SAMPLE_RATE, 2),
+                    "clips": clips,
+                    "firstSpeech": None if first_speech is None else round(first_speech, 2),
                     "speech": round(engine_mod.speech_seconds(audio, engine_mod.SAMPLE_RATE), 2),
                     "retries": counter.count - before,
                     "heard": heard,
@@ -180,11 +190,18 @@ def main() -> None:
         rows = [r for r in results if r["emotion"] == emotion]
         passed = sum(1 for r in rows if r["ok"])
         md.append(f"| {emotion} | {passed}/{len(rows)} | {sum(r['retries'] for r in rows)} |")
-    md += ["", "| emotion | text | run | score | heard | first audio | seconds | retries | wav |",
-           "|---|---|---|---|---|---|---|---|---|"]
+    firsts = sorted(r["firstAudio"] for r in results if r["firstAudio"] is not None)
+    rtfs = sorted(r["synthSeconds"] / r["seconds"] for r in results if r["seconds"])
+    if firsts:
+        md += ["", f"First audio: median {firsts[len(firsts) // 2]} s, max {firsts[-1]} s. "
+                   f"Synthesis time / audio length: median {rtfs[len(rtfs) // 2]:.2f}, max {rtfs[-1]:.2f}."]
+    md += ["", "| emotion | text | run | score | heard | first audio | synth | seconds | clips | first speech "
+               "| retries | wav |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
         md.append(f"| {r['emotion']} | {r['text']} | {r['run']} | {r['score']} | {r['heard']} | "
-                  f"{r['firstAudio']} | {r['seconds']} | {r['retries']} | {r['wav']} |")
+                  f"{r['firstAudio']} | {r['synthSeconds']} | {r['seconds']} | {r['clips']} | "
+                  f"{r['firstSpeech']} | {r['retries']} | {r['wav']} |")
     (out / "results.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     print(f"results in {out / 'results.md'}")
 
