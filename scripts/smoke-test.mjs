@@ -201,15 +201,6 @@ try {
     await run.pet.waitForFunction(() => document.getElementById("bubble")?.textContent?.includes("休息"), null, { timeout: 10_000 });
     check(true, "a typed message gets a reply in the bubble");
     check((await run.pet.locator("#chat-text").inputValue()) === "", "the input bar clears after sending");
-    if (shots) {
-        await run.pet.locator("#chat-text").fill("你在想什么？");
-        const png = await run.app.evaluate(async ({ BrowserWindow }) => {
-            const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛");
-            return (await win.webContents.capturePage()).toPNG().toString("base64");
-        });
-        writeFileSync(join(shots, "chat-pet.png"), Buffer.from(png, "base64"));
-        await run.pet.locator("#chat-text").fill("");
-    }
 
     // A head shake moves the head bone
     const headYaws = await run.pet.evaluate(async () => {
@@ -242,7 +233,6 @@ try {
     await history.locator("#text").press("Enter");
     await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("去喝点水"), null, { timeout: 10_000 });
     check(true, "messages sent from the history window get replies there too");
-    if (shots) await history.screenshot({ path: join(shots, "chat-history.png") });
 
     const settingsPromise = run.app.waitForEvent("window");
     await run.pet.evaluate(() => window.companion.chat.openWindow("settings"));
@@ -255,7 +245,35 @@ try {
     await sleep(400);
     check(readConfig().chat?.dailyBudgetUsd === 3, "the daily budget is saved to config.json");
     check(!JSON.stringify(readConfig()).includes("sk-ant"), "no API key in config.json");
-    if (shots) await settingsWin.screenshot({ path: join(shots, "chat-settings.png"), fullPage: true });
+    if (shots) {
+        // Grow the settings window to fit everything, then capture each window in light and dark appearance
+        const fullHeight = await settingsWin.evaluate(() => document.body.scrollHeight);
+        await run.app.evaluate(({ BrowserWindow }, h) => {
+            BrowserWindow.getAllWindows().find((w) => w.getTitle() === "对话设置 · 弗洛洛")?.setContentSize(400, h);
+        }, fullHeight);
+        await sleep(300);
+        for (const theme of ["light", "dark"]) {
+            for (const page of [settingsWin, history, run.pet]) await page.emulateMedia({ colorScheme: theme });
+            await sleep(400);
+            const suffix = theme === "dark" ? "-dark" : "";
+            await settingsWin.screenshot({ path: join(shots, `chat-settings${suffix}.png`) });
+            await history.screenshot({ path: join(shots, `chat-history${suffix}.png`) });
+            await run.pet.locator("#chat-text").fill("你在想什么？");
+            await run.pet.evaluate(() => {
+                const b = document.getElementById("bubble");
+                b.textContent = "那就先休息一下，我替你守着这一小节。";
+                b.classList.add("show");
+            });
+            await sleep(400);
+            const png = await run.app.evaluate(async ({ BrowserWindow }) => {
+                const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛");
+                return (await win.webContents.capturePage()).toPNG().toString("base64");
+            });
+            writeFileSync(join(shots, `chat-pet${suffix}.png`), Buffer.from(png, "base64"));
+            await run.pet.locator("#chat-text").fill("");
+        }
+        for (const page of [settingsWin, history, run.pet]) await page.emulateMedia({ colorScheme: null });
+    }
 
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();

@@ -123,7 +123,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             return;
         }
         const width = kind === "history" ? 420 : 400;
-        const height = kind === "history" ? 640 : 600;
+        const height = kind === "history" ? 640 : 720;
         const pet = host.getPet();
         let x: number | undefined;
         let y: number | undefined;
@@ -142,7 +142,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             useContentSize: true,
             minWidth: 320,
             minHeight: 360,
-            resizable: kind === "history",
+            resizable: true,
             minimizable: true,
             maximizable: false,
             fullscreenable: false,

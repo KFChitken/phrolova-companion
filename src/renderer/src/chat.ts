@@ -13,6 +13,23 @@ const chat = window.companion.chat;
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
 const pad = (n: number): string => String(n).padStart(2, "0");
+
+const modelName = (id: string): string => CHAT_MODELS.find((m) => m.id === id)?.label.replace("（推荐）", "") ?? id;
+
+/** "● 在线 · Claude Sonnet 5.5" under her name */
+function presence(el: HTMLElement, s: ChatStatus, typing = false): void {
+    el.textContent = "";
+    const dot = document.createElement("span");
+    dot.className = "dot" + (s.hasKey ? " on" : "");
+    const text = typing
+        ? "正在输入…"
+        : s.keySource === "fake"
+          ? "测试模式 · 假回复"
+          : s.hasKey
+            ? `在线 · ${modelName(s.settings.model)}`
+            : "未连接 · 还没有填 API 密钥";
+    el.append(dot, text);
+}
 const clock = (iso: string): string => {
     const d = new Date(iso);
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -25,9 +42,23 @@ function setupHistory(): void {
     document.title = "聊天记录 · 弗洛洛";
     const log = $("log");
     const daySelect = $<HTMLSelectElement>("day");
+    const presenceEl = $("presence");
     let today = "";
+    let status: ChatStatus | null = null;
+    let typing = false;
     /** Her reply currently being written, per turn */
     const live = new Map<number, HTMLElement>();
+    const showPresence = (): void => {
+        if (status) presence(presenceEl, status, typing);
+    };
+    void chat.status().then((s) => {
+        status = s;
+        showPresence();
+    });
+    chat.onStatus((s) => {
+        status = s;
+        showPresence();
+    });
 
     const atBottom = (): boolean => log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     const scrollDown = (): void => {
@@ -68,6 +99,12 @@ function setupHistory(): void {
     async function showDay(day: string): Promise<void> {
         live.clear();
         log.textContent = "";
+        const divider = document.createElement("div");
+        divider.className = "divider";
+        const label = document.createElement("span");
+        label.textContent = day === today ? `今天 · ${day}` : day;
+        divider.appendChild(label);
+        log.appendChild(divider);
         const entries = day ? await chat.historyDay(day) : [];
         if (entries.length === 0) {
             const el = document.createElement("div");
@@ -101,20 +138,35 @@ function setupHistory(): void {
 
     // Live: only while today's page is open
     chat.onEvent((e: ChatEvent) => {
+        if (e.type === "start" || e.type === "end") {
+            typing = e.type === "start";
+            showPresence();
+        }
         if (daySelect.value !== today) return;
         const follow = atBottom();
         const now = new Date().toISOString();
         if (e.type === "user") addMessage("user", e.text, clock(now) + (e.source === "voice" ? " · 语音" : ""));
-        else if (e.type === "sentence") {
+        else if (e.type === "start") {
+            // A "typing" bubble until her first sentence arrives
+            const el = addMessage("her", "…", clock(now) + (e.proactive ? " · 她主动说的" : ""));
+            el.classList.add("typing");
+            live.set(e.turnId, el);
+        } else if (e.type === "sentence") {
             let el = live.get(e.turnId);
             if (!el) {
                 el = addMessage("her", "", clock(now));
                 live.set(e.turnId, el);
             }
+            if (el.classList.contains("typing")) {
+                el.classList.toggle("typing", false);
+                el.querySelector(".text")!.textContent = "";
+            }
             el.querySelector(".text")!.textContent += e.display;
         } else if (e.type === "end") {
             const el = live.get(e.turnId);
-            if (el && e.reason === "interrupted") el.querySelector(".meta")!.textContent += " · 被打断";
+            // She stayed silent: take the typing bubble away
+            if (el?.classList.contains("typing")) el.parentElement?.removeChild(el);
+            else if (el && e.reason === "interrupted") el.querySelector(".meta")!.textContent += " · 被打断";
             live.delete(e.turnId);
         } else if (e.type === "error") {
             addEvent(`${clock(now)} 出错：${e.message}`);
@@ -151,8 +203,8 @@ function setupSettings(): void {
     const models = $("models");
     for (const m of CHAT_MODELS) {
         const label = document.createElement("label");
-        label.className = "model";
-        label.innerHTML = `<input type="radio" name="model" value="${m.id}" /><span><span class="name"></span><span class="note"></span></span>`;
+        label.className = "row model";
+        label.innerHTML = `<input type="radio" name="model" value="${m.id}" /><span class="check"></span><span class="label"><span class="name"></span><span class="note"></span></span>`;
         label.querySelector(".name")!.textContent = m.label;
         label.querySelector(".note")!.textContent = m.note;
         label.querySelector("input")!.addEventListener("change", () => void chat.setSettings({ model: m.id }).then(render));
@@ -174,8 +226,9 @@ function setupSettings(): void {
     function render(s: ChatStatus): void {
         current = s;
         memoryModel.value = s.settings.memoryModel;
+        presence($("settings-sub"), s);
         const keyStatus = $("key-status");
-        keyStatus.className = "small " + (s.hasKey ? "ok" : "warn");
+        keyStatus.className = "label " + (s.hasKey ? "ok" : "warn");
         keyStatus.textContent =
             s.keySource === "saved"
                 ? "已保存密钥，可以聊天了。"
@@ -190,11 +243,11 @@ function setupSettings(): void {
         const hotkey = $<HTMLInputElement>("hotkey");
         if (document.activeElement !== hotkey) hotkey.value = prettyHotkey(s.settings.hotkey, isMac);
         const hk = $("hotkey-msg");
-        hk.className = "msgline small " + (s.hotkeyOk ? "dim" : "warn");
+        hk.className = "msgline " + (s.hotkeyOk ? "dim" : "warn");
         hk.textContent = s.hotkeyOk ? "" : "这个快捷键被别的软件占用了，换一个吧。";
         const budget = $<HTMLInputElement>("budget");
         if (document.activeElement !== budget) budget.value = String(s.settings.dailyBudgetUsd);
-        $("spend").textContent = `今天已花 $${s.todayUsd.toFixed(2)}，本月 $${s.monthUsd.toFixed(2)}（按官方价格估算）`;
+        $("spend").textContent = `今天 $${s.todayUsd.toFixed(2)} · 本月 $${s.monthUsd.toFixed(2)}（按官方价格估算）`;
     }
 
     // ---- key ----
@@ -203,10 +256,10 @@ function setupSettings(): void {
     $("save-key").addEventListener("click", async () => {
         const key = keyInput.value.trim();
         if (!key) return;
-        keyMsg.className = "msgline small dim";
+        keyMsg.className = "msgline dim";
         keyMsg.textContent = "正在验证……";
         const r = await chat.setKey(key);
-        keyMsg.className = "msgline small " + (r.ok ? "ok" : "warn");
+        keyMsg.className = "msgline " + (r.ok ? "ok" : "warn");
         keyMsg.textContent = r.message;
         if (r.ok) keyInput.value = "";
         render(await chat.status());
@@ -216,7 +269,7 @@ function setupSettings(): void {
     });
     $("clear-key").addEventListener("click", async () => {
         render(await chat.clearKey());
-        keyMsg.className = "msgline small dim";
+        keyMsg.className = "msgline dim";
         keyMsg.textContent = "已删除。";
     });
 
@@ -250,7 +303,7 @@ function setupSettings(): void {
     $("open-memory-2").addEventListener("click", () => chat.openMemory());
     $("consolidate").addEventListener("click", async () => {
         const msg = $("memory-msg");
-        msg.className = "msgline small dim";
+        msg.className = "msgline dim";
         msg.textContent = "正在整理……";
         await chat.consolidate();
         msg.textContent = "整理好了（没有新对话时不会改动）。";

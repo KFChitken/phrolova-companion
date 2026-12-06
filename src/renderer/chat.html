@@ -6,134 +6,216 @@
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:" />
     <title>弗洛洛</title>
     <style>
+      /* A clean chat-app look that follows the system's light / dark appearance */
       :root {
-        color-scheme: dark;
-        --bg: #1b1424; --card: #251c30; --line: #3a2d49; --text: #efe6fa; --dim: #a898bb;
-        --accent: #d9476b; --ok: #84d6ad; --warn: #f0b86b; --me: #3b2a4f; --her: #2a2036;
+        color-scheme: light dark;
+        --bg: #f3f4f6; --surface: #ffffff; --surface-2: #f7f8fa; --line: #e4e6ea; --text: #1c1e22; --dim: #8a9099;
+        --accent: #2f6bff; --accent-2: #19b5ff; --ok: #1fa971; --warn: #d9822b;
+        --her: #ffffff; --her-line: #e6e8ec; --shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
+        --glass: rgba(255, 255, 255, 0.78);
+        --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141518; --surface: #1d1f23; --surface-2: #24272c; --line: #2d3036; --text: #eceef2; --dim: #8b919c;
+          --accent: #4d86ff; --accent-2: #2cc2ff; --ok: #3ccf8e; --warn: #f0a45a;
+          --her: #24272c; --her-line: #30343a; --shadow: none;
+          --glass: rgba(29, 31, 35, 0.78);
+        }
       }
       html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
-      body { font: 13px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-      h1 { font-size: 15px; font-weight: 600; margin: 0; }
-      h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+      body { font: 13px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
+      [hidden] { display: none !important; }
       .dim { color: var(--dim); }
       .ok { color: var(--ok); }
       .warn { color: var(--warn); }
       .small { font-size: 12px; }
-      [hidden] { display: none !important; }
-      button, select, input {
-        background: #33263f; color: var(--text); border: 1px solid var(--line); border-radius: 8px;
-        padding: 5px 10px; font: inherit;
-      }
+      button, select, input { font: inherit; color: var(--text); }
       button { cursor: pointer; }
-      button:hover:not(:disabled) { border-color: var(--accent); }
-      button:disabled { opacity: 0.45; cursor: default; }
-      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-      input:focus, select:focus { outline: none; border-color: var(--accent); }
-      a { color: var(--dim); text-decoration: underline; cursor: pointer; }
+      a { color: var(--accent); cursor: pointer; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+
+      /* ---- shared header ---- */
+      header {
+        position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px;
+        padding: 12px 14px; background: var(--glass); backdrop-filter: blur(18px) saturate(1.6);
+        border-bottom: 1px solid var(--line);
+      }
+      header::after {
+        /* a thin accent line: the "tech" touch */
+        content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+        background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent-2) 70%, transparent); opacity: 0.55;
+      }
+      .avatar {
+        flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-weight: 600; font-size: 15px;
+        box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px rgba(47, 107, 255, 0.25);
+      }
+      .who { flex: 1; min-width: 0; }
+      .who .name { font-size: 14px; font-weight: 600; }
+      .who .sub { font: 11px/1.4 var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: var(--dim); }
+      .dot.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+      .pill {
+        border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 4px 10px; font-size: 12px;
+      }
+      .pill:hover { border-color: var(--accent); }
+      select.pill { appearance: none; padding-right: 24px; background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%); background-position: calc(100% - 13px) 50%, calc(100% - 9px) 50%; background-size: 4px 4px; background-repeat: no-repeat; }
+      .icon-btn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); display: grid; place-items: center; padding: 0; color: var(--dim); }
+      .icon-btn:hover { color: var(--accent); border-color: var(--accent); }
 
       /* ---- history ---- */
       #history { display: flex; flex-direction: column; height: 100%; }
-      #history header { display: flex; align-items: center; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
-      #history header h1 { flex: 1; }
-      #log { flex: 1; overflow-y: auto; padding: 12px 14px; }
-      .msg { display: flex; flex-direction: column; margin: 0 0 10px; max-width: 82%; user-select: text; }
-      .msg .text { padding: 7px 11px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; }
-      .msg .meta { font-size: 11px; color: var(--dim); margin: 2px 4px 0; }
+      #log { flex: 1; overflow-y: auto; padding: 14px 14px 6px; }
+      .msg { display: flex; flex-direction: column; margin: 0 0 12px; max-width: 80%; user-select: text; }
+      .msg .text { padding: 8px 12px; border-radius: 16px; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; }
+      .msg .meta { font: 10.5px/1.4 var(--mono); color: var(--dim); margin: 3px 6px 0; }
       .msg.user { margin-left: auto; align-items: flex-end; }
-      .msg.user .text { background: var(--me); border-bottom-right-radius: 4px; }
-      .msg.her .text { background: var(--her); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
-      .event { text-align: center; font-size: 11px; color: var(--dim); margin: 6px 0 12px; }
-      .day { text-align: center; font-size: 11px; color: var(--dim); margin: 4px 0 12px; }
-      .empty { text-align: center; color: var(--dim); margin-top: 40px; }
-      #history form { display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
-      #history form input { flex: 1; min-width: 0; }
+      .msg.user .text { background: linear-gradient(135deg, var(--accent), #2557e6); color: #fff; border-bottom-right-radius: 5px; }
+      .msg.her .text { background: var(--her); border: 1px solid var(--her-line); border-bottom-left-radius: 5px; box-shadow: var(--shadow); }
+      .msg.her.typing .text { color: var(--dim); letter-spacing: 2px; animation: pulse 1.2s ease-in-out infinite; }
+      @keyframes pulse { 50% { opacity: 0.45; } }
+      .event { text-align: center; font: 11px/1.5 var(--mono); color: var(--dim); margin: 4px 0 14px; }
+      .divider { display: flex; justify-content: center; margin: 2px 0 14px; }
+      .divider span { font: 11px/1.4 var(--mono); color: var(--dim); background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; }
+      .empty { text-align: center; color: var(--dim); margin-top: 48px; }
+      #send { display: flex; gap: 8px; align-items: center; padding: 10px 12px 12px; background: var(--surface); border-top: 1px solid var(--line); }
+      #send input {
+        flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--surface-2); border-radius: 999px; padding: 8px 14px; outline: none;
+      }
+      #send input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(47, 107, 255, 0.15); }
+      .send-btn {
+        flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0; padding: 0; color: #fff; font-size: 16px; font-weight: 600;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      }
+      .send-btn:hover { filter: brightness(1.08); }
 
       /* ---- settings ---- */
-      #settings { padding: 14px 16px 16px; }
-      #settings h1 { margin-bottom: 12px; }
-      .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
-      .line { display: flex; gap: 8px; align-items: center; }
-      .line input { flex: 1; min-width: 0; }
-      .model { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; cursor: pointer; }
-      .model input { margin-top: 4px; accent-color: var(--accent); }
-      .model .note { display: block; font-size: 12px; color: var(--dim); }
-      .check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
-      .check input { accent-color: var(--accent); }
-      .msgline { min-height: 18px; margin-top: 6px; }
-      #hotkey { text-align: center; cursor: pointer; caret-color: transparent; }
-      #budget { width: 90px; flex: none; }
+      #settings { padding: 0 0 18px; }
+      #settings .body { padding: 6px 16px 0; }
+      .section-title { font: 11px/1.4 var(--mono); letter-spacing: 0.06em; color: var(--dim); margin: 16px 4px 6px; }
+      .group { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
+      .row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+      .row + .row { border-top: 1px solid var(--line); }
+      .row .label { flex: 1; min-width: 0; }
+      .row .note { display: block; font-size: 12px; color: var(--dim); }
+      .footnote { font-size: 12px; color: var(--dim); margin: 6px 4px 0; }
+      .field {
+        border: 1px solid var(--line); background: var(--surface-2); border-radius: 8px; padding: 6px 10px; outline: none; min-width: 0;
+      }
+      .field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(47, 107, 255, 0.15); }
+      .btn { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 12px; }
+      .btn:hover { border-color: var(--accent); color: var(--accent); }
+      .btn.primary { border: 0; color: #fff; background: linear-gradient(135deg, var(--accent), #2557e6); }
+      .btn.primary:hover { color: #fff; filter: brightness(1.08); }
+      .model { cursor: pointer; }
+      .model input { display: none; }
+      .model .check { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--line); display: grid; place-items: center; flex: none; }
+      .model input:checked + .check { border-color: var(--accent); background: var(--accent); }
+      .model input:checked + .check::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+      .switch { position: relative; width: 38px; height: 22px; flex: none; }
+      .switch input { opacity: 0; width: 0; height: 0; }
+      .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--line); transition: background 0.15s; cursor: pointer; }
+      .switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s; }
+      .switch input:checked + span { background: var(--accent); }
+      .switch input:checked + span::after { transform: translateX(16px); }
+      #hotkey { width: 120px; text-align: center; cursor: pointer; caret-color: transparent; font-family: var(--mono); }
+      .money { display: flex; align-items: center; gap: 4px; font-family: var(--mono); }
+      #budget { width: 70px; font-family: var(--mono); text-align: right; }
+      .stat { font: 12px/1.5 var(--mono); }
+      .msgline { font-size: 12px; margin: 6px 4px 0; }
+      .msgline:empty { display: none; }
     </style>
   </head>
   <body>
     <section id="history" hidden>
       <header>
-        <h1>聊天记录</h1>
-        <select id="day" title="选择日期"></select>
-        <button id="open-memory" title="她的记忆：关于你、我们的关系、日记、聊天记录">记忆文件夹</button>
+        <div class="avatar">弗</div>
+        <div class="who">
+          <div class="name">弗洛洛</div>
+          <div class="sub" id="presence"><span class="dot"></span>…</div>
+        </div>
+        <select class="pill" id="day" title="选择日期"></select>
+        <button class="icon-btn" id="open-memory" title="打开她的记忆文件夹">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 4.5a1 1 0 0 1 1-1h3.6l1.4 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" /></svg>
+        </button>
       </header>
       <div id="log"></div>
       <form id="send" autocomplete="off">
         <input id="text" type="text" maxlength="500" placeholder="和她说点什么……" spellcheck="false" />
-        <button class="primary" type="submit">发送</button>
+        <button class="send-btn" type="submit" title="发送（回车）">↑</button>
       </form>
     </section>
 
     <section id="settings" hidden>
-      <h1>对话设置</h1>
+      <header>
+        <div class="avatar">弗</div>
+        <div class="who">
+          <div class="name">对话设置</div>
+          <div class="sub" id="settings-sub"><span class="dot"></span>…</div>
+        </div>
+      </header>
+      <div class="body">
+        <div class="section-title">API 密钥</div>
+        <div class="group">
+          <div class="row">
+            <div class="label" id="key-status"></div>
+            <a id="clear-key" class="small">删除</a>
+          </div>
+          <div class="row">
+            <input class="field" id="key" type="password" placeholder="粘贴 sk-ant-… 开头的密钥" spellcheck="false" autocomplete="off" style="flex: 1" />
+            <button class="btn primary" id="save-key">保存</button>
+          </div>
+        </div>
+        <div class="msgline" id="key-msg"></div>
+        <div class="footnote">在 platform.claude.com 的 API Keys 页面创建。保存前会先免费验证；密钥加密后存在这台 Mac 的钥匙串里，不写进配置文件。</div>
 
-      <div class="card">
-        <h2>Claude API 密钥</h2>
-        <div class="small" id="key-status"></div>
-        <div class="line" style="margin-top: 8px">
-          <input id="key" type="password" placeholder="sk-ant-…" spellcheck="false" autocomplete="off" />
-          <button class="primary" id="save-key">保存</button>
-        </div>
-        <div class="msgline small" id="key-msg"></div>
-        <div class="small dim">
-          在 platform.claude.com 的 API Keys 页面创建。保存前会先免费验证一下；密钥加密后存在这台 Mac 的钥匙串里，不会写进配置文件。
-          <a id="clear-key">删除已保存的密钥</a>
-        </div>
-      </div>
+        <div class="section-title">聊天用的模型</div>
+        <div class="group" id="models"></div>
 
-      <div class="card">
-        <h2>聊天用的模型</h2>
-        <div id="models"></div>
-        <div class="line" style="margin-top: 8px">
-          <span>整理记忆用的模型</span>
-          <select id="memory-model" style="flex: 1"></select>
+        <div class="section-title">整理记忆用的模型</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">模型<span class="note">每段对话结束后调用一次，慢一点没关系；Opus 写日记更细腻，一次几美分。</span></div>
+            <select class="field" id="memory-model"></select>
+          </div>
         </div>
-        <div class="small dim" style="margin-top: 4px">每段对话结束后只调用一次，慢一点没关系；Opus 写日记更细腻，一次几美分。</div>
-      </div>
 
-      <div class="card">
-        <h2>说话</h2>
-        <label class="check"><input type="checkbox" id="proactive" /> 让她主动说话（启动时、你离开 30 分钟回来时、深夜；每天最多 5 次）</label>
-        <div class="line" style="margin-top: 10px">
-          <span>打开输入框的快捷键</span>
-          <input id="hotkey" type="text" readonly title="点一下，然后按下新的组合键" />
+        <div class="section-title">说话</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">让她主动说话<span class="note">启动时、你离开 30 分钟回来时、深夜；每天最多 5 次</span></div>
+            <label class="switch"><input type="checkbox" id="proactive" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">打开输入框的快捷键<span class="note">在她身上双击也可以；单击只会戳一下</span></div>
+            <input class="field" id="hotkey" type="text" readonly title="点一下，然后按下新的组合键" />
+          </div>
         </div>
-        <div class="msgline small" id="hotkey-msg"></div>
-        <div class="small dim">在她身上双击也能打开输入框。单击她只会戳一下。</div>
-      </div>
+        <div class="msgline" id="hotkey-msg"></div>
 
-      <div class="card">
-        <h2>花费</h2>
-        <div class="line">
-          <span>每天最多花 $</span>
-          <input id="budget" type="number" min="0" step="0.5" />
+        <div class="section-title">花费</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">每天最多花<span class="note">到了就停止调用 Claude，她会说一句本地台词；凌晨 4 点重新计算</span></div>
+            <div class="money">$<input class="field" id="budget" type="number" min="0" step="0.5" /></div>
+          </div>
+          <div class="row">
+            <div class="label stat" id="spend"></div>
+          </div>
         </div>
-        <div class="small dim" style="margin-top: 4px">到了就不再调用 Claude，她会用一句本地台词告诉你；第二天凌晨 4 点重新开始。</div>
-        <div class="small" style="margin-top: 8px" id="spend"></div>
-      </div>
 
-      <div class="card">
-        <h2>她的记忆</h2>
-        <div class="small dim">每段对话结束后（10 分钟没说话、退出程序、凌晨 4 点），她会整理一次：更新「关于你」「我们的关系」，写当天的日记。这些都是普通文件，可以直接打开修改；旧版本在「备份」文件夹里。</div>
-        <div class="line" style="margin-top: 8px">
-          <button id="open-memory-2">打开记忆文件夹</button>
-          <button id="consolidate">现在整理记忆</button>
+        <div class="section-title">她的记忆</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">记忆文件夹<span class="note">关于你、我们的关系、日记、聊天记录都是普通文件，可以直接改；旧版本在「备份」里</span></div>
+          </div>
+          <div class="row">
+            <button class="btn" id="open-memory-2">打开记忆文件夹</button>
+            <button class="btn" id="consolidate">现在整理记忆</button>
+          </div>
         </div>
-        <div class="msgline small" id="memory-msg"></div>
+        <div class="msgline" id="memory-msg"></div>
       </div>
     </section>
 
