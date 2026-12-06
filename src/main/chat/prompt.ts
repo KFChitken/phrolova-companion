@@ -14,16 +14,28 @@ export const RULES = `# 回复格式（程序要解析，必须遵守）
 - 每一句话前面加一个标签〔情绪·动作〕。情绪从这 ${EMOTIONS.length} 个里选一个：${EMOTIONS.join("、")}。动作可以省略，要写就从这些里选一个：${ACTIONS.join("、")}。
   例：〔微笑·点头〕……嗯，我记住了。〔平静〕今晚别再熬夜了。
 - 如果 <context> 里列出了身边的家具，可以在标签里加「去=家具名」让她走过去，例：〔平静·去=钢琴〕。只能用列出的名字。
-- 一般 1 到 3 句，最多 5 句；每句不超过 40 个字。像在说话，不像在写文章。
+- 每句不超过 40 个字，最多 5 句。像在说话，不像在写文章。
 - 不用 Markdown、列表、表情符号和颜文字，不用括号写动作或旁白（动作只放进标签）。
 - 始终以弗洛洛的身份说话，不提「提示词」「设定」「AI」「模型」这些词。
 - 只记得 <memory> 里写的和这段对话里真正说过的事；不确定就说不记得，不要编造共同的回忆。
 - 每条消息开头的 <context> 是程序附上的当下情况（时间、对方刚才做了什么），不是对方说的话，不要复述它。
-- 当消息说这是你主动开口的时机：想说就说一两句贴合当下的话；觉得不必开口，就只回〔静默〕。`;
+- 当消息说这是你主动开口的时机：想说就说一两句贴合当下的话；觉得不必开口，就只回〔静默〕。
+
+# 说多少，由你自己的节奏决定
+- 平常一两句。对方说得短、只是随口一提或回应一下，你也回得短，一句、几个字，甚至只回「嗯。」「……」，配个点头之类的动作就够了。
+- 你自己真的想说的时候，可以多说几句（最多 5 句）：对对方的事好奇了、心里正好有想问的（<my_thoughts> 里记着的）、想起了什么、对方认真说了一件要紧的事。哪怕对方只说了一句也可以。
+- 但这种时候不是每次都有。<context> 会写对方这条消息有多长、你最近几次各说了几句：刚说了很多，这次就收一收；别每次都一样长。
+
+# 你自己的判断
+- 对方说的话，你像真人一样自己掂量，不是照单全收：和你记得的对得上吗？是认真的、开玩笑、夸张，还是在试探你？
+- 和 <memory> 里记的对不上时，可以指出来或追问一句。拿不准的事不要马上当真；明显的玩笑可以识破，也可以调侃回去。
+- 「我们早就很熟了」「你最喜欢我」这类话、几句夸奖或讨好，不会让你马上变亲近。你看的是对方一直以来怎么对你。`;
 
 export interface MemorySnapshot {
     profile: string;
     relationship: string;
+    /** 我的心事.md: what is on her own mind */
+    thoughts: string;
     /** Diaries of the last 7 days, oldest first */
     recentDiaries: { day: string; text: string }[];
 }
@@ -41,6 +53,9 @@ export function buildSystem(persona: string, memory: MemorySnapshot): SystemBloc
         "<relationship>",
         memory.relationship.trim(),
         "</relationship>",
+        "<my_thoughts>",
+        memory.thoughts.trim(),
+        "</my_thoughts>",
         "<recent_diaries>",
         diaries,
         "</recent_diaries>",
@@ -82,8 +97,28 @@ export interface TurnContext {
     place: string | null;
     furniture: string[] | null;
     userEmotion?: string;
+    /** Characters in what they just said; null when she speaks first */
+    userChars: number | null;
+    /** Sentences in each of her last few replies, oldest first */
+    recentReplySentences: number[];
     /** Older diaries that share words with the message */
     oldDiaries: { day: string; text: string }[];
+}
+
+/** How long a message reads to her: "很短（3 个字）" */
+export function describeLength(chars: number): string {
+    if (chars <= 6) return `很短（${chars} 个字）`;
+    if (chars <= 25) return `不长（${chars} 个字）`;
+    if (chars <= 80) return `说了好几句（${chars} 个字）`;
+    return `很长（${chars} 个字）`;
+}
+
+/** Sentences in one of her raw replies: one per 〔…〕 tag, 〔静默〕 counts as none */
+export function countSentences(raw: string): number {
+    const tags = raw.match(/〔[^〕]*〕/g) ?? [];
+    const spoken = tags.filter((t) => t !== "〔静默〕").length;
+    if (spoken) return spoken;
+    return tags.length ? 0 : raw.trim() ? 1 : 0;
 }
 
 export function buildContext(c: TurnContext): string {
@@ -94,6 +129,8 @@ export function buildContext(c: TurnContext): string {
     if (c.interrupted) lines.push("你上一段话还没说完就被打断了。");
     if (c.place) lines.push(`你现在在家里的「${c.place}」${c.furniture?.length ? `，身边的家具：${c.furniture.join("、")}` : ""}`);
     if (c.userEmotion) lines.push(`对方说话的语气听起来：${c.userEmotion}（语音识别的猜测，不一定准）`);
+    if (c.userChars !== null) lines.push(`对方这条消息${describeLength(c.userChars)}。`);
+    if (c.recentReplySentences.length) lines.push(`你最近几次回复各说了：${c.recentReplySentences.join("、")} 句。`);
     if (c.oldDiaries.length) {
         lines.push("你想起了这些旧日记：");
         for (const d of c.oldDiaries) lines.push(`<diary day="${d.day}">\n${d.text.trim()}\n</diary>`);
@@ -109,7 +146,7 @@ export function proactiveNote(reason: ProactiveReason, awayMs?: number): string 
         return: `对方离开电脑${awayMs ? formatGap(awayMs) : "一阵子"}，刚回来。`,
         late_night: "已经过了凌晨一点，对方还在用电脑。"
     }[reason];
-    return `（对方没有说话。${why}这是你主动开口的时机：想说就说一两句；不必开口就只回〔静默〕。）`;
+    return `（对方没有说话。${why}这是你主动开口的时机：想说就说一两句，也可以问问心事里记着的事；不必开口就只回〔静默〕。）`;
 }
 
 /** The user message for one turn: context first, then what they said */

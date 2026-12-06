@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { dayKey, DEFAULT_PROFILE, MemoryStore, shiftDay } from "../../src/main/chat/memory";
+import { contentHash, dayKey, DEFAULT_PROFILE, MemoryStore, shiftDay } from "../../src/main/chat/memory";
 
 const at = (s: string): Date => new Date(s);
 
@@ -91,5 +91,60 @@ describe("MemoryStore", () => {
         expect(m.proactiveCount()).toBe(2);
         clock.now = at("2026-12-07T10:00:00");
         expect(m.proactiveCount()).toBe(0);
+    });
+});
+
+describe("files the program ships", () => {
+    const fresh = (legacy: string[] = []) => {
+        const dir = mkdtempSync(join(tmpdir(), "phrolova-managed-"));
+        return { dir, m: new MemoryStore(dir, "# 人设卡\n新版\n", () => at("2026-12-06T20:00:00"), legacy) };
+    };
+
+    it("starts with her thoughts and a three-part profile", () => {
+        const { m } = store();
+        expect(m.readThoughts()).toContain("# 我的心事");
+        expect(m.readProfile()).toContain("## 确定的");
+        expect(m.readProfile()).toContain("## 我猜的");
+        expect(m.readProfile()).toContain("## 存疑的");
+    });
+
+    it("replaces a character card nobody edited, keeping the old one in 备份/", () => {
+        const old = "# 人设卡\n旧版\n";
+        const { dir, m } = fresh([contentHash(old)]);
+        writeFileSync(join(dir, "人设卡.md"), old);
+        m.ensure();
+        expect(m.readPersona()).toContain("新版");
+        expect(existsSync(join(dir, "人设卡（新版）.md"))).toBe(false);
+        expect(readdirSync(join(dir, "备份")).some((f) => readFileSync(join(dir, "备份", f), "utf8").includes("旧版"))).toBe(true);
+    });
+
+    it("never overwrites an edited card: the new one goes beside it, once", () => {
+        const { dir, m } = fresh([contentHash("# 人设卡\n旧版\n")]);
+        writeFileSync(join(dir, "人设卡.md"), "# 人设卡\n我自己改过的\n");
+        m.ensure();
+        expect(m.readPersona()).toContain("我自己改过的");
+        expect(readFileSync(join(dir, "人设卡（新版）.md"), "utf8")).toContain("新版");
+        // The user looked at it and deleted it: not written again for the same version
+        unlinkSync(join(dir, "人设卡（新版）.md"));
+        m.ensure();
+        expect(existsSync(join(dir, "人设卡（新版）.md"))).toBe(false);
+        expect(m.readPersona()).toContain("我自己改过的");
+    });
+
+    it("updates a file it wrote itself, and offers the next version of one the user changed", () => {
+        const { dir, m } = fresh();
+        expect(m.syncManaged("她的过去/总览.md", "第一版")).toBe("created");
+        expect(m.syncManaged("她的过去/总览.md", "第一版")).toBe("unchanged");
+        expect(m.syncManaged("她的过去/总览.md", "第二版")).toBe("updated");
+        expect(readFileSync(join(dir, "她的过去", "总览.md"), "utf8")).toBe("第二版");
+        writeFileSync(join(dir, "她的过去", "总览.md"), "第二版，加了我的补充");
+        expect(m.syncManaged("她的过去/总览.md", "第三版")).toBe("offered");
+        expect(m.syncManaged("她的过去/总览.md", "第三版")).toBe("kept");
+        expect(readFileSync(join(dir, "她的过去", "总览（新版）.md"), "utf8")).toBe("第三版");
+        expect(readFileSync(join(dir, "她的过去", "总览.md"), "utf8")).toContain("我的补充");
+        // Once the user copies the new version over, it is tracked again
+        writeFileSync(join(dir, "她的过去", "总览.md"), "第三版");
+        expect(m.syncManaged("她的过去/总览.md", "第三版")).toBe("unchanged");
+        expect(m.syncManaged("她的过去/总览.md", "第四版")).toBe("updated");
     });
 });

@@ -84,11 +84,31 @@ describe("a reply", () => {
         expect(user).toMatch(/^<context>\n现在：2026年12月6日 星期日 20:00/);
         expect(user).toContain("戳了你 2 下");
         expect(user).toContain("这是你们第一次说话");
+        expect(user).toContain("对方这条消息很短（2 个字）");
+        expect(user).not.toContain("你最近几次回复");
         expect(user.endsWith("在吗")).toBe(true);
         // Pokes are only mentioned once
         t.core.send("再问一次", "pet");
         await waitFor(() => t.ends().length === 2);
         expect(t.provider.requests[1]!.messages[2]!.content).not.toContain("戳了你");
+    });
+
+    it("lets her judge for herself and keep her own rhythm", async () => {
+        const t = setup({ replies: ["〔平静·点头〕嗯。", "〔思考〕考试？〔思考〕什么时候的事。〔平静〕考得怎样。"] });
+        t.memory.writeThoughts("# 我的心事\n\n- 想问问那场考试后来怎样了。\n");
+        t.core.send("嗯", "pet");
+        await waitFor(() => t.ends().length === 1);
+        t.core.send("今天考完了，终于可以休息一下了", "pet");
+        await waitFor(() => t.ends().length === 2);
+        const req = t.provider.requests[1]!;
+        expect(req.system[0]!.text).toContain("说多少，由你自己的节奏决定");
+        expect(req.system[0]!.text).toContain("你自己的判断");
+        expect(req.system[0]!.text).not.toContain("一般 1 到 3 句");
+        expect(req.system[1]!.text).toContain("<my_thoughts>");
+        expect(req.system[1]!.text).toContain("那场考试");
+        const user = req.messages[2]!.content;
+        expect(user).toContain("对方这条消息不长（15 个字）");
+        expect(user).toContain("你最近几次回复各说了：1 句");
     });
 
     it("keeps history alternating and append-only", async () => {
@@ -296,10 +316,11 @@ describe("history from the chat log", () => {
 
 describe("folding into memory", () => {
     const result = {
-        profile: "# 关于你\n\n- 名字：Breeze\n- 喜欢钢琴\n",
-        relationship: "# 我们的关系\n\n还算陌生，但她记住了他的名字。",
+        profile: "# 关于你\n\n## 确定的\n\n- 名字：Breeze\n\n## 我猜的\n\n- 大概会弹钢琴（说起琴键很熟）\n\n## 存疑的\n\n- 说自己从不熬夜（可现在是晚上八点还在聊，再看看）\n",
+        relationship: "# 我们的关系\n\n还算陌生，但她记住了对方的名字。\n\n## 为什么\n\n- 对方第一次就报了名字，很坦率。",
+        thoughts: "# 我的心事\n\n- 想问问 Breeze 弹的是什么曲子。",
         diaries: [
-            { day: "2026-12-06", text: "# 2026-12-06\n\n今天他告诉我他叫 Breeze。" },
+            { day: "2026-12-06", text: "# 2026-12-06\n\n今天对方告诉我，叫 Breeze。" },
             { day: "1999-01-01", text: "不该写的日子" }
         ]
     };
@@ -316,11 +337,15 @@ describe("folding into memory", () => {
         expect(req.model).toBe("claude-opus-5-5");
         expect(req.messages[0]!.content).toContain("对方：我叫 Breeze");
         expect(req.messages[0]!.content).toContain('days="2026-12-06"');
+        expect(req.messages[0]!.content).toContain("<current_thoughts>");
+        expect(req.system[0]!.text).toContain("## 我猜的");
         expect(t.memory.readProfile()).toContain("名字：Breeze");
-        expect(t.memory.readRelationship()).toContain("记住了他的名字");
-        expect(t.memory.readDiary("2026-12-06")).toContain("他叫 Breeze");
+        expect(t.memory.readProfile()).toContain("## 存疑的");
+        expect(t.memory.readRelationship()).toContain("## 为什么");
+        expect(t.memory.readThoughts()).toContain("什么曲子");
+        expect(t.memory.readDiary("2026-12-06")).toContain("叫 Breeze");
         expect(t.memory.readDiary("1999-01-01")).toBeNull();
-        expect(readdirSync(join(t.dir, "备份")).length).toBe(2); // the old 关于你 and 我们的关系
+        expect(readdirSync(join(t.dir, "备份")).length).toBe(3); // the old 关于你, 我们的关系 and 我的心事
         expect(t.memory.unconsolidated()).toEqual([]);
         // Nothing new: no second call
         await t.core.consolidateNow();

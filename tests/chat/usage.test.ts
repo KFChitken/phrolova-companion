@@ -12,6 +12,8 @@ describe("costOf", () => {
         const usd = costOf("claude-sonnet-5-5", { input: 10_000, cacheWrite: 1_000, cacheRead: 100_000, output: 1_000 });
         expect(usd).toBeCloseTo(0.02 + 0.0025 + 0.01 + 0.01, 6);
         expect(costOf("claude-opus-5-5", { input: 1_000_000, cacheWrite: 0, cacheRead: 0, output: 0 })).toBe(4);
+        // Fable 5.2 for memory: twice Opus per token
+        expect(costOf("claude-fable-5-2", { input: 1_000_000, cacheWrite: 0, cacheRead: 0, output: 1_000_000 })).toBe(48);
     });
 });
 

@@ -16,7 +16,7 @@ import {
 } from "../../shared/chat";
 import { consolidate } from "./consolidate";
 import { shiftDay, type MemoryStore } from "./memory";
-import { buildContext, buildSystem, formatTime, proactiveNote, type ProactiveReason, userContent } from "./prompt";
+import { buildContext, buildSystem, countSentences, formatTime, proactiveNote, type ProactiveReason, userContent } from "./prompt";
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
 import { cutAt, parseSentence, SentenceSplitter, toSpeakText } from "./text";
 import { costOf, type UsageLedger } from "./usage";
@@ -284,6 +284,7 @@ export class ChatCore {
         const system = buildSystem(this.deps.memory.readPersona(), {
             profile: this.deps.memory.readProfile(),
             relationship: this.deps.memory.readRelationship(),
+            thoughts: this.deps.memory.readThoughts(),
             recentDiaries: this.deps.memory.recentDiaries(7)
         });
 
@@ -460,11 +461,21 @@ export class ChatCore {
             place: this.context.place,
             furniture: this.context.furniture,
             userEmotion,
+            userChars: text ? Array.from(text).length : null,
+            recentReplySentences: this.recentReplySentences(3),
             oldDiaries
         });
         this.pokes = 0;
         this.wasInterrupted = false;
         return ctx;
+    }
+
+    /** Sentences in her last `n` replies, oldest first */
+    private recentReplySentences(n: number): number[] {
+        return this.history
+            .filter((m) => m.role === "assistant")
+            .slice(-n)
+            .map((m) => countSentences(m.content));
     }
 
     /** Adds a user message; one that never got an answer is merged with the new one */
