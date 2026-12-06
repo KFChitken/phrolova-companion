@@ -86,7 +86,7 @@ def unit_viseme(unit: str) -> Viseme:
 
 
 def subtitle_viseme(unit: str, index: int, source_text: str, sentence: list[Viseme]) -> Viseme:
-    """Prefer the in-context reading when the unit is the source character itself."""
-    if 0 <= index < len(source_text) and source_text[index] == unit and index < len(sentence):
+    """Prefer the in-context reading when the unit is the source Chinese character itself."""
+    if is_han(unit) and 0 <= index < len(source_text) and source_text[index] == unit and index < len(sentence):
         return sentence[index]
     return unit_viseme(unit)

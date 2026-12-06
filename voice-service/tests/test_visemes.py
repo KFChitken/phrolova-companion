@@ -51,3 +51,11 @@ def test_subtitle_prefers_sentence_context():
 
 def test_every_mapped_final_is_a_known_shape():
     assert set(FINAL_TO_VISEME.values()) <= {"a", "i", "u", "e", "o", "n"}
+
+
+def test_spelled_out_letters_still_move_the_mouth():
+    # gsv-tts-lite reads "OK" letter by letter; each letter is its own unit pointing into the source text
+    text = "好吧，OK？"
+    sentence = text_visemes(text)
+    assert subtitle_viseme("O", 3, text, sentence).shape == "o"
+    assert subtitle_viseme("K", 4, text, sentence).shape == "e"

@@ -19,6 +19,8 @@ gsv = [
   "torch>=2.11",
   "torchaudio>=2.11",
   "soundfile>=0.12",
+  # gsv-tts-lite imports psutil when BERT is on but does not declare it
+  "psutil>=5.9",
 ]
 
 [project.scripts]
