@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:" />
+    <title>弗洛洛</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #1b1424; --card: #251c30; --line: #3a2d49; --text: #efe6fa; --dim: #a898bb;
+        --accent: #d9476b; --ok: #84d6ad; --warn: #f0b86b; --me: #3b2a4f; --her: #2a2036;
+      }
+      html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+      body { font: 13px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+      h1 { font-size: 15px; font-weight: 600; margin: 0; }
+      h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+      .dim { color: var(--dim); }
+      .ok { color: var(--ok); }
+      .warn { color: var(--warn); }
+      .small { font-size: 12px; }
+      [hidden] { display: none !important; }
+      button, select, input {
+        background: #33263f; color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+        padding: 5px 10px; font: inherit;
+      }
+      button { cursor: pointer; }
+      button:hover:not(:disabled) { border-color: var(--accent); }
+      button:disabled { opacity: 0.45; cursor: default; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      input:focus, select:focus { outline: none; border-color: var(--accent); }
+      a { color: var(--dim); text-decoration: underline; cursor: pointer; }
+
+      /* ---- history ---- */
+      #history { display: flex; flex-direction: column; height: 100%; }
+      #history header { display: flex; align-items: center; gap: 8px; padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+      #history header h1 { flex: 1; }
+      #log { flex: 1; overflow-y: auto; padding: 12px 14px; }
+      .msg { display: flex; flex-direction: column; margin: 0 0 10px; max-width: 82%; user-select: text; }
+      .msg .text { padding: 7px 11px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; }
+      .msg .meta { font-size: 11px; color: var(--dim); margin: 2px 4px 0; }
+      .msg.user { margin-left: auto; align-items: flex-end; }
+      .msg.user .text { background: var(--me); border-bottom-right-radius: 4px; }
+      .msg.her .text { background: var(--her); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+      .event { text-align: center; font-size: 11px; color: var(--dim); margin: 6px 0 12px; }
+      .day { text-align: center; font-size: 11px; color: var(--dim); margin: 4px 0 12px; }
+      .empty { text-align: center; color: var(--dim); margin-top: 40px; }
+      #history form { display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
+      #history form input { flex: 1; min-width: 0; }
+
+      /* ---- settings ---- */
+      #settings { padding: 14px 16px 16px; }
+      #settings h1 { margin-bottom: 12px; }
+      .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+      .line { display: flex; gap: 8px; align-items: center; }
+      .line input { flex: 1; min-width: 0; }
+      .model { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; cursor: pointer; }
+      .model input { margin-top: 4px; accent-color: var(--accent); }
+      .model .note { display: block; font-size: 12px; color: var(--dim); }
+      .check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+      .check input { accent-color: var(--accent); }
+      .msgline { min-height: 18px; margin-top: 6px; }
+      #hotkey { text-align: center; cursor: pointer; caret-color: transparent; }
+      #budget { width: 90px; flex: none; }
+    </style>
+  </head>
+  <body>
+    <section id="history" hidden>
+      <header>
+        <h1>聊天记录</h1>
+        <select id="day" title="选择日期"></select>
+        <button id="open-memory" title="她的记忆：关于你、我们的关系、日记、聊天记录">记忆文件夹</button>
+      </header>
+      <div id="log"></div>
+      <form id="send" autocomplete="off">
+        <input id="text" type="text" maxlength="500" placeholder="和她说点什么……" spellcheck="false" />
+        <button class="primary" type="submit">发送</button>
+      </form>
+    </section>
+
+    <section id="settings" hidden>
+      <h1>对话设置</h1>
+
+      <div class="card">
+        <h2>Claude API 密钥</h2>
+        <div class="small" id="key-status"></div>
+        <div class="line" style="margin-top: 8px">
+          <input id="key" type="password" placeholder="sk-ant-…" spellcheck="false" autocomplete="off" />
+          <button class="primary" id="save-key">保存</button>
+        </div>
+        <div class="msgline small" id="key-msg"></div>
+        <div class="small dim">
+          在 platform.claude.com 的 API Keys 页面创建。保存前会先免费验证一下；密钥加密后存在这台 Mac 的钥匙串里，不会写进配置文件。
+          <a id="clear-key">删除已保存的密钥</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>聊天用的模型</h2>
+        <div id="models"></div>
+        <div class="line" style="margin-top: 8px">
+          <span>整理记忆用的模型</span>
+          <select id="memory-model" style="flex: 1"></select>
+        </div>
+        <div class="small dim" style="margin-top: 4px">每段对话结束后只调用一次，慢一点没关系；Opus 写日记更细腻，一次几美分。</div>
+      </div>
+
+      <div class="card">
+        <h2>说话</h2>
+        <label class="check"><input type="checkbox" id="proactive" /> 让她主动说话（启动时、你离开 30 分钟回来时、深夜；每天最多 5 次）</label>
+        <div class="line" style="margin-top: 10px">
+          <span>打开输入框的快捷键</span>
+          <input id="hotkey" type="text" readonly title="点一下，然后按下新的组合键" />
+        </div>
+        <div class="msgline small" id="hotkey-msg"></div>
+        <div class="small dim">在她身上双击也能打开输入框。单击她只会戳一下。</div>
+      </div>
+
+      <div class="card">
+        <h2>花费</h2>
+        <div class="line">
+          <span>每天最多花 $</span>
+          <input id="budget" type="number" min="0" step="0.5" />
+        </div>
+        <div class="small dim" style="margin-top: 4px">到了就不再调用 Claude，她会用一句本地台词告诉你；第二天凌晨 4 点重新开始。</div>
+        <div class="small" style="margin-top: 8px" id="spend"></div>
+      </div>
+
+      <div class="card">
+        <h2>她的记忆</h2>
+        <div class="small dim">每段对话结束后（10 分钟没说话、退出程序、凌晨 4 点），她会整理一次：更新「关于你」「我们的关系」，写当天的日记。这些都是普通文件，可以直接打开修改；旧版本在「备份」文件夹里。</div>
+        <div class="line" style="margin-top: 8px">
+          <button id="open-memory-2">打开记忆文件夹</button>
+          <button id="consolidate">现在整理记忆</button>
+        </div>
+        <div class="msgline small" id="memory-msg"></div>
+      </div>
+    </section>
+
+    <script type="module" src="./src/chat.ts"></script>
+  </body>
+</html>

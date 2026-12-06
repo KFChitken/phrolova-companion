@@ -1,0 +1,67 @@
+// What talking to her costs: prices per model, and a small ledger of what was spent each day,
+// so the daily cap can stop calls and the menu can show the month's total.
+import { readFileSync, writeFileSync } from "node:fs";
+
+import type { ChatModelId } from "../../shared/chat";
+
+/** USD per million tokens (prompts of 100K tokens or fewer, which is always the case here) */
+export const PRICES: Record<ChatModelId, { input: number; cacheWrite: number; cacheRead: number; output: number }> = {
+    "claude-sonnet-5-5": { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
+    "claude-opus-5-5": { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
+    "claude-haiku-5-5": { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 }
+};
+
+export interface TokenUsage {
+    input: number;
+    cacheWrite: number;
+    cacheRead: number;
+    output: number;
+}
+
+export function costOf(model: ChatModelId, u: TokenUsage): number {
+    const p = PRICES[model];
+    return (u.input * p.input + u.cacheWrite * p.cacheWrite + u.cacheRead * p.cacheRead + u.output * p.output) / 1_000_000;
+}
+
+interface LedgerFile {
+    /** USD spent per day (YYYY-MM-DD, the same 4 AM day as the memory files) */
+    days: Record<string, number>;
+}
+
+export class UsageLedger {
+    private data: LedgerFile = { days: {} };
+
+    constructor(
+        private readonly file: string,
+        private readonly today: () => string
+    ) {
+        try {
+            const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<LedgerFile>;
+            if (parsed.days && typeof parsed.days === "object") this.data.days = parsed.days;
+        } catch {
+            // No ledger yet
+        }
+    }
+
+    add(usd: number): void {
+        if (!(usd > 0)) return;
+        const day = this.today();
+        this.data.days[day] = (this.data.days[day] ?? 0) + usd;
+        try {
+            writeFileSync(this.file, JSON.stringify(this.data, null, 2), "utf8");
+        } catch {
+            // Losing a ledger write only makes the cap a little late
+        }
+    }
+
+    todayUsd(): number {
+        return this.data.days[this.today()] ?? 0;
+    }
+
+    monthUsd(): number {
+        const month = this.today().slice(0, 7);
+        return Object.entries(this.data.days)
+            .filter(([d]) => d.startsWith(month))
+            .reduce((sum, [, v]) => sum + v, 0);
+    }
+}

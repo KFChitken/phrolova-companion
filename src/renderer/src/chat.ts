@@ -1,0 +1,265 @@
+// The chat history window (#history) and the chat settings window (#settings).
+import type { CompanionApi } from "../../preload/index";
+import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry } from "../../shared/chat";
+import { acceleratorFrom, prettyHotkey } from "./hotkey";
+
+declare global {
+    interface Window {
+        companion: CompanionApi;
+    }
+}
+
+const chat = window.companion.chat;
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+const pad = (n: number): string => String(n).padStart(2, "0");
+const clock = (iso: string): string => {
+    const d = new Date(iso);
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+// ---------- chat history ----------
+
+function setupHistory(): void {
+    $("history").hidden = false;
+    document.title = "聊天记录 · 弗洛洛";
+    const log = $("log");
+    const daySelect = $<HTMLSelectElement>("day");
+    let today = "";
+    /** Her reply currently being written, per turn */
+    const live = new Map<number, HTMLElement>();
+
+    const atBottom = (): boolean => log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    const scrollDown = (): void => {
+        log.scrollTop = log.scrollHeight;
+    };
+
+    function addMessage(role: "user" | "her", text: string, meta: string): HTMLElement {
+        log.querySelector(".empty")?.remove();
+        const el = document.createElement("div");
+        el.className = `msg ${role}`;
+        const t = document.createElement("div");
+        t.className = "text";
+        t.textContent = text;
+        const m = document.createElement("div");
+        m.className = "meta";
+        m.textContent = meta;
+        el.append(t, m);
+        log.appendChild(el);
+        return el;
+    }
+
+    function addEvent(text: string): void {
+        log.querySelector(".empty")?.remove();
+        const el = document.createElement("div");
+        el.className = "event";
+        el.textContent = text;
+        log.appendChild(el);
+    }
+
+    function renderEntry(e: LogEntry): void {
+        if (e.role === "user") addMessage("user", e.text, clock(e.t) + (e.source === "voice" ? " · 语音" : ""));
+        else if (e.role === "assistant") {
+            const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : ""].filter(Boolean);
+            addMessage("her", e.text, notes.join(" · "));
+        } else addEvent(`${clock(e.t)} ${e.text}`);
+    }
+
+    async function showDay(day: string): Promise<void> {
+        live.clear();
+        log.textContent = "";
+        const entries = day ? await chat.historyDay(day) : [];
+        if (entries.length === 0) {
+            const el = document.createElement("div");
+            el.className = "empty";
+            el.textContent = day === today || !day ? "还没有说过话。在她身上双击，或者在下面输入。" : "这一天没有记录。";
+            log.appendChild(el);
+            return;
+        }
+        for (const e of entries) renderEntry(e);
+        scrollDown();
+    }
+
+    async function loadDays(select?: string): Promise<void> {
+        const days = (await chat.historyDays()).reverse();
+        const now = new Date(Date.now() - 4 * 3600_000); // days start at 4 AM, like the memory files
+        today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        if (!days.includes(today)) days.unshift(today);
+        daySelect.textContent = "";
+        for (const d of days) {
+            const o = document.createElement("option");
+            o.value = d;
+            o.textContent = d === today ? `今天（${d}）` : d;
+            daySelect.appendChild(o);
+        }
+        daySelect.value = select && days.includes(select) ? select : today;
+        await showDay(daySelect.value);
+    }
+
+    daySelect.addEventListener("change", () => void showDay(daySelect.value));
+    $("open-memory").addEventListener("click", () => chat.openMemory());
+
+    // Live: only while today's page is open
+    chat.onEvent((e: ChatEvent) => {
+        if (daySelect.value !== today) return;
+        const follow = atBottom();
+        const now = new Date().toISOString();
+        if (e.type === "user") addMessage("user", e.text, clock(now) + (e.source === "voice" ? " · 语音" : ""));
+        else if (e.type === "sentence") {
+            let el = live.get(e.turnId);
+            if (!el) {
+                el = addMessage("her", "", clock(now));
+                live.set(e.turnId, el);
+            }
+            el.querySelector(".text")!.textContent += e.display;
+        } else if (e.type === "end") {
+            const el = live.get(e.turnId);
+            if (el && e.reason === "interrupted") el.querySelector(".meta")!.textContent += " · 被打断";
+            live.delete(e.turnId);
+        } else if (e.type === "error") {
+            addEvent(`${clock(now)} 出错：${e.message}`);
+        }
+        if (follow) scrollDown();
+    });
+
+    const input = $<HTMLInputElement>("text");
+    $<HTMLFormElement>("send").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const text = input.value.trim();
+        if (!text) return;
+        input.value = "";
+        if (daySelect.value !== today) void loadDays(today);
+        void chat.send(text, "pet");
+    });
+    input.addEventListener("keydown", (e) => {
+        // Enter that picks an input-method candidate must not send
+        if ((e.isComposing || e.keyCode === 229) && e.key === "Enter") e.preventDefault();
+    });
+
+    void loadDays();
+    input.focus();
+}
+
+// ---------- settings ----------
+
+function setupSettings(): void {
+    $("settings").hidden = false;
+    document.title = "对话设置 · 弗洛洛";
+    const isMac = navigator.platform.toLowerCase().includes("mac");
+    let current: ChatStatus | null = null;
+
+    const models = $("models");
+    for (const m of CHAT_MODELS) {
+        const label = document.createElement("label");
+        label.className = "model";
+        label.innerHTML = `<input type="radio" name="model" value="${m.id}" /><span><span class="name"></span><span class="note"></span></span>`;
+        label.querySelector(".name")!.textContent = m.label;
+        label.querySelector(".note")!.textContent = m.note;
+        label.querySelector("input")!.addEventListener("change", () => void chat.setSettings({ model: m.id }).then(render));
+        models.appendChild(label);
+    }
+
+    const memoryModel = $<HTMLSelectElement>("memory-model");
+    for (const m of CHAT_MODELS) {
+        const o = document.createElement("option");
+        o.value = m.id;
+        o.textContent = m.label.replace("（推荐）", "");
+        memoryModel.appendChild(o);
+    }
+    memoryModel.addEventListener("change", () => {
+        const id = CHAT_MODELS.find((m) => m.id === memoryModel.value)?.id;
+        if (id) void chat.setSettings({ memoryModel: id }).then(render);
+    });
+
+    function render(s: ChatStatus): void {
+        current = s;
+        memoryModel.value = s.settings.memoryModel;
+        const keyStatus = $("key-status");
+        keyStatus.className = "small " + (s.hasKey ? "ok" : "warn");
+        keyStatus.textContent =
+            s.keySource === "saved"
+                ? "已保存密钥，可以聊天了。"
+                : s.keySource === "env"
+                  ? "正在使用环境变量 ANTHROPIC_API_KEY 里的密钥。"
+                  : s.keySource === "fake"
+                    ? "测试模式：用的是写好的假回复，不调用 Claude。"
+                    : "还没有填密钥：填好之前，她只会说本地的几句台词。";
+        $("clear-key").hidden = s.keySource !== "saved";
+        for (const input of Array.from(models.querySelectorAll<HTMLInputElement>("input"))) input.checked = input.value === s.settings.model;
+        $<HTMLInputElement>("proactive").checked = s.settings.proactive;
+        const hotkey = $<HTMLInputElement>("hotkey");
+        if (document.activeElement !== hotkey) hotkey.value = prettyHotkey(s.settings.hotkey, isMac);
+        const hk = $("hotkey-msg");
+        hk.className = "msgline small " + (s.hotkeyOk ? "dim" : "warn");
+        hk.textContent = s.hotkeyOk ? "" : "这个快捷键被别的软件占用了，换一个吧。";
+        const budget = $<HTMLInputElement>("budget");
+        if (document.activeElement !== budget) budget.value = String(s.settings.dailyBudgetUsd);
+        $("spend").textContent = `今天已花 $${s.todayUsd.toFixed(2)}，本月 $${s.monthUsd.toFixed(2)}（按官方价格估算）`;
+    }
+
+    // ---- key ----
+    const keyInput = $<HTMLInputElement>("key");
+    const keyMsg = $("key-msg");
+    $("save-key").addEventListener("click", async () => {
+        const key = keyInput.value.trim();
+        if (!key) return;
+        keyMsg.className = "msgline small dim";
+        keyMsg.textContent = "正在验证……";
+        const r = await chat.setKey(key);
+        keyMsg.className = "msgline small " + (r.ok ? "ok" : "warn");
+        keyMsg.textContent = r.message;
+        if (r.ok) keyInput.value = "";
+        render(await chat.status());
+    });
+    keyInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") $("save-key").click();
+    });
+    $("clear-key").addEventListener("click", async () => {
+        render(await chat.clearKey());
+        keyMsg.className = "msgline small dim";
+        keyMsg.textContent = "已删除。";
+    });
+
+    // ---- speaking ----
+    $<HTMLInputElement>("proactive").addEventListener("change", (e) => {
+        void chat.setSettings({ proactive: (e.target as HTMLInputElement).checked }).then(render);
+    });
+    const hotkey = $<HTMLInputElement>("hotkey");
+    hotkey.addEventListener("focus", () => {
+        hotkey.value = "按下新的组合键……（Esc 取消）";
+    });
+    hotkey.addEventListener("blur", () => {
+        if (current) hotkey.value = prettyHotkey(current.settings.hotkey, isMac);
+    });
+    hotkey.addEventListener("keydown", (e) => {
+        e.preventDefault();
+        if (e.key === "Escape") return hotkey.blur();
+        const accel = acceleratorFrom(e, isMac);
+        if (!accel) return;
+        hotkey.blur();
+        void chat.setSettings({ hotkey: accel }).then(render);
+    });
+
+    // ---- budget ----
+    $<HTMLInputElement>("budget").addEventListener("change", (e) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        if (Number.isFinite(v) && v >= 0) void chat.setSettings({ dailyBudgetUsd: v }).then(render);
+    });
+
+    // ---- memory ----
+    $("open-memory-2").addEventListener("click", () => chat.openMemory());
+    $("consolidate").addEventListener("click", async () => {
+        const msg = $("memory-msg");
+        msg.className = "msgline small dim";
+        msg.textContent = "正在整理……";
+        await chat.consolidate();
+        msg.textContent = "整理好了（没有新对话时不会改动）。";
+        render(await chat.status());
+    });
+
+    chat.onStatus(render);
+    void chat.status().then(render);
+}
+
+if (location.hash === "#settings") setupSettings();
+else setupHistory();

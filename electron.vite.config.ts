@@ -19,8 +19,8 @@ export default defineConfig({
         optimizeDeps: { exclude: ["babylon-mmd", "@babylonjs/core"] },
         build: {
             target: "esnext",
-            // Two pages: the pet itself and the tuning panel
-            rollupOptions: { input: { index: page("index"), panel: page("panel") } }
+            // Pages: the pet itself, the tuning panel, and the chat history / chat settings windows
+            rollupOptions: { input: { index: page("index"), panel: page("panel"), chat: page("chat") } }
         }
     }
 });

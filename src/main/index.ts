@@ -5,6 +5,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+import { type ChatFeature, setupChat } from "./chat";
+
 import {
     type AppConfig,
     ARM_SLIDERS,
@@ -12,6 +14,7 @@ import {
     armPoseFor,
     DEFAULT_CONFIG,
     type ModelSettings,
+    normalizeChatSettings,
     type PanelState,
     type PetStatus,
     RENDER_STYLES,
@@ -48,7 +51,8 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
         ...DEFAULT_CONFIG,
         ...rest,
         armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) },
-        modelSettings
+        modelSettings,
+        chat: normalizeChatSettings(raw.chat)
     } as AppConfig;
     if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
     return merged;
@@ -375,6 +379,7 @@ function showMenu(): void {
         : [{ label: "（还没有模型）", enabled: false }];
 
     const menu = Menu.buildFromTemplate([
+        ...(chat ? [...chat.menuItems(), { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
         { label: "衣柜", submenu: wardrobe },
         { type: "separator" },
@@ -488,6 +493,18 @@ function registerIpc(): void {
     ipcMain.on("panel:show-config", () => shell.showItemInFolder(configPath()));
 }
 
+// ---------- 对话 ----------
+
+let chat: ChatFeature | null = null;
+
+function loadPage(win: BrowserWindow, page: string, hash: string): void {
+    if (process.env["ELECTRON_RENDERER_URL"]) {
+        void win.loadURL(`${process.env["ELECTRON_RENDERER_URL"]}/${page}#${hash}`);
+    } else {
+        void win.loadFile(join(here, "../renderer", page), { hash });
+    }
+}
+
 // ---------- 启动 ----------
 
 app.whenReady().then(() => {
@@ -496,6 +513,13 @@ app.whenReady().then(() => {
     watchConfig();
     registerLocalProtocol();
     registerIpc();
+    chat = setupChat({
+        getConfig: () => config,
+        saveConfig,
+        getPet: () => pet,
+        preload: join(here, "../preload/index.cjs"),
+        loadPage
+    });
     createPetWindow();
     app.on("activate", () => {
         if (!pet) createPetWindow();
@@ -506,6 +530,12 @@ app.on("window-all-closed", () => {
     app.quit();
 });
 
-app.on("before-quit", () => {
+// Before quitting, let the chat log the reply in progress and fold the conversation into memory
+let quitting = false;
+app.on("before-quit", (e) => {
     if (saveTimer) saveConfig(); // flush changes that are still waiting to be written
+    if (quitting || !chat) return;
+    quitting = true;
+    e.preventDefault();
+    void chat.shutdown().finally(() => app.quit());
 });

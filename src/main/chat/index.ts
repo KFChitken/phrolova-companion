@@ -1,0 +1,295 @@
+// Wires the chat core into the app: IPC for every window, the global shortcut, the chat history and
+// settings windows, her speaking first, and folding conversations into memory at the right moments.
+import { app, BrowserWindow, globalShortcut, ipcMain, type MenuItemConstructorOptions, powerMonitor, screen, shell } from "electron";
+import { join } from "node:path";
+
+import {
+    type ChatContext,
+    type ChatEvent,
+    type ChatSettings,
+    type ChatSource,
+    type ChatStatus,
+    type InterruptReason,
+    type Playback,
+    type SendMeta
+} from "../../shared/chat";
+import { type AppConfig, normalizeChatSettings } from "../../shared/config";
+import { ChatCore } from "./core";
+import { MemoryStore } from "./memory";
+import defaultPersona from "./persona-default.md?raw";
+import { ProactiveScheduler } from "./proactive";
+import { AnthropicProvider, type ChatProvider, FakeProvider, testKey } from "./provider";
+import { KeyStore } from "./secrets";
+import { UsageLedger } from "./usage";
+
+export interface ChatHost {
+    getConfig: () => AppConfig;
+    saveConfig: () => void;
+    getPet: () => BrowserWindow | null;
+    /** Absolute path of the preload script */
+    preload: string;
+    /** Loads a renderer page (e.g. "chat.html") with a hash into a window */
+    loadPage: (win: BrowserWindow, page: string, hash: string) => void;
+}
+
+export interface ChatFeature {
+    /** Items for the pet's right-click menu */
+    menuItems: () => MenuItemConstructorOptions[];
+    /** Opens the input bar at her feet */
+    openInput: () => void;
+    shutdown: () => Promise<void>;
+}
+
+/** Scripted replies for PHROLOVA_FAKE_CHAT=1 (screenshots and tests: no key, no cost) */
+const FAKE_REPLIES = [
+    "〔平静·点头〕……嗯，我在。〔思考〕今天的旋律，听起来有些疲惫。",
+    "〔微笑〕这样啊。〔平静·歪头〕那就先休息一下，我替你守着这一小节。",
+    "〔轻笑〕你还真是不肯停下来。〔平静〕去喝点水吧。"
+];
+
+export function setupChat(host: ChatHost): ChatFeature {
+    const userData = app.getPath("userData");
+    const memoryDir = join(userData, "弗洛洛的记忆");
+    const memory = new MemoryStore(memoryDir, defaultPersona);
+    const ledger = new UsageLedger(join(userData, "chat-usage.json"), () => memory.today());
+    const keys = new KeyStore(join(userData, "api-key.bin"));
+    const fake = process.env["PHROLOVA_FAKE_CHAT"] === "1";
+    const fakeProvider = fake ? new FakeProvider({ delay: 40 }) : null;
+
+    const settings = (): ChatSettings => host.getConfig().chat;
+
+    let provider: { key: string; source: "saved" | "env"; instance: ChatProvider } | null = null;
+    const getProvider = (): ChatProvider | null => {
+        if (fakeProvider) {
+            if (fakeProvider.replies.length === 0) fakeProvider.replies.push(...FAKE_REPLIES);
+            return fakeProvider;
+        }
+        const found = keys.get();
+        if (!found) return (provider = null);
+        if (provider?.key !== found.key) provider = { ...found, instance: new AnthropicProvider(found.key) };
+        return provider.instance;
+    };
+
+    const windows = new Map<"history" | "settings", BrowserWindow>();
+    const broadcast = (channel: string, payload: unknown): void => {
+        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload);
+    };
+
+    const core = new ChatCore({
+        memory,
+        ledger,
+        getProvider,
+        getSettings: settings,
+        emit: (e: ChatEvent) => broadcast("chat:event", e),
+        log: (m) => console.log(m)
+    });
+    core.init();
+
+    // ---- global shortcut ----
+
+    let hotkeyOk = true;
+    let registered: string | null = null;
+    function registerHotkey(): void {
+        if (registered) globalShortcut.unregister(registered);
+        registered = null;
+        const accel = settings().hotkey;
+        hotkeyOk = true;
+        if (!accel) return;
+        try {
+            hotkeyOk = globalShortcut.register(accel, openInput);
+            if (hotkeyOk) registered = accel;
+        } catch {
+            hotkeyOk = false;
+        }
+        if (!hotkeyOk) console.warn(`[对话] 快捷键 ${accel} 注册失败（可能被别的软件占用了），可以在「对话设置」里换一个`);
+    }
+
+    function openInput(): void {
+        const pet = host.getPet();
+        if (!pet) return;
+        if (process.platform === "darwin") app.focus({ steal: true });
+        pet.show();
+        pet.focus();
+        pet.webContents.send("chat:open-input");
+    }
+
+    // ---- windows ----
+
+    function openWindow(kind: "history" | "settings"): void {
+        const existing = windows.get(kind);
+        if (existing && !existing.isDestroyed()) {
+            existing.show();
+            existing.focus();
+            return;
+        }
+        const width = kind === "history" ? 420 : 400;
+        const height = kind === "history" ? 640 : 600;
+        const pet = host.getPet();
+        let x: number | undefined;
+        let y: number | undefined;
+        if (pet) {
+            const b = pet.getBounds();
+            const area = screen.getDisplayMatching(b).workArea;
+            x = b.x - width - 12 >= area.x ? b.x - width - 12 : Math.min(b.x + b.width + 12, area.x + area.width - width);
+            y = Math.max(area.y, Math.min(b.y + b.height - height, area.y + area.height - height));
+        }
+        const win = new BrowserWindow({
+            width,
+            height,
+            x,
+            y,
+            title: kind === "history" ? "聊天记录 · 弗洛洛" : "对话设置 · 弗洛洛",
+            useContentSize: true,
+            minWidth: 320,
+            minHeight: 360,
+            resizable: kind === "history",
+            minimizable: true,
+            maximizable: false,
+            fullscreenable: false,
+            backgroundColor: "#1b1424",
+            autoHideMenuBar: true,
+            webPreferences: { preload: host.preload, contextIsolation: true, nodeIntegration: false, sandbox: false }
+        });
+        win.on("closed", () => windows.delete(kind));
+        if (process.env["PHROLOVA_DEBUG"]) {
+            win.webContents.on("console-message", (e) => console.log(`[chat:${kind}:${e.level}] ${e.message}`));
+        }
+        windows.set(kind, win);
+        host.loadPage(win, "chat.html", kind);
+    }
+
+    // ---- status ----
+
+    function status(): ChatStatus {
+        const key = fake ? null : keys.get();
+        return {
+            hasKey: fake || !!key,
+            keySource: fake ? "fake" : (key?.source ?? null),
+            settings: settings(),
+            todayUsd: ledger.todayUsd(),
+            monthUsd: ledger.monthUsd(),
+            memoryDir,
+            hotkeyOk
+        };
+    }
+
+    function updateSettings(patch: Partial<ChatSettings>): ChatStatus {
+        const config = host.getConfig();
+        const before = config.chat;
+        config.chat = normalizeChatSettings({ ...before, ...patch });
+        host.saveConfig();
+        if (config.chat.hotkey !== before.hotkey) registerHotkey();
+        broadcast("chat:status", status());
+        return status();
+    }
+
+    const scheduler = new ProactiveScheduler();
+
+    // ---- IPC ----
+
+    ipcMain.handle("chat:send", (_e, text: string, source: ChatSource, meta?: SendMeta) => core.send(String(text ?? ""), source ?? "pet", meta ?? {}));
+    ipcMain.on("chat:interrupt", (_e, reason: InterruptReason) => core.interrupt(reason ?? "manual"));
+    ipcMain.on("chat:set-context", (_e, ctx: ChatContext | null) => core.setContext(ctx));
+    ipcMain.on("chat:playback", (_e, p: Playback) => core.reportPlayback(p));
+    ipcMain.on("chat:poke", () => core.notePoke());
+    ipcMain.handle("chat:pet-ready", () => {
+        const decision = scheduler.startup(proactiveInput());
+        return decision ? core.proactive(decision.reason) : false;
+    });
+    ipcMain.handle("chat:status", () => status());
+    ipcMain.handle("chat:set-settings", (_e, patch: Partial<ChatSettings>) => updateSettings(patch ?? {}));
+    ipcMain.handle("chat:set-key", async (_e, key: string) => {
+        key = String(key ?? "").trim();
+        if (!key) return { ok: false, message: "密钥是空的" };
+        const check = await testKey(key);
+        if (!check.ok) {
+            const message =
+                check.kind === "auth" ? "这个密钥无效（Claude 拒绝了它）" : check.kind === "network" ? "连不上 Claude，检查一下网络再试" : `检查密钥时出错：${check.message}`;
+            return { ok: false, message };
+        }
+        if (!keys.set(key)) return { ok: false, message: "这台电脑不能加密保存密钥（钥匙串不可用）" };
+        broadcast("chat:status", status());
+        return { ok: true, message: "已保存" };
+    });
+    ipcMain.handle("chat:clear-key", () => {
+        keys.clear();
+        broadcast("chat:status", status());
+        return status();
+    });
+    ipcMain.handle("chat:history-days", () => memory.listLogDays());
+    ipcMain.handle("chat:history-day", (_e, day: string) => (/^\d{4}-\d{2}-\d{2}$/.test(String(day)) ? memory.readLog(day) : []));
+    ipcMain.on("chat:open-memory", () => {
+        memory.ensure();
+        void shell.openPath(memoryDir);
+    });
+    ipcMain.on("chat:open-window", (_e, kind: "history" | "settings") => openWindow(kind === "settings" ? "settings" : "history"));
+    ipcMain.handle("chat:consolidate", () => core.consolidateNow());
+
+    // ---- speaking first, and the day changing ----
+
+    const proactiveInput = (): Parameters<ProactiveScheduler["tick"]>[0] => ({
+        now: new Date(),
+        idleSec: powerMonitor.getSystemIdleTime(),
+        enabled: settings().proactive && status().hasKey,
+        countToday: memory.proactiveCount(),
+        busy: core.busy(),
+        lastChatAt: core.lastChat()
+    });
+    let lastDay = memory.today();
+    const timer = setInterval(() => {
+        const decision = scheduler.tick(proactiveInput());
+        if (decision) core.proactive(decision.reason, decision.awayMs);
+        // A new day (4 AM): fold yesterday's talk into memory
+        const today = memory.today();
+        if (today !== lastDay) {
+            lastDay = today;
+            if (!core.busy()) void core.consolidateNow();
+        }
+    }, 30_000);
+
+    // A conversation from last time that was never folded into memory (the app quit too fast, or crashed)
+    const startupConsolidation = setTimeout(() => {
+        if (!core.busy() && memory.unconsolidated().some((e) => e.role === "user")) void core.consolidateNow();
+    }, 20_000);
+
+    registerHotkey();
+
+    return {
+        openInput,
+        menuItems: () => {
+            const s = settings();
+            const st = status();
+            return [
+                { label: "和她说话", accelerator: s.hotkey || undefined, registerAccelerator: false, click: openInput },
+                { label: "聊天记录", click: () => openWindow("history") },
+                {
+                    label: "她的记忆",
+                    submenu: [
+                        { label: "打开记忆文件夹", click: () => void shell.openPath((memory.ensure(), memoryDir)) },
+                        { label: "现在整理记忆", enabled: st.hasKey, click: () => void core.consolidateNow() }
+                    ]
+                },
+                {
+                    label: "对话设置",
+                    submenu: [
+                        {
+                            label: "主动说话",
+                            type: "checkbox",
+                            checked: s.proactive,
+                            click: (item) => void updateSettings({ proactive: item.checked })
+                        },
+                        { label: "模型、密钥、快捷键…", click: () => openWindow("settings") },
+                        { type: "separator" },
+                        { label: `今天花费 $${st.todayUsd.toFixed(2)} · 本月 $${st.monthUsd.toFixed(2)}`, enabled: false }
+                    ]
+                }
+            ];
+        },
+        shutdown: async () => {
+            clearInterval(timer);
+            clearTimeout(startupConsolidation);
+            globalShortcut.unregisterAll();
+            await core.shutdown();
+        }
+    };
+}

@@ -1,0 +1,126 @@
+// Types shared by the chat core (main process), the pet window, the chat windows, and later the voice
+// and "home" features. Everything here is plain data so it can cross IPC.
+
+/** The emotions Claude may tag a sentence with; each maps to facial morphs on the pet */
+export const EMOTIONS = ["平静", "微笑", "轻笑", "害羞", "不悦", "惊讶", "哀伤", "思考"] as const;
+export type Emotion = (typeof EMOTIONS)[number];
+
+/** Actions Claude may tag a sentence with. The first three are done with head bones; the rest need VMD motions */
+export const ACTIONS = ["点头", "摇头", "歪头", "抬手指挥", "抱臂", "行礼"] as const;
+export type Action = (typeof ACTIONS)[number];
+
+export type ChatSource = "pet" | "home" | "voice";
+export type InterruptReason = "user_speaking" | "new_message" | "manual";
+/** done = finished; interrupted; budget = daily spending cap reached (a local line was shown);
+ *  silent = she chose not to speak first; error = an `error` event came right before */
+export type EndReason = "done" | "interrupted" | "budget" | "silent" | "error";
+export type PlaybackPhase = "start" | "progress" | "end";
+
+export interface SendMeta {
+    /** Emotion the speech recogniser heard in the user's voice (a hint, not a fact) */
+    userEmotion?: string;
+}
+
+/** What the "home" feature tells the chat core about where she is; null fields = not at home */
+export interface ChatContext {
+    place: string | null;
+    furniture: string[] | null;
+}
+
+/** Voice playback progress, reported by the voice feature and re-broadcast to every window */
+export interface Playback {
+    turnId: number;
+    index: number;
+    phase: PlaybackPhase;
+    /** Position in the sentence's `speak` text */
+    charIndex?: number;
+}
+
+export type ChatEvent =
+    | { type: "user"; text: string; source: ChatSource }
+    | { type: "start"; turnId: number; proactive: boolean }
+    | {
+          type: "sentence";
+          turnId: number;
+          /** 0-based; (turnId, index) is unique */
+          index: number;
+          /** Text to show: tags removed */
+          display: string;
+          /** Text to speak: also without stage directions in brackets, emoji and decorative symbols */
+          speak: string;
+          emotion: Emotion;
+          action: Action | null;
+          /** A furniture name from the latest setContext, or null */
+          goTo: string | null;
+      }
+    | ({ type: "playback" } & Playback)
+    | { type: "end"; turnId: number; reason: EndReason }
+    | { type: "error"; turnId: number; message: string; fallbackLine: string };
+
+export type ChatModelId = "claude-sonnet-5-5" | "claude-opus-5-5" | "claude-haiku-5-5";
+
+export const CHAT_MODELS: { id: ChatModelId; label: string; note: string }[] = [
+    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5（推荐）", note: "开口最快，中文角色扮演够好" },
+    { id: "claude-opus-5-5", label: "Claude Opus 5.5", note: "更细腻，开口慢一些，费用约 2 倍" },
+    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", note: "最便宜，角色味道弱" }
+];
+
+export interface ChatSettings {
+    /** Model for talking */
+    model: ChatModelId;
+    /** Model for folding conversations into memory (one call per conversation, so a slower, finer model is fine) */
+    memoryModel: ChatModelId;
+    /** Let her speak first: at startup, when you come back, late at night */
+    proactive: boolean;
+    /** Global shortcut that opens the input bar (Electron accelerator syntax) */
+    hotkey: string;
+    /** Stop calling Claude for the rest of the day once this much (USD) has been spent */
+    dailyBudgetUsd: number;
+}
+
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
+    model: "claude-sonnet-5-5",
+    memoryModel: "claude-opus-5-5",
+    proactive: true,
+    hotkey: "Alt+Space",
+    dailyBudgetUsd: 5
+};
+
+/** One line in a day's chat log (聊天记录/YYYY-MM-DD.jsonl) */
+export interface LogEntry {
+    /** ISO time */
+    t: string;
+    role: "user" | "assistant" | "event";
+    /** What was shown / said (no tags) */
+    text: string;
+    /** Assistant only: the reply as Claude wrote it, tags included */
+    raw?: string;
+    source?: ChatSource;
+    interrupted?: boolean;
+    proactive?: boolean;
+}
+
+export interface HistoryDay {
+    day: string;
+    entries: LogEntry[];
+}
+
+export interface ChatStatus {
+    hasKey: boolean;
+    /** Where the key comes from */
+    keySource: "saved" | "env" | "fake" | null;
+    settings: ChatSettings;
+    todayUsd: number;
+    monthUsd: number;
+    memoryDir: string;
+    /** False when the shortcut could not be registered (taken by another app) */
+    hotkeyOk: boolean;
+}
+
+export function isEmotion(s: string): s is Emotion {
+    return (EMOTIONS as readonly string[]).includes(s);
+}
+
+export function isAction(s: string): s is Action {
+    return (ACTIONS as readonly string[]).includes(s);
+}
