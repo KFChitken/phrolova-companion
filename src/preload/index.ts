@@ -15,6 +15,7 @@ import type {
     SendMeta
 } from "../shared/chat";
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
+import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
@@ -187,6 +188,13 @@ const api = {
     reportStatus: (status: PetStatus): void => ipcRenderer.send("status:report", status),
     /** Where her feet are in the window and how big a scene unit is, for falling and landing */
     reportMetrics: (m: { footRatio: number; worldPerPx: number }): void => ipcRenderer.send("pet:metrics", m),
+    /** How far the model reaches (posed), so the window can grow around wings, crowns, long hair */
+    reportExtent: (e: ModelExtent): void => ipcRenderer.send("pet:extent", e),
+    /** The part of the scene the window shows now (null = the plain framing) */
+    getPetFrame: (): Promise<PetFrame | null> => ipcRenderer.invoke("pet:get-frame"),
+    onPetFrame: (cb: (frame: PetFrame | null) => void): void => {
+        ipcRenderer.on("pet:frame", (_e, frame: PetFrame | null) => cb(frame));
+    },
     /** She finished turning: save the angle */
     reportRotation: (degrees: number): void => ipcRenderer.send("rotation:report", degrees),
     /** Fade-out finished: the main process can hide the window */
@@ -195,8 +203,8 @@ const api = {
         ipcRenderer.on("pet:rotate-to", (_e, degrees: number) => cb(degrees));
     },
     /** The window moved (screen position of its top-left corner) */
-    onPos: (cb: (p: { x: number; y: number }) => void): void => {
-        ipcRenderer.on("pet:pos", (_e, p: { x: number; y: number }) => cb(p));
+    onPos: (cb: (p: { x: number; y: number; jump?: boolean }) => void): void => {
+        ipcRenderer.on("pet:pos", (_e, p: { x: number; y: number; jump?: boolean }) => cb(p));
     },
     onAir: (cb: (on: boolean) => void): void => {
         ipcRenderer.on("pet:air", (_e, on: boolean) => cb(on));
