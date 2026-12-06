@@ -83,6 +83,11 @@ export async function createStage(canvas: HTMLCanvasElement, opts: StageOptions)
     engine.setHardwareScalingLevel(1 / (opts.resolution ?? Math.min(window.devicePixelRatio, 2)));
 
     const scene = new Scene(engine);
+    // The app handles the mouse itself (main.ts). Babylon's own pointer input calls preventDefault() on every
+    // pointerdown, which stops the browser from sending mousedown / mouseup: clicking and dragging her did nothing.
+    // It would also pick meshes on every mouse move, which nothing here uses. (The home turns it back on for its
+    // layout gizmos; it listens to pointer events, which preventDefault does not stop.)
+    scene.detachControl();
     scene.clearColor = opts.opaque ? new Color4(0.05, 0.045, 0.06, 1) : new Color4(0, 0, 0, 0);
 
     const camera = new FreeCamera("camera", new Vector3(0, 10, -40), scene);

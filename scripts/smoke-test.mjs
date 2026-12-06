@@ -6,6 +6,8 @@
 //   5. the Snowbreak render style loads and classifies the face / hair / clothes materials
 //   6. a saved position on a screen that is gone is brought back; she drops onto the bottom of the screen
 //   7. turning: trackpad swipe and the "转身" presets, saved to the config
+//   7b. the mouse, for real: hovering is found from the cursor position main reports; a click makes her talk;
+//       press-and-drag moves her window, lifts her, and she falls back down when let go
 //   8. carried: arms lift; hiding fades out, hides the window and stops rendering; showing brings her back
 //   9. falling onto a window below, following it when it moves, falling again when it closes; chest spring and squat
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
@@ -306,6 +308,57 @@ try {
     check(st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `she stands on the bottom of the screen (gap ${footGap(st).toFixed(1)} px)`);
     check(st.tray, "menu bar icon created");
     console.log(`  info  global shortcut: ${st.shortcut ?? "not registered on this system"}`);
+
+    // Hovering is detected from the cursor position the main process reports, not only from mouse-move events
+    // (macOS sends none to a click-through window while another app is in front, so clicks went to the window behind)
+    check(st.ignoringMouse === true, "click-through while the cursor is elsewhere");
+    const overHer = { x: st.bounds.x + Math.round(st.bounds.width / 2), y: st.bounds.y + Math.round(st.bounds.height * 0.45) };
+    await hooks("h.setFakeCursor(a)", overHer);
+    await sleep(300);
+    check((await state()).ignoringMouse === false, "cursor over her body: the window takes the mouse, without any mouse-move event");
+    await hooks("h.setFakeCursor(a)", { x: st.bounds.x + 4, y: st.bounds.y + 4 });
+    await sleep(300);
+    check((await state()).ignoringMouse === true, "cursor over the empty corner of the window: click-through again");
+    await hooks("h.setFakeCursor(a)", { x: st.bounds.x - 50, y: st.bounds.y + 100 });
+    await sleep(300);
+    check((await state()).ignoringMouse === true, "cursor outside the window: click-through");
+    // keep the reported cursor over her from here on: on xvfb the real cursor is not where the test's mouse is
+    await hooks("h.setFakeCursor(a)", overHer);
+    await sleep(300);
+
+    // a click on her: she reacts with one of her poke lines
+    const POKE = ["你在找我吗", "这一乐章还没有结束", "指挥棒可不是用来戳的", "旋律还在继续", "节拍，有点乱"];
+    await run.pet.mouse.click(overHer.x - st.bounds.x, overHer.y - st.bounds.y);
+    const poked = await run.pet
+        .waitForFunction((lines) => lines.some((l) => document.getElementById("bubble")?.textContent?.includes(l)), POKE, { timeout: 5_000 })
+        .then(() => true, () => false);
+    check(poked, "clicking her makes her say a line");
+    await sleep(1500); // let the fall a click starts settle
+
+    // press on her and drag: the window follows the cursor, she is lifted, and she falls back down when let go
+    const start = (await state()).bounds;
+    const local = { x: overHer.x - start.x, y: overHer.y - start.y };
+    await run.pet.mouse.move(local.x, local.y);
+    await run.pet.mouse.down();
+    for (let i = 1; i <= 10; i++) {
+        await hooks("h.setFakeCursor(a)", { x: overHer.x - 30 * i, y: overHer.y - 25 * i });
+        await run.pet.mouse.move(local.x - 3 * i, local.y - 2 * i); // the page sees the mouse move a little
+        await sleep(40);
+    }
+    await sleep(300);
+    const carried = await state();
+    const held = await run.pet.evaluate(() => window.__phrolova.motion.held);
+    check(carried.dragging && near(carried.bounds.x, start.x - 300, 2) && near(carried.bounds.y, start.y - 250, 2), `dragging moves her window with the cursor (${carried.bounds.x}, ${carried.bounds.y})`);
+    check(held > 0.3, `she is lifted while carried (held ${held.toFixed(2)})`);
+    await run.pet.mouse.up();
+    await sleep(2500);
+    st = await state();
+    check(!st.dragging && st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `let go: she falls back to the bottom of the screen (gap ${footGap(st).toFixed(1)})`);
+    await hooks("h.resetPosition()");
+    await sleep(1500);
+    st = await state();
+    await hooks("h.setFakeCursor(a)", { x: st.bounds.x + Math.round(st.bounds.width / 2), y: st.bounds.y + Math.round(st.bounds.height * 0.45) });
+    await sleep(300);
 
     // turning
     const facingX = () =>
@@ -799,6 +852,33 @@ try {
         await sleep(2500);
         await homePage.screenshot({ path: join(shots, "home-layout.png") });
     }
+    // dragging the gizmo's red arrow with the mouse moves the selected point along it
+    await homePage.evaluate((id) => window.__home.layoutMode.test.select(id), ids.win);
+    await sleep(3000);
+    const winBefore = await homePage.evaluate((id) => [...window.__home.layout.points.find((p) => p.id === id).pos], ids.win);
+    const centre = await homePage.evaluate((p) => window.__home.screenOf(p), winBefore);
+    const alongX = await homePage.evaluate((p) => window.__home.screenOf([p[0] + 1, p[1], p[2]]), winBefore);
+    const axis = { x: alongX.x - centre.x, y: alongX.y - centre.y };
+    const axisLength = Math.hypot(axis.x, axis.y) || 1;
+    let winAfter = winBefore;
+    for (const d of [30, 45, 60, 80, 100]) {
+        const sx = centre.x + (axis.x / axisLength) * d;
+        const sy = centre.y + (axis.y / axisLength) * d;
+        await homePage.mouse.move(sx, sy);
+        await sleep(300);
+        await homePage.mouse.down();
+        await sleep(200);
+        await homePage.mouse.move(sx + (axis.x / axisLength) * 50, sy + (axis.y / axisLength) * 50, { steps: 5 });
+        await sleep(300);
+        await homePage.mouse.up();
+        await sleep(600);
+        winAfter = await homePage.evaluate((id) => [...window.__home.layout.points.find((p) => p.id === id).pos], ids.win);
+        if (Math.abs(winAfter[0] - winBefore[0]) > 0.3) break;
+    }
+    check(
+        Math.abs(winAfter[0] - winBefore[0]) > 0.3 && near(winAfter[2], winBefore[2], 0.05),
+        `dragging the gizmo arrow moves the point (x ${winBefore[0].toFixed(1)} → ${winAfter[0].toFixed(1)})`
+    );
     await homePage.evaluate(() => window.__home.layoutMode.toggle(false));
     await sleep(1500);
     const layoutFile = await homeHooks("return h.home.layoutPath(a)", roomPath);

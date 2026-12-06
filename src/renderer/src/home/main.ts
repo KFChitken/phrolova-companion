@@ -86,6 +86,10 @@ async function boot(): Promise<void> {
     // ---------- the scene ----------
     const resolution = (h: HomeSettings): number => (h.quality === "high" ? Math.min(window.devicePixelRatio, 2) : Math.min(window.devicePixelRatio, 1.5));
     const stage = await createStage(canvas, { physics: config.physics, opaque: true, resolution: resolution(home), manualLoop: true });
+    // the layout mode's gizmo arrows need Babylon's own pointer input (the stage turns it off for the pet); the home's
+    // clicks use pointer events, which it does not block. Hover picking is the home's own, so none on every move.
+    stage.scene.attachControl();
+    stage.scene.skipPointerMovePicking = true;
 
     let roomObj: LoadedObject;
     try {
