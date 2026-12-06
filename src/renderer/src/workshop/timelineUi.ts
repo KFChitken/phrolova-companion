@@ -260,7 +260,7 @@ export class TimelineUi {
             textContent: `音乐「${music.name}」${shift}${media.musicOn ? "" : "（关着）"}`,
             title: "左右拖动：音乐提前或推后（按住 Shift 拖得更细）"
         });
-        bar.addEventListener("pointerdown", (e) => this.dragMusic(e, bar));
+        bar.addEventListener("pointerdown", (e) => this.dragMusic(e));
         row.append(bar);
         this.keysBox.append(row);
         const on = el("input", { type: "checkbox", checked: media.musicOn, data: { act: "on" } });
@@ -287,24 +287,24 @@ export class TimelineUi {
     }
 
     /** Drag the music's bar: it starts earlier or later */
-    private dragMusic(e: PointerEvent, bar: HTMLElement): void {
+    private dragMusic(e: PointerEvent): void {
         e.stopPropagation();
         e.preventDefault();
         const media = this.deps.media;
         const from = media.offset;
         const x0 = e.clientX;
         const perPx = this.span() / Math.max(1, this.track.clientWidth);
-        bar.setPointerCapture(e.pointerId);
+        // the rows are drawn anew as the music moves (this bar goes with them): follow the mouse on the window
         const move = (ev: PointerEvent): void => {
             const scale = ev.shiftKey ? 0.2 : 1;
             media.setOffset(from + (ev.clientX - x0) * perPx * scale);
         };
         const up = (): void => {
-            bar.removeEventListener("pointermove", move);
-            bar.removeEventListener("pointerup", up);
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", up);
         };
-        bar.addEventListener("pointermove", move);
-        bar.addEventListener("pointerup", up);
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
     }
 
     /** One person's row: the selected one's keyframes can be dragged; the others' are shown */
@@ -312,7 +312,7 @@ export class TimelineUi {
         const file = a.fileMotion;
         if (file) {
             row.append(el("div", { cls: "tl-file", style: `width:${this.x(file.animation.endFrame)}px`, textContent: `打开的动作「${motionTitle(file)}」（只能播放）` }));
-            if (editable && this.deps.actors().length === 1) {
+            if (editable && this.rowCount() === 1) {
                 row.append(el("div", { cls: "tl-hint", textContent: `正在播放打开的动作「${file.name}」：可以播放、暂停、拖进度，「取出这一帧」后接着改。` }));
             }
             return;

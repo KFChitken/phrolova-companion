@@ -641,7 +641,7 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     const dir = join(workshopDir, "动作", "舞蹈包");
     mkdirSync(dir, { recursive: true });
     copyFileSync(join(workshopDir, "动作", "别处的动作.vmd"), join(dir, "dance.vmd"));
-    writeFileSync(join(dir, "camera.vmd"), cameraVmd([[0, -60], [120, -15]]));
+    writeFileSync(join(dir, "camera.vmd"), cameraVmd([[0, -50], [240, -20]]));
     writeFileSync(join(dir, "face.vmd"), faceVmd());
     writeFileSync(join(dir, "music.wav"), wav(3));
     const media = () =>
