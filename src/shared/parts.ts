@@ -1,0 +1,145 @@
+// Parts of a model that can be hidden, and which model folders are safe to move to the Trash.
+// Pure functions (no Electron / Babylon imports) so they can be unit-tested with plain Node.
+
+/** A switch the model's author built in: a material morph that hides (or shows) specific parts */
+export interface PartSwitch {
+    name: string;
+    /** Materials it changes, for highlighting them in the pet */
+    materials: string[];
+}
+
+/** What the pet reports after loading a model */
+export interface ModelParts {
+    /** One key per material, in model order (see partKeys); each one is a part that can be hidden */
+    parts: string[];
+    /** A rough guess of what each part is (头发, 脸, 衣服/饰品...), same order as parts */
+    kinds: string[];
+    switches: PartSwitch[];
+    /** Parts whose material is fully transparent until a switch shows them */
+    unseen: string[];
+}
+
+/** What the user chose for one model */
+export interface PartChoice {
+    hidden: string[];
+    switchesOn: string[];
+}
+
+/** What the hide-parts window shows */
+export interface PartsWindowState {
+    modelName: string | null;
+    /** null while the pet is still loading the model */
+    model: ModelParts | null;
+    choice: PartChoice;
+}
+
+/** The subset of a PMX morph this needs (babylon-mmd's metadata has this shape) */
+export interface MorphInfo {
+    name: string;
+    /** 0 = group morph, 8 = material morph */
+    type: number;
+    elements?: readonly { index: number; type: number; diffuse: ArrayLike<number> }[];
+    /** Group morphs: the morphs they drive */
+    indices?: ArrayLike<number>;
+    ratios?: ArrayLike<number>;
+}
+
+const GROUP_MORPH = 0;
+const MATERIAL_MORPH = 8;
+const MULTIPLY = 0;
+
+/**
+ * A stable, unique key per material: its name, with " #2", " #3"... added when several materials share a name,
+ * and "部件 N" for a material without a name.
+ */
+export function partKeys(materialNames: readonly string[]): string[] {
+    const seen = new Map<string, number>();
+    return materialNames.map((name, i) => {
+        const base = name.trim() || `部件 ${i + 1}`;
+        const n = (seen.get(base) ?? 0) + 1;
+        seen.set(base, n);
+        return n === 1 ? base : `${base} #${n}`;
+    });
+}
+
+/** Material indices a material morph makes appear or disappear, or null if it is not such a switch */
+function switchedMaterials(m: MorphInfo, materialCount: number): number[] | null {
+    if (m.type !== MATERIAL_MORPH || !m.elements?.length) return null;
+    // index -1 means "every material" (e.g. "透過"): that hides the whole model, not a part
+    if (m.elements.some((e) => e.index < 0 || e.index >= materialCount)) return null;
+    const changesOpacity = m.elements.some((e) => (e.type === MULTIPLY ? e.diffuse[3]! < 1 : e.diffuse[3]! !== 0));
+    return changesOpacity ? m.elements.map((e) => e.index) : null;
+}
+
+/**
+ * Switches the model's author built in: material morphs that make specific parts disappear or appear (they multiply
+ * a material's opacity below 1, or add to it), and group morphs made only of such switches.
+ * `parts` is partKeys() of the model's materials.
+ */
+export function findPartSwitches(morphs: readonly MorphInfo[], parts: readonly string[]): PartSwitch[] {
+    const direct = morphs.map((m) => switchedMaterials(m, parts.length));
+    const out: PartSwitch[] = [];
+    morphs.forEach((m, i) => {
+        let indices = direct[i];
+        if (!indices && m.type === GROUP_MORPH && m.indices && m.indices.length > 0) {
+            const used = Array.from(m.indices).filter((_, k) => (m.ratios?.[k] ?? 1) > 0);
+            if (used.length > 0 && used.every((j) => direct[j])) indices = used.flatMap((j) => direct[j]!);
+        }
+        if (indices) out.push({ name: m.name, materials: [...new Set(indices.map((k) => parts[k]!))] });
+    });
+    return out;
+}
+
+/** Keep only parts and switches the model really has, without duplicates, in model order */
+export function cleanPartChoice(model: ModelParts, raw: { hidden?: unknown; switchesOn?: unknown }): PartChoice {
+    const pick = (list: unknown, known: readonly string[]): string[] => {
+        const wanted = new Set(Array.isArray(list) ? list.filter((v): v is string => typeof v === "string") : []);
+        return known.filter((k) => wanted.has(k));
+    };
+    return {
+        hidden: pick(raw.hidden, model.parts),
+        switchesOn: pick(
+            raw.switchesOn,
+            model.switches.map((s) => s.name)
+        )
+    };
+}
+
+/** Folder separator handling without node:path, so this also runs in the renderer */
+function split(path: string, ignoreCase = false): string[] {
+    const p = path.normalize("NFC").replace(/\\/g, "/").replace(/\/+$/, "");
+    return (ignoreCase ? p.toLowerCase() : p).split("/");
+}
+
+const startsWith = (path: string[], prefix: string[]): boolean => prefix.length <= path.length && prefix.every((part, i) => part === path[i]);
+
+/** Top-level folders of the system: nothing in them is a model folder of the user's */
+const SYSTEM_ROOTS = ["Applications", "Library", "System", "usr", "bin", "sbin", "etc", "var", "private", "opt", "Windows", "Program Files", "Program Files (x86)", "ProgramData"];
+
+/**
+ * Why a model's folder must not be moved to the Trash together with the model, or null if it may.
+ * Refused: a disk or volume root and top-level folders, system folders, the home folder and anything above it,
+ * folders directly in the home folder (Downloads, Desktop, Documents…), the home Library, and folders that hold any
+ * other file the app uses or another model / motion file (`otherFiles`).
+ * `ignoreCase` for macOS and Windows, whose file names are not case-sensitive.
+ */
+export function trashBlockReason(folder: string, opts: { home: string; otherFiles: string[]; ignoreCase?: boolean }): string | null {
+    const ic = opts.ignoreCase ?? false;
+    const f = split(folder, ic);
+    const home = split(opts.home, ic);
+    const fold = (s: string): string => (ic ? s.toLowerCase() : s);
+    const name = split(folder).pop() ?? "";
+    // f[0] is "" for "/x/y" and the drive ("c:") for "C:/x/y", so f[1] is always the top-level folder
+    if (f.length <= 1 || (f.length <= 3 && f[1] === fold("Volumes"))) return "这是整块磁盘";
+    if (startsWith(home, f)) return "这是你的个人文件夹";
+    if (!startsWith(f, home) && SYSTEM_ROOTS.some((r) => fold(r) === f[1])) return "这是系统文件夹";
+    if (f.length <= 2) return `「${name}」是系统里的大文件夹`;
+    if (f.length === home.length + 1 && startsWith(f, home)) return `「${name}」是个人文件夹下的大文件夹`;
+    if (startsWith(f, [...home, fold("Library")]) || startsWith(f, [...home, fold("AppData")])) return "这是系统文件夹";
+    const inside = opts.otherFiles.find((p) => {
+        const c = split(p, ic);
+        return c.length > f.length && startsWith(c, f);
+    });
+    if (inside) return `这个文件夹里还有别的模型或动作（${split(inside).pop()}），一起扔会把它也扔掉`;
+    return null;
+}
