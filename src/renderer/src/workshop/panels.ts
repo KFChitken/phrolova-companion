@@ -8,8 +8,11 @@ import { FACE_GROUPS, FACE_PRESETS, resolvePreset } from "../../../shared/faces"
 import { CURL_DEGREES, curlAngles, FINGER_LABEL, FINGERS, fingerBones, HAND_SHAPES, type Finger } from "../../../shared/hands";
 import { nameKey } from "../../../shared/poseMap";
 import {
+    currentLook,
     DEFAULT_SNOWBREAK,
     LIGHT_PRESETS,
+    LOOKS,
+    withLook,
     type Gaze,
     type WorkshopSettings,
     type WorkshopTab
@@ -32,6 +35,8 @@ export interface PanelCtx {
     gizmo: PoseGizmo;
     applyLight: () => void;
     applyRender: () => void;
+    /** Lights and rendering were replaced together (a look): apply both and rebuild the tabs */
+    lookChanged: () => void;
     /** The pet's arm pose for the open model (「从桌宠的手臂姿势开始」) */
     petArmPose: () => ArmPose | null;
     /** Pose from the pet's arm settings (worked out with the open model's own rest pose) */
@@ -209,9 +214,14 @@ function lightTab(ctx: PanelCtx): Tab {
             add("高度", () => l().sunElevation, (v) => (l().sunElevation = v), -10, 90, 1, deg),
             add("亮度", () => l().sunIntensity, (v) => (l().sunIntensity = v), 0, 3)
         ),
-        section("环境光", add("亮度", () => l().ambientIntensity, (v) => (l().ambientIntensity = v), 0, 2)),
+        section(
+            "环境光",
+            add("亮度", () => l().ambientIntensity, (v) => (l().ambientIntensity = v), 0, 2),
+            add("上亮下暗", () => l().ambientFalloff, (v) => (l().ambientFalloff = v), 0, 1),
+            note("「上亮下暗」越大，朝下的地方（下巴底、胸下、腿内侧）越暗，像真实房间里的光。")
+        ),
         section("轮廓光", rim, add("亮度", () => l().rimIntensity, (v) => (l().rimIntensity = v), 0, 3)),
-        section("影子", shadow, add("柔和度", () => l().shadowSoftness, (v) => (l().shadowSoftness = v), 0, 1)),
+        section("影子", shadow, add("柔和度", () => l().shadowSoftness, (v) => (l().shadowSoftness = v), 0, 1), note("这里是地面上的影子；投在她身上的影子在「渲染 → 明暗」里开。")),
         section(
             "背景",
             el("label", { cls: "check" }, bgColor, "纯色"),
@@ -240,6 +250,7 @@ function renderTab(ctx: PanelCtx): Tab {
     const apply = (): void => {
         ctx.applyRender();
         ctx.save();
+        buildLooks();
     };
     const add = (label: string, get: () => number, set: (v: number) => void, min: number, max: number, step = 0.01, format?: (v: number) => string, title = ""): HTMLElement => {
         const row = slider(label, get(), { min, max, step, format, title, input: (v) => { set(v); apply(); } });
@@ -276,6 +287,57 @@ function renderTab(ctx: PanelCtx): Tab {
     );
     styleBox.append(styleChoice, snowbreak);
 
+    // one click: lights and rendering together
+    const lookHint = note("");
+    const lookBox = el("div");
+    const buildLooks = (): void => {
+        const on = currentLook(ctx.settings.light, r());
+        lookBox.replaceChildren(
+            buttons(
+                LOOKS.map((look) => ({
+                    label: look.label,
+                    title: look.hint,
+                    on: look.id === on,
+                    id: `look-${look.id}`,
+                    click: () => {
+                        const next = withLook(r(), look);
+                        ctx.settings.light = next.light;
+                        ctx.settings.render = next.render;
+                        ctx.save();
+                        ctx.lookChanged();
+                        toast(`换上了「${look.label}」`);
+                    }
+                }))
+            )
+        );
+        lookHint.textContent = on
+            ? LOOKS.find((l) => l.id === on)!.hint
+            : "一键换整套灯光和渲染（不动画质、景深、物理）。鼠标停在按钮上看说明；换上之后还可以接着调。";
+    };
+
+    // light and shade
+    const shadingChoice = choice(
+        "明暗过渡",
+        r().shading,
+        [
+            { value: "toon", label: "模型自带（卡通）" },
+            { value: "soft", label: "柔和渐变" }
+        ],
+        (v) => {
+            r().shading = v;
+            apply();
+            sync();
+        }
+    );
+    const softBox = el(
+        "div",
+        {},
+        add("柔和度", () => r().softness, (v) => (r().softness = v), 0, 1, 0.01, undefined, "0 = 一条清楚的明暗线（卡通），1 = 像真实光线一样慢慢变暗"),
+        add("暗部深浅", () => r().shadowDepth, (v) => (r().shadowDepth = v), 0, 1, 0.01, undefined, "背光那一面有多暗")
+    );
+    const selfShadow = checkbox("身上的影子（头发投在脸上、手臂投在身上…）", r().selfShadow, (on) => { r().selfShadow = on; apply(); });
+    const filmic = checkbox("高光柔和（像照片，亮处不会一片死白）", r().filmic, (on) => { r().filmic = on; apply(); });
+
     const outline = checkbox("描边", r().outline, (on) => { r().outline = on; apply(); });
     const outlineOwn = checkbox("统一描边颜色", r().outlineColor !== null, (on) => {
         r().outlineColor = on ? (outlineColorInput.value || "#000000") : null;
@@ -295,7 +357,16 @@ function renderTab(ctx: PanelCtx): Tab {
     const root = el(
         "div",
         {},
+        section("一键效果", lookBox, lookHint),
         section("风格", styleBox),
+        section(
+            "明暗",
+            shadingChoice,
+            softBox,
+            selfShadow,
+            add("缝隙暗影", () => r().ao, (v) => (r().ao = v), 0, 2, 0.01, (v) => (v > 0 ? v.toFixed(2) : "关"), "腋下、胸下、两腿之间、衣服褶皱这些地方变暗，体积感更强"),
+            filmic
+        ),
         section("描边", outline, add("粗细", () => r().outlineScale, (v) => (r().outlineScale = v), 0, 4, 0.01, times), outlineOwn, outlineColorRow),
         section(
             "后期效果",
@@ -328,7 +399,12 @@ function renderTab(ctx: PanelCtx): Tab {
         for (const s of sliders) s.row.set(s.get());
         snowbreak.hidden = r().style !== "snowbreak";
         (styleChoice.querySelector("select") as HTMLSelectElement).value = r().style;
+        (shadingChoice.querySelector("select") as HTMLSelectElement).value = r().shading;
+        softBox.hidden = r().shading !== "soft";
+        buildLooks();
         for (const [box, on] of [
+            [selfShadow, r().selfShadow],
+            [filmic, r().filmic],
             [outline, r().outline],
             [outlineOwn, r().outlineColor !== null],
             [dof, r().dof],

@@ -8,7 +8,9 @@
 //   picture; a camera-only .vmd says it moves no one instead of "playing"
 //   zoom 50 wheel steps toward her: no limit, the near plane keeps up, the camera never goes through her
 //   transparent background: the screenshot is a PNG with see-through pixels, at 2× the view
-//   switching to a second model keeps the pose and lists what it lacks (惊); the pet is left alone
+//   looks (一键效果): 柔光写实 swaps every toon texture for the soft gradient, turns on self-shadow and ambient
+//   occlusion (before the colour grading), the grey backdrop is shown as picked; the 描边 box works; MMD 原样 undoes it all
+//   switching to a second model keeps the pose (and the look) and lists what it lacks (惊); the pet is left alone
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -298,6 +300,57 @@ export async function workshopSmoke(t) {
         check(Math.abs(alpha.size.width - view.width * 2) <= 2, `the screenshot is 2× the view (${alpha.size.width}×${alpha.size.height})`);
     }
 
+    // ---- looks: lights and rendering in one click ----
+    await click(ws.locator('#panel-tabs button[data-tab="render"]'));
+    await sleep(500);
+    const lookState = () =>
+        ws.evaluate(() => {
+            const w = window.__workshop;
+            const s = w.scene;
+            const meshes = [s.current.mesh, ...s.current.mesh.getChildMeshes(false)];
+            const mats = s.current.materials.map((m) => m.material);
+            const cc = s.scene.clearColor;
+            const r = w.settings.render;
+            return {
+                settings: [r.shading, r.outline, r.selfShadow, r.ao, w.settings.light.backgroundColor, r.scale, r.antialias],
+                ramps: mats.filter((m) => m.toonTexture?.name === "soft-shading").length,
+                mats: mats.length,
+                outlines: mats.filter((m) => m.renderOutline).length,
+                receive: meshes.filter((m) => m.receiveShadows).length,
+                meshes: meshes.length,
+                sunShadow: s.sun.shadowEnabled,
+                post: s.camera._postProcesses.filter(Boolean).map((p) => p.name),
+                clear: [cc.r, cc.g, cc.b],
+                on: Array.from(document.querySelectorAll("#panel-body .btns button.on")).map((b) => b.textContent)
+            };
+        });
+    const before = await lookState();
+    await click(ws.locator("#look-soft-real"));
+    await sleep(3000);
+    const real = await lookState();
+    check(real.settings.slice(0, 5).join() === "soft,false,true,1.2,#404040", `「柔光写实」 sets soft shading, no outline, self-shadow, creases, grey backdrop (${real.settings.join(", ")})`);
+    check(real.settings.slice(5).join() === before.settings.slice(5).join(), "a look leaves resolution and anti-aliasing alone");
+    check(real.ramps === real.mats && real.mats > 0, `every material gets the soft gradient (${real.ramps} of ${real.mats})`);
+    check(real.outlines === 0, "no outlines");
+    check(real.receive === real.meshes && real.sunShadow, "her body receives shadows");
+    const aoAt = real.post.indexOf("ssao");
+    check(aoAt >= 0 && aoAt < real.post.indexOf("imageProcessing"), `ambient occlusion runs before the colour grading (${real.post.join(" → ")})`);
+    check(real.clear.every((c) => Math.abs(c - 0.0513) < 0.01), `the backdrop is the grey that was picked (linear ${real.clear.map((c) => c.toFixed(3)).join(", ")})`);
+    check(real.on.includes("柔光写实"), "its button is marked");
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-look.png") });
+    await click(ws.locator("#panel-body label.check", { hasText: /^描边$/ }));
+    await sleep(800);
+    const outlined = await lookState();
+    check(outlined.outlines > 0 && outlined.settings[1] === true, `the 描边 box turns outlines back on (${outlined.outlines})`);
+    check(!outlined.on.includes("柔光写实"), "changed after choosing it: no longer marked as that look");
+    await click(ws.locator("#look-mmd"));
+    await sleep(2500);
+    const mmd = await lookState();
+    check(mmd.ramps === 0 && mmd.settings[0] === "toon", "「MMD 原样」 gives the model its own toon textures back");
+    check(mmd.receive === 0 && !mmd.post.includes("ssao") && mmd.outlines > 0, `…and takes self-shadow and ambient occlusion away (${mmd.post.join(" → ")})`);
+    await click(ws.locator("#look-soft-real"));
+    await sleep(2000);
+
     // ---- another model ----
     await click(ws.locator('#panel-tabs button[data-tab="face"]'));
     await sleep(500);
@@ -313,6 +366,8 @@ export async function workshopSmoke(t) {
     const missing = await ws.evaluate(() => window.__workshop.missing);
     check(qAngle(armOnFirst, await boneR("左腕")) < 0.01, "switching model keeps the pose");
     check(!!missing?.morphs.includes("惊"), `switching model lists what the new one lacks (${missing?.morphs.join("、")})`);
+    const second = await lookState();
+    check(second.ramps === second.mats && second.receive === second.meshes, "the look carries over to the other model");
     await click(ws.locator('#panel-tabs button[data-tab="model"]'));
     await sleep(500);
     check((await ws.locator("#panel-body").innerText()).includes("惊"), "the 模型 tab shows what was not carried over");

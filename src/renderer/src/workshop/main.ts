@@ -117,6 +117,11 @@ async function start(): Promise<void> {
         gizmo,
         applyLight,
         applyRender,
+        lookChanged: () => {
+            applyLight();
+            applyRender();
+            panels.rebuild();
+        },
         petArmPose: () => (rig ? (petArmPose[rig.loaded.path] ?? null) : null),
         armPoseToPose: (arm) => {
             if (!rig) return {};

@@ -7,6 +7,7 @@ import "@babylonjs/core/Culling/ray"; // scene.createPickingRay (posing, zoom to
 import "@babylonjs/core/Rendering/depthRendererSceneComponent";
 import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import "@babylonjs/core/PostProcesses/RenderPipeline/postProcessRenderPipelineManagerSceneComponent";
+import "@babylonjs/core/Rendering/geometryBufferRendererSceneComponent"; // ambient occlusion reads depth and normals
 
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import { Engine } from "@babylonjs/core/Engines/engine";
@@ -16,6 +17,7 @@ import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator"
 import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { ColorCurves } from "@babylonjs/core/Materials/colorCurves";
+import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
@@ -25,6 +27,7 @@ import { CreateLineSystem } from "@babylonjs/core/Meshes/Builders/linesBuilder";
 import type { LinesMesh } from "@babylonjs/core/Meshes/linesMesh";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
+import { SSAO2RenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/ssao2RenderingPipeline";
 import { Scene } from "@babylonjs/core/scene";
 
 import { RegisterMmdOutlineRenderer } from "babylon-mmd/esm/Loader/mmdOutlineRenderer";
@@ -45,6 +48,7 @@ import type { ModelParts } from "../../../shared/parts";
 import type { LightSettings, RenderSettings } from "../../../shared/workshop";
 import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
 import { partsOf, toLocalUrl } from "../stage";
+import { SoftShading } from "./shading";
 
 RegisterPmxLoader();
 RegisterMmdOutlineRenderer();
@@ -121,7 +125,14 @@ export class WorkshopScene {
     private style: StyleHandle | null = null;
     readonly tuning: StyleTuning = defaultTuning();
     private renderSettings: RenderSettings | null = null;
+    /** A copy of the render settings last applied: the panels change the settings object in place */
+    private appliedRender: RenderSettings | null = null;
     private lightSettings: LightSettings | null = null;
+    private shading!: SoftShading;
+    /** Ambient occlusion (缝隙暗影), made when first wanted and thrown away when turned off */
+    private ssao: SSAO2RenderingPipeline | null = null;
+    /** Her height at rest, for sizing effects that work in world units */
+    private modelHeight = 20;
     /** Physics: rigid bodies move the bones (true) or follow them (false) */
     physicsOn = true;
     private rendering = true;
@@ -191,6 +202,7 @@ export class WorkshopScene {
         this.pipeline.imageProcessing.colorCurves = new ColorCurves();
         this.pipeline.bloomThreshold = 0.75;
         this.pipeline.bloomKernel = 64;
+        this.shading = new SoftShading(scene);
     }
 
     static async create(canvas: HTMLCanvasElement): Promise<WorkshopScene> {
@@ -299,6 +311,18 @@ export class WorkshopScene {
             materialProxyConstructor: MmdStandardMaterialProxy,
             buildPhysics: true
         });
+        // her height at rest, from the vertices themselves (bounding boxes of skinned meshes can be far too big)
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const g of geometries) {
+            const pos = (g as Mesh["geometry"])?.getVerticesData("position");
+            if (!pos) continue;
+            for (let i = 1; i < pos.length; i += 3) {
+                if (pos[i]! < minY) minY = pos[i]!;
+                if (pos[i]! > maxY) maxY = pos[i]!;
+            }
+        }
+        this.modelHeight = maxY > minY ? maxY - minY : 20;
         this.current = { path, mesh, model, bones, morphs, parts, partMeshes, info, materials };
         this.setPhysics(this.physicsOn);
         if (this.renderSettings) this.applyRender(this.renderSettings, true);
@@ -309,6 +333,7 @@ export class WorkshopScene {
         if (!this.current) return;
         this.style?.dispose();
         this.style = null;
+        this.shading.reset();
         for (const m of [this.current.mesh, ...this.current.mesh.getChildMeshes(false)]) this.shadows.removeShadowCaster(m, false);
         this.runtime.destroyMmdModel(this.current.model);
         this.container?.dispose();
@@ -338,18 +363,18 @@ export class WorkshopScene {
         this.sun.specular = hex(l.sunColor);
         this.sun.intensity = l.sunIntensity;
         this.hemi.diffuse = hex(l.ambientColor);
-        this.hemi.groundColor = hex(l.ambientColor);
+        this.hemi.groundColor = hex(l.ambientColor).scale(1 - l.ambientFalloff);
         this.hemi.intensity = l.ambientIntensity;
         this.rimLight.setEnabled(l.rim);
         this.rimLight.diffuse = hex(l.rimColor);
         this.rimLight.intensity = l.rimIntensity;
-        this.sun.shadowEnabled = l.shadow;
-        this.shadows.useContactHardeningShadow = l.shadow && l.shadowSoftness > 0.05;
-        this.shadows.usePercentageCloserFiltering = !this.shadows.useContactHardeningShadow;
-        this.shadows.contactHardeningLightSizeUVRatio = 0.01 + 0.25 * l.shadowSoftness;
+        this.syncShadows();
         const transparent = l.background === "transparent";
         const bg = hex(l.backgroundColor);
-        this.scene.clearColor = transparent ? new Color4(0, 0, 0, 0) : new Color4(bg.r, bg.g, bg.b, 1);
+        // the post effects turn the frame from linear to screen colours, the clear colour included: give it linear,
+        // so the background shows the colour that was picked (it used to come out much lighter)
+        const lin = bg.toLinearSpace();
+        this.scene.clearColor = transparent ? new Color4(0, 0, 0, 0) : new Color4(lin.r, lin.g, lin.b, 1);
         this.ground.setEnabled(l.floor && !transparent);
         this.grid.setEnabled(l.floor);
         // the floor: a touch lighter than the background, so the shadow shows on it
@@ -359,11 +384,40 @@ export class WorkshopScene {
         this.grid.color = lum < 0.5 ? Color3.White() : Color3.Black();
     }
 
+    /**
+     * The main light casts shadows when the floor shows them (灯光 → 影子) or her body does (渲染 → 明暗 → 身上的影子).
+     * A shadow on her own curved body needs its own bias (and a depth range fitted to her), or it speckles where the
+     * light grazes the skin.
+     */
+    private syncShadows(): void {
+        const l = this.lightSettings;
+        const r = this.renderSettings;
+        const floor = !!l?.shadow;
+        const self = !!r?.selfShadow;
+        this.sun.shadowEnabled = floor || self;
+        this.ground.receiveShadows = floor;
+        const softness = l?.shadowSoftness ?? 0.4;
+        // soft (contact hardening) shadows are grainy on her own curved body, so with self-shadow it is plain PCF
+        this.shadows.useContactHardeningShadow = this.sun.shadowEnabled && softness > 0.05 && !self;
+        this.shadows.usePercentageCloserFiltering = !this.shadows.useContactHardeningShadow;
+        this.shadows.contactHardeningLightSizeUVRatio = 0.01 + 0.25 * softness;
+        this.sun.autoCalcShadowZBounds = self;
+        if (!self) {
+            this.sun.shadowMinZ = 0.1;
+            this.sun.shadowMaxZ = 200;
+        }
+        this.shadows.bias = self ? 0.006 : 0.002;
+        this.shadows.normalBias = self ? 0.05 : 0.02;
+        const cur = this.current;
+        if (cur) for (const m of [cur.mesh, ...cur.mesh.getChildMeshes(false)]) m.receiveShadows = self;
+    }
+
     // ---------- rendering ----------
 
     applyRender(r: RenderSettings, modelChanged = false): void {
-        const prev = this.renderSettings;
+        const prev = this.appliedRender;
         this.renderSettings = r;
+        this.appliedRender = { ...r, snowbreak: { ...r.snowbreak } };
         const model = this.current;
 
         // style: the game look is added once per model and then only switched on and off
@@ -385,11 +439,18 @@ export class WorkshopScene {
             this.applyOutline();
         }
 
+        // light and shade: the model's own toon steps or a smooth gradient; shadows on her body; creases
+        if (model) this.shading.apply(model.materials.map((m) => m.material), r.shading === "soft", r.softness, r.shadowDepth);
+        this.syncShadows();
+        this.applyAo(r);
+
         const p = this.pipeline;
         p.samples = r.antialias === "msaa" ? 4 : 1;
         p.fxaaEnabled = r.antialias === "fxaa";
         p.bloomEnabled = r.bloom > 0;
         p.bloomWeight = r.bloom;
+        p.imageProcessing.toneMappingEnabled = r.filmic;
+        p.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_KHR_PBR_NEUTRAL;
         p.imageProcessing.exposure = r.exposure;
         p.imageProcessing.contrast = r.contrast;
         p.imageProcessing.colorCurves!.globalSaturation = (r.saturation - 1) * 100;
@@ -405,6 +466,32 @@ export class WorkshopScene {
         this.engine.setHardwareScalingLevel(1 / (Math.min(window.devicePixelRatio || 1, 2) * r.scale));
         this.scene.forceWireframe = r.wireframe;
         if (!prev || prev.physics !== r.physics || modelChanged) this.setPhysics(r.physics);
+    }
+
+    /**
+     * Ambient occlusion: creases and the places where parts meet get darker (under the chin, between the legs, the
+     * folds of clothes). It has to run before the other post effects (tone, bloom, depth of field), so the main
+     * pipeline is taken off the camera and put back after it.
+     */
+    private applyAo(r: RenderSettings): void {
+        const mgr = this.scene.postProcessRenderPipelineManager;
+        if (r.ao > 0 && SSAO2RenderingPipeline.IsSupported) {
+            if (!this.ssao) {
+                mgr.detachCamerasFromRenderPipeline(this.pipeline.name, this.camera);
+                this.ssao = new SSAO2RenderingPipeline("ao", this.scene, { ssaoRatio: 1, blurRatio: 1 }, [this.camera], true);
+                mgr.attachCamerasToRenderPipeline(this.pipeline.name, this.camera);
+                this.ssao.samples = 16;
+                this.ssao.expensiveBlur = true;
+                this.ssao.base = 0.1;
+            }
+            this.ssao.totalStrength = r.ao;
+            this.ssao.radius = this.modelHeight * 0.05;
+            this.ssao.maxZ = 2000;
+            this.ssao.textureSamples = r.antialias === "msaa" ? 4 : 1;
+        } else if (this.ssao) {
+            this.ssao.dispose(true);
+            this.ssao = null;
+        }
     }
 
     /** Outlines: on / off, width as a multiple of the model's (or the style's) own, one colour for all or their own */
