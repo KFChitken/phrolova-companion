@@ -197,6 +197,7 @@ try {
     const statusText = await panel.locator("#status").innerText();
     check(statusText.includes("测试模型"), "panel shows the model name");
     check(statusText.includes("手臂骨骼"), "panel shows live status from the pet");
+    check(statusText.includes("胸部：自动：模型没有胸部物理，用自然晃动"), "panel says what moves the chest (the test model has no chest physics: the spring)");
     if (shots) await panel.screenshot({ path: join(shots, "panel.png") });
 
     await setSlider(panel, 0, 40);
@@ -483,6 +484,7 @@ try {
     check(menu.includes("转身") && menu.includes("藏起来") && menu.includes("回到屏幕右下角") && menu.includes("松手后落下"), "new menu items present");
     check(menu.includes("不见了（找不到文件）") && menu.includes("移除模型"), "wardrobe marks the missing file and has 移除模型");
     check(menu.includes("隐藏部件…"), "menu has 隐藏部件…");
+    check(menu.includes("胸部晃动") && menu.includes("自然晃动") && menu.includes("幅度：中"), "menu has 胸部晃动 with its choices");
 
     // carried: arms lift
     check(near(await armAngle(run.pet), 50), `own arm pose before lifting (~50°, got ${(await armAngle(run.pet)).toFixed(1)}°)`);

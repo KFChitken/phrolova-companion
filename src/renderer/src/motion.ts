@@ -12,6 +12,23 @@ const DEG = Math.PI / 180;
 const MAX_TURN_SPEED = 540; // degrees per second
 /** Landings slower than this (screen px/s) are too soft for a squat */
 const SOFT_LANDING = 150;
+/**
+ * The scene follows the window a little smoothed (seconds). The window moves in whole pixels, on mouse events and on
+ * the main process's own timer, neither in step with the frames: some frames see no movement and the next one twice
+ * as much. Fed straight to the physics, every such step is a jolt that shakes hair, skirt and chest. Model and camera
+ * move together, so the smoothing never shows as lag; she stays exactly where she is in the window.
+ */
+const FOLLOW_SMOOTHING = 0.05;
+
+/** Critically damped follow (Unity's SmoothDamp): stable for any frame length, no overshoot */
+function smoothDamp(current: number, target: number, velocity: number, dt: number): [number, number] {
+    const omega = 2 / FOLLOW_SMOOTHING;
+    const x = omega * dt;
+    const decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+    const change = current - target;
+    const temp = (velocity + omega * change) * dt;
+    return [target + (change + temp) * decay, (velocity - omega * temp) * decay];
+}
 
 export interface Motion {
     /** Her turn in radians, as applied to the model (0 = facing the screen) */
@@ -22,8 +39,6 @@ export interface Motion {
     readonly air: number;
     /** 0..1: how deep she bends her knees after a landing */
     readonly squat: number;
-    /** Vertical acceleration of her body in scene units/s² (for the chest spring when the model has no chest physics) */
-    readonly accelY: number;
     /** Pointer went down on her at this window position (the grab point she swings around while carried) */
     grab(clientX: number, clientY: number): void;
     /** The pointer actually moved her: she is being carried */
@@ -83,7 +98,11 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
         pos.y = p.y;
     });
     let worldPerPx = view.height / window.innerHeight;
+    /** Where the window is, in scene units from where it started */
     let offset = new Vector3(0, 0, 0);
+    /** What the scene follows: the same, smoothed (see FOLLOW_SMOOTHING) */
+    const felt = new Vector3(0, 0, 0);
+    const feltVelocity = { x: 0, y: 0 };
     window.addEventListener("resize", () => {
         // keep the current offset when the window changes size (the scale of a pixel changes)
         worldPerPx = view.height / window.innerHeight;
@@ -102,9 +121,7 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
     let landDepth = 0;
     let grabPoint: Vector3 | null = null;
     let vx = 0;
-    let vy = 0;
-    let accelY = 0;
-    let lastPos = offset.clone();
+    let lastPos = felt.clone();
 
     function apply(): void {
         mesh.rotation.y = -degrees * DEG; // positive degrees = face toward screen right (+X)
@@ -149,18 +166,16 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
 
             // follow the window: move model and camera together
             offset = new Vector3((pos.x - origin.x) * worldPerPx, -(pos.y - origin.y) * worldPerPx, 0);
-            mover.position.copyFrom(offset);
-            stage.camera.position.copyFrom(camBase.add(offset));
-            stage.camera.setTarget(targetBase.add(offset));
+            [felt.x, feltVelocity.x] = smoothDamp(felt.x, offset.x, feltVelocity.x, dt);
+            [felt.y, feltVelocity.y] = smoothDamp(felt.y, offset.y, feltVelocity.y, dt);
+            mover.position.copyFrom(felt);
+            stage.camera.position.copyFrom(camBase.add(felt));
+            stage.camera.setTarget(targetBase.add(felt));
 
-            // velocity / acceleration of the body (scene units)
-            const nvx = (offset.x - lastPos.x) / dt;
-            const nvy = (offset.y - lastPos.y) / dt;
-            const ay = (nvy - vy) / dt;
-            accelY += (Math.max(-8000, Math.min(8000, ay)) - accelY) * 0.5;
+            // sideways speed of the body (scene units/s), for leaning while carried
+            const nvx = (felt.x - lastPos.x) / dt;
             vx += (nvx - vx) * 0.5;
-            vy = nvy;
-            lastPos = offset.clone();
+            lastPos = felt.clone();
 
             // carried: swing around the grab point, leaning against the direction she is pulled
             held += ((isHeld ? 1 : 0) - held) * Math.min(1, dt * 8);
@@ -217,9 +232,6 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
         },
         get squat(): number {
             return squat;
-        },
-        get accelY(): number {
-            return accelY;
         },
         grab(clientX: number, clientY: number): void {
             grabPoint = scenePoint(clientX, clientY);

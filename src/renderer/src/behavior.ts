@@ -6,6 +6,7 @@ import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 import type { Action, Emotion, HeadAnchor } from "../../shared/chat";
 import type { ArmPose } from "../../shared/config";
 import { createArmPoser } from "./armPose";
+import { ChestDriver } from "./chest";
 import type { Motion } from "./motion";
 import type { Stage } from "./stage";
 
@@ -24,11 +25,6 @@ const BONE_NAMES = {
     legIkL: ["左足ＩＫ", "左足IK"],
     legIkR: ["右足ＩＫ", "右足IK"]
 };
-/** Chest bones that get a simulated spring when the model has no chest physics of its own */
-const CHEST_PAIRS = [
-    ["左胸", "右胸"],
-    ["左乳", "右乳"]
-];
 /** How a missing bone / morph is named in the tuning panel and the console */
 const MISSING_LABELS: Record<string, string> = {
     head: "骨骼「頭」",
@@ -173,17 +169,12 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         legIkR: findBone(stage, BONE_NAMES.legIkR)
     };
     const surprised = findMorph(stage, MORPH_NAMES.surprised);
-    // Chest: real physics if the model has it, otherwise a simulated spring
-    const chestPair = CHEST_PAIRS.map((names) => names.map((n) => findBone(stage, [n]))).find((pair) => pair.every((b) => b));
-    const chestSpring = chestPair && !chestPair.some((b) => stage.physicsBones.has(b!.name)) ? (chestPair as IMmdRuntimeBone[]) : null;
-    let chestAngle = 0;
-    let chestSpeed = 0;
     // Poses below are tuned for a model whose head bone sits about 18 units up; scale them for bigger / smaller models
     const headBone = bones.head;
     const modelScale = headBone ? headBone.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation().y / 18 : 1;
-    if (window.companion.debug) {
-        console.info(`[motion] chest ${chestSpring ? "spring (no chest physics)" : chestPair ? "uses the model's physics" : "bones not found"}`);
-    }
+    // Chest: the simulated spring, unless the model's own physics moves it (or it is set not to move; see chest.ts)
+    const chestBones = stage.chest.mode === "spring" ? [stage.chest.left, stage.chest.right].map((n) => (n ? findBone(stage, [n]) : null)) : [];
+    const chest = chestBones.length === 2 && chestBones.every((b) => b) ? new ChestDriver(stage.mesh!, chestBones as IMmdRuntimeBone[], stage.chest.gain, 20 * modelScale) : null;
     const missing = [...Object.entries(bones), ...Object.entries(morphs)].filter(([, v]) => !v).map(([k]) => MISSING_LABELS[k] ?? k);
 
     // Emotion morphs this model has: name -> current weight, and the weights to blend towards
@@ -285,8 +276,8 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     const lookPos = new Vector3();
     const lookInv = new Matrix();
 
-    /** Carried, falling and landing: arms lift, knees bend, chest follows the motion */
-    function motionPose(dt: number): void {
+    /** Carried, falling and landing: arms lift, knees bend */
+    function motionPose(): void {
         if (!motion) return;
         const held = motion.held;
         const air = motion.air;
@@ -306,22 +297,13 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         // landing: lower the body while the feet stay on the ground, upper body leans forward a little
         applyPosition(body.center, new Vector3(0, -1.6 * squat * s, 0));
         apply(bones.upper, Quaternion.RotationAxis(Vector3.Right(), -0.12 * squat)); // she faces -Z: negative = forward
-
-        // chest spring (only when the model has no chest physics): lags behind the body's vertical motion
-        if (chestSpring) {
-            const omega = 2 * Math.PI * 3.2;
-            const zeta = 0.16;
-            const target = 0.06 * air; // weightless while falling
-            chestSpeed += (omega * omega * (target - chestAngle) - 2 * zeta * omega * chestSpeed - motion.accelY * 0.045) * dt;
-            chestAngle = clamp(chestAngle + chestSpeed * dt, -0.3, 0.3);
-            for (const b of chestSpring) apply(b, Quaternion.RotationAxis(Vector3.Right(), chestAngle));
-        }
     }
 
     let lastTick = performance.now();
     function tick(): void {
         const now = performance.now();
-        const dt = Math.min(0.05, (now - lastTick) / 1000) || 1 / 60;
+        const elapsed = (now - lastTick) / 1000;
+        const dt = Math.min(0.05, elapsed) || 1 / 60;
         lastTick = now;
         frameNo++;
         const t = (now - start) / 1000;
@@ -410,11 +392,14 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
 
         // ---- 没有待机动作时摆好手臂（保持静止，避免手臂的碰撞体一直碰到胸部和头发的物理） ----
         if (!stage.hasIdleMotion) arms.apply();
-        motionPose(dt);
+        motionPose();
         if (opts.poseLayer) {
             poseContext.dt = dt;
             opts.poseLayer(poseContext);
         }
+        // ---- 胸部：跟着身体的加速度晃，然后回到原来的形状 ----
+        // (the real time since the last frame: after being hidden the spring starts again from rest)
+        if (chest) for (const c of chest.update(elapsed > 0 ? elapsed : 1 / 60)) apply(c.bone, c.turn);
 
         // ---- 眨眼 ----
         if (blinkT < 0 && now > nextBlink) blinkT = now;
