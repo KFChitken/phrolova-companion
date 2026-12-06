@@ -15,6 +15,17 @@ const BONE_NAMES = {
     upper2: ["上半身2", "上半身２"],
     eyes: ["両目", "双眼", "eyes"]
 };
+/** How a missing bone / morph is named in the tuning panel and the console */
+const MISSING_LABELS: Record<string, string> = {
+    head: "骨骼「頭」",
+    neck: "骨骼「首」",
+    upper: "骨骼「上半身」",
+    upper2: "骨骼「上半身2」",
+    eyes: "骨骼「両目」",
+    blink: "表情「まばたき」（眨眼）",
+    smile: "表情「にこり」（微笑）",
+    mouthA: "表情「あ」（张嘴）"
+};
 const MORPH_NAMES = {
     blink: ["まばたき", "眨眼", "blink", "Blink", "闭眼"],
     smile: ["にこり", "笑い", "微笑", "笑", "smile"],
@@ -43,6 +54,11 @@ export interface Behavior {
     poke(): void;
     /** 嘴巴张开程度 0..1，后面接语音时用 */
     setMouthOpen(v: number): void;
+    /** Called live while the tuning panel's sliders move */
+    setArmPose(pose: ArmPose): void;
+    /** Shown in the tuning panel: bones used for the arm pose, bones/morphs not found */
+    readonly armBones: number;
+    readonly missing: string[];
 }
 
 export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavior {
@@ -60,10 +76,7 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavi
         smile: findMorph(stage, MORPH_NAMES.smile),
         mouthA: findMorph(stage, MORPH_NAMES.mouthA)
     };
-    const missing = [
-        ...Object.entries(bones).filter(([, v]) => !v).map(([k]) => "骨骼 " + k),
-        ...Object.entries(morphs).filter(([, v]) => !v).map(([k]) => "表情 " + k)
-    ];
+    const missing = [...Object.entries(bones), ...Object.entries(morphs)].filter(([, v]) => !v).map(([k]) => MISSING_LABELS[k] ?? k);
     if (missing.length) console.warn("[弗洛洛] 没找到:", missing.join("、"), "（打开开发者工具看实际名字后改 behavior.ts）");
 
     // ---- 视线目标：主进程推来的鼠标位置（窗口坐标） ----
@@ -180,13 +193,26 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavi
         if (morphs.mouthA) model.morph.setMorphWeight(morphs.mouthA, mouthOpen);
     }
 
+    // Once the sliders stop moving, re-initialise physics so hair / chest / skirt settle around the new pose
+    let physicsTimer: number | undefined;
+
     return {
         poke(): void {
             pokeT = performance.now();
         },
         setMouthOpen(v: number): void {
             mouthOpen = clamp(v, 0, 1);
-        }
+        },
+        setArmPose(pose: ArmPose): void {
+            arms.setPose(pose);
+            if (stage.hasIdleMotion) return;
+            window.clearTimeout(physicsTimer);
+            physicsTimer = window.setTimeout(() => model.initializePhysics(), 800);
+        },
+        get armBones(): number {
+            return arms.count;
+        },
+        missing
     };
 }
 

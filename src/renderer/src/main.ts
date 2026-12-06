@@ -1,4 +1,5 @@
 import type { CompanionApi } from "../../preload/index";
+import { armPoseFor } from "../../shared/config";
 import { attachBehavior, type Behavior } from "./behavior";
 import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
@@ -126,9 +127,24 @@ async function boot(): Promise<void> {
             console.error("待机动作加载失败", err);
         }
     }
-    const behavior = attachBehavior(stage, { armPose: config.armPose });
+    const behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel) });
     setupPointer(stage, behavior);
     say("……你来了。");
+
+    // Tuning panel: apply slider changes live, and report status once a second
+    api.onArmPose((pose) => behavior.setArmPose(pose));
+    const report = (): void =>
+        api.reportStatus({
+            fps: Math.round(stage.engine.getFps()),
+            armBones: behavior.armBones,
+            hasIdleMotion: stage.hasIdleMotion,
+            missing: behavior.missing
+        });
+    report();
+    window.setInterval(report, 1000);
+
+    // Debug/tests: let automated tests inspect the live scene
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior };
 
     if (api.debug && stage.hasIdleMotion) {
         // 调试：确认待机动作在循环（时间一直增加，头的转动来回变化）

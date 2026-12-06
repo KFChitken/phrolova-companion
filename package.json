@@ -10,7 +10,8 @@
     "dev": "install-electron && electron-vite dev",
     "build": "electron-vite build",
     "start": "install-electron && electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "smoke": "electron-vite build && node scripts/smoke-test.mjs"
   },
   "dependencies": {},
   "devDependencies": {

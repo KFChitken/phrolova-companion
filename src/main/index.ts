@@ -5,7 +5,22 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-import { type AppConfig, ARM_PRESETS, DEFAULT_CONFIG, RENDER_STYLES, SIZE_PRESETS, type SizePreset } from "../shared/config";
+import {
+    type AppConfig,
+    ARM_SLIDERS,
+    type ArmPose,
+    armPoseFor,
+    DEFAULT_CONFIG,
+    type ModelSettings,
+    type PanelState,
+    type PetStatus,
+    RENDER_STYLES,
+    SIZE_PRESETS,
+    type SizePreset
+} from "../shared/config";
+
+// Tests: keep the config in a throwaway folder instead of the real one
+if (process.env["PHROLOVA_USER_DATA"]) app.setPath("userData", process.env["PHROLOVA_USER_DATA"]);
 
 // 调试用：没有 GPU 的环境（例如云端测试）用软件渲染 WebGL
 if (process.env["PHROLOVA_SOFTWARE_GL"]) {
@@ -22,10 +37,18 @@ const configPath = (): string => join(app.getPath("userData"), "config.json");
 /** 和默认值合并（缺的字段补上），去掉旧版本留下的字段 */
 function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): AppConfig {
     const { armDownDegrees: _old, ...rest } = raw;
+    const modelSettings: Record<string, ModelSettings> = {};
+    for (const [path, settings] of Object.entries(raw.modelSettings ?? {})) {
+        if (!settings || typeof settings !== "object") continue;
+        modelSettings[path] = settings.armPose
+            ? { ...settings, armPose: { ...DEFAULT_CONFIG.armPose, ...settings.armPose } }
+            : { ...settings };
+    }
     const merged = {
         ...DEFAULT_CONFIG,
         ...rest,
-        armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) }
+        armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) },
+        modelSettings
     } as AppConfig;
     if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
     return merged;
@@ -43,9 +66,20 @@ let config: AppConfig;
 let lastWritten = "";
 
 function saveConfig(): void {
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
     mkdirSync(dirname(configPath()), { recursive: true });
     lastWritten = JSON.stringify(config, null, 2);
     writeFileSync(configPath(), lastWritten, "utf8");
+}
+
+/** Sliders fire many changes; write the file once they pause for 300 ms */
+let saveTimer: NodeJS.Timeout | null = null;
+function saveConfigSoon(): void {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveConfig, 300);
 }
 
 /** 手动编辑 config.json 并保存后，自动应用（程序自己写的不算） */
@@ -149,7 +183,10 @@ function createPetWindow(): void {
     pet.on("closed", () => {
         pet = null;
         if (cursorTimer) clearInterval(cursorTimer);
+        panel?.close();
     });
+    // Refresh the tuning panel whenever the pet reloads (model / style / physics changed)
+    pet.webContents.on("did-finish-load", () => panel?.webContents.send("panel:refresh"));
 
     // 把全局鼠标位置（相对窗口）推给渲染进程，用于视线跟随
     // 调试：PHROLOVA_DEBUG_CURSOR=x,y 把鼠标固定在窗口里的某一点（测试低头、转头）
@@ -186,7 +223,100 @@ function createPetWindow(): void {
 }
 
 function reloadPet(): void {
+    lastStatus = null;
+    panel?.webContents.send("status", null);
     pet?.webContents.reload();
+}
+
+// ---------- tuning panel ----------
+
+let panel: BrowserWindow | null = null;
+let lastStatus: PetStatus | null = null;
+
+function openPanel(): void {
+    if (panel) {
+        panel.show();
+        panel.focus();
+        return;
+    }
+    const width = 360;
+    const height = 730;
+    let x: number | undefined;
+    let y: number | undefined;
+    if (pet) {
+        // Next to the pet: on its left if there is room, otherwise on its right
+        const b = pet.getBounds();
+        const area = screen.getDisplayMatching(b).workArea;
+        x = b.x - width - 12 >= area.x ? b.x - width - 12 : Math.min(b.x + b.width + 12, area.x + area.width - width);
+        y = Math.max(area.y, Math.min(b.y + b.height - height, area.y + area.height - height));
+    }
+    panel = new BrowserWindow({
+        width,
+        height,
+        x,
+        y,
+        title: "调整 · 弗洛洛",
+        useContentSize: true,
+        resizable: false,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        alwaysOnTop: true,
+        backgroundColor: "#1b1424",
+        autoHideMenuBar: true,
+        webPreferences: {
+            preload: join(here, "../preload/index.cjs"),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: false
+        }
+    });
+    panel.setAlwaysOnTop(true, "floating");
+    panel.on("closed", () => {
+        panel = null;
+    });
+    if (process.env["PHROLOVA_DEBUG"]) {
+        panel.webContents.on("console-message", (e) => console.log(`[panel:${e.level}] ${e.message}`));
+    }
+    if (process.env["ELECTRON_RENDERER_URL"]) {
+        void panel.loadURL(process.env["ELECTRON_RENDERER_URL"] + "/panel.html");
+    } else {
+        void panel.loadFile(join(here, "../renderer/panel.html"));
+    }
+}
+
+function panelState(): PanelState {
+    const path = config.currentModel;
+    const entry = config.models.find((m) => m.path === path);
+    return {
+        modelName: path ? (entry?.name ?? basename(path)) : null,
+        hasOwnPose: !!(path && config.modelSettings[path]?.armPose),
+        pose: armPoseFor(config, path),
+        idleMotion: config.idleMotion ? basename(config.idleMotion) : null,
+        renderStyle: config.renderStyle,
+        physics: config.physics
+    };
+}
+
+/** Keep only known fields from the panel and clamp them to the slider ranges */
+function sanitizePose(raw: Partial<ArmPose>): ArmPose {
+    const pose = { ...armPoseFor(config, config.currentModel) };
+    for (const s of ARM_SLIDERS) {
+        const v = Number(raw[s.key]);
+        if (Number.isFinite(v)) pose[s.key] = Math.min(s.max, Math.max(s.min, v));
+    }
+    return pose;
+}
+
+/** Remove empty per-model entries to keep config.json tidy */
+function pruneModelSettings(): void {
+    for (const [path, settings] of Object.entries(config.modelSettings)) {
+        if (Object.keys(settings).length === 0) delete config.modelSettings[path];
+    }
+}
+
+function sendPoseToPet(): void {
+    pet?.webContents.send("arm-pose", armPoseFor(config, config.currentModel));
 }
 
 // ---------- 右键菜单 ----------
@@ -268,25 +398,7 @@ function showMenu(): void {
                 reloadPet();
             }
         },
-        {
-            label: "手臂姿势（没有待机动作时）",
-            enabled: !config.idleMotion,
-            submenu: [
-                ...ARM_PRESETS.map((p) => ({
-                    label: p.label,
-                    type: "radio" as const,
-                    checked: JSON.stringify(p.pose) === JSON.stringify(config.armPose),
-                    click: () => {
-                        config.armPose = { ...p.pose };
-                        saveConfig();
-                        reloadPet();
-                    }
-                })),
-                { type: "separator" as const },
-                { label: "打开配置文件微调…", click: () => void shell.openPath(configPath()) },
-                { label: "在访达中显示配置文件", click: () => shell.showItemInFolder(configPath()) }
-            ]
-        },
+        { label: "调整面板（手臂姿势）…", click: () => openPanel() },
         {
             label: "渲染风格",
             submenu: RENDER_STYLES.map((style) => ({
@@ -338,6 +450,42 @@ function registerIpc(): void {
     ipcMain.on("drag:end", () => {
         dragOrigin = null;
     });
+
+    // The pet reports its status once a second; forward it to the panel
+    ipcMain.on("status:report", (_e, status: PetStatus) => {
+        lastStatus = status;
+        panel?.webContents.send("status", status);
+    });
+
+    // Tuning panel
+    ipcMain.on("panel:open", () => openPanel());
+    ipcMain.handle("panel:get", () => {
+        // A freshly opened panel also gets the latest status right away
+        setTimeout(() => panel?.webContents.send("status", lastStatus), 0);
+        return panelState();
+    });
+    ipcMain.on("panel:set-pose", (_e, raw: Partial<ArmPose>) => {
+        const path = config.currentModel;
+        if (!path) return;
+        config.modelSettings[path] = { ...config.modelSettings[path], armPose: sanitizePose(raw) };
+        sendPoseToPet();
+        saveConfigSoon();
+    });
+    ipcMain.handle("panel:apply-all", () => {
+        config.armPose = { ...armPoseFor(config, config.currentModel) };
+        for (const settings of Object.values(config.modelSettings)) delete settings.armPose;
+        pruneModelSettings();
+        saveConfig();
+        sendPoseToPet();
+    });
+    ipcMain.handle("panel:use-common", () => {
+        const path = config.currentModel;
+        if (path && config.modelSettings[path]) delete config.modelSettings[path].armPose;
+        pruneModelSettings();
+        saveConfig();
+        sendPoseToPet();
+    });
+    ipcMain.on("panel:show-config", () => shell.showItemInFolder(configPath()));
 }
 
 // ---------- 启动 ----------
@@ -356,4 +504,8 @@ app.whenReady().then(() => {
 
 app.on("window-all-closed", () => {
     app.quit();
+});
+
+app.on("before-quit", () => {
+    if (saveTimer) saveConfig(); // flush changes that are still waiting to be written
 });

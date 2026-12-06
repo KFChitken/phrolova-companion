@@ -19,6 +19,18 @@ export interface AppConfig {
     armPose: ArmPose;
     /** 渲染风格：mmd = 模型原本的 MMD 着色；snowbreak = 尘白禁区游戏风 */
     renderStyle: RenderStyle;
+    /** Per-model overrides, keyed by PMX path; anything not set falls back to the shared settings above */
+    modelSettings: Record<string, ModelSettings>;
+}
+
+/** Settings that belong to one model */
+export interface ModelSettings {
+    armPose?: ArmPose;
+}
+
+/** The arm pose a model actually uses: its own if it has one, otherwise the shared one */
+export function armPoseFor(config: AppConfig, modelPath: string | null): ArmPose {
+    return (modelPath ? config.modelSettings[modelPath]?.armPose : undefined) ?? config.armPose;
 }
 
 export type RenderStyle = "mmd" | "snowbreak";
@@ -40,6 +52,14 @@ export interface ArmPose {
     fingers: number;
 }
 
+/** Sliders in the tuning panel */
+export const ARM_SLIDERS: { key: keyof ArmPose; label: string; hint: string; min: number; max: number }[] = [
+    { key: "down", label: "手臂放下", hint: "0 = 平举，90 = 垂直贴着身体", min: 0, max: 90 },
+    { key: "forward", label: "往身前摆", hint: "负数 = 往身后", min: -10, max: 40 },
+    { key: "elbow", label: "手肘弯曲", hint: "", min: 0, max: 100 },
+    { key: "fingers", label: "手指弯曲", hint: "大拇指不动", min: 0, max: 60 }
+];
+
 export const ARM_PRESETS: { id: string; label: string; pose: ArmPose }[] = [
     { id: "natural", label: "自然下垂（默认）", pose: { down: 74, forward: 8, elbow: 18, fingers: 24 } },
     { id: "close", label: "贴近身体", pose: { down: 82, forward: 6, elbow: 14, fingers: 26 } },
@@ -54,7 +74,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     size: "M",
     windowPos: null,
     armPose: { ...ARM_PRESETS[0]!.pose },
-    renderStyle: "mmd"
+    renderStyle: "mmd",
+    modelSettings: {}
 };
 
 export const SIZE_PRESETS: Record<SizePreset, { width: number; height: number }> = {
@@ -62,3 +83,24 @@ export const SIZE_PRESETS: Record<SizePreset, { width: number; height: number }>
     M: { width: 340, height: 600 },
     L: { width: 440, height: 780 }
 };
+
+/** What the tuning panel shows (main process → panel) */
+export interface PanelState {
+    modelName: string | null;
+    /** Whether the current model has its own arm pose */
+    hasOwnPose: boolean;
+    pose: ArmPose;
+    idleMotion: string | null;
+    renderStyle: RenderStyle;
+    physics: boolean;
+}
+
+/** Live status the pet reports once a second (pet → main process → panel) */
+export interface PetStatus {
+    fps: number;
+    /** Bones driven by the arm pose; 0 = no arm bones found */
+    armBones: number;
+    hasIdleMotion: boolean;
+    /** Bones and morphs that were not found */
+    missing: string[];
+}

@@ -71,17 +71,25 @@ function solveSide(stage: Stage, side: "左" | "右", pose: ArmPose): BoneRotati
 export interface ArmPoser {
     /** 每帧调用：把姿势写到骨骼上 */
     apply(): void;
+    /** Switch to another pose (called live from the tuning panel) */
+    setPose(pose: ArmPose): void;
     /** 找到并设置了多少根骨骼（调试用） */
-    count: number;
+    readonly count: number;
 }
 
 export function createArmPoser(stage: Stage, pose: ArmPose): ArmPoser {
-    const targets = [...solveSide(stage, "左", pose), ...solveSide(stage, "右", pose)];
+    const solve = (p: ArmPose): BoneRotation[] => [...solveSide(stage, "左", p), ...solveSide(stage, "右", p)];
+    let targets = solve(pose);
     if (targets.length === 0) console.warn("[弗洛洛] 没找到手臂骨骼（左腕/右腕），手臂姿势不生效");
     return {
-        count: targets.length,
+        get count(): number {
+            return targets.length;
+        },
         apply(): void {
             for (const t of targets) t.bone.linkedBone.rotationQuaternion = t.rotation;
+        },
+        setPose(p: ArmPose): void {
+            targets = solve(p);
         }
     };
 }

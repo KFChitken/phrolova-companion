@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:" />
+    <title>调整 · 弗洛洛</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #1b1424; --card: #251c30; --line: #3a2d49; --text: #efe6fa; --dim: #a898bb;
+        --accent: #d9476b; --ok: #84d6ad; --warn: #f0b86b;
+      }
+      html, body { margin: 0; background: var(--bg); color: var(--text); }
+      body { padding: 14px 16px 16px; font: 13px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; user-select: none; }
+      h1 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
+      h2 { font-size: 13px; font-weight: 600; margin: 0; }
+      .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+      .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+      .dim { color: var(--dim); }
+      .ok { color: var(--ok); }
+      .warn { color: var(--warn); }
+      .small { font-size: 12px; }
+      #status div + div { margin-top: 2px; }
+      .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+      .badge.own { border-color: var(--accent); color: var(--text); }
+      .note { margin: 8px 0 0; padding: 6px 8px; border-radius: 8px; background: rgba(240, 184, 107, 0.1); }
+      .presets { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 2px; }
+      .slider { margin-top: 10px; }
+      .slider .row b { font-weight: 500; }
+      .slider .value { font-variant-numeric: tabular-nums; }
+      .slider input[type="range"] { width: 100%; margin: 4px 0 0; accent-color: var(--accent); }
+      .slider .hint { font-size: 11px; color: var(--dim); }
+      button {
+        background: #33263f; color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+        padding: 5px 10px; font: inherit; cursor: pointer;
+      }
+      button:hover:not(:disabled) { border-color: var(--accent); }
+      button:disabled { opacity: 0.45; cursor: default; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .actions { display: flex; gap: 8px; }
+      .actions button { flex: 1; }
+      .help { margin: 10px 0 0; }
+      a { color: var(--dim); text-decoration: underline; cursor: pointer; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <h1>调整 · 弗洛洛</h1>
+
+    <div class="card" id="status"></div>
+
+    <div class="card">
+      <div class="row">
+        <h2>手臂姿势</h2>
+        <span class="badge" id="scope"></span>
+      </div>
+      <div class="note warn small" id="idle-note" hidden>
+        现在有待机动作，手臂由动作控制，这里的改动暂时看不到。右键 →「清除待机动作」后就能看到。
+      </div>
+      <div class="presets" id="presets"></div>
+      <div id="sliders"></div>
+    </div>
+
+    <div class="actions">
+      <button class="primary" id="apply-all">应用到所有模型</button>
+      <button id="use-common">这个模型改回通用设置</button>
+    </div>
+
+    <p class="help dim small">
+      拖动滑块，桌面上的她会马上跟着变，并自动保存。这里改的只是当前这个模型；
+      「应用到所有模型」会把现在的姿势设成通用设置，其他模型和以后新加的模型都用它。
+    </p>
+    <p class="small"><a id="show-config">在访达中显示配置文件</a></p>
+
+    <script type="module" src="./src/panel.ts"></script>
+  </body>
+</html>
