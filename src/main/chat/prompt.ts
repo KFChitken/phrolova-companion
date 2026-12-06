@@ -1,6 +1,7 @@
-// Builds what Claude sees. The system prompt is two cached blocks: [character card + reply rules] and
-// [memory]. Things that change every message (the time, pokes, where she is, older diaries that came to mind)
-// go in a <context> block at the start of each user message, so the cached prefix stays the same.
+// Builds what Claude sees. The system prompt is two cached blocks: [character card + overview of her past +
+// reply rules] and [memory]. Things that change every message (the time, pokes, where she is, older diaries
+// and parts of her past that came to mind) go in a <context> block at the start of each user message, so the
+// cached prefix stays the same.
 import { ACTIONS, EMOTIONS } from "../../shared/chat";
 
 export interface SystemBlock {
@@ -40,7 +41,20 @@ export interface MemorySnapshot {
     recentDiaries: { day: string; text: string }[];
 }
 
-export function buildSystem(persona: string, memory: MemorySnapshot): SystemBlock[] {
+/** The character card, with the overview of her past (when there is one) */
+export function characterText(persona: string, pastOverview: string | null): string {
+    if (!pastOverview?.trim()) return persona.trim();
+    return [
+        persona.trim(),
+        "",
+        "<her_past>",
+        "以下是你自己的过去，你全都记得。要不要说、说多少，看你们现在的关系；说起时用自己的话，不背台词。",
+        pastOverview.trim(),
+        "</her_past>"
+    ].join("\n");
+}
+
+export function buildSystem(persona: string, memory: MemorySnapshot, pastOverview: string | null = null): SystemBlock[] {
     const diaries = memory.recentDiaries.length
         ? memory.recentDiaries.map((d) => `<diary day="${d.day}">\n${d.text.trim()}\n</diary>`).join("\n")
         : "（还没有日记）";
@@ -62,7 +76,7 @@ export function buildSystem(persona: string, memory: MemorySnapshot): SystemBloc
         "</memory>"
     ].join("\n");
     return [
-        { type: "text", text: `${persona.trim()}\n\n${RULES}`, cache_control: { type: "ephemeral" } },
+        { type: "text", text: `${characterText(persona, pastOverview)}\n\n${RULES}`, cache_control: { type: "ephemeral" } },
         { type: "text", text: mem, cache_control: { type: "ephemeral" } }
     ];
 }
@@ -103,6 +117,8 @@ export interface TurnContext {
     recentReplySentences: number[];
     /** Older diaries that share words with the message */
     oldDiaries: { day: string; text: string }[];
+    /** Entries of her past that the message touched */
+    pastEntries?: { id: string; text: string }[];
 }
 
 /** How long a message reads to her: "很短（3 个字）" */
@@ -131,6 +147,10 @@ export function buildContext(c: TurnContext): string {
     if (c.userEmotion) lines.push(`对方说话的语气听起来：${c.userEmotion}（语音识别的猜测，不一定准）`);
     if (c.userChars !== null) lines.push(`对方这条消息${describeLength(c.userChars)}。`);
     if (c.recentReplySentences.length) lines.push(`你最近几次回复各说了：${c.recentReplySentences.join("、")} 句。`);
+    if (c.pastEntries?.length) {
+        lines.push("你想起了自己过去的这些事（说不说、说多少，由你决定）：");
+        for (const e of c.pastEntries) lines.push(`<past title="${e.id}">\n${e.text.trim()}\n</past>`);
+    }
     if (c.oldDiaries.length) {
         lines.push("你想起了这些旧日记：");
         for (const d of c.oldDiaries) lines.push(`<diary day="${d.day}">\n${d.text.trim()}\n</diary>`);

@@ -97,7 +97,7 @@ describe("MemoryStore", () => {
 describe("files the program ships", () => {
     const fresh = (legacy: string[] = []) => {
         const dir = mkdtempSync(join(tmpdir(), "phrolova-managed-"));
-        return { dir, m: new MemoryStore(dir, "# 人设卡\n新版\n", () => at("2026-12-06T20:00:00"), legacy) };
+        return { dir, m: new MemoryStore(dir, "# 人设卡\n新版\n", () => at("2026-12-06T20:00:00"), { legacyPersonaHashes: legacy }) };
     };
 
     it("starts with her thoughts and a three-part profile", () => {
@@ -146,5 +146,49 @@ describe("files the program ships", () => {
         writeFileSync(join(dir, "她的过去", "总览.md"), "第三版");
         expect(m.syncManaged("她的过去/总览.md", "第三版")).toBe("unchanged");
         expect(m.syncManaged("她的过去/总览.md", "第四版")).toBe("updated");
+    });
+});
+
+describe("her past", () => {
+    const past = {
+        "总览.md": "# 总览\n\n她记得的一切。\n",
+        "赫卡忒.md": "# 赫卡忒\n\n关键词：赫卡忒、指挥棒、召唤\n\n她挥动指挥棒，赫卡忒便回应。\n",
+        "花海.md": "# 花海\n\n关键词：花海、彼岸、约定\n\n一片开满花的地方，那里有一个没完成的约定。也说到了指挥棒。\n"
+    };
+    const withPast = () => {
+        const dir = mkdtempSync(join(tmpdir(), "phrolova-past-"));
+        const m = new MemoryStore(dir, "# 人设卡\n", () => at("2026-12-06T20:00:00"), { past });
+        m.ensure();
+        return { dir, m };
+    };
+
+    it("is copied into her memory folder, overview apart from the entries", () => {
+        const { dir, m } = withPast();
+        expect(readFileSync(join(dir, "她的过去", "赫卡忒.md"), "utf8")).toContain("指挥棒");
+        expect(m.readPastOverview()).toContain("她记得的一切");
+        expect(m.listPastEntries().map((e) => e.id)).toEqual(["花海", "赫卡忒"]);
+    });
+
+    it("comes to mind by title and keywords, not by a passing word in the text", () => {
+        const { m } = withPast();
+        expect(m.searchPast("你的指挥棒是做什么的", { exclude: new Set(), limit: 2 }).map((e) => e.id)).toEqual(["赫卡忒"]);
+        expect(m.searchPast("你见过彼岸的花海吗", { exclude: new Set(), limit: 2 }).map((e) => e.id)).toEqual(["花海"]);
+        expect(m.searchPast("你见过彼岸的花海吗", { exclude: new Set(["花海"]), limit: 2 })).toEqual([]);
+        expect(m.searchPast("今天好累", { exclude: new Set(), limit: 2 })).toEqual([]);
+    });
+
+    it("leaves out the new versions offered beside edited entries, and entries the user wrote count too", () => {
+        const { dir, m } = withPast();
+        writeFileSync(join(dir, "她的过去", "赫卡忒（新版）.md"), "# 赫卡忒\n\n关键词：赫卡忒\n");
+        writeFileSync(join(dir, "她的过去", "钢琴.md"), "# 钢琴\n\n她其实也会弹一点钢琴。\n");
+        expect(m.listPastEntries().map((e) => e.id)).toEqual(["花海", "赫卡忒", "钢琴"]);
+        expect(m.searchPast("你会弹钢琴吗", { exclude: new Set(), limit: 2 }).map((e) => e.id)).toEqual(["钢琴"]);
+    });
+
+    it("works without any past at all", () => {
+        const { m } = store();
+        expect(m.readPastOverview()).toBeNull();
+        expect(m.listPastEntries()).toEqual([]);
+        expect(m.searchPast("赫卡忒", { exclude: new Set(), limit: 2 })).toEqual([]);
     });
 });

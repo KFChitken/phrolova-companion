@@ -16,10 +16,12 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-function setup(opts: { replies?: string[]; jsonReplies?: unknown[]; delay?: number; noKey?: boolean; settings?: Partial<ChatSettings> } = {}) {
+function setup(
+    opts: { replies?: string[]; jsonReplies?: unknown[]; delay?: number; noKey?: boolean; settings?: Partial<ChatSettings>; past?: Record<string, string> } = {}
+) {
     const dir = mkdtempSync(join(tmpdir(), "phrolova-core-"));
     const clock = { now: new Date("2026-12-06T20:00:00") };
-    const memory = new MemoryStore(dir, "# 人设卡\n测试用的弗洛洛\n", () => clock.now);
+    const memory = new MemoryStore(dir, "# 人设卡\n测试用的弗洛洛\n", () => clock.now, { past: opts.past });
     const ledger = new UsageLedger(join(dir, "usage.json"), () => memory.today());
     const provider = new FakeProvider({ replies: opts.replies ?? [], jsonReplies: opts.jsonReplies ?? [], delay: opts.delay ?? 0 });
     const settings: ChatSettings = { ...DEFAULT_CHAT_SETTINGS, ...opts.settings };
@@ -109,6 +111,27 @@ describe("a reply", () => {
         const user = req.messages[2]!.content;
         expect(user).toContain("对方这条消息不长（15 个字）");
         expect(user).toContain("你最近几次回复各说了：1 句");
+    });
+
+    it("knows her past: the overview always, an entry when the talk touches it, not twice in a row", async () => {
+        const past = {
+            "总览.md": "# 总览\n\n测试用的过去。\n",
+            "赫卡忒.md": "# 赫卡忒\n\n关键词：赫卡忒、指挥棒\n\n她挥动指挥棒，赫卡忒便回应。\n"
+        };
+        const t = setup({ past, replies: ["〔平静〕……它在。", "〔平静〕嗯。", "〔平静〕又问？"] });
+        t.core.send("赫卡忒还在吗", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const first = t.provider.requests[0]!;
+        expect(first.system[0]!.text).toContain("<her_past>");
+        expect(first.system[0]!.text).toContain("测试用的过去");
+        expect(first.messages[0]!.content).toContain('<past title="赫卡忒">');
+        t.core.send("今天好冷", "pet");
+        await waitFor(() => t.ends().length === 2);
+        expect(t.provider.requests[1]!.messages[2]!.content).not.toContain("<past");
+        t.core.send("赫卡忒平时做什么", "pet");
+        await waitFor(() => t.ends().length === 3);
+        // Already in the conversation from the first message
+        expect(t.provider.requests[2]!.messages[4]!.content).not.toContain("<past");
     });
 
     it("keeps history alternating and append-only", async () => {

@@ -4,6 +4,8 @@
 //   关于你.md                 what she knows, guesses and doubts about the user, rewritten after each conversation
 //   我们的关系.md             where the relationship stands, and why
 //   我的心事.md               what is on her own mind: things to ask, things she worries about
+//   她的过去/                 her own story, shipped with the program: 总览.md is always in mind, the other
+//                             entries come to mind when what is said touches their keywords
 //   日记/YYYY-MM-DD.md        her diary, one file per day
 //   聊天记录/YYYY-MM-DD.jsonl  every line said, never rewritten
 //   备份/                     the previous version of a file each time memory is reorganised
@@ -20,6 +22,8 @@ export const FILES = {
     profile: "关于你.md",
     relationship: "我们的关系.md",
     thoughts: "我的心事.md",
+    pastDir: "她的过去",
+    pastOverview: "总览.md",
     diaryDir: "日记",
     logDir: "聊天记录",
     backupDir: "备份",
@@ -62,6 +66,14 @@ export function contentHash(text: string): string {
     return createHash("sha256").update(text.replace(/\r\n/g, "\n").trim(), "utf8").digest("hex").slice(0, 16);
 }
 
+/** What an entry of her past is matched on: its name, title and 关键词 line, or all of it without one */
+export function pastIndexText(id: string, text: string): string {
+    const keywords = text.match(/^\s*关键词[:：](.*)$/m)?.[1];
+    if (!keywords) return `${id}\n${text}`;
+    const title = text.match(/^#\s*(.*)$/m)?.[1] ?? "";
+    return `${id}\n${title}\n${keywords}`;
+}
+
 /** "人设卡.md" -> "人设卡（新版）.md" */
 export function newerName(rel: string): string {
     return rel.replace(/(\.md)?$/, "（新版）$1");
@@ -98,12 +110,23 @@ interface State {
 export type ManagedOutcome = "created" | "unchanged" | "updated" | "offered" | "kept";
 
 export class MemoryStore {
+    private readonly legacyPersonaHashes: string[];
+    private readonly past: Record<string, string>;
+
     constructor(
         readonly dir: string,
         private readonly defaultPersona: string,
         private readonly now: () => Date = () => new Date(),
-        private readonly legacyPersonaHashes: string[] = LEGACY_PERSONA_HASHES
-    ) {}
+        opts: {
+            /** Character cards that earlier versions wrote (default: the real ones) */
+            legacyPersonaHashes?: string[];
+            /** Her past as the program ships it: file name -> text */
+            past?: Record<string, string>;
+        } = {}
+    ) {
+        this.legacyPersonaHashes = opts.legacyPersonaHashes ?? LEGACY_PERSONA_HASHES;
+        this.past = opts.past ?? {};
+    }
 
     /** Creates the folder and the starting files that are missing, and brings an unedited character card up to date */
     ensure(): void {
@@ -112,6 +135,7 @@ export class MemoryStore {
         this.writeIfMissing(FILES.profile, DEFAULT_PROFILE);
         this.writeIfMissing(FILES.relationship, DEFAULT_RELATIONSHIP);
         this.writeIfMissing(FILES.thoughts, DEFAULT_THOUGHTS);
+        for (const [name, text] of Object.entries(this.past)) this.syncManaged(join(FILES.pastDir, name), text);
     }
 
     /**
@@ -177,6 +201,39 @@ export class MemoryStore {
     }
     writeThoughts(text: string): void {
         this.replace(FILES.thoughts, text);
+    }
+
+    // ---- her past ----
+
+    /** 她的过去/总览.md, or null when there is none */
+    readPastOverview(): string | null {
+        const text = this.read(join(FILES.pastDir, FILES.pastOverview));
+        return text?.trim() ? text : null;
+    }
+
+    /** Every entry of her past but the overview (and not the 「（新版）」 copies offered beside edited ones) */
+    listPastEntries(): { id: string; text: string }[] {
+        let names: string[];
+        try {
+            names = readdirSync(join(this.dir, FILES.pastDir));
+        } catch {
+            return [];
+        }
+        return names
+            .filter((n) => n.endsWith(".md") && n !== FILES.pastOverview && !n.includes("（新版）"))
+            .sort()
+            .map((n) => ({ id: n.slice(0, -3), text: this.read(join(FILES.pastDir, n)) ?? "" }))
+            .filter((e) => e.text.trim());
+    }
+
+    /**
+     * Entries of her past that what was said touches. Matched on each entry's title and 关键词 line
+     * (the whole text when it has none), so a passing word in a long entry doesn't bring it up.
+     */
+    searchPast(query: string, opts: { exclude: Set<string>; limit: number }): { id: string; text: string }[] {
+        const entries = this.listPastEntries().filter((e) => !opts.exclude.has(e.id));
+        const index = entries.map((e) => ({ id: e.id, text: pastIndexText(e.id, e.text), entry: e }));
+        return rankDocuments(query, index, opts.limit).map((d) => d.entry);
     }
 
     // ---- diary ----

@@ -3,7 +3,7 @@
 // She is asked to judge as a person would: what she is sure of, what she guesses, what she doubts.
 import type { LogEntry, ModelId } from "../../shared/chat";
 import { dayKey, type MemoryStore } from "./memory";
-import { formatTime, type SystemBlock } from "./prompt";
+import { characterText, formatTime, type SystemBlock } from "./prompt";
 import type { ChatProvider } from "./provider";
 import type { TokenUsage } from "./usage";
 
@@ -104,7 +104,8 @@ export function buildConsolidationRequest(
         transcript(entries),
         "</conversation>"
     ].join("\n");
-    return { system: [{ type: "text", text: `${memory.readPersona().trim()}\n\n${INSTRUCTIONS}` }], user, days };
+    const character = characterText(memory.readPersona(), memory.readPastOverview());
+    return { system: [{ type: "text", text: `${character}\n\n${INSTRUCTIONS}` }], user, days };
 }
 
 /** Writes what came back; anything empty or for a day that wasn't asked about is ignored */
