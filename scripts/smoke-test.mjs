@@ -534,7 +534,7 @@ try {
     // ---------- her voice (fake engine: tones instead of her voice, no model download) ----------
     console.log("voice");
     writeConfig({});
-    run = await launch({ PHROLOVA_VOICE_FAKE: "1" });
+    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1" });
     const voiceHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     let vs = await voiceHooks("return h.voiceStatus()");
     for (let i = 0; i < 360 && vs?.state !== "ready" && vs?.state !== "error"; i++) {
@@ -546,6 +546,8 @@ try {
     const voiceLabels = JSON.stringify(await voiceHooks("return h.menuLabels()"));
     check(voiceLabels.includes("她的声音已就绪"), "the 声音 menu says her voice is ready");
     await run.pet.waitForFunction(() => window.__phrolova.voice.ready, null, { timeout: 10_000 });
+    // her greeting from the (scripted) chat comes first; local lines wait until she has finished it
+    await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 });
 
     const line = "你来了，我在这里等你很久了。";
     const heard = await run.pet.evaluate(async (text) => {
@@ -578,6 +580,38 @@ try {
         return { text: document.getElementById("bubble").textContent, speaking: p.voice.speaking };
     });
     check(interrupted.text === "嗯。" && !interrupted.speaking, `a new line interrupts the old one (bubble: ${interrupted.text})`);
+
+    // a chat reply is spoken sentence by sentence: the bubble shows each one as she starts it, her mouth moves,
+    // and the reply reaches the chat log once she has finished saying it
+    await run.app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛")?.webContents.send("chat:open-input");
+    });
+    await run.pet.waitForSelector("#chat-input.show", { timeout: 5000 });
+    await run.pet.locator("#chat-text").fill("我回来了");
+    await run.pet.locator("#chat-text").press("Enter");
+    const reply = await run.pet.evaluate(async () => {
+        const p = window.__phrolova;
+        const bubbleEl = document.getElementById("bubble");
+        const seen = new Set();
+        let mouthMax = 0;
+        let spoke = false;
+        const t0 = performance.now();
+        while (performance.now() - t0 < 20_000) {
+            await new Promise((r) => setTimeout(r, 40));
+            if (bubbleEl.classList.contains("show")) seen.add(bubbleEl.textContent);
+            mouthMax = Math.max(mouthMax, ...Object.values(p.mouth.weights));
+            if (p.voice.speaking) spoke = true;
+            if (spoke && !p.voice.speaking && !p.chatUi.talking()) break;
+        }
+        return { seen: [...seen], mouthMax };
+    });
+    const replyLines = reply.seen.filter((t) => !t.startsWith("…") || t.length > 2);
+    check(replyLines.length >= 2, `each sentence of the reply shows as she says it (${replyLines.join(" / ")})`);
+    check(reply.mouthMax > 0.1, `her mouth moves while she says the reply (max ${reply.mouthMax.toFixed(2)})`);
+    await sleep(500);
+    const voiceLogDir = join(userData, "弗洛洛的记忆", "聊天记录");
+    const voiceLog = readdirSync(voiceLogDir).map((f) => readFileSync(join(voiceLogDir, f), "utf8")).join("");
+    check(voiceLog.includes("我回来了") && /"role":"assistant"[^\n]*"text":"[^"]{4,}/.test(voiceLog.split("我回来了")[1] ?? ""), "the spoken reply is in the chat log");
 
     // switching her voice off: the service stops, lines show as text straight away, and it is saved
     await voiceHooks("h.updateVoice({ enabled: false })");

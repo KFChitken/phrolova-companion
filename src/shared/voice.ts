@@ -127,6 +127,11 @@ export class StreamTimeline {
         return this.streamEnd;
     }
 
+    /** When the first chunk starts on the audio clock (null before any chunk) */
+    get clockStart(): number | null {
+        return this.chunks[0]?.clockStart ?? null;
+    }
+
     /** When the last chunk ends on the audio clock (null before any chunk) */
     get clockEnd(): number | null {
         const last = this.chunks[this.chunks.length - 1];
@@ -142,4 +147,18 @@ export class StreamTimeline {
         }
         return t;
     }
+}
+
+/** Even timing for a line said without sound: one unit per character, mouth closed */
+export function silentUnits(text: string, seconds: number): SpokenUnit[] {
+    const chars = Array.from(text);
+    const units: SpokenUnit[] = [];
+    let index = 0;
+    chars.forEach((ch, i) => {
+        const start = (seconds * i) / chars.length;
+        const end = (seconds * (i + 1)) / chars.length;
+        units.push({ seq: i, index, endIndex: index + ch.length, text: ch, start, end, viseme: null, closeFirst: false });
+        index += ch.length;
+    });
+    return units;
 }

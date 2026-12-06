@@ -1,13 +1,16 @@
 // Plays her voice: streams audio from the local voice service, schedules it gap-free with Web Audio,
-// reports which characters have been heard (for the bubble) and computes the mouth shape every frame.
+// reports which characters have been heard (for the bubble and the chat log) and computes the mouth shape.
+// Lines can be queued: a reply's sentences play back to back, the next one synthesised while the last plays.
 import { closedMouth, loudness, mouthTarget, type MouthWeights, shapeAt, smoothMouth } from "../../../shared/lipsync";
-import { decodePcm16, splitNdjson, type SpokenUnit, StreamTimeline } from "../../../shared/voice";
+import { decodePcm16, silentUnits, splitNdjson, type SpokenUnit, StreamTimeline } from "../../../shared/voice";
 
 export type EndReason = "done" | "interrupted" | "error";
 
 export interface SpeakOptions {
     emotion?: string;
-    /** The first audio is about to be heard */
+    /** If the voice fails before any sound, keep the line's place in the queue for this long, silently */
+    fallbackSeconds?: number;
+    /** The line is about to be heard */
     onStart?(): void;
     /** Characters [0, spokenEnd) of the text have been heard */
     onProgress?(spokenEnd: number): void;
@@ -30,14 +33,20 @@ class Utterance {
     readonly units: SpokenUnit[] = [];
     readonly sources: AudioBufferSourceNode[] = [];
     readonly abort = new AbortController();
+    /** Synthesis requested (or the line was laid out silently) */
+    begun = false;
+    /** All of its audio is scheduled */
+    streamDone = false;
     started = false;
     ended = false;
-    streamDone = false;
     progress = 0;
+    failed: string | null = null;
     constructor(
         readonly text: string,
         readonly opts: SpeakOptions,
-        readonly gain: GainNode
+        readonly gain: GainNode,
+        /** Seconds to take without sound (voice off or failed); null = synthesise */
+        public silentSeconds: number | null
     ) {}
 }
 
@@ -52,7 +61,8 @@ export class VoicePlayer {
     private ctx: AudioContext | null = null;
     private master: GainNode | null = null;
     private analyser: AnalyserNode | null = null;
-    private current: Utterance | null = null;
+    /** Lines being said or waiting, in order; the first one is the one being heard */
+    private queue: Utterance[] = [];
     private endpoint: { url: string; token: string } | null = null;
     private volume = 0.7;
     private readonly cache = new Map<string, Line>();
@@ -61,6 +71,8 @@ export class VoicePlayer {
     private prewarmQueue: { text: string; emotion?: string }[] = [];
     private prewarmAbort: AbortController | null = null;
     private prewarming = false;
+    private lastTickAt = 0;
+    private ticker: number | undefined;
 
     /** Set when the voice service is ready; null when it is off or not ready */
     setEndpoint(endpoint: { url: string; token: string } | null): void {
@@ -77,7 +89,7 @@ export class VoicePlayer {
     }
 
     get speaking(): boolean {
-        return !!this.current;
+        return this.queue.length > 0;
     }
 
     setVolume(v: number): void {
@@ -100,38 +112,43 @@ export class VoicePlayer {
         return this.ctx;
     }
 
-    /** Start saying `text`; stops whatever she was saying. Returns false when the voice is not available */
+    /** Say `text` now, stopping whatever she was saying. Returns false when the voice is not available */
     speak(text: string, opts: SpeakOptions = {}): boolean {
         if (!this.endpoint || !text.trim()) return false;
         this.stop("interrupted");
-        this.prewarmAbort?.abort();
-        const ctx = this.audio();
-        const gain = ctx.createGain();
-        gain.connect(this.analyser!);
-        const u = new Utterance(text, opts, gain);
-        this.current = u;
-        const key = cacheKey(text, opts.emotion);
-        const cached = this.cache.get(key);
-        if (cached) {
-            this.cache.delete(key);
-            this.cache.set(key, cached); // most recently used last
-            for (const clip of cached.clips) this.schedule(u, clip);
-            u.units.push(...cached.units);
-            u.streamDone = true;
-            if (!cached.clips.length) this.finish(u, "done");
-        } else {
-            void this.stream(u, key);
-        }
+        return this.enqueue(text, opts);
+    }
+
+    /** Say `text` after the lines already queued. Returns false when the voice is not available */
+    enqueue(text: string, opts: SpeakOptions = {}): boolean {
+        if (!this.endpoint || !text.trim()) return false;
+        this.add(text, opts, null);
         return true;
     }
 
-    /** Stop talking now (with a short fade so it doesn't click) */
+    /** Take a line's place in the queue without sound (voice off): progress and end still fire, on a timer */
+    enqueueSilent(text: string, seconds: number, opts: SpeakOptions = {}): void {
+        this.add(text, opts, Math.max(0.1, seconds));
+    }
+
+    private add(text: string, opts: SpeakOptions, silentSeconds: number | null): void {
+        const ctx = this.audio();
+        const gain = ctx.createGain();
+        gain.connect(this.analyser!);
+        this.queue.push(new Utterance(text, opts, gain, silentSeconds));
+        this.prewarmAbort?.abort();
+        this.startTicker();
+        this.pump();
+    }
+
+    /** Stop talking now (with a short fade so it doesn't click) and drop everything queued */
     stop(reason: EndReason = "interrupted"): void {
-        const u = this.current;
-        if (!u) return;
-        u.abort.abort();
-        if (this.ctx) {
-            const now = this.ctx.currentTime;
+        const all = this.queue;
+        if (!all.length) return;
+        this.queue = [];
+        const now = this.ctx?.currentTime ?? 0;
+        for (const u of all) {
+            u.abort.abort();
             u.gain.gain.setTargetAtTime(0, now, FADE_SECONDS / 4);
             for (const s of u.sources) {
                 try {
@@ -142,7 +159,7 @@ export class VoicePlayer {
             }
             window.setTimeout(() => u.gain.disconnect(), (FADE_SECONDS + 0.05) * 1000);
         }
-        this.finish(u, reason);
+        for (const u of all) this.finish(u, reason);
     }
 
     /** Synthesise lines in the background while she is quiet, so they play without waiting later */
@@ -159,7 +176,7 @@ export class VoicePlayer {
         if (this.prewarming) return;
         this.prewarming = true;
         try {
-            while (this.prewarmQueue.length && this.endpoint && !this.current) {
+            while (this.prewarmQueue.length && this.endpoint && !this.queue.length) {
                 const job = this.prewarmQueue[0]!;
                 const abort = new AbortController();
                 this.prewarmAbort = abort;
@@ -172,7 +189,7 @@ export class VoicePlayer {
         } finally {
             this.prewarming = false;
             // she may have finished talking while the cancelled request was still winding down
-            if (this.prewarmQueue.length && this.endpoint && !this.current) window.setTimeout(() => void this.runPrewarm(), 0);
+            if (this.prewarmQueue.length && this.endpoint && !this.queue.length) window.setTimeout(() => void this.runPrewarm(), 0);
         }
     }
 
@@ -228,6 +245,41 @@ export class VoicePlayer {
         if (!ended) throw new Error("voice service: the stream stopped early");
     }
 
+    /** Start synthesising the next queued line once the ones before it are fully scheduled (one at a time) */
+    private pump(): void {
+        for (const u of this.queue) {
+            if (!u.begun) {
+                u.begun = true;
+                this.begin(u);
+            }
+            if (!u.streamDone) return;
+        }
+    }
+
+    private begin(u: Utterance): void {
+        if (u.silentSeconds !== null) return this.layOutSilently(u, u.silentSeconds);
+        const key = cacheKey(u.text, u.opts.emotion);
+        const cached = this.cache.get(key);
+        if (cached) {
+            this.cache.delete(key);
+            this.cache.set(key, cached); // most recently used last
+            for (const clip of cached.clips) this.schedule(u, clip);
+            u.units.push(...cached.units);
+            u.streamDone = true;
+            return;
+        }
+        void this.stream(u, key);
+    }
+
+    private layOutSilently(u: Utterance, seconds: number): void {
+        const ctx = this.audio();
+        const at = Math.max(ctx.currentTime + LEAD_SECONDS, this.endOfLinesBefore(u));
+        u.silentSeconds = seconds;
+        u.timeline.add(seconds, at);
+        u.units.push(...silentUnits(u.text, seconds));
+        u.streamDone = true;
+    }
+
     private async stream(u: Utterance, key: string): Promise<void> {
         const line: Line = { clips: [], units: [] };
         try {
@@ -240,18 +292,34 @@ export class VoicePlayer {
                 line.units.push(...units);
                 u.units.push(...units);
             });
-            u.streamDone = true;
             this.remember(key, line);
-            if (!line.clips.length) this.finish(u, "done");
         } catch (err) {
-            if (!u.abort.signal.aborted) this.finish(u, "error", String(err));
+            if (u.abort.signal.aborted) return;
+            console.warn("[声音] 合成失败：", String(err));
+            if (!line.clips.length && u.opts.fallbackSeconds !== undefined) {
+                this.layOutSilently(u, u.opts.fallbackSeconds);
+            } else if (!line.clips.length) {
+                u.failed = String(err);
+            }
         }
+        u.streamDone = true;
+        this.pump();
     }
 
     private remember(key: string, line: Line): void {
         if (!line.clips.length) return;
         this.cache.set(key, line);
         while (this.cache.size > MAX_CACHED) this.cache.delete(this.cache.keys().next().value!);
+    }
+
+    /** Where the lines queued before `u` end on the audio clock */
+    private endOfLinesBefore(u: Utterance): number {
+        let end = 0;
+        for (const other of this.queue) {
+            if (other === u) break;
+            end = Math.max(end, other.timeline.clockEnd ?? 0);
+        }
+        return end;
     }
 
     private schedule(u: Utterance, clip: Clip): void {
@@ -261,8 +329,8 @@ export class VoicePlayer {
         const src = ctx.createBufferSource();
         src.buffer = buffer;
         src.connect(u.gain);
-        // back to back with the previous chunk; if this one came late, as soon as possible
-        const at = Math.max(ctx.currentTime + LEAD_SECONDS, u.timeline.clockEnd ?? 0);
+        // back to back with what comes before; if this chunk came late, as soon as possible
+        const at = Math.max(ctx.currentTime + LEAD_SECONDS, u.timeline.clockEnd ?? this.endOfLinesBefore(u));
         src.start(at);
         u.timeline.add(buffer.duration, at);
         u.sources.push(src);
@@ -271,27 +339,74 @@ export class VoicePlayer {
     private finish(u: Utterance, reason: EndReason, detail?: string): void {
         if (u.ended) return;
         u.ended = true;
-        if (this.current === u) this.current = null;
+        const i = this.queue.indexOf(u);
+        if (i >= 0) this.queue.splice(i, 1);
         if (reason === "done") u.opts.onProgress?.(u.text.length);
         u.opts.onEnd?.(reason, detail);
         if (reason === "error") console.warn("[声音] 播放失败：", detail);
-        if (!this.current) void this.runPrewarm();
+        if (this.queue.length) this.pump();
+        else void this.runPrewarm();
+    }
+
+    /** Ticks come from the render loop (mouth.ts); this timer covers frames that don't render (no model, hidden) */
+    private startTicker(): void {
+        if (this.ticker !== undefined) return;
+        this.ticker = window.setInterval(() => {
+            const now = performance.now();
+            if (now - this.lastTickAt > 120) this.tick(Math.min(0.1, (now - this.lastTickAt) / 1000));
+            if (!this.queue.length && this.mouthNow.a + this.mouthNow.i + this.mouthNow.u + this.mouthNow.e + this.mouthNow.o === 0) {
+                window.clearInterval(this.ticker);
+                this.ticker = undefined;
+            }
+        }, 50);
     }
 
     /** Call once per frame: fires start / progress / end and updates the mouth */
     tick(dt: number): void {
-        const u = this.current;
+        this.lastTickAt = performance.now();
         const ctx = this.ctx;
-        if (!u || !ctx) {
-            this.mouthNow = smoothMouth(this.mouthNow, closedMouth(), dt);
-            return;
-        }
+        if (!ctx) return;
         const clock = ctx.currentTime;
-        const firstStart = u.timeline.clockEnd === null ? null : u.timeline.clockEnd - u.timeline.duration;
-        if (!u.started && firstStart !== null && clock >= firstStart - 0.01) {
+        while (this.queue.length) {
+            const u = this.queue[0]!;
+            if (u.failed !== null && u.streamDone && u.timeline.clockEnd === null) {
+                this.finish(u, "error", u.failed);
+                continue;
+            }
+            this.advance(u, clock);
+            const end = u.timeline.clockEnd;
+            if (u.streamDone && (end === null || clock >= end)) {
+                this.finish(u, "done");
+                continue;
+            }
+            break;
+        }
+
+        const u = this.queue[0];
+        let target = closedMouth();
+        if (u?.started && u.silentSeconds === null) {
+            let level = 0;
+            if (this.analyser) {
+                if (this.samples.length !== this.analyser.fftSize) this.samples = new Float32Array(this.analyser.fftSize);
+                this.analyser.getFloatTimeDomainData(this.samples);
+                let sum = 0;
+                for (let i = 0; i < this.samples.length; i++) sum += this.samples[i]! * this.samples[i]!;
+                level = loudness(Math.sqrt(sum / this.samples.length));
+            }
+            const shape = shapeAt(u.units, u.timeline.streamTimeAt(clock));
+            target = mouthTarget(shape.viseme, shape.closed, level);
+        }
+        this.mouthNow = smoothMouth(this.mouthNow, target, dt);
+    }
+
+    /** Fire start and progress for the line being heard */
+    private advance(u: Utterance, clock: number): void {
+        const start = u.timeline.clockStart;
+        if (!u.started && start !== null && clock >= start - 0.01) {
             u.started = true;
             u.opts.onStart?.();
         }
+        if (!u.started) return;
         const t = u.timeline.streamTimeAt(clock);
         let spoken = u.progress;
         for (const unit of u.units) if (unit.start <= t && unit.endIndex > spoken) spoken = unit.endIndex;
@@ -299,20 +414,6 @@ export class VoicePlayer {
             u.progress = spoken;
             u.opts.onProgress?.(spoken);
         }
-
-        let level = 0;
-        if (this.analyser && u.started) {
-            if (this.samples.length !== this.analyser.fftSize) this.samples = new Float32Array(this.analyser.fftSize);
-            this.analyser.getFloatTimeDomainData(this.samples);
-            let sum = 0;
-            for (let i = 0; i < this.samples.length; i++) sum += this.samples[i]! * this.samples[i]!;
-            level = loudness(Math.sqrt(sum / this.samples.length));
-        }
-        const shape = shapeAt(u.units, t);
-        this.mouthNow = smoothMouth(this.mouthNow, mouthTarget(shape.viseme, shape.closed, level), dt);
-
-        const end = u.timeline.clockEnd;
-        if (u.streamDone && end !== null && clock >= end) this.finish(u, "done");
     }
 
     /** Current mouth morph weights (updated by tick) */
