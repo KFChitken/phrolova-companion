@@ -124,3 +124,26 @@ export function isEmotion(s: string): s is Emotion {
 export function isAction(s: string): s is Action {
     return (ACTIONS as readonly string[]).includes(s);
 }
+
+/** What the speech bubble shows: the pet sends it to the main process, which passes it to the bubble window */
+export interface BubbleState {
+    text: string;
+    show: boolean;
+    /** The "……" while she is thinking */
+    thinking: boolean;
+    /** The pet is fading out (hiding) */
+    faded: boolean;
+}
+
+/**
+ * Where her mouth is in the pet window (CSS pixels from its top-left corner), and how far to the side of it
+ * the bubble's tail stops so the bubble stays clear of her face and hair
+ */
+export interface HeadAnchor {
+    x: number;
+    y: number;
+    r: number;
+}
+
+/** Which side of her head the bubble is on (as seen on screen) */
+export type BubbleSide = "left" | "right";
