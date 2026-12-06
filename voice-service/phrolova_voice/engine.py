@@ -18,11 +18,11 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator, Protocol
+from typing import Callable, Iterator, Protocol
 
 import numpy as np
 
-from .assets import Installed
+from .assets import DEFAULT_EMOTION, Installed
 from .visemes import subtitle_viseme, text_visemes
 
 log = logging.getLogger(__name__)
@@ -142,9 +142,11 @@ class SubtitleMerger:
 class GsvEngine:
     """Phrolova's voice via gsv-tts-lite. Loads in the background; one synthesis at a time."""
 
-    def __init__(self, models_dir: Path, installed: Installed, device: str = "cpu", bert: bool = True):
+    def __init__(self, models_dir: Path, installed: Installed, device: str = "cpu", bert: bool = True,
+                 prepare: Callable[[Installed], Installed] | None = None):
         self.models_dir = models_dir
         self.installed = installed
+        self.prepare = prepare
         self.device = device
         self.bert = bert
         self.state = "loading"
@@ -175,6 +177,11 @@ class GsvEngine:
     def _load(self) -> None:
         t0 = time.perf_counter()
         try:
+            if self.prepare is not None:
+                try:
+                    self.installed = self.prepare(self.installed)
+                except Exception:
+                    log.exception("could not refresh reference clips; using the ones on disk")
             from gsv_tts import TTS
 
             self.device = self._resolve_device()
@@ -185,6 +192,11 @@ class GsvEngine:
             self._tts = tts
             for _ in self._synth(WARM_UP_TEXT, None, 1.0, None):
                 pass
+            # each emotion's clip is analysed on first use; do it now rather than in the middle of a reply
+            for emotion in self.installed.refs:
+                if emotion != DEFAULT_EMOTION:
+                    for _ in self._synth("嗯。", emotion, 1.0, None):
+                        pass
             self.load_seconds = round(time.perf_counter() - t0, 1)
             self.state = "ready"
             log.info("voice ready in %.1f s", self.load_seconds)
@@ -194,9 +206,10 @@ class GsvEngine:
             self.state = "error"
 
     def _synth(self, text: str, emotion: str | None, speed: float, cancel: threading.Event | None):
+        # timbre from the calm clip, delivery (emotion) from the emotion's own clip
         ref, ref_text = self.installed.ref_for(emotion)
         gen = self._tts.infer_stream(
-            spk_audio_path=str(ref),
+            spk_audio_path=str(self.installed.timbre),
             prompt_audio_path=str(ref),
             prompt_audio_text=ref_text,
             text=text,

@@ -1619,6 +1619,7 @@ gsv = [
 dev = [
     { name = "httpx" },
     { name = "pytest" },
+    { name = "soundfile" },
 ]
 
 [package.metadata]
@@ -1641,6 +1642,7 @@ provides-extras = ["gsv"]
 dev = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "pytest", specifier = ">=8" },
+    { name = "soundfile", specifier = ">=0.12" },
 ]
 
 [[package]]
