@@ -15,9 +15,27 @@ export interface AppConfig {
     physics: boolean;
     size: SizePreset;
     windowPos: { x: number; y: number } | null;
-    /** 没有待机动作时手臂放下的角度（度）；方向反了就改成负数 */
-    armDownDegrees: number;
+    /** 没有待机动作时的手臂姿势（有 VMD 待机动作时由动作决定，这里不起作用） */
+    armPose: ArmPose;
 }
+
+/** 手臂姿势，单位都是度。改 config.json 保存后，程序会自动刷新 */
+export interface ArmPose {
+    /** 上臂和水平线的夹角：0 = 平举，90 = 垂直贴着身体 */
+    down: number;
+    /** 上臂往身前摆的角度 */
+    forward: number;
+    /** 手肘弯曲 */
+    elbow: number;
+    /** 手指弯曲（大拇指不动） */
+    fingers: number;
+}
+
+export const ARM_PRESETS: { id: string; label: string; pose: ArmPose }[] = [
+    { id: "natural", label: "自然下垂（默认）", pose: { down: 74, forward: 8, elbow: 18, fingers: 24 } },
+    { id: "close", label: "贴近身体", pose: { down: 82, forward: 6, elbow: 14, fingers: 26 } },
+    { id: "open", label: "稍微张开", pose: { down: 64, forward: 10, elbow: 24, fingers: 20 } }
+];
 
 export const DEFAULT_CONFIG: AppConfig = {
     models: [],
@@ -26,7 +44,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     physics: true,
     size: "M",
     windowPos: null,
-    armDownDegrees: 38
+    armPose: { ...ARM_PRESETS[0]!.pose }
 };
 
 export const SIZE_PRESETS: Record<SizePreset, { width: number; height: number }> = {

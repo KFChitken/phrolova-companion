@@ -6,7 +6,7 @@ import { Engine } from "@babylonjs/core/Engines/engine";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
-import { Color4 } from "@babylonjs/core/Maths/math.color";
+import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
 import { Scene } from "@babylonjs/core/scene";
@@ -65,9 +65,14 @@ export async function createStage(canvas: HTMLCanvasElement, opts: { physics: bo
     camera.minZ = 0.5;
     camera.setTarget(new Vector3(0, 10, 0));
 
+    // 环境光：上下一样亮（groundColor = 白），低头时脸不会因为“朝下”而变暗
     const hemi = new HemisphericLight("hemi", new Vector3(0, 1, 0), scene);
     hemi.intensity = 0.35;
-    const sun = new DirectionalLight("sun", new Vector3(0.5, -1, 1), scene);
+    hemi.groundColor = new Color3(1, 1, 1);
+    hemi.specular = new Color3(0, 0, 0);
+    // 主光：从正前方略偏上打过来。MMD 默认光从侧上方来，桌宠总是正面看，
+    // 低头或转头时脸会掉进卡通阴影里（一半亮一半暗），正面光可以避免
+    const sun = new DirectionalLight("sun", new Vector3(0.15, -0.5, 1), scene);
     sun.intensity = 0.75;
 
     let runtime: MmdRuntime;
@@ -118,13 +123,15 @@ export async function loadIdleMotion(stage: Stage, vmdPath: string): Promise<voi
     stage.model.setRuntimeAnimation(handle);
     stage.hasIdleMotion = true;
 
-    // 循环播放：到结尾就跳回开头
-    stage.runtime.onAnimationTickObservable.add(() => {
-        const duration = stage.runtime.animationDuration;
-        if (duration > 0 && stage.runtime.currentTime >= duration - 1) {
-            void stage.runtime.seekAnimation(0, true);
-        }
-    });
+    // 循环播放：运行时的时间一直往前走，只让这段动作按时长取余。
+    // 不用“播完再跳回开头”，那样会触发物理重置，头发和裙摆每一轮都会抖一下
+    const duration = animation.endFrame;
+    const runtimeAnimation = stage.model.runtimeAnimations.get(handle);
+    if (runtimeAnimation && duration > 0) {
+        const animate = runtimeAnimation.animate.bind(runtimeAnimation);
+        runtimeAnimation.animate = (frameTime: number): void => animate(frameTime % duration);
+        stage.runtime.setManualAnimationDuration(Number.MAX_SAFE_INTEGER);
+    }
     await stage.runtime.playAnimation();
 }
 

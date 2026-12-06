@@ -1,11 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, screen } from "electron";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, screen, shell } from "electron";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-import { type AppConfig, DEFAULT_CONFIG, SIZE_PRESETS, type SizePreset } from "../shared/config";
+import { type AppConfig, ARM_PRESETS, DEFAULT_CONFIG, SIZE_PRESETS, type SizePreset } from "../shared/config";
 
 // 调试用：没有 GPU 的环境（例如云端测试）用软件渲染 WebGL
 if (process.env["PHROLOVA_SOFTWARE_GL"]) {
@@ -19,20 +19,52 @@ if (process.env["PHROLOVA_SOFTWARE_GL"]) {
 
 const configPath = (): string => join(app.getPath("userData"), "config.json");
 
+/** 和默认值合并（缺的字段补上），去掉旧版本留下的字段 */
+function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): AppConfig {
+    const { armDownDegrees: _old, ...rest } = raw;
+    return {
+        ...DEFAULT_CONFIG,
+        ...rest,
+        armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) }
+    } as AppConfig;
+}
+
 function loadConfig(): AppConfig {
     try {
-        const raw = JSON.parse(readFileSync(configPath(), "utf8")) as Partial<AppConfig>;
-        return { ...DEFAULT_CONFIG, ...raw };
+        return normalizeConfig(JSON.parse(readFileSync(configPath(), "utf8")));
     } catch {
-        return { ...DEFAULT_CONFIG };
+        return normalizeConfig({});
     }
 }
 
 let config: AppConfig;
+let lastWritten = "";
 
 function saveConfig(): void {
     mkdirSync(dirname(configPath()), { recursive: true });
-    writeFileSync(configPath(), JSON.stringify(config, null, 2), "utf8");
+    lastWritten = JSON.stringify(config, null, 2);
+    writeFileSync(configPath(), lastWritten, "utf8");
+}
+
+/** 手动编辑 config.json 并保存后，自动应用（程序自己写的不算） */
+function watchConfig(): void {
+    watchFile(configPath(), { interval: 700 }, () => {
+        let raw: string;
+        try {
+            raw = readFileSync(configPath(), "utf8");
+        } catch {
+            return;
+        }
+        if (raw === lastWritten) return;
+        try {
+            config = normalizeConfig(JSON.parse(raw));
+            lastWritten = raw;
+            console.log("[配置] 检测到 config.json 被修改，已重新加载");
+            reloadPet();
+        } catch (err) {
+            console.warn("[配置] config.json 格式有误，先不应用：", (err as Error).message);
+        }
+    });
 }
 
 // ---------- 本地文件协议：只开放模型/动作所在的文件夹 ----------
@@ -229,6 +261,25 @@ function showMenu(): void {
             }
         },
         {
+            label: "手臂姿势（没有待机动作时）",
+            enabled: !config.idleMotion,
+            submenu: [
+                ...ARM_PRESETS.map((p) => ({
+                    label: p.label,
+                    type: "radio" as const,
+                    checked: JSON.stringify(p.pose) === JSON.stringify(config.armPose),
+                    click: () => {
+                        config.armPose = { ...p.pose };
+                        saveConfig();
+                        reloadPet();
+                    }
+                })),
+                { type: "separator" as const },
+                { label: "打开配置文件微调…", click: () => void shell.openPath(configPath()) },
+                { label: "在访达中显示配置文件", click: () => shell.showItemInFolder(configPath()) }
+            ]
+        },
+        {
             label: "大小",
             submenu: (["S", "M", "L"] as SizePreset[]).map((p) => ({
                 label: { S: "小", M: "中", L: "大" }[p],
@@ -271,6 +322,8 @@ function registerIpc(): void {
 
 app.whenReady().then(() => {
     config = loadConfig();
+    saveConfig(); // 确保文件存在、格式是最新的，方便手动修改
+    watchConfig();
     registerLocalProtocol();
     registerIpc();
     createPetWindow();

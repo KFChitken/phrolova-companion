@@ -3,6 +3,8 @@
 import { Quaternion, Vector3, Matrix } from "@babylonjs/core/Maths/math.vector";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
+import type { ArmPose } from "../../shared/config";
+import { createArmPoser } from "./armPose";
 import type { Stage } from "./stage";
 
 /** 常见的骨骼/表情名（日文标准名优先，带几个中文/英文备选） */
@@ -11,9 +13,7 @@ const BONE_NAMES = {
     neck: ["首", "颈", "neck", "Neck"],
     upper: ["上半身", "upper body"],
     upper2: ["上半身2", "上半身２"],
-    eyes: ["両目", "双眼", "eyes"],
-    armL: ["左腕", "左臂", "left arm"],
-    armR: ["右腕", "右臂", "right arm"]
+    eyes: ["両目", "双眼", "eyes"]
 };
 const MORPH_NAMES = {
     blink: ["まばたき", "眨眼", "blink", "Blink", "闭眼"],
@@ -45,17 +45,16 @@ export interface Behavior {
     setMouthOpen(v: number): void;
 }
 
-export function attachBehavior(stage: Stage, opts: { armDownDegrees: number }): Behavior {
+export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavior {
     const model = stage.model!;
     const bones = {
         head: findBone(stage, BONE_NAMES.head),
         neck: findBone(stage, BONE_NAMES.neck),
         upper: findBone(stage, BONE_NAMES.upper),
         upper2: findBone(stage, BONE_NAMES.upper2),
-        eyes: findBone(stage, BONE_NAMES.eyes),
-        armL: findBone(stage, BONE_NAMES.armL),
-        armR: findBone(stage, BONE_NAMES.armR)
+        eyes: findBone(stage, BONE_NAMES.eyes)
     };
+    const arms = createArmPoser(stage, opts.armPose);
     const morphs = {
         blink: findMorph(stage, MORPH_NAMES.blink),
         smile: findMorph(stage, MORPH_NAMES.smile),
@@ -81,6 +80,16 @@ export function attachBehavior(stage: Stage, opts: { armDownDegrees: number }): 
     const start = performance.now();
     const tmpQ = new Quaternion();
     const headPos = new Vector3();
+
+    // 物理在模型加载时按 T/A 字静止姿势初始化；等我们的姿势生效几帧后重新初始化，
+    // 否则手臂“甩”下来那一下会把头发、胸部、裙摆的刚体撞乱
+    let frames = 0;
+    const reinit = stage.scene.onAfterRenderObservable.add(() => {
+        if (++frames < 3) return;
+        model.initializePhysics();
+        stage.scene.onAfterRenderObservable.remove(reinit);
+        if (window.companion.debug) logPose(stage);
+    });
 
     // 在动画写完骨骼旋转、表情还没应用之前插入我们的逻辑
     const morph = model.morph;
@@ -151,13 +160,8 @@ export function attachBehavior(stage: Stage, opts: { armDownDegrees: number }): 
         apply(bones.upper, Quaternion.RotationYawPitchRollToRef(0, breath, sway, tmpQ).clone());
         apply(bones.upper2, Quaternion.RotationYawPitchRollToRef(0, breath * 0.6, 0, tmpQ).clone());
 
-        // ---- 没有待机动作时把手臂从 T 字放下来 ----
-        if (!stage.hasIdleMotion) {
-            const a = (opts.armDownDegrees * Math.PI) / 180;
-            const armSwing = Math.sin(t * 1.6) * 0.01;
-            if (bones.armL) bones.armL.linkedBone.rotationQuaternion = Quaternion.RotationYawPitchRoll(0, 0, -a + armSwing);
-            if (bones.armR) bones.armR.linkedBone.rotationQuaternion = Quaternion.RotationYawPitchRoll(0, 0, a - armSwing);
-        }
+        // ---- 没有待机动作时摆好手臂（保持静止，避免手臂的碰撞体一直碰到胸部和头发的物理） ----
+        if (!stage.hasIdleMotion) arms.apply();
 
         // ---- 眨眼 ----
         if (blinkT < 0 && now > nextBlink) blinkT = now;
@@ -184,4 +188,21 @@ export function attachBehavior(stage: Stage, opts: { armDownDegrees: number }): 
             mouthOpen = clamp(v, 0, 1);
         }
     };
+}
+
+/** 调试：打印手腕相对手肘的位置，确认手臂往下、往前（z 为负 = 朝屏幕外） */
+function logPose(stage: Stage): void {
+    const p = new Vector3();
+    const q = new Vector3();
+    for (const side of ["左", "右"]) {
+        const elbow = stage.model?.runtimeBones.find((b) => b.name === side + "ひじ");
+        const wrist = stage.model?.runtimeBones.find((b) => b.name === side + "手首");
+        const arm = stage.model?.runtimeBones.find((b) => b.name === side + "腕");
+        if (!elbow || !wrist || !arm) continue;
+        arm.getWorldTranslationToRef(p);
+        elbow.getWorldTranslationToRef(q);
+        console.info(`[姿势] ${side}上臂方向`, q.subtract(p).normalize().toString());
+        wrist.getWorldTranslationToRef(p);
+        console.info(`[姿势] ${side}前臂方向`, p.subtract(q).normalize().toString());
+    }
 }

@@ -3,6 +3,8 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { AppConfig } from "../shared/config";
 
 const api = {
+    /** PHROLOVA_DEBUG=1 启动时为 true */
+    debug: process.env["PHROLOVA_DEBUG"] === "1",
     getConfig: (): Promise<AppConfig> => ipcRenderer.invoke("config:get"),
     setIgnoreMouse: (ignore: boolean): void => ipcRenderer.send("mouse:ignore", ignore),
     showMenu: (): void => ipcRenderer.send("menu:show"),

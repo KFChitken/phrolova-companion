@@ -118,9 +118,19 @@ async function boot(): Promise<void> {
             console.error("待机动作加载失败", err);
         }
     }
-    const behavior = attachBehavior(stage, { armDownDegrees: config.armDownDegrees });
+    const behavior = attachBehavior(stage, { armPose: config.armPose });
     setupPointer(stage, behavior);
     say("……你来了。");
+
+    if (api.debug && stage.hasIdleMotion) {
+        // 调试：确认待机动作在循环（时间一直增加，头的转动来回变化）
+        let n = 0;
+        const timer = window.setInterval(() => {
+            const head = stage.model?.runtimeBones.find((b) => b.name === "頭");
+            console.info(`[循环] t=${stage.runtime.currentTime.toFixed(1)} 头 y=${head?.linkedBone.rotationQuaternion.y.toFixed(3)}`);
+            if (++n >= 12) window.clearInterval(timer);
+        }, 500);
+    }
 }
 
 void boot();
