@@ -27,7 +27,7 @@ gsv = [
 phrolova-voice = "phrolova_voice.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "httpx>=0.27"]
+dev = ["pytest>=8", "httpx>=0.27", "soundfile>=0.12"]
 
 [build-system]
 requires = ["hatchling"]

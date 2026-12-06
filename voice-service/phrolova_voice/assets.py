@@ -37,19 +37,43 @@ class RefClip:
     emotion: str
     file: str  # file name under refs/
     url: str
-    text: str  # exact transcript; GPT-SoVITS conditions on it
+    text: str  # exact transcript of the kept part; GPT-SoVITS conditions on it
+    start: float | None = None  # keep only [start, end) seconds of the source line
+    end: float | None = None
 
 
-# Official character voice lines from the Kuro BBS game wiki (dry, 48 kHz).
-# Only the calm clip for now; one clip per emotion comes in a later step, and any
-# emotion without its own clip falls back to the calm one.
+# Official character voice lines from the Kuro BBS game wiki (dry, 48 kHz, 24-bit), one per
+# emotion the chat core uses. Long lines are cut to one sentence or two (cut points sit in
+# silences and were checked with speech recognition). Her timbre always comes from the calm
+# clip; the emotion's clip only sets the delivery. Emotions without a clip fall back to calm.
+# A replaced clip takes a new file name, so installs fetch it instead of keeping the old file.
+_WIKI = "https://web-static.kurobbs.com/wiki_audio/"
 REFERENCE_CLIPS: tuple[RefClip, ...] = (
-    RefClip(
-        emotion="平静",
-        file="calm.wav",
-        url="https://web-static.kurobbs.com/wiki_audio/1753324975375760242.wav",
-        text="失败的次数足够多时，就会失去面对失败的情感，也就不再拥有烦恼。",
-    ),
+    # 弗洛洛的烦恼
+    RefClip("平静", "calm.wav", _WIKI + "1753324975375760242.wav",
+            "失败的次数足够多时，就会失去面对失败的情感，也就不再拥有烦恼。"),
+    # 入队 2
+    RefClip("微笑", "smile.wav", _WIKI + "1753325550808933635.wav",
+            "喏，没忘记指挥棒的手感吧？"),
+    # 关于会长, its second half. (心声 4's last sentence opens with a laugh; lines starting
+    # with 哈 then often came out garbled.)
+    RefClip("轻笑", "chuckle-2.wav", _WIKI + "1753325292762204984.wav",
+            "呵，在此基础上，心知肚明的互相利用，反而会让人心安，不是吗？", start=7.51, end=16.31),
+    # 心声 5, its first two sentences
+    RefClip("害羞", "shy.wav", _WIKI + "1753324765759507165.wav",
+            "好了，全部说出来了……别想太多，这些话已经存在很久了。", start=1.54, end=10.59),
+    # 关于伤痕, its first sentence (讨厌的食物 was tried first: its long pause made her drop words)
+    RefClip("不悦", "displeased-2.wav", _WIKI + "1753325289374278836.wav",
+            "不按常理出牌的疯子总是即兴的毫无美感，轻易毁掉精心编排好的一切。", start=0.0, end=7.79),
+    # 生日祝福, its first part
+    RefClip("惊讶", "surprised.wav", _WIKI + "1753325424693703056.wav",
+            "你的生日？今天？哦。", start=1.30, end=6.83),
+    # 突破 1, its first sentence
+    RefClip("哀伤", "sad.wav", _WIKI + "1753325718119852328.wav",
+            "温馨而伤感的第一乐章隐藏在暗夜中，孤独、寂寞。", start=0.0, end=8.07),
+    # 喜欢的食物, its first sentence
+    RefClip("思考", "thinking.wav", _WIKI + "1753324982859397770.wav",
+            "红醋栗的味道……只有它在我脑海中留下了印象。", start=0.0, end=5.57),
 )
 
 
@@ -65,6 +89,11 @@ class Installed:
         if emotion and emotion in self.refs:
             return self.refs[emotion]
         return self.refs[DEFAULT_EMOTION]
+
+    @property
+    def timbre(self) -> Path:
+        """The calm clip: her voice's timbre comes from it for every emotion, so it never drifts."""
+        return self.refs[DEFAULT_EMOTION][0]
 
 
 def load_installed(layout: Layout) -> Installed | None:
@@ -126,8 +155,17 @@ def fetch_voice_model(layout: Layout, downloader: Callable[..., str] | None = No
     raise RuntimeError(f"could not download {VOICE_REPO}: {last_err}")
 
 
-def fetch_reference_clips(layout: Layout, get: Callable[..., object] | None = None) -> dict[str, RefClip]:
-    """Download the reference clips that are not on disk yet."""
+def fetch_reference_clips(
+    layout: Layout,
+    get: Callable[..., object] | None = None,
+    clips: tuple[RefClip, ...] = REFERENCE_CLIPS,
+    strict: bool = True,
+) -> dict[str, RefClip]:
+    """Download (and cut) the reference clips that are not on disk yet.
+
+    strict=False skips clips that fail to download instead of raising, so the
+    service can still start with the ones it has (missing emotions fall back to calm).
+    """
     if get is None:
         import requests
 
@@ -135,15 +173,76 @@ def fetch_reference_clips(layout: Layout, get: Callable[..., object] | None = No
 
     layout.refs.mkdir(parents=True, exist_ok=True)
     done: dict[str, RefClip] = {}
-    for clip in REFERENCE_CLIPS:
+    for clip in clips:
         path = layout.refs / clip.file
         if not (path.is_file() and path.stat().st_size > 0):
-            log.info("downloading reference clip %s", clip.url)
-            resp = get(clip.url, timeout=60)
-            resp.raise_for_status()  # type: ignore[attr-defined]
-            _atomic_write(path, resp.content)  # type: ignore[attr-defined]
+            try:
+                log.info("downloading reference clip for %s: %s", clip.emotion, clip.url)
+                data = _download(get, clip.url)
+                if clip.start is not None or clip.end is not None:
+                    data = cut_wav(data, clip.start, clip.end)
+                _atomic_write(path, data)
+            except Exception as err:
+                if strict:
+                    raise
+                log.warning("reference clip for %s unavailable: %s", clip.emotion, err)
+                continue
         done[clip.emotion] = clip
     return done
+
+
+def _download(get: Callable[..., object], url: str, tries: int = 3) -> bytes:
+    """The wiki CDN sometimes times out; try a few times."""
+    for attempt in range(tries):
+        try:
+            resp = get(url, timeout=30)
+            resp.raise_for_status()  # type: ignore[attr-defined]
+            return resp.content  # type: ignore[attr-defined]
+        except Exception:
+            if attempt == tries - 1:
+                raise
+    raise AssertionError("unreachable")
+
+
+def cut_wav(data: bytes, start: float | None, end: float | None) -> bytes:
+    """Keep [start, end) seconds of a WAV file, same sample rate and sample format."""
+    import io
+
+    import soundfile as sf
+
+    with sf.SoundFile(io.BytesIO(data)) as f:
+        rate, subtype = f.samplerate, f.subtype
+        first = int(round((start or 0.0) * rate))
+        last = f.frames if end is None else min(f.frames, int(round(end * rate)))
+        if last - first < rate // 2:
+            raise ValueError(f"cut {start}-{end} s leaves less than half a second")
+        f.seek(first)
+        audio = f.read(last - first, always_2d=True)
+    out = io.BytesIO()
+    sf.write(out, audio, rate, subtype=subtype, format="WAV")
+    return out.getvalue()
+
+
+def refresh_reference_clips(layout: Layout, installed: Installed) -> Installed:
+    """Fetch clips added or replaced since setup ran (best effort) and record them in installed.json.
+
+    A replaced clip gets a new file name, so the old one is never overwritten; if the new
+    one cannot be fetched, the old one stays in use.
+    """
+
+    def current(clip: RefClip) -> bool:
+        return installed.refs.get(clip.emotion) == (layout.refs / clip.file, clip.text)
+
+    wanted = tuple(c for c in REFERENCE_CLIPS if not current(c))
+    if not wanted:
+        return installed
+    got = fetch_reference_clips(layout, clips=wanted, strict=False)
+    if not got:
+        return installed
+    refs = {e: RefClip(e, path.name, "", text) for e, (path, text) in installed.refs.items()}
+    refs.update(got)
+    write_installed(layout, installed.gpt, installed.sovits, refs)
+    return load_installed(layout) or installed
 
 
 def fetch_base_models(layout: Layout, device: str, bert: bool) -> None:

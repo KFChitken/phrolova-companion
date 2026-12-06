@@ -7,6 +7,7 @@ import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
 import { revealedLength, type VoiceStatus } from "../../shared/voice";
+import { attachChatVoice } from "./voice/chatVoice";
 import { attachMouth } from "./voice/mouth";
 import { VoicePlayer } from "./voice/player";
 
@@ -56,8 +57,10 @@ const say = (text: string): void => chatUi.say(text);
 // ---------- 声音：本地台词说出来，气泡跟着一个字一个字出现 ----------
 
 const voice = new VoicePlayer();
+let voiceOn = false;
 
 function applyVoiceStatus(status: VoiceStatus): void {
+    voiceOn = status.settings.enabled;
     voice.setVolume(status.settings.volume);
     voice.setEndpoint(status.state === "ready" && status.settings.enabled ? (status.endpoint ?? null) : null);
     if (voice.ready) voice.prewarm(FIXED_LINES);
@@ -80,10 +83,8 @@ function speak(text: string): void {
 /** She is already saying something */
 const busy = (): boolean => voice.speaking || bubble.classList.contains("show");
 
-// A reply from the chat takes over the bubble: stop a local line she is saying
-api.chat.onEvent((e) => {
-    if (e.type === "start") voice.stop();
-});
+// Her chat replies: spoken sentence by sentence (or timed silently when her voice is off)
+attachChatVoice(voice, () => voiceOn);
 
 /** The input bar and the empty-state hint take clicks; everywhere else only her own pixels do */
 const isUi = (target: EventTarget | null): boolean => target instanceof Element && !!target.closest(".ui");
