@@ -2,7 +2,7 @@
 
     phrolova-voice setup  [--voice-dir D] [--device cpu|mps] [--bert/--no-bert]
     phrolova-voice serve  --port N [--voice-dir D] [--device cpu|mps|auto] [--bert/--no-bert]
-                          [--parent-pid P] [--fake]       (token in PHROLOVA_VOICE_TOKEN)
+                          [--parent-pid P] [--fake] [--no-stt]   (token in PHROLOVA_VOICE_TOKEN)
     phrolova-voice status [--voice-dir D]
     phrolova-voice say    TEXT --out file.wav [--emotion 平静] [--device ...] [--bert/--no-bert]
 """
@@ -23,6 +23,7 @@ from . import __version__
 from .assets import (
     fetch_base_models,
     fetch_reference_clips,
+    fetch_stt_model,
     fetch_voice_model,
     load_installed,
     refresh_reference_clips,
@@ -45,13 +46,18 @@ def _setup_logging(verbose: bool = False) -> None:
 def cmd_setup(args) -> int:
     layout = Layout.at(args.voice_dir)
     layout.root.mkdir(parents=True, exist_ok=True)
-    print(f"[1/3] Phrolova's voice model -> {layout.voice_models}", flush=True)
+    print(f"[1/4] Phrolova's voice model -> {layout.voice_models}", flush=True)
     gpt, sovits = fetch_voice_model(layout)
-    print(f"[2/3] reference clips -> {layout.refs}", flush=True)
+    print(f"[2/4] reference clips -> {layout.refs}", flush=True)
     refs = fetch_reference_clips(layout)
-    print(f"[3/3] base models ({args.device}, BERT {'on' if args.bert else 'off'}) -> {layout.gsv_models}", flush=True)
+    print(f"[3/4] base models ({args.device}, BERT {'on' if args.bert else 'off'}) -> {layout.gsv_models}", flush=True)
     fetch_base_models(layout, args.device, args.bert)
     write_installed(layout, gpt, sovits, refs)
+    print(f"[4/4] speech recognition -> {layout.stt_models}", flush=True)
+    try:
+        fetch_stt_model(layout)
+    except Exception as err:  # she can speak without it; `serve` tries again
+        print(f"speech recognition not downloaded ({err}); it is fetched again on the next start", flush=True)
     print("done", flush=True)
     return 0
 
@@ -81,6 +87,21 @@ def _make_engine(args):
     # clips added in a newer version of the app are fetched while the model loads
     return GsvEngine(layout.gsv_models, inst, device=args.device, bert=args.bert,
                      prepare=lambda i: refresh_reference_clips(layout, i))
+
+
+def _make_stt(args):
+    if getattr(args, "no_stt", False):
+        return None
+    if getattr(args, "fake", False):
+        from .stt import FakeStt
+
+        return FakeStt(os.environ.get("PHROLOVA_STT_FAKE_TEXT") or "我回来了。")
+    from .stt import SttEngine
+
+    layout = Layout.at(args.voice_dir)
+    stt = SttEngine(layout.stt_models, fetch=lambda: fetch_stt_model(layout))
+    stt.start_loading()
+    return stt
 
 
 def _watch_parent(pid: int) -> None:
@@ -114,7 +135,7 @@ def cmd_serve(args) -> int:
     engine = _make_engine(args)
     if hasattr(engine, "start_loading") and engine.state == "loading":
         engine.start_loading()
-    app = create_app(engine, token)
+    app = create_app(engine, token, _make_stt(args))
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
     return 0
 
@@ -173,6 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--parent-pid", type=int, default=0)
     p.add_argument("--fake", action="store_true", help="tones instead of her voice (no models needed)")
+    p.add_argument("--no-stt", action="store_true", help="no speech recognition")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("say", help="synthesise one line to a WAV file (for testing)")

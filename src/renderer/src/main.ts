@@ -8,6 +8,7 @@ import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
 import { revealedLength, type VoiceStatus } from "../../shared/voice";
 import { attachChatVoice } from "./voice/chatVoice";
+import { setupEars } from "./voice/ears";
 import { attachMouth } from "./voice/mouth";
 import { VoicePlayer } from "./voice/player";
 
@@ -83,8 +84,26 @@ function speak(text: string): void {
 /** She is already saying something */
 const busy = (): boolean => voice.speaking || bubble.classList.contains("show");
 
+// While she is at home, the home window speaks her replies and listens; the pet steps aside
+let atHome = false;
+api.onHide(({ quiet }) => {
+    if (quiet) atHome = true;
+});
+api.onShow(() => {
+    atHome = false;
+});
+
 // Her chat replies: spoken sentence by sentence (or timed silently when her voice is off)
-attachChatVoice(voice, () => voiceOn);
+attachChatVoice(voice, () => voiceOn, () => !atHome);
+
+// Talking to her out loud: the mic button and the listening shortcut
+const ears = setupEars({
+    chatUi,
+    voice,
+    form: document.getElementById("chat-input") as HTMLFormElement,
+    input: document.getElementById("chat-text") as HTMLInputElement,
+    here: () => !atHome
+});
 
 /** The input bar and the empty-state hint take clicks; everywhere else only her own pixels do */
 const isUi = (target: EventTarget | null): boolean => target instanceof Element && !!target.closest(".ui");
@@ -370,7 +389,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears };
 
     if (api.debug && stage.hasIdleMotion) {
         // 调试：确认待机动作在循环（时间一直增加，头的转动来回变化）

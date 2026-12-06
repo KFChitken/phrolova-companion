@@ -262,7 +262,8 @@ export async function workshopSmoke(t) {
     if (shots) await ws.screenshot({ path: join(shots, "workshop-model.png") });
 
     // ---- the pet is left alone ----
+    // her breathing and sway move the arm by about a degree; the workshop turned this arm by tens of degrees
     const petNow = await t.armAngle(run.pet);
-    check(Math.abs(petNow - petArm) < 1, `the pet's pose is untouched (${petArm.toFixed(1)}° → ${petNow.toFixed(1)}°)`);
+    check(Math.abs(petNow - petArm) < 4, `the pet's pose is untouched (${petArm.toFixed(1)}° → ${petNow.toFixed(1)}°)`);
     return ws;
 }

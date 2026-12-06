@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, shell, systemPreferences, Tray } from "electron";
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -28,7 +28,7 @@ import {
 import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
-import { normalizeVoice, type VoiceSettings } from "../shared/voice";
+import { normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
 import { VoiceService } from "./voice/service";
@@ -126,6 +126,7 @@ function watchConfig(): void {
             const prevVoice = config.voice;
             config = normalizeConfig(JSON.parse(raw));
             voice?.applySettings(prevVoice);
+            registerListenHotkey();
             lastWritten = raw;
             console.log("[配置] 检测到 config.json 被修改，已重新加载");
             registerShortcut();
@@ -140,6 +141,17 @@ function watchConfig(): void {
 
 let voice: VoiceService | null = null;
 
+function voiceStatus(): VoiceStatus {
+    const status = voice?.status() ?? { state: "off" as const, stt: "off" as const, settings: config.voice };
+    return { ...status, listenHotkeyOk };
+}
+
+function sendVoiceStatus(): void {
+    // the pet, her home and the chat settings window all show it
+    const status = voiceStatus();
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("voice:status", status);
+}
+
 function startVoice(): void {
     voice = new VoiceService({
         projectDir: app.isPackaged ? join(process.resourcesPath, "voice-service") : join(app.getAppPath(), "voice-service"),
@@ -147,15 +159,54 @@ function startVoice(): void {
         settings: () => config.voice,
         fake: process.env["PHROLOVA_VOICE_FAKE"] === "1"
     });
-    voice.on("status", (status) => pet?.webContents.send("voice:status", status));
+    voice.on("status", sendVoiceStatus);
     void voice.start();
+    registerListenHotkey();
 }
 
-function updateVoice(change: Partial<VoiceSettings>): void {
+function updateVoice(change: Partial<VoiceSettings>): VoiceStatus {
     const prev = config.voice;
     config.voice = normalizeVoice({ ...prev, ...change });
     saveConfig();
+    if (prev.listenHotkey !== config.voice.listenHotkey) registerListenHotkey();
     voice?.applySettings(prev);
+    sendVoiceStatus();
+    return voiceStatus();
+}
+
+// ---------- Listening: a global shortcut starts it in whichever window she is in ----------
+
+let listenHotkey: string | null = null;
+let listenHotkeyOk = true;
+
+function registerListenHotkey(): void {
+    if (listenHotkey) globalShortcut.unregister(listenHotkey);
+    listenHotkey = null;
+    listenHotkeyOk = true;
+    const accel = config.voice.listenHotkey;
+    if (!accel) return;
+    try {
+        listenHotkeyOk = globalShortcut.register(accel, listen);
+        if (listenHotkeyOk) listenHotkey = accel;
+    } catch {
+        listenHotkeyOk = false;
+    }
+    if (!listenHotkeyOk) console.warn(`[声音] 快捷键 ${accel} 注册失败（可能被别的软件占用了），可以在「对话设置」里换一个`);
+}
+
+function listen(): void {
+    showPet();
+    const target = home?.isPresent() ? home.window() : pet;
+    if (!target || target.isDestroyed()) return;
+    target.webContents.send("voice:listen");
+}
+
+/** macOS asks once whether the app may use the microphone; afterwards it is in System Settings */
+async function micAccess(): Promise<{ granted: boolean; status: string }> {
+    if (process.platform !== "darwin") return { granted: true, status: "granted" };
+    let status: string = systemPreferences.getMediaAccessStatus("microphone");
+    if (status === "not-determined") status = (await systemPreferences.askForMediaAccess("microphone")) ? "granted" : "denied";
+    return { granted: status === "granted", status };
 }
 
 // ---------- 本地文件协议：只开放模型/动作所在的文件夹 ----------
@@ -1138,7 +1189,12 @@ function showMenu(): void {
 
 function registerIpc(): void {
     ipcMain.handle("config:get", () => config);
-    ipcMain.handle("voice:status", () => voice?.status() ?? { state: "off", settings: config.voice });
+    ipcMain.handle("voice:status", () => voiceStatus());
+    ipcMain.handle("voice:set", (_e, change: Partial<VoiceSettings>) => updateVoice(change));
+    ipcMain.handle("voice:mic-access", () => micAccess());
+    ipcMain.on("voice:open-mic-settings", () => {
+        if (process.platform === "darwin") void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+    });
     ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
         ignoringMouse = ignore;
         pet?.setIgnoreMouseEvents(ignore, { forward: true });
@@ -1331,7 +1387,9 @@ function exposeForTests(): void {
                 saveConfig();
             }
         },
-        voiceStatus: () => voice?.status(),
+        voiceStatus: () => voiceStatus(),
+        /** As if the listening shortcut was pressed */
+        listen,
         updateVoice,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
         noteMouseButton,

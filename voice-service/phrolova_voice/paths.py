@@ -6,6 +6,7 @@ never part of the repository (the community voice model may not be redistributed
     <voice dir>/
         models/gsv/             gsv-tts-lite base models (HuBERT, G2P, SV, BERT)
         models/phrolova-zh/     Phrolova's GPT and SoVITS weights (Richopera)
+        models/sensevoice/      speech recognition (SenseVoice-Small, int8, for sherpa-onnx)
         refs/                   reference clips, one per emotion
         installed.json          written by `phrolova-voice setup` when done
 """
@@ -39,6 +40,10 @@ class Layout:
     @property
     def voice_models(self) -> Path:
         return self.root / "models" / "phrolova-zh"
+
+    @property
+    def stt_models(self) -> Path:
+        return self.root / "models" / "sensevoice"
 
     @property
     def refs(self) -> Path:

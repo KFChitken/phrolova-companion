@@ -261,6 +261,74 @@ def fetch_base_models(layout: Layout, device: str, bert: bool) -> None:
             Download.download_model(filename="chinese-roberta.zip", dir=str(models))
 
 
+# Speech recognition: SenseVoice-Small (FunAudioLLM, FunASR model license: use with attribution),
+# converted to int8 ONNX by the sherpa-onnx project. Downloaded at runtime, never bundled.
+STT_PACKAGE_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"
+)
+STT_PACKAGE_SHA256 = "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e"
+STT_FILES = ("model.int8.onnx", "tokens.txt")
+
+
+def stt_installed(layout: Layout) -> bool:
+    return all((layout.stt_models / f).is_file() and (layout.stt_models / f).stat().st_size > 0 for f in STT_FILES)
+
+
+def fetch_stt_model(layout: Layout, get: Callable[..., object] | None = None, url: str = STT_PACKAGE_URL,
+                    sha256: str = STT_PACKAGE_SHA256) -> Path:
+    """Download the speech recognition model (about 160 MB) unless it is already there."""
+    import hashlib
+    import tarfile
+
+    dest = layout.stt_models
+    if stt_installed(layout):
+        return dest
+    if get is None:
+        import requests
+
+        get = requests.get
+    dest.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=dest, prefix=".package.", suffix=".tar.bz2")
+    try:
+        digest = hashlib.sha256()
+        log.info("downloading the speech recognition model: %s", url)
+        with os.fdopen(fd, "wb") as f:
+            resp = get(url, timeout=60, stream=True)
+            resp.raise_for_status()  # type: ignore[attr-defined]
+            for block in resp.iter_content(1 << 20):  # type: ignore[attr-defined]
+                digest.update(block)
+                f.write(block)
+        if digest.hexdigest() != sha256:
+            raise ValueError("the speech recognition model download is damaged (checksum mismatch)")
+        with tarfile.open(tmp, "r:bz2") as tar:
+            for member in tar.getmembers():
+                name = member.name.rsplit("/", 1)[-1]
+                if name in STT_FILES and member.isfile():
+                    src = tar.extractfile(member)
+                    if src is not None:
+                        _atomic_copy(src, dest / name)
+        if not stt_installed(layout):
+            raise ValueError("the speech recognition package did not contain the model")
+        return dest
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def _atomic_copy(src, path: Path) -> None:
+    """Stream a file object to `path` (the model is too big to hold in memory twice)."""
+    import shutil
+
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            shutil.copyfileobj(src, f, 1 << 20)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def _atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")

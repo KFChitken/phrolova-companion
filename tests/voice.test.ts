@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { closedMouth, foldMissing, loudness, mouthTarget, shapeAt, smoothMouth } from "../src/shared/lipsync.ts";
-import { findUv, serveArgs, serviceEnv, setupArgs, statusLabel, uvCandidates } from "../src/main/voice/command.ts";
+import { findUv, listenLabel, serveArgs, serviceEnv, setupArgs, statusLabel, uvCandidates } from "../src/main/voice/command.ts";
 import {
     decodePcm16,
     DEFAULT_VOICE,
@@ -166,4 +166,18 @@ test("the timeline knows where its first chunk starts", () => {
     tl.add(0.5, 3);
     tl.add(0.5, 3.5);
     assert.equal(tl.clockStart, 3);
+});
+
+test("listening: its shortcut setting, the speech recognition extra and the menu line", () => {
+    assert.equal(DEFAULT_VOICE.listenHotkey, "Alt+Shift+Space");
+    assert.equal(normalizeVoice({ listenHotkey: "  Alt+L " }).listenHotkey, "Alt+L");
+    assert.equal(normalizeVoice({ listenHotkey: "" }).listenHotkey, "");
+    assert.equal(normalizeVoice({ listenHotkey: 3 }).listenHotkey, "Alt+Shift+Space");
+    const opts = { projectDir: "/app/voice-service", voiceDir: "/v", settings: { device: "cpu" as const, bert: true }, port: 1, parentPid: 2 };
+    const serve = serveArgs({ ...opts, fake: false });
+    assert.ok(serve.join(" ").includes("--extra gsv --extra stt"));
+    assert.ok(!serveArgs({ ...opts, fake: true }).includes("stt"));
+    assert.equal(listenLabel("ready", "⌥⇧空格"), "听你说话：已就绪（⌥⇧空格）");
+    assert.ok(listenLabel("downloading", "").includes("下载"));
+    assert.ok(listenLabel("off", "").includes("打开她的声音"));
 });

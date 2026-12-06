@@ -11,10 +11,12 @@ export interface VoiceSettings {
     device: VoiceDevice;
     /** BERT gives more natural Chinese intonation at some speed cost */
     bert: boolean;
+    /** Global shortcut that starts listening to you (Electron accelerator syntax; "" = none) */
+    listenHotkey: string;
 }
 
 /** Breeze picked CPU with BERT after listening to the speed-test recordings (2026-12-06) */
-export const DEFAULT_VOICE: VoiceSettings = { enabled: true, volume: 0.7, device: "cpu", bert: true };
+export const DEFAULT_VOICE: VoiceSettings = { enabled: true, volume: 0.7, device: "cpu", bert: true, listenHotkey: "Alt+Shift+Space" };
 
 export const VOLUME_PRESETS: { label: string; volume: number }[] = [
     { label: "小", volume: 0.4 },
@@ -29,7 +31,8 @@ export function normalizeVoice(raw: unknown): VoiceSettings {
         enabled: typeof r.enabled === "boolean" ? r.enabled : DEFAULT_VOICE.enabled,
         volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : DEFAULT_VOICE.volume,
         device: r.device === "mps" || r.device === "cpu" ? r.device : DEFAULT_VOICE.device,
-        bert: typeof r.bert === "boolean" ? r.bert : DEFAULT_VOICE.bert
+        bert: typeof r.bert === "boolean" ? r.bert : DEFAULT_VOICE.bert,
+        listenHotkey: typeof r.listenHotkey === "string" ? r.listenHotkey.trim().slice(0, 60) : DEFAULT_VOICE.listenHotkey
     };
 }
 
@@ -45,9 +48,19 @@ export function normalizeVoice(raw: unknown): VoiceSettings {
  */
 export type VoiceState = "off" | "no-uv" | "not-installed" | "installing" | "starting" | "loading" | "ready" | "error";
 
+/**
+ * Speech recognition, which runs in the same service:
+ * off (service not running), missing / downloading (its model), loading, ready, error
+ */
+export type SttState = "off" | "missing" | "downloading" | "loading" | "ready" | "error";
+
 export interface VoiceStatus {
     state: VoiceState;
     message?: string;
+    /** Whether she can listen (speech recognition in the voice service) */
+    stt: SttState;
+    /** False when the listening shortcut could not be registered (another app has it) */
+    listenHotkeyOk?: boolean;
     /** Only when ready: where the pet window sends speech requests */
     endpoint?: { url: string; token: string };
     settings: VoiceSettings;

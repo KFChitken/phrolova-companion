@@ -18,7 +18,7 @@ import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config
 import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
-import type { VoiceStatus } from "../shared/voice";
+import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { LibraryItem, LibraryKind, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
@@ -209,12 +209,21 @@ const api = {
         ipcRenderer.on("pet:parts-blink", (_e, target: PartTarget) => cb(target));
     },
 
-    // ---- her voice (pet window) ----
+    // ---- her voice and her ears (pet, home, chat settings) ----
     voice: {
         /** Whether the local voice service is ready, where it listens, and the voice settings */
         getStatus: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:status"),
         onStatus: (cb: (status: VoiceStatus) => void): void => {
             ipcRenderer.on("voice:status", (_e, status: VoiceStatus) => cb(status));
+        },
+        setSettings: (change: Partial<VoiceSettings>): Promise<VoiceStatus> => ipcRenderer.invoke("voice:set", change),
+        /** Ask for the microphone (macOS asks the user once) */
+        micAccess: (): Promise<{ granted: boolean; status: string }> => ipcRenderer.invoke("voice:mic-access"),
+        /** System Settings › Privacy › Microphone */
+        openMicSettings: (): void => ipcRenderer.send("voice:open-mic-settings"),
+        /** The listening shortcut was pressed: start listening in this window */
+        onListen: (cb: () => void): void => {
+            ipcRenderer.on("voice:listen", () => cb());
         }
     },
 

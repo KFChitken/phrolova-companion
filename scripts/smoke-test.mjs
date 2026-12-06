@@ -17,7 +17,9 @@
 //      her head (its own window: clear of her face, switches sides at the screen edge, hides with her),
 //      the chat log on disk, the chat history window and the chat settings window
 //  14. her voice (fake engine): the service starts, the bubble fills in as she speaks, her mouth moves,
-//      a new line interrupts the old one, switching the voice off falls back to text
+//      a new line interrupts the old one, switching the voice off falls back to text; listening (a fake
+//      microphone playing a WAV file, fake recognition): the mic button, the shortcut starts listening and
+//      stops her, the sentence is heard, sent as a voice message and answered
 //  15. her home (a synthetic room and a glTF piano, no motion files: built-in poses): opens full screen and hides
 //      the pet, the layout mode places the piano / points / door and saves them with the room, she walks to the
 //      sofa when it is clicked, goes to the piano when her reply says so, lies on the bed, looks out of the window,
@@ -87,10 +89,45 @@ function writeConfig(extra) {
     );
 }
 
-async function launch(extraEnv = {}) {
+/** A 16 kHz mono WAV: quiet, about a second of syllable-like sound, quiet (Chromium's fake microphone loops it) */
+function makeSpeechWav(path) {
+    const rate = 16000;
+    const quiet = (s) => new Float32Array(Math.round(s * rate));
+    const syllables = new Float32Array(Math.round(1.2 * rate));
+    for (let i = 0; i < syllables.length; i++) {
+        const t = i / rate;
+        const syl = Math.floor(t / 0.24);
+        const inSyl = (t % 0.24) / 0.24;
+        const env = inSyl < 0.8 ? Math.sin((Math.PI * inSyl) / 0.8) : 0;
+        const f0 = 180 + 40 * Math.sin(syl * 1.7);
+        let v = 0;
+        for (let h = 1; h <= 6; h++) v += Math.sin(2 * Math.PI * f0 * h * t) / h;
+        syllables[i] = 0.35 * env * v;
+    }
+    const samples = [quiet(0.8), syllables, quiet(2.5)];
+    const n = samples.reduce((a, b) => a + b.length, 0);
+    const buf = Buffer.alloc(44 + n * 2);
+    buf.write("RIFF", 0);
+    buf.writeUInt32LE(36 + n * 2, 4);
+    buf.write("WAVEfmt ", 8);
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(rate, 24);
+    buf.writeUInt32LE(rate * 2, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write("data", 36);
+    buf.writeUInt32LE(n * 2, 40);
+    let o = 44;
+    for (const part of samples) for (const v of part) (buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), o), (o += 2));
+    writeFileSync(path, buf);
+}
+
+async function launch(extraEnv = {}, chromiumArgs = []) {
     const app = await electronLauncher.launch({
         executablePath: electronPath,
-        args: ["--no-sandbox", root],
+        args: ["--no-sandbox", ...chromiumArgs, root],
         env: { ...process.env, PHROLOVA_SOFTWARE_GL: "1", PHROLOVA_DEBUG: "1", PHROLOVA_USER_DATA: userData, ...extraEnv },
         timeout: 60_000
     });
@@ -754,7 +791,13 @@ try {
     // ---------- her voice (fake engine: tones instead of her voice, no model download) ----------
     console.log("voice");
     writeConfig({});
-    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1" });
+    const speechWav = join(work, "speech.wav");
+    makeSpeechWav(speechWav);
+    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STT_FAKE_TEXT: "今天下雪了。" }, [
+        "--use-fake-ui-for-media-stream",
+        "--use-fake-device-for-media-stream",
+        `--use-file-for-fake-audio-capture=${speechWav}`
+    ]);
     const voiceHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     let vs = await voiceHooks("return h.voiceStatus()");
     for (let i = 0; i < 360 && vs?.state !== "ready" && vs?.state !== "error"; i++) {
@@ -832,6 +875,66 @@ try {
     const voiceLogDir = join(userData, "弗洛洛的记忆", "聊天记录");
     const voiceLog = readdirSync(voiceLogDir).map((f) => readFileSync(join(voiceLogDir, f), "utf8")).join("");
     check(voiceLog.includes("我回来了") && /"role":"assistant"[^\n]*"text":"[^"]{4,}/.test(voiceLog.split("我回来了")[1] ?? ""), "the spoken reply is in the chat log");
+
+    // listening: speech recognition comes up with the service; the mic button sits in the input bar
+    for (let i = 0; i < 60 && vs?.stt !== "ready"; i++) {
+        await sleep(500);
+        vs = await voiceHooks("return h.voiceStatus()");
+    }
+    check(vs?.stt === "ready", `speech recognition is ready (${vs?.stt})`);
+    check(vs?.settings?.listenHotkey === "Alt+Shift+Space", "the listening shortcut defaults to ⌥⇧Space");
+    await run.pet.waitForFunction(() => window.__phrolova.ears.ready, null, { timeout: 10_000 });
+    const mic = await run.pet.evaluate(() => {
+        const b = document.querySelector("#chat-accessories .mic");
+        return b ? { disabled: b.disabled, title: b.title } : null;
+    });
+    check(!!mic && !mic.disabled && mic.title.includes("说话"), `the input bar has a mic button (${mic?.title})`);
+
+    // the shortcut while she is talking: she stops, listens, hears the sentence and answers it
+    const wasSpeaking = await run.pet.evaluate(async () => {
+        const p = window.__phrolova;
+        p.speak("这一句很长很长很长很长，还没有说完你就开口了。");
+        const t0 = performance.now();
+        while (!p.voice.speaking && performance.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 30));
+        return p.voice.speaking;
+    });
+    await voiceHooks("h.listen()");
+    const listened = await run.pet.evaluate(async () => {
+        const p = window.__phrolova;
+        const t0 = performance.now();
+        const phases = new Set();
+        const placeholders = new Set();
+        let stoppedAfter = null;
+        const input = document.getElementById("chat-text");
+        while (performance.now() - t0 < 15_000) {
+            await new Promise((r) => setTimeout(r, 30));
+            phases.add(p.ears.listener.phase);
+            placeholders.add(input.placeholder);
+            if (stoppedAfter === null && !p.voice.speaking) stoppedAfter = Math.round(performance.now() - t0);
+            if (phases.has("thinking") && p.ears.listener.phase === "idle") break;
+        }
+        return { phases: [...phases], placeholders: [...placeholders], stoppedAfter, open: document.getElementById("chat-input").classList.contains("show") };
+    });
+    check(wasSpeaking && listened.stoppedAfter !== null, `she stops talking when you start (${listened.stoppedAfter} ms)`);
+    check(["waiting", "speech", "thinking"].every((ph) => listened.phases.includes(ph)), `listening goes waiting → speech → thinking (${listened.phases.join(", ")})`);
+    check(listened.open && listened.placeholders.some((t) => t.includes("在听")), `the input bar shows she is listening (${listened.placeholders.join(" / ")})`);
+    const answered = await run.pet.evaluate(async () => {
+        const p = window.__phrolova;
+        const t0 = performance.now();
+        let spoke = false;
+        while (performance.now() - t0 < 20_000) {
+            await new Promise((r) => setTimeout(r, 50));
+            if (p.voice.speaking) spoke = true;
+            if (spoke && !p.voice.speaking && !p.chatUi.talking()) break;
+        }
+        return spoke;
+    });
+    check(answered, "she answers what she heard, out loud");
+    await sleep(500);
+    const heardLog = readdirSync(voiceLogDir).map((f) => readFileSync(join(voiceLogDir, f), "utf8")).join("");
+    const heardLine = heardLog.split("\n").find((l) => l.includes("今天下雪了"));
+    check(!!heardLine && heardLine.includes('"voice"'), `the heard sentence is in the chat log as a voice message (${heardLine?.slice(0, 120)})`);
+    check(/"role":"assistant"/.test(heardLog.split("今天下雪了")[1] ?? ""), "her answer to it is in the chat log");
 
     // switching her voice off: the service stops, lines show as text straight away, and it is saved
     await voiceHooks("h.updateVoice({ enabled: false })");

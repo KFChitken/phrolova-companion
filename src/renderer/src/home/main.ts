@@ -28,6 +28,8 @@ import { setupChatUi } from "../chatUi";
 import { attachParts } from "../modelParts";
 import { applySnowbreakStyle } from "../renderStyle";
 import { createStage, loadModel, type Stage } from "../stage";
+import { attachChatVoice } from "../voice/chatVoice";
+import { setupEars } from "../voice/ears";
 import { attachMouth } from "../voice/mouth";
 import { VoicePlayer } from "../voice/player";
 import { setupCamera } from "./camera";
@@ -388,6 +390,16 @@ async function boot(): Promise<void> {
     let present = true;
     let leaving = false;
 
+    // while she is here, this window speaks her replies and listens (the pet steps aside)
+    attachChatVoice(voice, () => true, () => present);
+    const ears = setupEars({
+        chatUi,
+        voice,
+        form: $<HTMLFormElement>("chat-input"),
+        input: $<HTMLInputElement>("chat-text"),
+        here: () => present
+    });
+
     function walkIn(): void {
         const s = startSpot();
         if (!layout.door) {
@@ -567,6 +579,8 @@ async function boot(): Promise<void> {
             layout,
             lighting,
             chatUi,
+            voice,
+            ears,
             nav: () => nav,
             resolved: () => resolved,
             sendTo: (id: string) => {
