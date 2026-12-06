@@ -1,0 +1,276 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, screen } from "electron";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+import { type AppConfig, DEFAULT_CONFIG, SIZE_PRESETS, type SizePreset } from "../shared/config";
+
+// ---------- 配置 ----------
+
+const configPath = (): string => join(app.getPath("userData"), "config.json");
+
+function loadConfig(): AppConfig {
+    try {
+        const raw = JSON.parse(readFileSync(configPath(), "utf8")) as Partial<AppConfig>;
+        return { ...DEFAULT_CONFIG, ...raw };
+    } catch {
+        return { ...DEFAULT_CONFIG };
+    }
+}
+
+let config: AppConfig;
+
+function saveConfig(): void {
+    mkdirSync(dirname(configPath()), { recursive: true });
+    writeFileSync(configPath(), JSON.stringify(config, null, 2), "utf8");
+}
+
+// ---------- 本地文件协议：只开放模型/动作所在的文件夹 ----------
+
+protocol.registerSchemesAsPrivileged([
+    {
+        scheme: "mmd-local",
+        privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
+    }
+]);
+
+function allowedRoots(): string[] {
+    const paths = [...config.models.map((m) => m.path), config.idleMotion].filter((p): p is string => !!p);
+    return paths.map((p) => resolve(dirname(p)));
+}
+
+function registerLocalProtocol(): void {
+    protocol.handle("mmd-local", async (request) => {
+        const url = new URL(request.url);
+        let filePath = url.pathname.split("/").map(decodeURIComponent).join("/");
+        if (process.platform === "win32") filePath = filePath.replace(/^\//, "");
+        filePath = resolve(filePath);
+        const ok = allowedRoots().some((root) => filePath === root || filePath.startsWith(root + sep));
+        if (!ok || !existsSync(filePath)) {
+            return new Response("not found", { status: 404 });
+        }
+        return net.fetch(pathToFileURL(filePath).toString());
+    });
+}
+
+// ---------- 桌宠窗口 ----------
+
+let pet: BrowserWindow | null = null;
+let cursorTimer: NodeJS.Timeout | null = null;
+let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
+
+function createPetWindow(): void {
+    const size = SIZE_PRESETS[config.size];
+    const area = screen.getPrimaryDisplay().workArea;
+    const x = config.windowPos?.x ?? area.x + area.width - size.width - 40;
+    const y = config.windowPos?.y ?? area.y + area.height - size.height;
+
+    pet = new BrowserWindow({
+        width: size.width,
+        height: size.height,
+        x,
+        y,
+        transparent: true,
+        frame: false,
+        resizable: false,
+        hasShadow: false,
+        alwaysOnTop: true,
+        skipTaskbar: true,
+        fullscreenable: false,
+        backgroundColor: "#00000000",
+        webPreferences: {
+            preload: join(here, "../preload/index.cjs"),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: false,
+            backgroundThrottling: false
+        }
+    });
+    pet.setAlwaysOnTop(true, "floating");
+    pet.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // 默认鼠标穿透；渲染进程发现鼠标在她身上时再关掉穿透
+    pet.setIgnoreMouseEvents(true, { forward: true });
+
+    let moveTimer: NodeJS.Timeout | null = null;
+    pet.on("moved", () => {
+        if (moveTimer) clearTimeout(moveTimer);
+        moveTimer = setTimeout(() => {
+            if (!pet) return;
+            const [wx, wy] = pet.getPosition();
+            config.windowPos = { x: wx, y: wy };
+            saveConfig();
+        }, 400);
+    });
+
+    pet.on("closed", () => {
+        pet = null;
+        if (cursorTimer) clearInterval(cursorTimer);
+    });
+
+    // 把全局鼠标位置（相对窗口）推给渲染进程，用于视线跟随
+    cursorTimer = setInterval(() => {
+        if (!pet) return;
+        const p = screen.getCursorScreenPoint();
+        const b = pet.getBounds();
+        pet.webContents.send("cursor", { x: p.x - b.x, y: p.y - b.y });
+    }, 33);
+
+    // 调试：PHROLOVA_DEBUG=1 时把渲染进程日志打到终端
+    if (process.env["PHROLOVA_DEBUG"]) {
+        pet.webContents.on("console-message", (e) => console.log(`[renderer:${e.level}] ${e.message}`));
+        if (process.env["PHROLOVA_SNAPSHOT"]) {
+            const out = process.env["PHROLOVA_SNAPSHOT"];
+            setTimeout(async () => {
+                const img = await pet?.webContents.capturePage();
+                if (img) writeFileSync(out, img.toPNG());
+                console.log("[debug] snapshot saved", out);
+            }, 8000);
+        }
+    }
+
+    if (process.env["ELECTRON_RENDERER_URL"]) {
+        void pet.loadURL(process.env["ELECTRON_RENDERER_URL"]);
+    } else {
+        void pet.loadFile(join(here, "../renderer/index.html"));
+    }
+}
+
+function reloadPet(): void {
+    pet?.webContents.reload();
+}
+
+// ---------- 右键菜单 ----------
+
+async function pickModel(): Promise<void> {
+    const r = await dialog.showOpenDialog({
+        title: "选择弗洛洛的 PMX 模型",
+        filters: [{ name: "MMD 模型", extensions: ["pmx", "pmd"] }],
+        properties: ["openFile"]
+    });
+    if (r.canceled || r.filePaths.length === 0) return;
+    const path = r.filePaths[0]!;
+    if (!config.models.some((m) => m.path === path)) {
+        config.models.push({ name: basename(dirname(path)) + " / " + basename(path), path });
+    }
+    config.currentModel = path;
+    saveConfig();
+    reloadPet();
+}
+
+async function pickIdleMotion(): Promise<void> {
+    const r = await dialog.showOpenDialog({
+        title: "选择待机动作（VMD）",
+        filters: [{ name: "MMD 动作", extensions: ["vmd"] }],
+        properties: ["openFile"]
+    });
+    if (r.canceled || r.filePaths.length === 0) return;
+    config.idleMotion = r.filePaths[0]!;
+    saveConfig();
+    reloadPet();
+}
+
+function setSize(preset: SizePreset): void {
+    if (!pet) return;
+    const old = pet.getBounds();
+    const s = SIZE_PRESETS[preset];
+    // 以脚底为基准缩放，人不会“跳”
+    pet.setBounds({ x: old.x + Math.round((old.width - s.width) / 2), y: old.y + old.height - s.height, width: s.width, height: s.height });
+    config.size = preset;
+    saveConfig();
+}
+
+function showMenu(): void {
+    if (!pet) return;
+    const wardrobe: Electron.MenuItemConstructorOptions[] = config.models.length
+        ? config.models.map((m) => ({
+              label: m.name,
+              type: "radio",
+              checked: m.path === config.currentModel,
+              click: () => {
+                  config.currentModel = m.path;
+                  saveConfig();
+                  reloadPet();
+              }
+          }))
+        : [{ label: "（还没有模型）", enabled: false }];
+
+    const menu = Menu.buildFromTemplate([
+        { label: "添加模型（PMX）…", click: () => void pickModel() },
+        { label: "衣柜", submenu: wardrobe },
+        { type: "separator" },
+        { label: "选择待机动作（VMD）…", click: () => void pickIdleMotion() },
+        {
+            label: "清除待机动作",
+            enabled: !!config.idleMotion,
+            click: () => {
+                config.idleMotion = null;
+                saveConfig();
+                reloadPet();
+            }
+        },
+        {
+            label: "物理（头发、裙摆）",
+            type: "checkbox",
+            checked: config.physics,
+            click: (item) => {
+                config.physics = item.checked;
+                saveConfig();
+                reloadPet();
+            }
+        },
+        {
+            label: "大小",
+            submenu: (["S", "M", "L"] as SizePreset[]).map((p) => ({
+                label: { S: "小", M: "中", L: "大" }[p],
+                type: "radio",
+                checked: config.size === p,
+                click: () => setSize(p)
+            }))
+        },
+        { type: "separator" },
+        { label: "开发者工具", click: () => pet?.webContents.openDevTools({ mode: "detach" }) },
+        { label: "退出", click: () => app.quit() }
+    ]);
+    menu.popup({ window: pet });
+}
+
+// ---------- IPC ----------
+
+function registerIpc(): void {
+    ipcMain.handle("config:get", () => config);
+    ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
+        pet?.setIgnoreMouseEvents(ignore, { forward: true });
+    });
+    ipcMain.on("menu:show", () => showMenu());
+    ipcMain.on("model:pick", () => void pickModel());
+    ipcMain.on("drag:start", () => {
+        if (!pet) return;
+        dragOrigin = { cursor: screen.getCursorScreenPoint(), win: pet.getPosition() };
+    });
+    ipcMain.on("drag:move", () => {
+        if (!pet || !dragOrigin) return;
+        const p = screen.getCursorScreenPoint();
+        pet.setPosition(dragOrigin.win[0]! + p.x - dragOrigin.cursor.x, dragOrigin.win[1]! + p.y - dragOrigin.cursor.y);
+    });
+    ipcMain.on("drag:end", () => {
+        dragOrigin = null;
+    });
+}
+
+// ---------- 启动 ----------
+
+app.whenReady().then(() => {
+    config = loadConfig();
+    registerLocalProtocol();
+    registerIpc();
+    createPetWindow();
+    app.on("activate", () => {
+        if (!pet) createPetWindow();
+    });
+});
+
+app.on("window-all-closed", () => {
+    app.quit();
+});

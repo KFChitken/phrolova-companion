@@ -1,0 +1,45 @@
+# 弗洛洛桌面陪伴
+
+个人自用的桌面陪伴程序：鸣潮角色弗洛洛站在桌面上，之后会加入对话和语音。
+
+**模型不在仓库里。** 鸣潮官方模型规约禁止二次配布，请自己从 [模之屋](https://www.aplaybox.com/details/model/QPLrrL40lJPL) 下载并解压，程序只读取你本机的文件。
+
+## 第一阶段已有的功能
+
+- 透明、无边框、置顶的桌宠窗口；鼠标在她身上才能点到，空白处点击会穿透到下面的软件
+- 加载 PMX 模型（MMD 材质、轮廓线、头发和裙摆物理）
+- 眨眼、呼吸、轻微摇摆；没有待机动作时自动把手臂从 T 字放下
+- 头和眼睛跟着鼠标转
+- 拖动她换位置（位置会记住）；单击她会歪头、微笑、说一句话
+- 右键菜单：添加模型、衣柜（切换已添加的模型）、待机动作（VMD）、物理开关、大小、开发者工具、退出
+
+## 在 Mac 上运行
+
+需要 Node.js 22 或更新版本（`brew install node`）。
+
+```bash
+git clone https://github.com/KFChitken/phrolova-companion.git
+cd phrolova-companion
+npm install
+npm run dev
+```
+
+第一次启动会在屏幕右下角看到一个提示框：点它，选择解压后的弗洛洛 `.pmx` 文件。
+
+## 如果看起来不对
+
+- **手臂往上抬而不是放下**：打开 `~/Library/Application Support/phrolova-companion/config.json`，把 `armDownDegrees` 改成负数（例如 `-38`），右键 → 重新选一次模型或重启程序。
+- **不眨眼 / 不转头**：右键 →「开发者工具」，Console 里会打印这个模型所有的骨骼名和表情名，以及哪些没找到。把名字告诉我，我加进 `src/renderer/src/behavior.ts`。
+- **模型是灰色的**：压缩包没有完整解压，贴图和 `.pmx` 要在同一个文件夹结构里。
+
+## 结构
+
+| 文件 | 作用 |
+| --- | --- |
+| `src/main/index.ts` | 主进程：窗口、鼠标穿透、拖动、右键菜单、配置、本地文件协议 |
+| `src/preload/index.ts` | 渲染进程能调用的接口 |
+| `src/renderer/src/stage.ts` | 场景、相机、灯光、加载 PMX/VMD、物理 |
+| `src/renderer/src/behavior.ts` | 眨眼、呼吸、视线、点击反应、口型（给语音预留） |
+| `src/renderer/src/main.ts` | 启动、鼠标命中检测、对话气泡 |
+
+调试：`PHROLOVA_DEBUG=1 npm run dev` 会把渲染进程日志打到终端。

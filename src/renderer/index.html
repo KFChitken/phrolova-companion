@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self' mmd-local:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' mmd-local: data: blob:; connect-src 'self' mmd-local: data: blob: ws:; worker-src 'self' blob:" />
+    <title>弗洛洛</title>
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+      canvas { width: 100%; height: 100%; display: block; outline: none; }
+      #bubble {
+        position: absolute; left: 50%; top: 6%; transform: translateX(-50%);
+        max-width: 80%; padding: 8px 12px; border-radius: 12px;
+        background: rgba(24, 16, 32, 0.82); color: #f3e9ff; font: 13px/1.5 -apple-system, "PingFang SC", sans-serif;
+        opacity: 0; transition: opacity .25s; pointer-events: none; white-space: pre-wrap; text-align: center;
+      }
+      #bubble.show { opacity: 1; }
+      #empty {
+        position: absolute; inset: auto 12px 24px 12px; padding: 12px; border-radius: 12px;
+        background: rgba(24, 16, 32, 0.85); color: #f3e9ff; font: 13px/1.6 -apple-system, "PingFang SC", sans-serif;
+        display: none; text-align: center; cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+    <div id="bubble"></div>
+    <div id="empty">还没有模型。<br />点这里或右键 →「添加模型（PMX）」<br />选择从模之屋下载并解压的弗洛洛 .pmx 文件</div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,159 @@
+// 场景：透明背景 + 灯光 + 相机 + 加载 PMX/VMD + MMD 运行时（含物理）
+import "@babylonjs/core/Loading/loadingScreen";
+import "@babylonjs/core/Rendering/depthRendererSceneComponent";
+
+import { Engine } from "@babylonjs/core/Engines/engine";
+import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
+import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
+import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
+import { Color4 } from "@babylonjs/core/Maths/math.color";
+import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
+import { Scene } from "@babylonjs/core/scene";
+
+import { RegisterMmdOutlineRenderer } from "babylon-mmd/esm/Loader/mmdOutlineRenderer";
+import { MmdStandardMaterialBuilder } from "babylon-mmd/esm/Loader/mmdStandardMaterialBuilder";
+import { RegisterPmxLoader } from "babylon-mmd/esm/Loader/pmxLoader";
+import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeModelAnimation";
+import { VmdLoader } from "babylon-mmd/esm/Loader/vmdLoader";
+import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
+import type { MmdModel } from "babylon-mmd/esm/Runtime/mmdModel";
+import { MmdRuntime } from "babylon-mmd/esm/Runtime/mmdRuntime";
+import { MmdStandardMaterialProxy } from "babylon-mmd/esm/Runtime/mmdStandardMaterialProxy";
+import { MmdWasmInstanceTypeSPR } from "babylon-mmd/esm/Runtime/Optimized/InstanceType/singlePhysicsRelease";
+import { GetMmdWasmInstance } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmInstance";
+import { MultiPhysicsRuntime } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/Impl/multiPhysicsRuntime";
+import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdBulletPhysics";
+
+RegisterPmxLoader();
+RegisterMmdOutlineRenderer();
+
+/** 本地文件路径 → 主进程开放的 mmd-local:// 地址 */
+export function toLocalUrl(path: string): string {
+    const normalized = path.replace(/\\/g, "/");
+    const withSlash = normalized.startsWith("/") ? normalized : "/" + normalized;
+    return "mmd-local://file" + withSlash.split("/").map(encodeURIComponent).join("/");
+}
+
+export interface Stage {
+    engine: Engine;
+    scene: Scene;
+    camera: FreeCamera;
+    runtime: MmdRuntime;
+    model: MmdModel | null;
+    mesh: MmdMesh | null;
+    hasIdleMotion: boolean;
+    /** 模型里所有表情名（createMmdModel 会裁掉元数据，所以先记下来） */
+    morphNames: string[];
+}
+
+export async function createStage(canvas: HTMLCanvasElement, opts: { physics: boolean }): Promise<Stage> {
+    const engine = new Engine(canvas, true, {
+        preserveDrawingBuffer: true, // 需要逐像素读透明度来判断鼠标是否在她身上
+        stencil: true,
+        alpha: true,
+        premultipliedAlpha: false,
+        antialias: true
+    });
+    engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio, 2));
+
+    const scene = new Scene(engine);
+    scene.clearColor = new Color4(0, 0, 0, 0);
+
+    const camera = new FreeCamera("camera", new Vector3(0, 10, -40), scene);
+    camera.fov = 0.5;
+    camera.minZ = 0.5;
+    camera.setTarget(new Vector3(0, 10, 0));
+
+    const hemi = new HemisphericLight("hemi", new Vector3(0, 1, 0), scene);
+    hemi.intensity = 0.35;
+    const sun = new DirectionalLight("sun", new Vector3(0.5, -1, 1), scene);
+    sun.intensity = 0.75;
+
+    let runtime: MmdRuntime;
+    if (opts.physics) {
+        const wasm = await GetMmdWasmInstance(new MmdWasmInstanceTypeSPR());
+        const physicsRuntime = new MultiPhysicsRuntime(wasm);
+        physicsRuntime.setGravity(new Vector3(0, -98, 0));
+        physicsRuntime.register(scene);
+        runtime = new MmdRuntime(scene, new MmdBulletPhysics(physicsRuntime));
+    } else {
+        runtime = new MmdRuntime(scene);
+    }
+    runtime.loggingEnabled = true;
+    runtime.register(scene);
+
+    window.addEventListener("resize", () => engine.resize());
+    engine.runRenderLoop(() => scene.render());
+
+    return { engine, scene, camera, runtime, model: null, mesh: null, hasIdleMotion: false, morphNames: [] };
+}
+
+export async function loadModel(stage: Stage, pmxPath: string, physics: boolean): Promise<void> {
+    const materialBuilder = new MmdStandardMaterialBuilder();
+    const container = await LoadAssetContainerAsync(toLocalUrl(pmxPath), stage.scene, {
+        pluginOptions: { mmdmodel: { materialBuilder, loggingEnabled: true } }
+    });
+    container.addAllToScene();
+    const mesh = container.meshes[0] as MmdMesh;
+    stage.morphNames = mesh.metadata.morphs.map((m) => m.name);
+    const model = stage.runtime.createMmdModel(mesh, {
+        materialProxyConstructor: MmdStandardMaterialProxy,
+        buildPhysics: physics
+    });
+    stage.mesh = mesh;
+    stage.model = model;
+    frameCamera(stage);
+
+    // 方便在开发者工具里查看这个模型实际用的骨骼和表情名
+    console.info("[弗洛洛] 骨骼:", model.runtimeBones.map((b) => b.name).join(", "));
+    console.info("[弗洛洛] 表情:", stage.morphNames.join(", "));
+}
+
+export async function loadIdleMotion(stage: Stage, vmdPath: string): Promise<void> {
+    if (!stage.model) return;
+    const loader = new VmdLoader(stage.scene);
+    const animation = await loader.loadAsync("idle", toLocalUrl(vmdPath));
+    const handle = stage.model.createRuntimeAnimation(animation);
+    stage.model.setRuntimeAnimation(handle);
+    stage.hasIdleMotion = true;
+
+    // 循环播放：到结尾就跳回开头
+    stage.runtime.onAnimationTickObservable.add(() => {
+        const duration = stage.runtime.animationDuration;
+        if (duration > 0 && stage.runtime.currentTime >= duration - 1) {
+            void stage.runtime.seekAnimation(0, true);
+        }
+    });
+    await stage.runtime.playAnimation();
+}
+
+/**
+ * 把全身放进窗口。MMD 模型脚底在 y=0；用「頭」骨骼的静止位置估算身高
+ * （skinned mesh 的包围盒通常被放大过，不准），找不到头骨骼才退回包围盒。
+ */
+function frameCamera(stage: Stage): void {
+    if (!stage.mesh || !stage.model) return;
+    let bottom = 0;
+    let top: number;
+    let halfWidth: number;
+    const head = stage.model.runtimeBones.find((b) => b.name === "頭" || b.name === "头");
+    if (head) {
+        const bind = head.linkedBone.getAbsoluteInverseBindMatrix().clone().invert();
+        const headY = bind.getTranslation().y;
+        top = headY * 1.13;
+        halfWidth = headY * 0.3;
+    } else {
+        const { min, max } = stage.mesh.getHierarchyBoundingVectors(true);
+        bottom = min.y;
+        top = max.y;
+        halfWidth = (max.x - min.x) / 2;
+    }
+    const height = top - bottom;
+    const centerY = bottom + height / 2;
+    const aspect = stage.engine.getRenderWidth() / stage.engine.getRenderHeight();
+    const tan = Math.tan(stage.camera.fov / 2);
+    const dist = Math.max((height * 1.06) / 2 / tan, (halfWidth * 1.1) / (tan * aspect));
+    stage.camera.position.set(0, centerY, -dist);
+    stage.camera.setTarget(new Vector3(0, centerY, 0));
+}
