@@ -46,14 +46,13 @@ _SYLLABLE = re.compile(r"[぀-ヿ㐀-䶿一-鿿]|[A-Za-z0-9]+")
 _SENTENCE = re.compile(r"(?:[。！？!?…]|\.{2,})+[”’」』）)】\]\"']*")
 
 # The model sometimes ends a segment early: "我在这里等你。" comes out as a short "呵".
-# A segment's clips are held back until they carry HOLD_SPEECH of speech. The first
-# clip (under a second of audio) normally does, so this costs no time; a segment that
-# ends before that is judged whole: with less speech than MIN_SPEECH_PER_UNIT per unit
-# it is made again, up to RETRIES times. (Holding 0.5 s made her start a second later:
-# the first clip often has less, and the wait then lasted the whole segment.)
+# A segment that arrives whole in its first clip (under a second of audio) can be judged
+# before any of it is sent: with less speech than MIN_SPEECH_PER_UNIT per unit, one unit
+# of slack allowed (a soft "好吧。" is short), it is made again, up to RETRIES times.
+# A segment that streams on past its first clip goes out as it comes: holding it until
+# it showed enough speech made her start half a second to a second later.
 MIN_SPEECH_PER_UNIT = 0.12  # seconds; she speaks about 0.2 s per character
-MIN_SPEECH = 0.25
-HOLD_SPEECH = 0.3
+MIN_SPEECH = 0.15
 RETRIES = 2
 
 
@@ -119,7 +118,7 @@ def is_whole(clip) -> bool:
 
 def needed_speech(text: str) -> float:
     """The least speech a segment of this text should have; less means the model stopped early."""
-    return max(MIN_SPEECH, MIN_SPEECH_PER_UNIT * speech_units(text))
+    return max(MIN_SPEECH, MIN_SPEECH_PER_UNIT * (speech_units(text) - 1))
 
 
 def split_sentences(text: str) -> list[str]:
@@ -361,8 +360,8 @@ class GsvEngine:
                 for clip in gen:
                     held.append(clip)
                     speech += speech_seconds(clip.audio_data, int(clip.samplerate))
-                    if speech >= min(need, HOLD_SPEECH) and not is_whole(clip):
-                        # enough real speech and still going: trust it and stream the rest
+                    if not is_whole(clip):
+                        # still going after its first clip: long enough to trust, stream it
                         yield from held
                         yield from gen
                         return

@@ -93,8 +93,9 @@ def test_speech_units_and_seconds():
 
 
 def test_needed_speech_grows_with_the_text():
-    assert needed_speech("嗯。") == 0.25
-    assert abs(needed_speech("我在这里等你。") - 0.72) < 1e-9
+    assert needed_speech("嗯。") == 0.15
+    assert needed_speech("好吧。") == 0.15
+    assert abs(needed_speech("我在这里等你。") - 0.6) < 1e-9
 
 
 def test_split_sentences_keeps_each_sentence_end_with_its_sentence():
@@ -157,7 +158,7 @@ def test_stream_keeps_the_fullest_attempt_when_every_one_is_short():
     assert abs(sum(c.seconds for c in chunks) - 0.9) < 0.01
 
 
-def test_stream_sends_a_streaming_segment_as_soon_as_it_has_speech():
+def test_stream_sends_a_streaming_segment_as_it_comes():
     text = "我在这里等你，等雪停下来。"
     e = engine({text: [streamed(text, 2.4)]})
     chunks = e.stream(text)
@@ -167,14 +168,11 @@ def test_stream_sends_a_streaming_segment_as_soon_as_it_has_speech():
     assert len(e._tts.calls) == 1
 
 
-def test_stream_judges_a_segment_whole_when_its_first_clip_is_nearly_silent():
-    text = "我在这里等你，等雪停下来。"
-    mumble = [Clip(np.concatenate([quiet(0.8), tone(0.2)]), char_subs(text[:3], 1.0, open_last=True)),
-              Clip(np.concatenate([tone(0.1), quiet(0.4)]), char_subs(text, 1.5)[2:])]
-    e = engine({text: [mumble, streamed(text, 2.4)]})
-    chunks = list(e.stream(text))
-    assert len(e._tts.calls) == 2
-    assert abs(sum(c.seconds for c in chunks) - 2.8) < 0.01
+def test_stream_accepts_a_soft_short_reply():
+    text = "好吧。"
+    e = engine({text: [whole(text, 0.18)]})
+    list(e.stream(text))
+    assert len(e._tts.calls) == 1
 
 
 def test_stream_gives_each_sentence_its_own_segment():
