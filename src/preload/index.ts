@@ -17,6 +17,7 @@ import type {
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { VoiceStatus } from "../shared/voice";
+import type { LibraryItem, LibraryKind, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -70,6 +71,47 @@ const chat = {
     openMemory: (): void => ipcRenderer.send("chat:open-memory"),
     openWindow: (kind: "history" | "settings"): void => ipcRenderer.send("chat:open-window", kind),
     consolidate: (): Promise<void> => ipcRenderer.invoke("chat:consolidate")
+};
+
+/** A pose / motion file for the workshop: the file's bytes and the workshop's own .json beside it */
+interface WorkshopFile {
+    kind: "pose" | "motion";
+    name: string;
+    data: Uint8Array;
+    sidecar: Record<string, unknown> | null;
+}
+
+/** The workshop window (工坊). Its files live in ~/Documents/弗洛洛工坊/; the main process keeps them inside it. */
+const workshop = {
+    getState: (): Promise<WorkshopState> => ipcRenderer.invoke("workshop:get"),
+    saveSettings: (settings: WorkshopSettings): void => ipcRenderer.send("workshop:settings", settings),
+    /** 「打开其他 PMX…」: resolves to the picked path and the new model list, or null */
+    pickModel: (): Promise<{ path: string; models: WorkshopState["models"] } | null> => ipcRenderer.invoke("workshop:pick-model"),
+    /** Open a .vpd / .vmd from anywhere */
+    importFile: (): Promise<WorkshopFile | null> => ipcRenderer.invoke("workshop:import"),
+    list: (kind: LibraryKind): Promise<LibraryItem[]> => ipcRenderer.invoke("workshop:list", kind),
+    read: (kind: LibraryKind, name: string): Promise<WorkshopFile | { preset: unknown } | null> => ipcRenderer.invoke("workshop:read", kind, name),
+    /** Save a file; resolves to the name it got (" 2" is added when the name is taken, unless overwrite) */
+    write: (
+        kind: LibraryKind,
+        name: string,
+        data: Uint8Array,
+        opts: { sidecar?: unknown; thumb?: Uint8Array; overwrite?: boolean } = {}
+    ): Promise<{ name: string } | { error: string }> => ipcRenderer.invoke("workshop:write", kind, name, data, opts),
+    exists: (kind: LibraryKind, name: string): Promise<boolean> => ipcRenderer.invoke("workshop:exists", kind, name),
+    reveal: (kind: LibraryKind, name?: string): void => ipcRenderer.send("workshop:reveal", kind, name),
+    /** Asks first; moves the file (and its .json / .png) to the Trash, never deletes it */
+    trash: (kind: LibraryKind, name: string): Promise<boolean> => ipcRenderer.invoke("workshop:trash", kind, name),
+    onLibraryChanged: (cb: () => void): void => {
+        ipcRenderer.on("workshop:library-changed", () => cb());
+    },
+    onModels: (cb: (models: WorkshopState["models"]) => void): void => {
+        ipcRenderer.on("workshop:models", (_e, models: WorkshopState["models"]) => cb(models));
+    },
+    /** ⌘Z / ⇧⌘Z (caught by the main process so the app menu does not swallow them) */
+    onUndo: (cb: (what: "undo" | "redo") => void): void => {
+        ipcRenderer.on("workshop:undo", (_e, what: "undo" | "redo") => cb(what));
+    }
 };
 
 // One API shared by the pet window and the tuning panel
@@ -170,7 +212,8 @@ const api = {
         ipcRenderer.on("parts:refresh", () => cb());
     },
 
-    chat
+    chat,
+    workshop
 };
 
 export type CompanionApi = typeof api;

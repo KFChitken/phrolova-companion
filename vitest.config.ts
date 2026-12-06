@@ -1,9 +1,12 @@
 import { defineConfig } from "vitest/config";
 
-// Unit tests for the chat core and memory (no Electron, no network, no API key)
+// Unit tests that need Vite's module resolution: the chat core and memory (no Electron, no network, no API key),
+// and the workshop's file formats and pose maths. babylon-mmd uses extensionless imports, so Vite has to process it
+// instead of handing it to Node as-is.
 export default defineConfig({
     test: {
-        include: ["tests/chat/**/*.test.ts"],
-        environment: "node"
+        include: ["tests/chat/**/*.test.ts", "tests/workshop/**/*.test.ts"],
+        environment: "node",
+        server: { deps: { inline: [/babylon-mmd/, /@babylonjs/] } }
     }
 });

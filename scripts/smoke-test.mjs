@@ -18,6 +18,9 @@
 //      the chat log on disk, the chat history window and the chat settings window
 //  14. her voice (fake engine): the service starts, the bubble fills in as she speaks, her mouth moves,
 //      a new line interrupts the old one, switching the voice off falls back to text
+//  15. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
+//      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; the pet
+//      and its config are left alone
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
@@ -29,6 +32,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { makeTestModel } from "./make-test-model.mjs";
+import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
     const r = spawnSync("xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", process.execPath, ...process.argv.slice(1)], {
@@ -210,7 +214,7 @@ try {
         switches: [...document.querySelectorAll("#switches .item .name")].map((e) => e.textContent),
         unticked: [...document.querySelectorAll("#parts .item")].filter((e) => !e.querySelector("input").checked).map((e) => e.querySelector(".name").textContent)
     }));
-    check(JSON.stringify(listed.parts) === JSON.stringify(["服", "顔", "髪"]), `every material is listed as a part (${listed.parts.join(", ")})`);
+    check(JSON.stringify(listed.parts) === JSON.stringify(["服", "顔", "髪", "目"]), `every material is listed as a part (${listed.parts.join(", ")})`);
     check(
         JSON.stringify(listed.switches) === JSON.stringify(["隐藏头发", "头发开关"]),
         `the model's own hide switches are found, colour-only morphs are not (${listed.switches.join(", ")})`
@@ -798,6 +802,25 @@ try {
     });
     check(textOnly === "好。", "with her voice off a line shows as text at once");
     check(readConfig().voice?.enabled === false, "the voice setting is saved");
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
+    // ---------- the workshop ----------
+    console.log("workshop");
+    const litePath = join(work, "model2", "测试模型二号.pmx");
+    mkdirSync(dirname(litePath), { recursive: true });
+    makeTestModel(litePath, "lite");
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "测试模型", path: modelPath }, { name: "测试模型二号", path: litePath }], currentModel: modelPath }, null, 2)
+    );
+    const workshopDir = join(work, "workshop");
+    run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir });
+    const petConfig = JSON.stringify({ ...readConfig(), windowPos: undefined });
+    await workshopSmoke({ run, check, sleep, workshopDir, modelPath, litePath, shots, armAngle });
+    await sleep(1000);
+    check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
+    check(JSON.stringify({ ...readConfig(), windowPos: undefined }) === petConfig, "the pet's config.json is not touched by the workshop");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 } catch (err) {

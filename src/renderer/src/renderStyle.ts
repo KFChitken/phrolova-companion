@@ -6,6 +6,8 @@
 //   3. 头发、皮肤、衣服加边缘光（菲涅尔，迎光一侧更亮）；头发加一圈高光（天使环）
 //   4. 描边换成同色系：原本是纯黑描边的材质，改成贴图平均色的深色版；脸部描边略细
 import "@babylonjs/core/Engines/Extensions/engine.readTexture";
+import type { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
+import type { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import type { Material } from "@babylonjs/core/Materials/material";
 import { MaterialPluginBase } from "@babylonjs/core/Materials/materialPluginBase";
 import { ShaderLanguage } from "@babylonjs/core/Materials/shaderLanguage";
@@ -13,9 +15,10 @@ import { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import type { UniformBuffer } from "@babylonjs/core/Materials/uniformBuffer";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { Scene } from "@babylonjs/core/scene";
 import type { MmdStandardMaterial } from "babylon-mmd/esm/Loader/mmdStandardMaterial";
-
-import type { Stage } from "./stage";
+import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
+import type { MmdModel } from "babylon-mmd/esm/Runtime/mmdModel";
 
 export type Part = "face" | "eye" | "hair" | "skin" | "cloth";
 
@@ -62,26 +65,56 @@ const SATURATION = 1.06;
 const HAIR_SHINE_EDGE = 0.996;
 const HAIR_SHINE_SOFT = 0.003;
 
+/**
+ * The style's knobs. The pet uses the defaults (the constants above); the workshop turns them with sliders and can
+ * switch the whole style off and on again (enabled = false makes the shader add nothing).
+ */
+export interface StyleTuning {
+    enabled: boolean;
+    /** Rim strength as a multiple of each part's own */
+    rim: number;
+    rimColor: Color3;
+    rimPower: number;
+    /** Face / eye parts: how far normals are pulled to "straight ahead of the head" */
+    faceFlatten: number;
+    /** Hair highlight ring strength */
+    hairShine: number;
+    saturation: number;
+}
+
+export function defaultTuning(): StyleTuning {
+    return {
+        enabled: true,
+        rim: 1,
+        rimColor: RIM_COLOR.clone(),
+        rimPower: RIM_POWER,
+        faceFlatten: LOOKS.face.faceFlatten,
+        hairShine: LOOKS.hair.hairShine,
+        saturation: SATURATION
+    };
+}
+
 /** 每帧更新、所有材质共用的数据 */
 interface StyleState {
     /** 世界空间：脸部统一法线 */
     faceNormal: Vector3;
     /** 世界空间：指向主光 */
     toLight: Vector3;
+    tuning: StyleTuning;
 }
 
 class SnowbreakStylePlugin extends MaterialPluginBase {
     private _state: StyleState | null = null;
-    private _look: PartLook = LOOKS.cloth;
+    private _part: Part = "cloth";
 
     constructor(material: Material) {
         // 优先级 200：排在 babylon-mmd 的 MMD 着色插件（100）后面，同一个插入点的代码在它之后执行
         super(material, "PhrolovaSnowbreakStyle", 200, undefined, true, true);
     }
 
-    setup(state: StyleState, look: PartLook): void {
+    setup(state: StyleState, part: Part): void {
         this._state = state;
-        this._look = look;
+        this._part = part;
     }
 
     override getClassName(): string {
@@ -107,11 +140,17 @@ class SnowbreakStylePlugin extends MaterialPluginBase {
     override bindForSubMesh(uniformBuffer: UniformBuffer): void {
         const s = this._state;
         if (!s) return;
-        const look = this._look;
-        uniformBuffer.updateFloat4("sbFace", s.faceNormal.x, s.faceNormal.y, s.faceNormal.z, look.faceFlatten);
-        uniformBuffer.updateFloat4("sbLight", s.toLight.x, s.toLight.y, s.toLight.z, RIM_POWER);
-        uniformBuffer.updateFloat4("sbRim", RIM_COLOR.r * look.rim, RIM_COLOR.g * look.rim, RIM_COLOR.b * look.rim, SATURATION);
-        uniformBuffer.updateFloat4("sbHair", look.hairShine, HAIR_SHINE_EDGE, HAIR_SHINE_SOFT, 0);
+        const t = s.tuning;
+        const look = LOOKS[this._part];
+        const on = t.enabled ? 1 : 0;
+        // with the default tuning these are exactly the part's LOOKS values
+        const flatten = look.faceFlatten > 0 ? t.faceFlatten * on : 0;
+        const rim = look.rim * t.rim * on;
+        const shine = look.hairShine > 0 ? t.hairShine * on : 0;
+        uniformBuffer.updateFloat4("sbFace", s.faceNormal.x, s.faceNormal.y, s.faceNormal.z, flatten);
+        uniformBuffer.updateFloat4("sbLight", s.toLight.x, s.toLight.y, s.toLight.z, t.rimPower);
+        uniformBuffer.updateFloat4("sbRim", t.rimColor.r * rim, t.rimColor.g * rim, t.rimColor.b * rim, t.enabled ? t.saturation : 1);
+        uniformBuffer.updateFloat4("sbHair", shine, HAIR_SHINE_EDGE, HAIR_SHINE_SOFT, 0);
     }
 
     // 注意：基类构造函数里就会调用这个方法（那时子类字段还没初始化），所以这里只能返回固定的代码
@@ -205,6 +244,12 @@ function lineColorFrom(base: Color3 | null, part: Part): Color3 {
     return out;
 }
 
+/** Outline settings as the model had them, to put back when the style is switched off */
+interface OutlineOriginal {
+    color: Color3;
+    width: number;
+}
+
 async function restyleOutline(material: MmdStandardMaterial, part: Part): Promise<string> {
     if (!material.renderOutline) return "无描边";
     if (part === "face" || part === "eye") material.outlineWidth *= 0.8;
@@ -223,25 +268,56 @@ const HEAD_NAMES = ["頭", "头", "head", "Head"];
 /** 游戏风的主光方向：从她的右上前方（屏幕左上方）照过来 */
 const GAME_LIGHT_DIRECTION = new Vector3(0.45, -0.55, 1);
 
+/** What the style needs from a scene: the pet's Stage and the workshop both fit */
+export interface StyleTarget {
+    scene: Scene;
+    mesh: MmdMesh | null;
+    model: MmdModel | null;
+    sun: DirectionalLight;
+    hemi: HemisphericLight;
+}
+
+export interface StyleOptions {
+    /** Shared knobs (the workshop keeps a reference and changes them live); default: the pet's look */
+    tuning?: StyleTuning;
+    /** Move the lights to the style's own (the pet). The workshop leaves its lights alone. */
+    setLights?: boolean;
+}
+
+export interface StyleHandle {
+    tuning: StyleTuning;
+    /** Switch the whole style on / off without reloading (outlines are put back as the model had them) */
+    setEnabled(on: boolean): void;
+    /** The outline a material has under the style as it is now (styled when on, the model's own when off) */
+    originalOutline(material: MmdStandardMaterial): OutlineOriginal | undefined;
+    /** Resolves once the outlines have their style colours (they need the textures' average colours) */
+    ready: Promise<void>;
+    dispose(): void;
+}
+
 /** 给已加载的模型换上「尘白禁区游戏风」 */
-export function applySnowbreakStyle(stage: Stage): void {
-    if (!stage.mesh || !stage.model) return;
+export function applySnowbreakStyle(stage: StyleTarget, opts: StyleOptions = {}): StyleHandle | null {
+    if (!stage.mesh || !stage.model) return null;
+    const setLights = opts.setLights ?? true;
+    const tuning = opts.tuning ?? defaultTuning();
 
     const toLight = GAME_LIGHT_DIRECTION.scale(-1).normalize();
-    const state: StyleState = { faceNormal: new Vector3(0, 0, -1), toLight };
+    const state: StyleState = { faceNormal: new Vector3(0, 0, -1), toLight, tuning };
 
     // 每帧：脸部统一法线 = 头的正前方，略微偏向主光（脸转开时也不会整张掉进阴影）
     const head = stage.model.runtimeBones.find((b) => HEAD_NAMES.includes(b.name)) ?? null;
     const boneWorld = new Matrix();
     const forward = new Vector3();
     const localForward = new Vector3(0, 0, -1); // MMD 模型面朝 -Z
-    stage.scene.onBeforeRenderObservable.add(() => {
+    const observer = stage.scene.onBeforeRenderObservable.add(() => {
+        // the workshop moves its main light: follow it
+        if (!setLights) stage.sun.direction.scaleToRef(-1, state.toLight).normalize();
         if (!head || !stage.mesh) return;
         head.getWorldMatrixToRef(boneWorld);
         boneWorld.multiplyToRef(stage.mesh.getWorldMatrix(), boneWorld);
         Vector3.TransformNormalToRef(localForward, boneWorld, forward);
         forward.normalize();
-        state.faceNormal.copyFrom(forward).addInPlace(toLight.scale(0.5)).normalize();
+        state.faceNormal.copyFrom(forward).addInPlace(state.toLight.scale(0.5)).normalize();
     });
 
     const materials = new Set<MmdStandardMaterial>();
@@ -249,24 +325,54 @@ export function applySnowbreakStyle(stage: Stage): void {
         if (isMmdMaterial(m.material)) materials.add(m.material);
     }
 
+    const originals = new Map<MmdStandardMaterial, OutlineOriginal>();
+    const styled = new Map<MmdStandardMaterial, OutlineOriginal>();
     const report: string[] = [];
     const jobs: Promise<void>[] = [];
+    const plugins: SnowbreakStylePlugin[] = [];
     for (const material of materials) {
         const part = classifyMaterial(material.name);
+        originals.set(material, { color: material.outlineColor.clone(), width: material.outlineWidth });
         const plugin = new SnowbreakStylePlugin(material);
-        plugin.setup(state, LOOKS[part]);
+        plugin.setup(state, part);
+        plugins.push(plugin);
         jobs.push(
             restyleOutline(material, part).then((outline) => {
+                styled.set(material, { color: material.outlineColor.clone(), width: material.outlineWidth });
+                if (!tuning.enabled) {
+                    const o = originals.get(material)!;
+                    material.outlineColor = o.color.clone();
+                    material.outlineWidth = o.width;
+                }
                 report.push(`${material.name} → ${PART_LABEL[part]}（${outline}）`);
             })
         );
     }
-    void Promise.all(jobs).then(() => {
+    const ready = Promise.all(jobs).then(() => {
         console.info("[渲染] 尘白禁区游戏风，材质分类：\n" + report.join("\n"));
     });
 
-    // 灯光：脸已经单独着色，主光可以放到侧上方；去掉补光，让模型自带的 toon 阴影颜色完整地显出来
-    stage.hemi.intensity = 0;
-    stage.sun.direction = GAME_LIGHT_DIRECTION.clone();
-    stage.sun.intensity = 1.0;
+    if (setLights) {
+        // 灯光：脸已经单独着色，主光可以放到侧上方；去掉补光，让模型自带的 toon 阴影颜色完整地显出来
+        stage.hemi.intensity = 0;
+        stage.sun.direction = GAME_LIGHT_DIRECTION.clone();
+        stage.sun.intensity = 1.0;
+    }
+
+    return {
+        tuning,
+        setEnabled(on: boolean): void {
+            tuning.enabled = on;
+            for (const [material, o] of on ? styled : originals) {
+                material.outlineColor = o.color.clone();
+                material.outlineWidth = o.width;
+            }
+        },
+        originalOutline: (material) => (tuning.enabled ? styled : originals).get(material),
+        ready,
+        dispose(): void {
+            stage.scene.onBeforeRenderObservable.remove(observer);
+            for (const p of plugins) p.dispose();
+        }
+    };
 }
