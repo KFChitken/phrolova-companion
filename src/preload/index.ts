@@ -88,6 +88,10 @@ const api = {
     dragMove: (): void => ipcRenderer.send("drag:move"),
     /** `moved` = she was actually carried (not just clicked) */
     dragEnd: (moved: boolean): void => ipcRenderer.send("drag:end", moved),
+    /** The main process ended a drag on its own (the mouse button was seen to be up) */
+    onDragCancel: (cb: () => void): void => {
+        ipcRenderer.on("drag:cancel", () => cb());
+    },
     onCursor: (cb: (p: { x: number; y: number }) => void): void => {
         ipcRenderer.on("cursor", (_e, p: { x: number; y: number }) => cb(p));
     },

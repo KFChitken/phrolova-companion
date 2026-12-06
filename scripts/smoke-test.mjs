@@ -333,20 +333,78 @@ try {
     const local = { x: overHer.x - start.x, y: overHer.y - start.y };
     await run.pet.mouse.move(local.x, local.y);
     await run.pet.mouse.down();
+    // up and a little to the right: on xvfb the real X cursor rests mid-screen with no button down, and a window
+    // sliding under it gets real button-less mouse moves (on a real computer the button is down during a drag)
     for (let i = 1; i <= 10; i++) {
-        await hooks("h.setFakeCursor(a)", { x: overHer.x - 30 * i, y: overHer.y - 25 * i });
-        await run.pet.mouse.move(local.x - 3 * i, local.y - 2 * i); // the page sees the mouse move a little
+        await hooks("h.setFakeCursor(a)", { x: overHer.x + 5 * i, y: overHer.y - 25 * i });
+        await run.pet.mouse.move(local.x + 1 * i, local.y - 3 * i); // the page sees the mouse move a little
         await sleep(40);
     }
     await sleep(300);
     const carried = await state();
     const held = await run.pet.evaluate(() => window.__phrolova.motion.held);
-    check(carried.dragging && near(carried.bounds.x, start.x - 300, 2) && near(carried.bounds.y, start.y - 250, 2), `dragging moves her window with the cursor (${carried.bounds.x}, ${carried.bounds.y})`);
+    check(carried.dragging && near(carried.bounds.x, start.x + 50, 2) && near(carried.bounds.y, start.y - 250, 2), `dragging moves her window with the cursor (${carried.bounds.x}, ${carried.bounds.y})`);
     check(held > 0.3, `she is lifted while carried (held ${held.toFixed(2)})`);
     await run.pet.mouse.up();
     await sleep(2500);
     st = await state();
     check(!st.dragging && st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `let go: she falls back to the bottom of the screen (gap ${footGap(st).toFixed(1)})`);
+
+    // The release can get lost while the window moves (seen on a Mac): she must not stay hanging in the air
+    const carry = async () => {
+        const from = (await state()).bounds;
+        const at = { x: from.x + Math.round(from.width / 2), y: from.y + Math.round(from.height * 0.45) };
+        await hooks("h.setFakeCursor(a)", at);
+        await sleep(200);
+        const p = { x: at.x - from.x, y: at.y - from.y };
+        await run.pet.mouse.move(p.x, p.y);
+        await run.pet.mouse.down();
+        for (let i = 1; i <= 6; i++) {
+            await hooks("h.setFakeCursor(a)", { x: at.x + 5 * i, y: at.y - 40 * i });
+            await run.pet.mouse.move(p.x + 1 * i, p.y - 3 * i);
+            await sleep(40);
+        }
+        await sleep(400);
+        return p;
+    };
+    // 1) the page sees the mouse move with no button down
+    let p = await carry();
+    check((await state()).dragging, "carried again");
+    await run.pet.evaluate(([x, y]) => window.dispatchEvent(new MouseEvent("mousemove", { clientX: x, clientY: y, buttons: 0 })), [p.x, p.y]);
+    await run.pet.mouse.move(p.x + 1, p.y - 1); // a real drag move (button down) comes next
+    await sleep(300);
+    check((await state()).dragging, "one stray button-less move does not drop her");
+    // a few button-less moves over a moment (one alone is not enough, so an odd event can't drop her mid-drag)
+    for (let i = 0; i < 4; i++) {
+        await run.pet.evaluate(([x, y]) => window.dispatchEvent(new MouseEvent("mousemove", { clientX: x, clientY: y, buttons: 0 })), [p.x + 3 * i, p.y]);
+        await sleep(60);
+    }
+    await sleep(2500);
+    st = await state();
+    check(!st.dragging && st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `release lost, mouse moved without a button: she falls (gap ${footGap(st).toFixed(1)})`);
+    await run.pet.mouse.up(); // the test's own mouse is still down
+    // 2) the page hears nothing at all; on macOS the window-list helper reports the button up
+    p = await carry();
+    await hooks("h.noteMouseButton(a)", false);
+    await sleep(150);
+    await hooks("h.noteMouseButton(a)", false);
+    await sleep(2500);
+    st = await state();
+    const heldAfter = await run.pet.evaluate(() => window.__phrolova.motion.held);
+    check(!st.dragging && st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `release lost, button seen up by the system: she falls (gap ${footGap(st).toFixed(1)})`);
+    check(heldAfter < 0.05, `and she no longer hangs in the carried pose (held ${heldAfter.toFixed(2)})`);
+    await run.pet.mouse.up();
+    await sleep(300);
+    // 3) the page hears nothing at all and the system says nothing: the cursor moves on without her
+    p = await carry();
+    const hang = (await state()).bounds;
+    await hooks("h.setFakeCursor(a)", { x: hang.x + hang.width + 150, y: hang.y + 100 });
+    await sleep(2500);
+    st = await state();
+    const heldThen = await run.pet.evaluate(() => window.__phrolova.motion.held);
+    check(!st.dragging && st.perch?.kind === "ground" && heldThen < 0.05, `release lost, cursor moved away from her: she falls (gap ${footGap(st).toFixed(1)}, held ${heldThen.toFixed(2)})`);
+    await run.pet.mouse.up();
+    await sleep(300);
     await hooks("h.resetPosition()");
     await sleep(1500);
     st = await state();
