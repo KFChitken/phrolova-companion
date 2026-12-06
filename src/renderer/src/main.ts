@@ -112,6 +112,9 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     let spin = 0;
     // A single click waits a moment so a double-click (open the input bar) doesn't also count as a poke
     let clickTimer: number | undefined;
+    // Moves seen with no button down during a drag, and since when
+    let upMoves = 0;
+    let upSince = 0;
 
     const setIgnore = (v: boolean): void => {
         if (v === ignoring) return;
@@ -131,6 +134,15 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             return;
         }
         if (dragging) {
+            // the button is no longer down but the release never arrived (it can get lost while the window moves).
+            // A few moves in a row over a moment, so one odd synthetic event can't drop her mid-drag.
+            if (e.buttons === 0) {
+                const now = performance.now();
+                if (upMoves === 0) upSince = now;
+                if (++upMoves >= 3 && now - upSince >= 120) endPress(e.clientX, e.clientY, e.target);
+                return;
+            }
+            upMoves = 0;
             if (!moved && downAt && Math.hypot(e.screenX - downAt.x, e.screenY - downAt.y) > 4) {
                 moved = true;
                 motion?.lift();
@@ -170,18 +182,13 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         }
         dragging = true;
         moved = false;
+        upMoves = 0;
         downAt = { x: e.screenX, y: e.screenY };
         motion?.grab(e.clientX, e.clientY);
         api.dragStart();
     });
-    window.addEventListener("mouseup", (e) => {
-        if (rotating) {
-            rotating = false;
-            // a flick keeps her turning for a moment; a slow release just stops
-            if (performance.now() - lastT < 80 && Math.abs(spin) > 60) motion?.spin(spin);
-            setIgnore(!(stage && isOverModel(stage, e.clientX, e.clientY)));
-            return;
-        }
+    /** The press on her ended: a drag is over (she falls), or it was a click (poke / double-click opens the input) */
+    function endPress(clientX: number, clientY: number, target: EventTarget | null): void {
         if (!dragging) return;
         dragging = false;
         motion?.release();
@@ -200,7 +207,42 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
                 }, 250);
             }
         }
-        setIgnore(!(isUi(e.target) || (stage && isOverModel(stage, e.clientX, e.clientY))));
+        setIgnore(!(isUi(target) || (stage && isOverModel(stage, clientX, clientY))));
+    }
+    // Keep getting the pointer while it is down, even when it runs ahead of the window being carried
+    window.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || ignoring || isUi(e.target) || !(e.target instanceof Element)) return;
+        try {
+            e.target.setPointerCapture(e.pointerId);
+        } catch {
+            // not capturable: the other ways of noticing the release still work
+        }
+    });
+    window.addEventListener("mouseup", (e) => {
+        if (rotating) {
+            rotating = false;
+            // a flick keeps her turning for a moment; a slow release just stops
+            if (performance.now() - lastT < 80 && Math.abs(spin) > 60) motion?.spin(spin);
+            setIgnore(!(stage && isOverModel(stage, e.clientX, e.clientY)));
+            return;
+        }
+        endPress(e.clientX, e.clientY, e.target);
+    });
+    // Other signs that the press is over, in case the mouseup itself never arrives
+    for (const type of ["pointerup", "pointercancel"] as const) {
+        window.addEventListener(type, (e) => {
+            if (!rotating) endPress(e.clientX, e.clientY, e.target);
+        });
+    }
+    window.addEventListener("blur", () => {
+        rotating = false;
+        endPress(-1, -1, null);
+    });
+    // The main process saw the mouse button come up (macOS) while the page heard nothing
+    api.onDragCancel(() => {
+        if (!dragging) return;
+        dragging = false;
+        motion?.release();
     });
     // Trackpad: two fingers left/right over her turns her (like turning a figure on a turntable).
     // With natural scrolling, fingers moving right give a negative deltaX: her front follows the fingers.
