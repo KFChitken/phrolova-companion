@@ -1,0 +1,145 @@
+// Types and pure helpers shared by the main process, the pet window and the tests for her voice.
+
+/** Where the voice model runs: the Mac's GPU (Metal) or its CPU */
+export type VoiceDevice = "cpu" | "mps";
+
+export interface VoiceSettings {
+    /** Her voice on/off. Off: lines show as text bubbles only and the voice service is not started */
+    enabled: boolean;
+    /** Playback volume, 0..1 */
+    volume: number;
+    device: VoiceDevice;
+    /** BERT gives more natural Chinese intonation at some speed cost */
+    bert: boolean;
+}
+
+/** Breeze picked CPU with BERT after listening to the speed-test recordings (2026-12-06) */
+export const DEFAULT_VOICE: VoiceSettings = { enabled: true, volume: 0.7, device: "cpu", bert: true };
+
+export const VOLUME_PRESETS: { label: string; volume: number }[] = [
+    { label: "小", volume: 0.4 },
+    { label: "中", volume: 0.7 },
+    { label: "大", volume: 1 }
+];
+
+export function normalizeVoice(raw: unknown): VoiceSettings {
+    const r = raw && typeof raw === "object" ? (raw as Partial<Record<keyof VoiceSettings, unknown>>) : {};
+    const volume = Number(r.volume);
+    return {
+        enabled: typeof r.enabled === "boolean" ? r.enabled : DEFAULT_VOICE.enabled,
+        volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : DEFAULT_VOICE.volume,
+        device: r.device === "mps" || r.device === "cpu" ? r.device : DEFAULT_VOICE.device,
+        bert: typeof r.bert === "boolean" ? r.bert : DEFAULT_VOICE.bert
+    };
+}
+
+/**
+ * off            her voice is switched off in the menu
+ * no-uv          uv (the Python runner) is not installed
+ * not-installed  the voice files have not been downloaded yet
+ * installing     downloading the voice files
+ * starting       the service process is starting (first start also installs its Python packages)
+ * loading        the service is up and loading the model
+ * ready          she can speak
+ * error          something failed; `message` says what
+ */
+export type VoiceState = "off" | "no-uv" | "not-installed" | "installing" | "starting" | "loading" | "ready" | "error";
+
+export interface VoiceStatus {
+    state: VoiceState;
+    message?: string;
+    /** Only when ready: where the pet window sends speech requests */
+    endpoint?: { url: string; token: string };
+    settings: VoiceSettings;
+}
+
+/** The mouth shape of one spoken unit: the MMD vowel morphs, or "n" for a closed hum */
+export type Viseme = "a" | "i" | "u" | "e" | "o" | "n";
+
+/** One spoken unit (a Chinese character or a word) with its timing, from the voice service */
+export interface SpokenUnit {
+    seq: number;
+    /** Position in the text that was sent: [index, endIndex) */
+    index: number;
+    endIndex: number;
+    text: string;
+    /** Seconds from the start of the audio */
+    start: number;
+    end: number;
+    viseme: Viseme | null;
+    /** b / p / m: the lips meet at the start */
+    closeFirst: boolean;
+}
+
+/** One line of the /tts/stream response */
+export type StreamMessage =
+    | { type: "audio"; sampleRate: number; pcm: string; subtitles: SpokenUnit[] }
+    | { type: "end"; audioSeconds: number; firstAudioMs: number | null; totalMs: number }
+    | { type: "error"; message: string };
+
+/** Split newline-delimited JSON: complete lines are parsed, the unfinished tail is returned for next time */
+export function splitNdjson(buffer: string): { messages: StreamMessage[]; rest: string } {
+    const parts = buffer.split("\n");
+    const rest = parts.pop() ?? "";
+    const messages: StreamMessage[] = [];
+    for (const line of parts) {
+        const trimmed = line.trim();
+        if (trimmed) messages.push(JSON.parse(trimmed) as StreamMessage);
+    }
+    return { messages, rest };
+}
+
+/** base64 16-bit little-endian PCM → float samples in [-1, 1] */
+export function decodePcm16(base64: string): Float32Array<ArrayBuffer> {
+    const bin = atob(base64);
+    const n = bin.length >> 1;
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+        let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+        if (v >= 0x8000) v -= 0x10000;
+        out[i] = v / 32768;
+    }
+    return out;
+}
+
+/** How much of the text to show once the units up to `spokenEnd` have been heard: punctuation right after comes along */
+export function revealedLength(text: string, spokenEnd: number): number {
+    let n = Math.min(Math.max(spokenEnd, 0), text.length);
+    while (n < text.length && !/[\p{L}\p{N}]/u.test(text[n]!)) n++;
+    return n;
+}
+
+/**
+ * Maps time in the audio stream to time on the audio clock. Chunks normally play back to back, but if one
+ * arrives late it starts later than planned, and everything after it shifts by the gap.
+ */
+export class StreamTimeline {
+    private chunks: { streamStart: number; clockStart: number; duration: number }[] = [];
+    private streamEnd = 0;
+
+    /** Record a chunk of `duration` seconds that starts playing at `clockStart` */
+    add(duration: number, clockStart: number): void {
+        this.chunks.push({ streamStart: this.streamEnd, clockStart, duration });
+        this.streamEnd += duration;
+    }
+
+    get duration(): number {
+        return this.streamEnd;
+    }
+
+    /** When the last chunk ends on the audio clock (null before any chunk) */
+    get clockEnd(): number | null {
+        const last = this.chunks[this.chunks.length - 1];
+        return last ? last.clockStart + last.duration : null;
+    }
+
+    /** Stream time being heard at audio-clock time `clock` (held at a chunk's end during a gap) */
+    streamTimeAt(clock: number): number {
+        let t = 0;
+        for (const c of this.chunks) {
+            if (clock < c.clockStart) break;
+            t = c.streamStart + Math.min(clock - c.clockStart, c.duration);
+        }
+        return t;
+    }
+}

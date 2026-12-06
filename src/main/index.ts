@@ -23,7 +23,10 @@ import {
 } from "../shared/config";
 import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
+import { normalizeVoice, type VoiceSettings } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
+import { voiceMenu } from "./voice/menu";
+import { VoiceService } from "./voice/service";
 import { WindowWatcher } from "./windowWatcher";
 
 // Tests: keep the config in a throwaway folder instead of the real one
@@ -68,6 +71,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     merged.rotation = Number.isFinite(Number(merged.rotation)) ? wrapDegrees(Number(merged.rotation)) : 0;
     merged.dropToSurface = merged.dropToSurface !== false;
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
+    merged.voice = normalizeVoice(raw.voice);
     return merged;
 }
 
@@ -110,7 +114,9 @@ function watchConfig(): void {
         }
         if (raw === lastWritten) return;
         try {
+            const prevVoice = config.voice;
             config = normalizeConfig(JSON.parse(raw));
+            voice?.applySettings(prevVoice);
             lastWritten = raw;
             console.log("[配置] 检测到 config.json 被修改，已重新加载");
             registerShortcut();
@@ -119,6 +125,28 @@ function watchConfig(): void {
             console.warn("[配置] config.json 格式有误，先不应用：", (err as Error).message);
         }
     });
+}
+
+// ---------- Her voice: the local voice service (voice-service/, Python) ----------
+
+let voice: VoiceService | null = null;
+
+function startVoice(): void {
+    voice = new VoiceService({
+        projectDir: app.isPackaged ? join(process.resourcesPath, "voice-service") : join(app.getAppPath(), "voice-service"),
+        voiceDir: join(app.getPath("userData"), "voice"),
+        settings: () => config.voice,
+        fake: process.env["PHROLOVA_VOICE_FAKE"] === "1"
+    });
+    voice.on("status", (status) => pet?.webContents.send("voice:status", status));
+    void voice.start();
+}
+
+function updateVoice(change: Partial<VoiceSettings>): void {
+    const prev = config.voice;
+    config.voice = normalizeVoice({ ...prev, ...change });
+    saveConfig();
+    voice?.applySettings(prev);
 }
 
 // ---------- 本地文件协议：只开放模型/动作所在的文件夹 ----------
@@ -983,6 +1011,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
                 click: () => setSize(p)
             }))
         },
+        ...(voice ? [{ label: "声音", submenu: voiceMenu(voice, config.voice, updateVoice) }] : []),
         { type: "separator" },
         { label: "开发者工具", enabled: !!pet, click: () => pet?.webContents.openDevTools({ mode: "detach" }) },
         { label: "退出", click: () => app.quit() }
@@ -998,6 +1027,7 @@ function showMenu(): void {
 
 function registerIpc(): void {
     ipcMain.handle("config:get", () => config);
+    ipcMain.handle("voice:status", () => voice?.status() ?? { state: "off", settings: config.voice });
     ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
         pet?.setIgnoreMouseEvents(ignore, { forward: true });
     });
@@ -1105,6 +1135,7 @@ app.whenReady().then(() => {
     watchConfig();
     registerLocalProtocol();
     registerIpc();
+    startVoice();
     createPetWindow();
     createTray();
     registerShortcut();
@@ -1132,6 +1163,8 @@ function exposeForTests(): void {
         },
         openParts,
         startFall,
+        voiceStatus: () => voice?.status(),
+        updateVoice,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
         menuLabels: () => {
             const labels = (items: Electron.MenuItemConstructorOptions[]): unknown[] =>
@@ -1161,6 +1194,7 @@ app.on("window-all-closed", () => {
 app.on("will-quit", () => {
     globalShortcut.unregisterAll();
     watcher.stop();
+    voice?.shutdown();
 });
 
 app.on("before-quit", () => {

@@ -11,6 +11,8 @@
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
+//  13. her voice (fake engine): the service starts, the bubble fills in as she speaks, her mouth moves,
+//      a new line interrupts the old one, switching the voice off falls back to text
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
@@ -425,6 +427,67 @@ try {
     check(existsSync(loosePath), "without the option, files stay where they are");
     cfg = readConfig();
     check(![ownPath, pairPath, loosePath].some((p) => cfg.models.some((m) => m.path === p)), "all three left the wardrobe");
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
+    // ---------- her voice (fake engine: tones instead of her voice, no model download) ----------
+    console.log("voice");
+    writeConfig({});
+    run = await launch({ PHROLOVA_VOICE_FAKE: "1" });
+    const voiceHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+    let vs = await voiceHooks("return h.voiceStatus()");
+    for (let i = 0; i < 360 && vs?.state !== "ready" && vs?.state !== "error"; i++) {
+        await sleep(500);
+        vs = await voiceHooks("return h.voiceStatus()");
+    }
+    check(vs?.state === "ready", `the voice service starts (${vs?.state}${vs?.message ? ": " + vs.message : ""})`);
+    check(vs?.settings?.device === "cpu" && vs?.settings?.bert === true, "default engine is CPU with BERT");
+    const voiceLabels = JSON.stringify(await voiceHooks("return h.menuLabels()"));
+    check(voiceLabels.includes("她的声音已就绪"), "the 声音 menu says her voice is ready");
+    await run.pet.waitForFunction(() => window.__phrolova.voice.ready, null, { timeout: 10_000 });
+
+    const line = "你来了，我在这里等你很久了。";
+    const heard = await run.pet.evaluate(async (text) => {
+        const p = window.__phrolova;
+        const bubbleEl = document.getElementById("bubble");
+        p.speak(text);
+        const seen = [];
+        let mouthMax = 0;
+        const t0 = performance.now();
+        while (performance.now() - t0 < 8000) {
+            await new Promise((r) => setTimeout(r, 40));
+            seen.push(bubbleEl.classList.contains("show") ? bubbleEl.textContent : "");
+            mouthMax = Math.max(mouthMax, ...Object.values(p.mouth.weights));
+            if (!p.voice.speaking && seen.length > 10) break;
+        }
+        return { seen, mouthMax, speaking: p.voice.speaking };
+    }, line);
+    const partial = new Set(heard.seen.filter((s) => s && s.length < line.length && line.startsWith(s)));
+    check(partial.size >= 4, `the bubble fills in as she speaks (${partial.size} steps)`);
+    check(heard.seen.at(-1) === line && !heard.speaking, "the bubble ends with the whole line");
+    check(heard.mouthMax > 0.1, `her mouth moves while she speaks (max ${heard.mouthMax.toFixed(2)})`);
+
+    // a new line interrupts the one she is saying
+    const interrupted = await run.pet.evaluate(async () => {
+        const p = window.__phrolova;
+        p.speak("这一句很长很长，还没有说完就会被打断。");
+        await new Promise((r) => setTimeout(r, 700));
+        p.speak("嗯。");
+        await new Promise((r) => setTimeout(r, 1500));
+        return { text: document.getElementById("bubble").textContent, speaking: p.voice.speaking };
+    });
+    check(interrupted.text === "嗯。" && !interrupted.speaking, `a new line interrupts the old one (bubble: ${interrupted.text})`);
+
+    // switching her voice off: the service stops, lines show as text straight away, and it is saved
+    await voiceHooks("h.updateVoice({ enabled: false })");
+    await run.pet.waitForFunction(() => !window.__phrolova.voice.ready, null, { timeout: 5000 });
+    check((await voiceHooks("return h.voiceStatus()")).state === "off", "switching her voice off stops the service");
+    const textOnly = await run.pet.evaluate(() => {
+        window.__phrolova.speak("好。");
+        return document.getElementById("bubble").textContent;
+    });
+    check(textOnly === "好。", "with her voice off a line shows as text at once");
+    check(readConfig().voice?.enabled === false, "the voice setting is saved");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 } catch (err) {

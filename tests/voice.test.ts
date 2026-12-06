@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { closedMouth, foldMissing, loudness, mouthTarget, shapeAt, smoothMouth } from "../src/shared/lipsync.ts";
+import { findUv, serveArgs, serviceEnv, setupArgs, statusLabel, uvCandidates } from "../src/main/voice/command.ts";
+import {
+    decodePcm16,
+    DEFAULT_VOICE,
+    normalizeVoice,
+    revealedLength,
+    type SpokenUnit,
+    splitNdjson,
+    StreamTimeline
+} from "../src/shared/voice.ts";
+
+const unit = (index: number, start: number, end: number, viseme: SpokenUnit["viseme"], closeFirst = false): SpokenUnit => ({
+    seq: index,
+    index,
+    endIndex: index + 1,
+    text: "字",
+    start,
+    end,
+    viseme,
+    closeFirst
+});
+
+test("voice settings default to CPU with BERT and clamp bad values", () => {
+    assert.deepEqual(normalizeVoice(undefined), DEFAULT_VOICE);
+    assert.equal(DEFAULT_VOICE.device, "cpu");
+    assert.equal(DEFAULT_VOICE.bert, true);
+    assert.deepEqual(normalizeVoice({ enabled: false, volume: 7, device: "gpu", bert: "yes" }), {
+        ...DEFAULT_VOICE,
+        enabled: false,
+        volume: 1
+    });
+    assert.equal(normalizeVoice({ device: "mps" }).device, "mps");
+});
+
+test("NDJSON keeps an unfinished line for the next read", () => {
+    const a = splitNdjson('{"type":"end","audioSeconds":1,"firstAudioMs":5,"totalMs":9}\n{"type":"err');
+    assert.equal(a.messages.length, 1);
+    assert.equal(a.messages[0]!.type, "end");
+    const b = splitNdjson(a.rest + 'or","message":"x"}\n');
+    assert.deepEqual(b.messages, [{ type: "error", message: "x" }]);
+    assert.equal(b.rest, "");
+});
+
+test("16-bit PCM decodes to floats", () => {
+    const bytes = new Uint8Array([0x00, 0x00, 0xff, 0x7f, 0x00, 0x80, 0xff, 0xff]);
+    const b64 = Buffer.from(bytes).toString("base64");
+    const out = decodePcm16(b64);
+    assert.equal(out.length, 4);
+    assert.equal(out[0], 0);
+    assert.ok(Math.abs(out[1]! - 32767 / 32768) < 1e-6);
+    assert.equal(out[2], -1);
+    assert.ok(Math.abs(out[3]! + 1 / 32768) < 1e-6);
+});
+
+test("revealed text takes the punctuation right after the spoken characters", () => {
+    const text = "你来了，我在。";
+    assert.equal(revealedLength(text, 0), 0);
+    assert.equal(revealedLength(text, 2), 2);
+    assert.equal(revealedLength(text, 3), 4);
+    assert.equal(revealedLength(text, 6), 7);
+    assert.equal(revealedLength(text, 99), 7);
+});
+
+test("the timeline maps stream time across a late chunk", () => {
+    const tl = new StreamTimeline();
+    assert.equal(tl.clockEnd, null);
+    tl.add(1, 10); // stream 0-1 plays at clock 10-11
+    tl.add(1, 11.5); // arrived late: stream 1-2 plays at clock 11.5-12.5
+    assert.equal(tl.duration, 2);
+    assert.equal(tl.clockEnd, 12.5);
+    assert.equal(tl.streamTimeAt(9), 0);
+    assert.equal(tl.streamTimeAt(10.5), 0.5);
+    assert.equal(tl.streamTimeAt(11.2), 1); // in the gap: held at the end of the first chunk
+    assert.equal(tl.streamTimeAt(12), 1.5);
+    assert.equal(tl.streamTimeAt(20), 2);
+});
+
+test("lip sync picks the unit's vowel and closes the lips for b/p/m", () => {
+    const units = [unit(0, 0, 0.2, "a", true), unit(1, 0.2, 0.4, "i"), unit(2, 0.4, 0.6, "n"), unit(3, 0.6, 0.9, null)];
+    assert.deepEqual(shapeAt(units, 0.01), { viseme: "a", closed: true });
+    assert.deepEqual(shapeAt(units, 0.15), { viseme: "a", closed: false });
+    assert.deepEqual(shapeAt(units, 0.3), { viseme: "i", closed: false });
+    assert.deepEqual(shapeAt(units, 1.5), { viseme: null, closed: false });
+    assert.deepEqual(mouthTarget("n", false, 1), closedMouth());
+    assert.deepEqual(mouthTarget("a", true, 1), closedMouth());
+    const open = mouthTarget("o", false, 1);
+    assert.ok(open.o > 0.5 && open.a === 0);
+    assert.ok(mouthTarget("o", false, 0.5).o < open.o);
+});
+
+test("loudness is 0 for silence and saturates for loud speech", () => {
+    assert.equal(loudness(0), 0);
+    assert.equal(loudness(0.005), 0);
+    assert.ok(loudness(0.05) > 0.3 && loudness(0.05) < 1);
+    assert.equal(loudness(0.5), 1);
+});
+
+test("the mouth opens quickly and closes a little slower", () => {
+    const target = { ...closedMouth(), a: 0.8 };
+    const opened = smoothMouth(closedMouth(), target, 0.035);
+    assert.ok(opened.a > 0.45 && opened.a < 0.8);
+    const closing = smoothMouth(target, closedMouth(), 0.035);
+    assert.ok(closing.a > 0.8 - opened.a); // closing moved less than opening did
+    assert.equal(smoothMouth({ ...closedMouth(), a: 0.0005 }, closedMouth(), 0.016).a, 0);
+});
+
+test("vowels the model lacks fold into あ", () => {
+    const has = { a: true, i: false, u: true, e: true, o: false };
+    const out = foldMissing({ a: 0, i: 0.6, u: 0.2, e: 0, o: 0 }, has);
+    assert.equal(out.i, 0);
+    assert.equal(out.u, 0.2);
+    assert.ok(out.a > 0.2 && out.a < 0.6);
+});
+
+test("uv is looked for in the usual install places before PATH", () => {
+    const list = uvCandidates({ PATH: "/usr/bin:/bin" }, "/Users/b");
+    assert.equal(list[0], "/opt/homebrew/bin/uv");
+    assert.ok(list.includes("/Users/b/.local/bin/uv"));
+    assert.equal(list.at(-1), "/bin/uv");
+    assert.equal(uvCandidates({ PHROLOVA_UV: "/x/uv" }, "/h")[0], "/x/uv");
+    assert.equal(findUv({ PATH: "/usr/bin" }, "/h", (p) => p === "/usr/bin/uv"), "/usr/bin/uv");
+    assert.equal(findUv({ PATH: "" }, "/h", () => false), null);
+});
+
+test("service command lines", () => {
+    const base = { projectDir: "/app/voice-service", voiceDir: "/data/voice", settings: { device: "cpu" as const, bert: true }, fake: false };
+    const serve = serveArgs({ ...base, port: 5123, parentPid: 42 });
+    assert.deepEqual(serve.slice(0, 5), ["run", "--project", "/app/voice-service", "--frozen", "--extra"]);
+    assert.ok(serve.includes("serve") && serve.includes("--bert") && !serve.includes("--fake"));
+    assert.deepEqual(serve.slice(serve.indexOf("--port"), serve.indexOf("--port") + 4), ["--port", "5123", "--parent-pid", "42"]);
+    const fake = serveArgs({ ...base, fake: true, settings: { device: "mps", bert: false }, port: 1, parentPid: 1 });
+    assert.ok(!fake.includes("--extra") && fake.includes("--fake") && fake.includes("--no-bert") && fake.includes("mps"));
+    const setup = setupArgs(base);
+    assert.ok(setup.includes("setup") && setup.includes("--voice-dir") && setup.includes("gsv"));
+    const env = serviceEnv({ HOME: "/h" }, "/data/voice", "tok");
+    assert.equal(env["PHROLOVA_VOICE_TOKEN"], "tok");
+    assert.equal(env["UV_PROJECT_ENVIRONMENT"], "/data/voice/venv");
+    assert.equal(env["HOME"], "/h");
+});
+
+test("menu status labels", () => {
+    assert.equal(statusLabel("ready", undefined, { device: "cpu", bert: true }), "她的声音已就绪（CPU · BERT）");
+    assert.equal(statusLabel("loading", undefined, { device: "mps", bert: false }), "正在加载她的声音（GPU）…");
+    assert.match(statusLabel("error", "boom", { device: "cpu", bert: true }), /boom/);
+});

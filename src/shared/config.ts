@@ -1,3 +1,6 @@
+// .ts extension: the Node test runner loads this file directly
+import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
+
 export type SizePreset = "S" | "M" | "L";
 
 export interface ModelEntry {
@@ -27,6 +30,8 @@ export interface AppConfig {
     dropToSurface: boolean;
     /** Global shortcut that hides / brings her back (Electron accelerator syntax) */
     hideShortcut: string;
+    /** Her voice: on/off, volume and how the voice model runs */
+    voice: VoiceSettings;
 }
 
 /** Settings that belong to one model */
@@ -115,7 +120,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     modelSettings: {},
     rotation: 0,
     dropToSurface: true,
-    hideShortcut: "Control+Alt+P"
+    hideShortcut: "Control+Alt+P",
+    voice: { ...DEFAULT_VOICE }
 };
 
 export const SIZE_PRESETS: Record<SizePreset, { width: number; height: number }> = {

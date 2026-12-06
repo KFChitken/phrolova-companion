@@ -1,0 +1,135 @@
+"""Local HTTP API for the desktop pet.
+
+Listens on 127.0.0.1 only. Every request must carry the X-Voice-Token header that
+the app generated when it started this process.
+
+    GET  /health      {"state": "loading"|"ready"|"error", "error", "engine", "device", "bert", ...}
+    POST /tts/stream  {"text", "emotion"?, "speed"?} -> NDJSON, one object per line:
+                      {"type": "audio", "sampleRate", "pcm": base64 int16 mono, "subtitles": [...]}
+                      ... then {"type": "end", "audioSeconds", "firstAudioMs", "totalMs"}
+                      or {"type": "error", "message"}
+
+Closing the connection cancels synthesis; the app does that to interrupt her.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hmac
+import json
+import logging
+import threading
+import time
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .engine import MAX_TEXT, Engine
+
+log = logging.getLogger(__name__)
+
+TOKEN_HEADER = "X-Voice-Token"
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
+    emotion: str | None = Field(default=None, max_length=16)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+
+
+def _line(obj: dict) -> bytes:
+    return (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def create_app(engine: Engine, token: str) -> FastAPI:
+    if not token:
+        raise ValueError("a token is required")
+    app = FastAPI(title="phrolova-voice", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    expected = token.encode("utf-8")
+
+    @app.middleware("http")
+    async def check_token(request: Request, call_next):
+        given = request.headers.get(TOKEN_HEADER, "").encode("utf-8")
+        if not hmac.compare_digest(given, expected):
+            return JSONResponse({"detail": "bad token"}, status_code=401)
+        return await call_next(request)
+
+    # The renderer page (file:// or the dev server) calls us directly. CORS is added
+    # after the token check so it wraps it: preflights pass, real calls need the token.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["GET", "POST"],
+        allow_headers=[TOKEN_HEADER, "Content-Type"],
+    )
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"state": engine.state, "error": engine.error, "version": __version__, **engine.info()}
+
+    @app.post("/tts/stream")
+    async def tts_stream(req: SpeakRequest):
+        if engine.state != "ready":
+            raise HTTPException(status_code=503, detail=f"voice is {engine.state}")
+
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+        cancel = threading.Event()
+
+        def put(item) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:  # loop closed: the server is shutting down
+                cancel.set()
+
+        def work() -> None:
+            try:
+                for chunk in engine.stream(req.text, emotion=req.emotion, speed=req.speed, cancel=cancel):
+                    if cancel.is_set():
+                        break
+                    put(("chunk", chunk))
+                put(("end", None))
+            except Exception as err:
+                log.exception("synthesis failed")
+                put(("error", f"{type(err).__name__}: {err}"))
+
+        async def body():
+            t0 = time.perf_counter()
+            first_ms = None
+            audio_s = 0.0
+            worker = loop.run_in_executor(None, work)
+            try:
+                while True:
+                    kind, item = await queue.get()
+                    if kind == "chunk":
+                        if first_ms is None and item.pcm:
+                            first_ms = round((time.perf_counter() - t0) * 1000)
+                        audio_s += item.seconds
+                        yield _line({
+                            "type": "audio",
+                            "sampleRate": item.sample_rate,
+                            "pcm": base64.b64encode(item.pcm).decode("ascii"),
+                            "subtitles": item.subtitles,
+                        })
+                    elif kind == "end":
+                        yield _line({
+                            "type": "end",
+                            "audioSeconds": round(audio_s, 3),
+                            "firstAudioMs": first_ms,
+                            "totalMs": round((time.perf_counter() - t0) * 1000),
+                        })
+                        break
+                    else:
+                        yield _line({"type": "error", "message": item})
+                        break
+            finally:
+                cancel.set()  # client went away or we are done: stop synthesising
+                worker.add_done_callback(lambda f: f.exception())  # never leave it unobserved
+
+        return StreamingResponse(body(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+    return app

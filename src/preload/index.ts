@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
+import type { VoiceStatus } from "../shared/voice";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -63,6 +64,15 @@ const api = {
     },
     onPartsBlink: (cb: (target: PartTarget) => void): void => {
         ipcRenderer.on("pet:parts-blink", (_e, target: PartTarget) => cb(target));
+    },
+
+    // ---- her voice (pet window) ----
+    voice: {
+        /** Whether the local voice service is ready, where it listens, and the voice settings */
+        getStatus: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:status"),
+        onStatus: (cb: (status: VoiceStatus) => void): void => {
+            ipcRenderer.on("voice:status", (_e, status: VoiceStatus) => cb(status));
+        }
     },
 
     // ---- tuning panel ----
