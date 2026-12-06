@@ -565,13 +565,41 @@ export const LIBRARY_EXT: Record<LibraryKind, string> = { pose: ".vpd", motion: 
 export const LIBRARY_KINDS = Object.keys(LIBRARY_FOLDERS) as LibraryKind[];
 export const isLibraryKind = (v: unknown): v is LibraryKind => typeof v === "string" && v in LIBRARY_FOLDERS;
 
+/**
+ * What each tab lists. Poses are also shared as one-frame .vmd files, so the 姿势 tab shows .vmd too (one that turns
+ * out to be a whole motion just plays).
+ */
+export const LIBRARY_LIST_EXT: Record<LibraryKind, readonly string[]> = { pose: [".vpd", ".vmd"], motion: [".vmd"], preset: [".json"], shot: [".png"] };
+/**
+ * How deep poses and motions are looked for: a download unzips into a folder (often with a folder inside), and it
+ * should show up as it is, dropped into 姿势 / 动作.
+ */
+export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 3, motion: 3, preset: 0, shot: 0 };
+
 export interface LibraryItem {
     kind: LibraryKind;
-    /** File name without extension */
+    /** File name without extension (what is shown) */
     name: string;
+    /** Where it is, from the kind's folder, with "/" between folders and the extension: 「WAVEFILE/wavefile_v2.vmd」 */
+    file: string;
+    /** The folder it is in, from the kind's folder ("" when it is right in it) */
+    folder: string;
     /** Small PNG preview as a data: URL, when there is one */
     thumb: string | null;
     mtime: number;
+}
+
+/**
+ * The order the library shows: what sits right in the folder first, newest first (what was just saved is on top);
+ * then each downloaded folder in name order, its files in name order (packs number them: 01, 02… 10).
+ */
+export function sortLibrary<T extends { name: string; folder: string; mtime: number }>(items: T[]): T[] {
+    const byName = (a: string, b: string): number => a.localeCompare(b, "zh", { numeric: true });
+    return [...items].sort((a, b) => {
+        if (!a.folder !== !b.folder) return a.folder ? 1 : -1;
+        if (!a.folder) return b.mtime - a.mtime;
+        return byName(a.folder, b.folder) || byName(a.name, b.name);
+    });
 }
 
 /** A file name the user typed, made safe: no folders, no characters Finder / Windows refuse, not empty, not too long */
