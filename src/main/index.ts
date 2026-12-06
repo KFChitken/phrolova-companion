@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-import { type AppConfig, ARM_PRESETS, DEFAULT_CONFIG, SIZE_PRESETS, type SizePreset } from "../shared/config";
+import { type AppConfig, ARM_PRESETS, DEFAULT_CONFIG, RENDER_STYLES, SIZE_PRESETS, type SizePreset } from "../shared/config";
 
 // 调试用：没有 GPU 的环境（例如云端测试）用软件渲染 WebGL
 if (process.env["PHROLOVA_SOFTWARE_GL"]) {
@@ -22,11 +22,13 @@ const configPath = (): string => join(app.getPath("userData"), "config.json");
 /** 和默认值合并（缺的字段补上），去掉旧版本留下的字段 */
 function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): AppConfig {
     const { armDownDegrees: _old, ...rest } = raw;
-    return {
+    const merged = {
         ...DEFAULT_CONFIG,
         ...rest,
         armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) }
     } as AppConfig;
+    if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
+    return merged;
 }
 
 function loadConfig(): AppConfig {
@@ -150,8 +152,14 @@ function createPetWindow(): void {
     });
 
     // 把全局鼠标位置（相对窗口）推给渲染进程，用于视线跟随
+    // 调试：PHROLOVA_DEBUG_CURSOR=x,y 把鼠标固定在窗口里的某一点（测试低头、转头）
+    const fixedCursor = process.env["PHROLOVA_DEBUG_CURSOR"]?.split(",").map(Number);
     cursorTimer = setInterval(() => {
         if (!pet) return;
+        if (fixedCursor && fixedCursor.length === 2) {
+            pet.webContents.send("cursor", { x: fixedCursor[0], y: fixedCursor[1] });
+            return;
+        }
         const p = screen.getCursorScreenPoint();
         const b = pet.getBounds();
         pet.webContents.send("cursor", { x: p.x - b.x, y: p.y - b.y });
@@ -278,6 +286,20 @@ function showMenu(): void {
                 { label: "打开配置文件微调…", click: () => void shell.openPath(configPath()) },
                 { label: "在访达中显示配置文件", click: () => shell.showItemInFolder(configPath()) }
             ]
+        },
+        {
+            label: "渲染风格",
+            submenu: RENDER_STYLES.map((style) => ({
+                label: style.label,
+                type: "radio" as const,
+                checked: config.renderStyle === style.id,
+                click: () => {
+                    if (config.renderStyle === style.id) return;
+                    config.renderStyle = style.id;
+                    saveConfig();
+                    reloadPet();
+                }
+            }))
         },
         {
             label: "大小",

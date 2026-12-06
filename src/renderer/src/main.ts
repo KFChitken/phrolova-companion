@@ -1,5 +1,6 @@
 import type { CompanionApi } from "../../preload/index";
 import { attachBehavior, type Behavior } from "./behavior";
+import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
 
 declare global {
@@ -110,6 +111,13 @@ async function boot(): Promise<void> {
         empty.style.display = "block";
         setupPointer(null, null);
         return;
+    }
+    if (config.renderStyle === "snowbreak") {
+        try {
+            applySnowbreakStyle(stage);
+        } catch (err) {
+            console.error("尘白禁区游戏风出错，部分材质可能还是 MMD 原版的样子", err);
+        }
     }
     if (config.idleMotion) {
         try {

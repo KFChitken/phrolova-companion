@@ -39,6 +39,9 @@ export interface Stage {
     engine: Engine;
     scene: Scene;
     camera: FreeCamera;
+    /** 主光（方向光）和环境光，渲染风格会用到 */
+    sun: DirectionalLight;
+    hemi: HemisphericLight;
     runtime: MmdRuntime;
     model: MmdModel | null;
     mesh: MmdMesh | null;
@@ -74,6 +77,7 @@ export async function createStage(canvas: HTMLCanvasElement, opts: { physics: bo
     // 低头或转头时脸会掉进卡通阴影里（一半亮一半暗），正面光可以避免
     const sun = new DirectionalLight("sun", new Vector3(0.15, -0.5, 1), scene);
     sun.intensity = 0.75;
+    // 「尘白禁区游戏风」会在模型加载后改灯光（见 renderStyle.ts）
 
     let runtime: MmdRuntime;
     if (opts.physics) {
@@ -91,7 +95,7 @@ export async function createStage(canvas: HTMLCanvasElement, opts: { physics: bo
     window.addEventListener("resize", () => engine.resize());
     engine.runRenderLoop(() => scene.render());
 
-    return { engine, scene, camera, runtime, model: null, mesh: null, hasIdleMotion: false, morphNames: [] };
+    return { engine, scene, camera, sun, hemi, runtime, model: null, mesh: null, hasIdleMotion: false, morphNames: [] };
 }
 
 export async function loadModel(stage: Stage, pmxPath: string, physics: boolean): Promise<void> {
@@ -155,6 +159,11 @@ function frameCamera(stage: Stage): void {
         bottom = min.y;
         top = max.y;
         halfWidth = (max.x - min.x) / 2;
+    }
+    if (head && window.companion.debugView === "face") {
+        // 调试：只拍头部，方便对比脸部着色
+        bottom = top * 0.8;
+        halfWidth = top * 0.08;
     }
     const height = top - bottom;
     const centerY = bottom + height / 2;

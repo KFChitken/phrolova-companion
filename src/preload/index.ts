@@ -5,6 +5,8 @@ import type { AppConfig } from "../shared/config";
 const api = {
     /** PHROLOVA_DEBUG=1 启动时为 true */
     debug: process.env["PHROLOVA_DEBUG"] === "1",
+    /** 调试：PHROLOVA_DEBUG_VIEW=face 时镜头只拍脸（对比渲染风格用） */
+    debugView: process.env["PHROLOVA_DEBUG_VIEW"] ?? "",
     getConfig: (): Promise<AppConfig> => ipcRenderer.invoke("config:get"),
     setIgnoreMouse: (ignore: boolean): void => ipcRenderer.send("mouse:ignore", ignore),
     showMenu: (): void => ipcRenderer.send("menu:show"),

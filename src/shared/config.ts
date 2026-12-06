@@ -17,7 +17,16 @@ export interface AppConfig {
     windowPos: { x: number; y: number } | null;
     /** 没有待机动作时的手臂姿势（有 VMD 待机动作时由动作决定，这里不起作用） */
     armPose: ArmPose;
+    /** 渲染风格：mmd = 模型原本的 MMD 着色；snowbreak = 尘白禁区游戏风 */
+    renderStyle: RenderStyle;
 }
+
+export type RenderStyle = "mmd" | "snowbreak";
+
+export const RENDER_STYLES: { id: RenderStyle; label: string }[] = [
+    { id: "mmd", label: "MMD 原版" },
+    { id: "snowbreak", label: "尘白禁区游戏风" }
+];
 
 /** 手臂姿势，单位都是度。改 config.json 保存后，程序会自动刷新 */
 export interface ArmPose {
@@ -44,7 +53,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     physics: true,
     size: "M",
     windowPos: null,
-    armPose: { ...ARM_PRESETS[0]!.pose }
+    armPose: { ...ARM_PRESETS[0]!.pose },
+    renderStyle: "mmd"
 };
 
 export const SIZE_PRESETS: Record<SizePreset, { width: number; height: number }> = {
