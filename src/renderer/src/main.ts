@@ -139,7 +139,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             if (e.buttons === 0) {
                 const now = performance.now();
                 if (upMoves === 0) upSince = now;
-                if (++upMoves >= 3 && now - upSince >= 120) endPress(e.clientX, e.clientY, e.target);
+                if (++upMoves >= 3 && now - upSince >= 120) endPress(e.clientX, e.clientY, e.target, "mouse moved with no button down");
                 return;
             }
             upMoves = 0;
@@ -188,11 +188,11 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         api.dragStart();
     });
     /** The press on her ended: a drag is over (she falls), or it was a click (poke / double-click opens the input) */
-    function endPress(clientX: number, clientY: number, target: EventTarget | null): void {
+    function endPress(clientX: number, clientY: number, target: EventTarget | null, how: string): void {
         if (!dragging) return;
         dragging = false;
         motion?.release();
-        api.dragEnd(moved);
+        api.dragEnd(moved, how);
         if (!moved && behavior) {
             if (clickTimer !== undefined) {
                 window.clearTimeout(clickTimer);
@@ -226,17 +226,17 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             setIgnore(!(stage && isOverModel(stage, e.clientX, e.clientY)));
             return;
         }
-        endPress(e.clientX, e.clientY, e.target);
+        endPress(e.clientX, e.clientY, e.target, "mouseup");
     });
     // Other signs that the press is over, in case the mouseup itself never arrives
     for (const type of ["pointerup", "pointercancel"] as const) {
         window.addEventListener(type, (e) => {
-            if (!rotating) endPress(e.clientX, e.clientY, e.target);
+            if (!rotating) endPress(e.clientX, e.clientY, e.target, type);
         });
     }
     window.addEventListener("blur", () => {
         rotating = false;
-        endPress(-1, -1, null);
+        endPress(-1, -1, null, "window lost focus");
     });
     // The main process saw the mouse button come up (macOS) while the page heard nothing
     api.onDragCancel(() => {

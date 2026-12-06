@@ -25,7 +25,7 @@ import {
     type SizePreset,
     wrapDegrees
 } from "../shared/config";
-import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type ScreenWindow, updatePerch } from "../shared/geometry";
+import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
 import { normalizeVoice, type VoiceSettings } from "../shared/voice";
@@ -352,6 +352,15 @@ function displayUnderPet(): Electron.Display {
     return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) });
 }
 
+/**
+ * Carrying and falling write one line each to the terminal (npm run dev shows it), so a user's log tells where a drop
+ * went wrong on their machine: how the drag ended, where the fall started, and what she landed on.
+ */
+function logDrop(message: string): void {
+    console.log(`[drop] ${message}`);
+}
+const describeWindow = (w: Rect): string => `${Math.round(w.x)},${Math.round(w.y)} ${Math.round(w.width)}x${Math.round(w.height)}`;
+
 /** Poll the window list only while it matters: carried, falling, or standing on a window */
 function updateWatcher(): void {
     const want = config.dropToSurface && !!pet && !hidden && (dragging || !!fall || perch?.kind === "window");
@@ -370,13 +379,34 @@ function stopFall(): void {
 
 /** Let her fall from where she is, with an initial velocity (a throw) */
 function startFall(vx = 0, vy = 0): void {
-    if (!pet || hidden || dragging) return;
+    if (!pet || hidden || dragging) {
+        logDrop(`not falling: ${!pet ? "no window" : hidden ? "she is hidden" : "still carried"}`);
+        return;
+    }
     stopFall();
     perch = null;
     const [x, y] = pet.getPosition() as [number, number];
-    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFall, 16) };
+    const display = displayUnderPet();
+    const known = watcher.latest;
+    logDrop(
+        `falling from feet y=${Math.round(y + footOffset())} (window ${x},${y}, speed ${Math.round(vx)},${Math.round(vy)}); ` +
+            `ground y=${display.workArea.y + display.workArea.height} on display ${display.id} (bounds ${describeWindow(display.bounds)}); ` +
+            `${known ? `${known.length} other windows known` : "window list not read yet"}`
+    );
+    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFallSafely, 16) };
     pet.webContents.send("pet:air", true);
     updateWatcher();
+}
+
+/** A fall step that fails would leave her hanging in the air: log it and stop instead of failing every 16 ms */
+function stepFallSafely(): void {
+    try {
+        stepFall();
+    } catch (err) {
+        logDrop(`fall stopped by an error: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+        stopFall();
+        pet?.webContents.send("pet:land", 0);
+    }
 }
 
 function stepFall(): void {
@@ -416,6 +446,10 @@ function stepFall(): void {
         const speed = fall.vy;
         stopFall();
         perch = landing.perch;
+        if (landing.perch.kind === "window") {
+            const w = landing.perch.bounds as ScreenWindow;
+            logDrop(`landed on top of a window of ${w.app ? `"${w.app}"` : "an unnamed app"} (${describeWindow(w)}), feet y=${landing.footY}`);
+        } else logDrop(`landed on the bottom of the screen, feet y=${landing.footY}`);
         movePet(nx, landing.footY - fo);
         pet.webContents.send("pet:land", speed);
         updateWatcher();
@@ -459,6 +493,7 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
     const b = pet.getBounds();
     const update = updatePerch(perch, windows, b.x + b.width / 2);
     if (update.kind === "fall") {
+        logDrop("the window she stood on moved away, closed or got covered");
         startFall();
         return;
     }
@@ -472,16 +507,18 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
 /** Drop onto whatever is below her now (start-up, after showing her again, after the option is switched on) */
 async function settle(): Promise<void> {
     if (!config.dropToSurface || !pet || hidden || dragging || fall) return;
+    logDrop("settling onto whatever is below her");
     watcher.start(200);
     await watcher.fresh(800);
     startFall();
 }
 
 /** Let go of her: carried somewhere (or caught mid-air), she falls from there, keeping the speed of the throw */
-function finishDrag(moved: boolean): void {
+function finishDrag(moved: boolean, how: string): void {
     if (!dragging) return;
     dragOrigin = null;
     dragging = false;
+    logDrop(`let go (${how}), ${moved ? "carried" : "only clicked"}${config.dropToSurface ? "" : "; 松手后落下 is off, so she stays there"}`);
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
         startFall(v.vx, v.vy);
@@ -498,8 +535,7 @@ function checkStuckDrag(cursor: Electron.Point, bounds: Electron.Rectangle): voi
     const ex = dragOrigin.win[0]! + cursor.x - dragOrigin.cursor.x;
     const ey = dragOrigin.win[1]! + cursor.y - dragOrigin.cursor.y;
     if (Math.hypot(ex - bounds.x, ey - bounds.y) < 24) return;
-    console.log("[drag] the cursor moved on without her: letting go of her");
-    finishDrag(true);
+    finishDrag(true, "main: the cursor moved on without her");
     pet?.webContents.send("drag:cancel");
 }
 
@@ -511,8 +547,7 @@ function noteMouseButton(down: boolean): void {
     if (!dragging || Date.now() - dragStartedAt < 250) return;
     buttonUpSnapshots = down ? 0 : buttonUpSnapshots + 1;
     if (buttonUpSnapshots < 2) return;
-    console.log("[drag] mouse button is up but the page never saw the release: letting go of her");
-    finishDrag(true);
+    finishDrag(true, "main: the system says the mouse button is up");
     pet?.webContents.send("drag:cancel");
 }
 watcher.onButton = noteMouseButton;
@@ -1117,6 +1152,7 @@ function registerIpc(): void {
         perch = null;
         dragSamples = [];
         dragOrigin = { cursor: cursorPoint(), win: pet.getPosition() };
+        logDrop(`picked up (window ${dragOrigin.win.join(",")}, cursor ${dragOrigin.cursor.x},${dragOrigin.cursor.y})`);
         updateWatcher();
     });
     ipcMain.on("drag:move", () => {
@@ -1130,7 +1166,7 @@ function registerIpc(): void {
         dragSamples.push({ t: now, x, y });
         while (dragSamples.length > 2 && now - dragSamples[0]!.t > 150) dragSamples.shift();
     });
-    ipcMain.on("drag:end", (_e, moved: boolean) => finishDrag(moved));
+    ipcMain.on("drag:end", (_e, moved: boolean, how: unknown) => finishDrag(moved, `page: ${typeof how === "string" ? how : "release"}`));
 
     // Falling, turning, hiding
     ipcMain.on("pet:metrics", (_e, m: { footRatio: number; worldPerPx: number }) => {
