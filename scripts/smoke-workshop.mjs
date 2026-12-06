@@ -4,10 +4,12 @@
 //   a face slider; save a pose (.vpd + .json + .png), reset, open it again: the same pose
 //   timeline: two keyframes, scrub to the middle (in-between pose), play, pause; save the motion (.vmd + .json)
 //   a .vmd made elsewhere plays as it is, and 「取出这一帧」 hands its pose over to be edited
+//   a download dropped into 姿势 as a folder shows under its name; a one-frame .vmd in it opens as a pose and gets a
+//   picture; a camera-only .vmd says it moves no one instead of "playing"
 //   zoom 50 wheel steps toward her: no limit, the near plane keeps up, the camera never goes through her
 //   transparent background: the screenshot is a PNG with see-through pixels, at 2× the view
 //   switching to a second model keeps the pose and lists what it lacks (惊); the pet is left alone
-import { copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const center = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
@@ -16,6 +18,40 @@ const qAngle = (a, b) => {
     return (2 * Math.acos(Math.min(1, d)) * 180) / Math.PI;
 };
 const REST = [0, 0, 0, 1];
+const ARM_TURN = [0, 0, Math.sin(0.5), Math.cos(0.5)];
+
+/** A .vmd as poses are often shared: one key, on frame 0, for 左腕 */
+function oneFrameVmd() {
+    const out = Buffer.alloc(30 + 20 + 4 + 111 + 4 * 5);
+    out.write("Vocaloid Motion Data 0002", 0, "latin1");
+    let at = 50;
+    out.writeUInt32LE(1, at);
+    at += 4;
+    Buffer.from([0x8d, 0xb6, 0x98, 0x72]).copy(out, at); // 左腕 in Shift_JIS
+    at += 15;
+    out.writeUInt32LE(0, at);
+    at += 4 + 12; // frame, offset 0
+    for (const v of ARM_TURN) (out.writeFloatLE(v, at), (at += 4));
+    for (let i = 0; i < 64; i++) out[at + i] = i % 8 < 4 ? 20 : 107;
+    return out; // the counts after it (morphs, camera, light, shadow, IK) are all 0
+}
+
+/** A camera-only .vmd (dances ship one beside the dance): no bones, no expressions, two camera keys */
+function cameraVmd() {
+    const out = Buffer.alloc(30 + 20 + 4 * 3 + 2 * 61 + 4 * 3);
+    out.write("Vocaloid Motion Data 0002", 0, "latin1");
+    let at = 58;
+    out.writeUInt32LE(2, at);
+    at += 4;
+    for (const frame of [0, 90]) {
+        out.writeUInt32LE(frame, at);
+        out.writeFloatLE(-45, at + 4);
+        out.writeFloatLE(10, at + 12);
+        out.writeUInt32LE(30, at + 56);
+        at += 61;
+    }
+    return out;
+}
 
 /** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, modelPath: string, litePath: string, shots?: string, armAngle: (pet: any) => Promise<number> }} t */
 export async function workshopSmoke(t) {
@@ -200,6 +236,27 @@ export async function workshopSmoke(t) {
     await sleep(800);
     const taken = await ws.evaluate(() => [window.__workshop.timeline.fileMotion, window.__workshop.rig.playing, Object.keys(window.__workshop.editor.pose.bones).length]);
     check(taken[0] === null && !taken[1] && taken[2] > 0, "「取出这一帧」 hands that frame's pose over to be edited");
+
+    // ---- downloads: a folder dropped into 姿势, a one-frame .vmd pose in it, a camera-only .vmd ----
+    mkdirSync(join(workshopDir, "姿势", "网上的姿势包", "__MACOSX"), { recursive: true });
+    writeFileSync(join(workshopDir, "姿势", "网上的姿势包", "01.vmd"), oneFrameVmd());
+    writeFileSync(join(workshopDir, "姿势", "网上的姿势包", "__MACOSX", "._01.vmd"), "x");
+    writeFileSync(join(motionDir, "镜头.vmd"), cameraVmd());
+    await click(ws.locator('#lib-tabs button[data-kind="pose"]'));
+    await sleep(1000);
+    check((await ws.locator(".lib-folder", { hasText: "网上的姿势包" }).count()) === 1 && (await ws.locator('.lib-item[data-file="网上的姿势包/01.vmd"]').count()) === 1, "a folder dropped into 姿势 shows under its name");
+    await click(ws.locator('.lib-item[data-file="网上的姿势包/01.vmd"]'));
+    await sleep(3500);
+    const fromVmd = await ws.evaluate(() => [window.__workshop.timeline.fileMotion, window.__workshop.rig.playing, window.__workshop.editor.pose.bones["左腕"]?.r ?? null]);
+    check(fromVmd[0] === null && !fromVmd[1] && !!fromVmd[2] && qAngle(fromVmd[2], ARM_TURN) < 0.5, "a one-frame .vmd opens as a pose to edit, not as a motion");
+    check(existsSync(join(workshopDir, "姿势", "网上的姿势包", "01.png")), "a pose from elsewhere gets a picture the first time it is opened");
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await sleep(1000);
+    await click(ws.locator('.lib-item[data-name="镜头"]'));
+    await sleep(1500);
+    const cam = await ws.evaluate(() => [window.__workshop.timeline.fileMotion, window.__workshop.rig.playing, document.getElementById("toast").textContent]);
+    check(cam[0] === null && !cam[1] && cam[2].includes("镜头动作"), "a camera-only .vmd says it moves no one instead of playing");
+    check(qAngle(await boneR("左腕"), ARM_TURN) < 0.5, "…and the pose being edited is left as it was");
 
     // ---- zoom without limit ----
     const view = await ws.locator("#scene").boundingBox();
