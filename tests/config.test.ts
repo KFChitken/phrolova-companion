@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULT_CONFIG, removeModel, wrapDegrees, type AppConfig } from "../src/shared/config.ts";
+import { DEFAULT_CONFIG, normalizeChatSettings, removeModel, wrapDegrees, type AppConfig } from "../src/shared/config.ts";
 
 const pose = { down: 60, forward: 0, elbow: 10, fingers: 10 };
 const wardrobe = (): AppConfig => ({
@@ -51,4 +51,11 @@ test("angles wrap into [-180, 180)", () => {
     assert.equal(wrapDegrees(-190), 170);
     assert.equal(wrapDegrees(540), -180);
     assert.equal(wrapDegrees(45), 45);
+});
+
+test("Fable can fold memory but not chat", () => {
+    const s = normalizeChatSettings({ model: "claude-fable-5-2", memoryModel: "claude-fable-5-2" });
+    assert.equal(s.model, "claude-sonnet-5-5");
+    assert.equal(s.memoryModel, "claude-fable-5-2");
+    assert.equal(normalizeChatSettings({ memoryModel: "gpt-5" }).memoryModel, "claude-opus-5-5");
 });

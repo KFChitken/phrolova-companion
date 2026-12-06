@@ -1,5 +1,5 @@
 // .ts extensions: the Node test runner loads these files directly
-import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS } from "./chat.ts";
+import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, MEMORY_MODELS } from "./chat.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
@@ -137,7 +137,7 @@ export function normalizeChatSettings(raw: unknown): ChatSettings {
     const r = (raw && typeof raw === "object" ? raw : {}) as Partial<ChatSettings>;
     const out: ChatSettings = { ...DEFAULT_CHAT_SETTINGS };
     if (CHAT_MODELS.some((m) => m.id === r.model)) out.model = r.model!;
-    if (CHAT_MODELS.some((m) => m.id === r.memoryModel)) out.memoryModel = r.memoryModel!;
+    if (MEMORY_MODELS.some((m) => m.id === r.memoryModel)) out.memoryModel = r.memoryModel!;
     if (typeof r.proactive === "boolean") out.proactive = r.proactive;
     if (typeof r.hotkey === "string") out.hotkey = r.hotkey.trim();
     const budget = Number(r.dailyBudgetUsd);

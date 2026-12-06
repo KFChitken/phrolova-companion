@@ -703,6 +703,8 @@ try {
     const logText = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
     check(logText.includes("今天好累") && logText.includes("\"proactive\":true"), "the chat log on disk has her greeting and the message");
     check(readdirSync(join(userData, "弗洛洛的记忆")).includes("人设卡.md"), "the memory folder has the character card");
+    check(readdirSync(join(userData, "弗洛洛的记忆")).includes("我的心事.md"), "the memory folder has her thoughts");
+    check(existsSync(join(userData, "弗洛洛的记忆", "她的过去", "总览.md")) && readdirSync(join(userData, "弗洛洛的记忆", "她的过去")).length >= 20, "her past is copied into the memory folder");
 
     // Hiding her hides the bubble too
     const mainHooks = (fn) => run.app.evaluate((_electron, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
@@ -736,6 +738,10 @@ try {
     await settingsWin.locator("#budget").dispatchEvent("change");
     await sleep(400);
     check(readConfig().chat?.dailyBudgetUsd === 3, "the daily budget is saved to config.json");
+    await settingsWin.locator("#memory-model").selectOption("claude-fable-5-2");
+    await sleep(400);
+    check(readConfig().chat?.memoryModel === "claude-fable-5-2", "Fable 5.2 can be chosen to fold memory");
+    check((await settingsWin.locator("#memory-model-note").textContent())?.includes("Fable"), "the memory model note follows the choice");
     check(!JSON.stringify(readConfig()).includes("sk-ant"), "no API key in config.json");
     if (shots) {
         // Grow the settings window to fit everything, then capture each window in light and dark appearance

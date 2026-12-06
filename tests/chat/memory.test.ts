@@ -1,10 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { dayKey, DEFAULT_PROFILE, MemoryStore, shiftDay } from "../../src/main/chat/memory";
+import { contentHash, dayKey, DEFAULT_PROFILE, MemoryStore, shiftDay } from "../../src/main/chat/memory";
 
 const at = (s: string): Date => new Date(s);
 
@@ -91,5 +91,132 @@ describe("MemoryStore", () => {
         expect(m.proactiveCount()).toBe(2);
         clock.now = at("2026-12-07T10:00:00");
         expect(m.proactiveCount()).toBe(0);
+    });
+});
+
+describe("files the program ships", () => {
+    const fresh = (legacy: string[] = []) => {
+        const dir = mkdtempSync(join(tmpdir(), "phrolova-managed-"));
+        return { dir, m: new MemoryStore(dir, "# 人设卡\n新版\n", () => at("2026-12-06T20:00:00"), { legacyPersonaHashes: legacy }) };
+    };
+
+    it("starts with her thoughts and a three-part profile", () => {
+        const { m } = store();
+        expect(m.readThoughts()).toContain("# 我的心事");
+        expect(m.readProfile()).toContain("## 确定的");
+        expect(m.readProfile()).toContain("## 我猜的");
+        expect(m.readProfile()).toContain("## 存疑的");
+    });
+
+    it("replaces a character card nobody edited, keeping the old one in 备份/", () => {
+        const old = "# 人设卡\n旧版\n";
+        const { dir, m } = fresh([contentHash(old)]);
+        writeFileSync(join(dir, "人设卡.md"), old);
+        m.ensure();
+        expect(m.readPersona()).toContain("新版");
+        expect(existsSync(join(dir, "人设卡（新版）.md"))).toBe(false);
+        expect(readdirSync(join(dir, "备份")).some((f) => readFileSync(join(dir, "备份", f), "utf8").includes("旧版"))).toBe(true);
+    });
+
+    it("never overwrites an edited card: the new one goes beside it, once", () => {
+        const { dir, m } = fresh([contentHash("# 人设卡\n旧版\n")]);
+        writeFileSync(join(dir, "人设卡.md"), "# 人设卡\n我自己改过的\n");
+        m.ensure();
+        expect(m.readPersona()).toContain("我自己改过的");
+        expect(readFileSync(join(dir, "人设卡（新版）.md"), "utf8")).toContain("新版");
+        // The user looked at it and deleted it: not written again for the same version
+        unlinkSync(join(dir, "人设卡（新版）.md"));
+        m.ensure();
+        expect(existsSync(join(dir, "人设卡（新版）.md"))).toBe(false);
+        expect(m.readPersona()).toContain("我自己改过的");
+    });
+
+    it("updates a file it wrote itself, and offers the next version of one the user changed", () => {
+        const { dir, m } = fresh();
+        expect(m.syncManaged("她的过去/总览.md", "第一版")).toBe("created");
+        expect(m.syncManaged("她的过去/总览.md", "第一版")).toBe("unchanged");
+        expect(m.syncManaged("她的过去/总览.md", "第二版")).toBe("updated");
+        expect(readFileSync(join(dir, "她的过去", "总览.md"), "utf8")).toBe("第二版");
+        writeFileSync(join(dir, "她的过去", "总览.md"), "第二版，加了我的补充");
+        expect(m.syncManaged("她的过去/总览.md", "第三版")).toBe("offered");
+        expect(m.syncManaged("她的过去/总览.md", "第三版")).toBe("kept");
+        expect(readFileSync(join(dir, "她的过去", "总览（新版）.md"), "utf8")).toBe("第三版");
+        expect(readFileSync(join(dir, "她的过去", "总览.md"), "utf8")).toContain("我的补充");
+        // Once the user copies the new version over, it is tracked again
+        writeFileSync(join(dir, "她的过去", "总览.md"), "第三版");
+        expect(m.syncManaged("她的过去/总览.md", "第三版")).toBe("unchanged");
+        expect(m.syncManaged("她的过去/总览.md", "第四版")).toBe("updated");
+    });
+});
+
+describe("her past", () => {
+    const past = {
+        "总览.md": "# 总览\n\n她记得的一切。\n",
+        "赫卡忒.md": "# 赫卡忒\n\n关键词：赫卡忒、指挥棒、召唤\n\n她挥动指挥棒，赫卡忒便回应。\n",
+        "花海.md": "# 花海\n\n关键词：花海、彼岸、约定\n\n一片开满花的地方，那里有一个没完成的约定。也说到了指挥棒。\n"
+    };
+    const withPast = () => {
+        const dir = mkdtempSync(join(tmpdir(), "phrolova-past-"));
+        const m = new MemoryStore(dir, "# 人设卡\n", () => at("2026-12-06T20:00:00"), { past });
+        m.ensure();
+        return { dir, m };
+    };
+
+    it("is copied into her memory folder, overview apart from the entries", () => {
+        const { dir, m } = withPast();
+        expect(readFileSync(join(dir, "她的过去", "赫卡忒.md"), "utf8")).toContain("指挥棒");
+        expect(m.readPastOverview()).toContain("她记得的一切");
+        expect(m.listPastEntries().map((e) => e.id)).toEqual(["花海", "赫卡忒"]);
+    });
+
+    it("comes to mind by title and keywords, not by a passing word in the text", () => {
+        const { m } = withPast();
+        expect(m.searchPast("你的指挥棒是做什么的", { exclude: new Set(), limit: 2 }).map((e) => e.id)).toEqual(["赫卡忒"]);
+        expect(m.searchPast("你见过彼岸的花海吗", { exclude: new Set(), limit: 2 }).map((e) => e.id)).toEqual(["花海"]);
+        expect(m.searchPast("你见过彼岸的花海吗", { exclude: new Set(["花海"]), limit: 2 })).toEqual([]);
+        expect(m.searchPast("今天好累", { exclude: new Set(), limit: 2 })).toEqual([]);
+    });
+
+    it("leaves out the new versions offered beside edited entries, and entries the user wrote count too", () => {
+        const { dir, m } = withPast();
+        writeFileSync(join(dir, "她的过去", "赫卡忒（新版）.md"), "# 赫卡忒\n\n关键词：赫卡忒\n");
+        writeFileSync(join(dir, "她的过去", "钢琴.md"), "# 钢琴\n\n她其实也会弹一点钢琴。\n");
+        expect(m.listPastEntries().map((e) => e.id)).toEqual(["花海", "赫卡忒", "钢琴"]);
+        expect(m.searchPast("你会弹钢琴吗", { exclude: new Set(), limit: 2 }).map((e) => e.id)).toEqual(["钢琴"]);
+    });
+
+    it("works without any past at all", () => {
+        const { m } = store();
+        expect(m.readPastOverview()).toBeNull();
+        expect(m.listPastEntries()).toEqual([]);
+        expect(m.searchPast("赫卡忒", { exclude: new Set(), limit: 2 })).toEqual([]);
+    });
+});
+
+describe("her past as shipped", () => {
+    const dir = join(__dirname, "../../src/main/chat/her-past");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+
+    it("has an overview and entries that each name their keywords", () => {
+        expect(files).toContain("总览.md");
+        const entries = files.filter((f) => f !== "总览.md");
+        expect(entries.length).toBeGreaterThanOrEqual(20);
+        for (const f of entries) {
+            const text = readFileSync(join(dir, f), "utf8");
+            expect(text, f).toMatch(/^# .+\n\n关键词：.+\n/);
+            expect(Array.from(text).length, f).toBeLessThan(900);
+        }
+    });
+
+    it("comes to mind when asked about her, and stays quiet in small talk", () => {
+        const past = Object.fromEntries(files.map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+        const m = new MemoryStore(mkdtempSync(join(tmpdir(), "phrolova-shipped-")), "# 人设卡\n", () => at("2026-12-06T20:00:00"), { past });
+        m.ensure();
+        const ids = (q: string) => m.searchPast(q, { exclude: new Set(), limit: 2 }).map((e) => e.id);
+        for (const q of ["今天好累", "晚安", "我去吃饭了", "我喜欢你", "你还记得我吗", "我明天考试"]) expect(ids(q), q).toEqual([]);
+        expect(ids("你的眼罩下面是什么")).toContain("右眼");
+        expect(ids("你妈妈呢")).toContain("母亲");
+        expect(ids("赫卡忒是谁")).toContain("彼世与赫卡忒");
+        expect(ids("你喜欢吃什么")).toContain("红醋栗");
     });
 });
