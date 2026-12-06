@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import type { VoiceSettings, VoiceState, VoiceStatus } from "../../shared/voice";
+import type { SttState, VoiceSettings, VoiceState, VoiceStatus } from "../../shared/voice";
 import { findUv, serveArgs, serviceEnv, setupArgs } from "./command";
 
 export interface VoiceServiceOptions {
@@ -27,7 +27,13 @@ const POLL_MS = 500;
 interface Health {
     state?: string;
     error?: string | null;
+    stt?: string;
+    sttError?: string | null;
 }
+
+const STT_STATES: SttState[] = ["off", "missing", "downloading", "loading", "ready", "error"];
+/** Once her voice is ready, how often to look whether listening is ready too */
+const STT_POLL_MS = 2000;
 
 function freePort(): Promise<number> {
     return new Promise((resolve, reject) => {
@@ -48,6 +54,7 @@ export class VoiceService extends EventEmitter {
     private endpoint: { url: string; token: string } | null = null;
     private state: VoiceState = "off";
     private message: string | undefined;
+    private stt: SttState = "off";
     private generation = 0;
     private crashes: number[] = [];
     private log: WriteStream | null = null;
@@ -66,6 +73,7 @@ export class VoiceService extends EventEmitter {
         return {
             state: this.state,
             message: this.message,
+            stt: this.proc ? this.stt : "off",
             endpoint: this.state === "ready" && this.endpoint ? this.endpoint : undefined,
             settings: this.opts.settings()
         };
@@ -74,6 +82,15 @@ export class VoiceService extends EventEmitter {
     private set(state: VoiceState, message?: string): void {
         this.state = state;
         this.message = message;
+        if (state !== "ready" && state !== "loading" && state !== "starting") this.stt = "off";
+        this.emit("status", this.status());
+    }
+
+    private setStt(health: Health): void {
+        const next = STT_STATES.includes(health.stt as SttState) ? (health.stt as SttState) : "off";
+        if (next === this.stt) return;
+        this.stt = next;
+        if (next === "error") this.writeLog(`[stt] ${health.sttError ?? "failed"}\n`);
         this.emit("status", this.status());
     }
 
@@ -139,7 +156,7 @@ export class VoiceService extends EventEmitter {
         const t0 = Date.now();
         let loadingSince = 0;
         while (gen === this.generation && this.proc) {
-            await new Promise((r) => setTimeout(r, POLL_MS));
+            await new Promise((r) => setTimeout(r, this.state === "ready" ? STT_POLL_MS : POLL_MS));
             if (gen !== this.generation || !this.endpoint) return;
             let health: Health | null = null;
             try {
@@ -153,12 +170,19 @@ export class VoiceService extends EventEmitter {
             }
             if (gen !== this.generation) return;
             if (!health) {
+                if (this.state === "ready") continue; // busy speaking; look again later
                 if (Date.now() - t0 > START_TIMEOUT_MS) return this.fail(gen, "语音服务启动超时");
                 continue;
             }
+            this.setStt(health);
             if (health.state === "ready") {
-                this.crashes = [];
-                return this.set("ready");
+                if (this.state !== "ready") {
+                    this.crashes = [];
+                    this.set("ready");
+                }
+                // keep watching only until listening has settled (its model may still be downloading)
+                if (this.stt !== "downloading" && this.stt !== "loading") return;
+                continue;
             }
             if (health.state === "error") return this.fail(gen, health.error ?? "模型加载失败");
             if (this.state !== "loading") {

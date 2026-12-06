@@ -1,0 +1,224 @@
+// Talking to her out loud, in the pet and in her home: the mic button in the input bar and the
+// listening shortcut. A tap (or the shortcut) listens until you pause; holding the button listens
+// until you let go. Starting to talk stops her mid-sentence. What was heard is sent like typed text.
+import { cleanHeard, userEmotionFrom } from "../../../shared/listen";
+import type { VoiceStatus } from "../../../shared/voice";
+import type { ChatUi } from "../chatUi";
+import { prettyHotkey } from "../hotkey";
+import { Listener, type ListenOutcome, type ListenPhase } from "./listen";
+import type { VoicePlayer } from "./player";
+
+const api = window.companion;
+
+/** A press shorter than this is a tap: listen until a pause instead of until release */
+const TAP_MS = 300;
+
+const PLACEHOLDER: Partial<Record<ListenPhase, string>> = {
+    opening: "正在打开麦克风……",
+    waiting: "说吧，我在听……",
+    speech: "在听……",
+    thinking: "正在听写……"
+};
+
+const MIC_ICON =
+    '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>';
+
+const STYLE = `
+#chat-input .accessories > .mic { background: var(--glass); color: var(--ink); border: 1px solid var(--glass-line); display: grid; place-items: center; position: relative; }
+#chat-input .accessories > .mic:disabled { opacity: 0.4; cursor: default; }
+#chat-input .accessories > .mic.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-color: transparent; }
+#chat-input .accessories > .mic.on::after { content: ""; position: absolute; inset: -4px; border-radius: 50%;
+  border: 2px solid var(--accent); opacity: calc(0.25 + var(--level, 0) * 0.75); transform: scale(calc(1 + var(--level, 0) * 0.25)); pointer-events: none; }
+#chat-input .accessories > .mic.thinking { animation: mic-think 0.9s ease-in-out infinite alternate; }
+@keyframes mic-think { from { opacity: 1; } to { opacity: 0.45; } }
+#chat-input.listening input::placeholder { color: var(--accent); }
+`;
+
+export interface Ears {
+    listener: Listener;
+    /** Start listening as the shortcut does (tests) */
+    listen(): void;
+    readonly ready: boolean;
+}
+
+export interface EarsOptions {
+    chatUi: ChatUi;
+    voice: VoicePlayer;
+    form: HTMLFormElement;
+    input: HTMLInputElement;
+    /** False while she is not in this window (the pet while she is at home, the home while paused) */
+    here: () => boolean;
+}
+
+function readyText(status: VoiceStatus | null): string | null {
+    if (!status || status.state === "off") return "先在右键菜单「声音」里打开她的声音，她才听得到你";
+    if (status.state !== "ready") return "语音服务还在准备……";
+    switch (status.stt) {
+        case "ready":
+            return null;
+        case "downloading":
+            return "正在下载语音识别模型（约 160 MB）……";
+        case "loading":
+            return "语音识别正在加载……";
+        case "error":
+            return "语音识别出错了，可以在「声音」菜单里打开语音日志看看";
+        default:
+            return "语音识别还没准备好";
+    }
+}
+
+export function setupEars(o: EarsOptions): Ears {
+    if (!document.getElementById("ears-style")) {
+        const style = document.createElement("style");
+        style.id = "ears-style";
+        style.textContent = STYLE;
+        document.head.appendChild(style);
+    }
+    let status: VoiceStatus | null = null;
+    const defaultPlaceholder = o.input.placeholder;
+    let noteTimer: number | undefined;
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "mic";
+    button.innerHTML = MIC_ICON;
+    o.chatUi.input.addAccessory(button);
+
+    const listener = new Listener({
+        endpoint: () => (status?.state === "ready" && status.stt === "ready" ? (status.endpoint ?? null) : null),
+        micAccess: () => api.voice.micAccess(),
+        onPhase: (phase) => {
+            button.classList.toggle("on", phase === "waiting" || phase === "speech" || phase === "opening");
+            button.classList.toggle("thinking", phase === "thinking");
+            o.form.classList.toggle("listening", phase !== "idle");
+            if (phase !== "idle") {
+                window.clearTimeout(noteTimer);
+                o.input.placeholder = PLACEHOLDER[phase] ?? defaultPlaceholder;
+            } else if (!noteTimer) {
+                o.input.placeholder = defaultPlaceholder;
+            }
+        },
+        onLevel: (level) => button.style.setProperty("--level", level.toFixed(2))
+    });
+
+    function refresh(): void {
+        const why = readyText(status);
+        const hotkey = status?.settings.listenHotkey ? `（${prettyHotkey(status.settings.listenHotkey, navigator.platform.toLowerCase().includes("mac"))}）` : "";
+        button.disabled = !!why && !listener.active;
+        button.title = why ?? `点一下说话，说完停一下就好；也可以按住说，松开就发${hotkey}`;
+    }
+
+    /** A short note in the input bar where the placeholder goes */
+    function note(text: string, ms = 2600): void {
+        window.clearTimeout(noteTimer);
+        o.input.placeholder = text;
+        noteTimer = window.setTimeout(() => {
+            noteTimer = undefined;
+            if (!listener.active) o.input.placeholder = defaultPlaceholder;
+        }, ms);
+    }
+
+    function hush(): void {
+        // you started talking: she stops, and an answer she was giving ends there
+        if (o.voice.speaking) o.voice.stop("interrupted");
+        if (o.chatUi.talking()) api.chat.interrupt("user_speaking");
+    }
+
+    function handle(outcome: ListenOutcome): void {
+        switch (outcome.kind) {
+            case "heard": {
+                const text = cleanHeard(outcome.heard.text);
+                if (!text) return note("没听清，再说一次？");
+                o.input.value = "";
+                const userEmotion = userEmotionFrom(outcome.heard.emotion);
+                o.chatUi.input.submit(text, "voice", userEmotion ? { userEmotion } : undefined);
+                return;
+            }
+            case "nothing":
+                return note("没听清，再说一次？");
+            case "no-mic":
+                if (outcome.denied) {
+                    note("麦克风没有权限：在系统设置 › 隐私与安全性 › 麦克风里打开", 6000);
+                    api.voice.openMicSettings();
+                } else {
+                    note("没有找到麦克风", 4000);
+                }
+                return;
+            case "error":
+                console.warn("[听] 出错了：", outcome.message);
+                return note("刚才没听到……再试一次？");
+            case "cancelled":
+                return;
+        }
+    }
+
+    function start(hold: boolean): void {
+        const why = readyText(status);
+        if (why) {
+            o.chatUi.input.open();
+            return note(why, 4000);
+        }
+        hush();
+        if (!o.chatUi.input.isOpen()) o.chatUi.input.open();
+        void listener.listen(hold).then(handle);
+    }
+
+    // the button: tap to talk until a pause, or hold and let go
+    let pressedAt = 0;
+    let holding = false;
+    button.addEventListener("pointerdown", (e) => {
+        if (button.disabled || e.button !== 0) return;
+        e.preventDefault();
+        if (listener.active) {
+            // pressed again while listening: that is the end of the sentence
+            if (listener.phase === "waiting" || listener.phase === "speech") listener.finish();
+            else listener.cancel();
+            return;
+        }
+        pressedAt = performance.now();
+        holding = true;
+        button.setPointerCapture(e.pointerId);
+        start(true);
+    });
+    const release = (): void => {
+        if (!holding) return;
+        holding = false;
+        if (performance.now() - pressedAt < TAP_MS) listener.untilPause();
+        else listener.finish();
+    };
+    button.addEventListener("pointerup", release);
+    button.addEventListener("pointercancel", release);
+
+    // the shortcut: start, or (pressed again) end the sentence now
+    api.voice.onListen(() => {
+        if (!o.here()) return;
+        if (listener.active) {
+            if (listener.phase === "waiting" || listener.phase === "speech") listener.finish();
+            return;
+        }
+        start(false);
+    });
+
+    o.input.addEventListener("keydown", (e) => {
+        // typing instead: stop listening
+        if (listener.active && e.key !== "Enter") listener.cancel();
+    });
+
+    api.voice.onStatus((s) => {
+        status = s;
+        refresh();
+    });
+    void api.voice.getStatus().then((s) => {
+        status = s;
+        refresh();
+    });
+    refresh();
+
+    return {
+        listener,
+        listen: () => start(false),
+        get ready() {
+            return !readyText(status);
+        }
+    };
+}

@@ -8,6 +8,7 @@ the app generated when it started this process.
                       {"type": "audio", "sampleRate", "pcm": base64 int16 mono, "subtitles": [...]}
                       ... then {"type": "end", "audioSeconds", "firstAudioMs", "totalMs"}
                       or {"type": "error", "message"}
+    POST /stt?rate=16000  raw 16-bit mono PCM -> {"text", "emotion", "event", "lang", "seconds", "ms"}
 
 Closing the connection cancels synthesis; the app does that to interrupt her.
 """
@@ -29,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .engine import MAX_TEXT, Engine
+from .stt import MAX_SECONDS, Stt
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ def _line(obj: dict) -> bytes:
     return (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
 
-def create_app(engine: Engine, token: str) -> FastAPI:
+def create_app(engine: Engine, token: str, stt: Stt | None = None) -> FastAPI:
     if not token:
         raise ValueError("a token is required")
     app = FastAPI(title="phrolova-voice", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
@@ -69,7 +71,31 @@ def create_app(engine: Engine, token: str) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict:
-        return {"state": engine.state, "error": engine.error, "version": __version__, **engine.info()}
+        return {
+            "state": engine.state,
+            "error": engine.error,
+            "version": __version__,
+            **engine.info(),
+            "stt": stt.state if stt else "off",
+            "sttError": stt.error if stt else None,
+        }
+
+    @app.post("/stt")
+    async def recognise(request: Request, rate: int = 16000):
+        if stt is None or stt.state != "ready":
+            raise HTTPException(status_code=503, detail=f"speech recognition is {stt.state if stt else 'off'}")
+        if not 8000 <= rate <= 48000:
+            raise HTTPException(status_code=400, detail="rate must be 8000-48000")
+        pcm = await request.body()
+        if len(pcm) > rate * 2 * MAX_SECONDS:
+            raise HTTPException(status_code=413, detail=f"at most {MAX_SECONDS} s of audio")
+        loop = asyncio.get_running_loop()
+        try:
+            heard = await loop.run_in_executor(None, stt.transcribe, pcm, rate)
+        except Exception as err:
+            log.exception("recognition failed")
+            raise HTTPException(status_code=500, detail=f"{type(err).__name__}: {err}") from err
+        return heard.to_json()
 
     @app.post("/tts/stream")
     async def tts_stream(req: SpeakRequest):
