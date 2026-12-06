@@ -3,7 +3,7 @@
 import { Quaternion, Vector3, Matrix } from "@babylonjs/core/Maths/math.vector";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-import type { Action, Emotion } from "../../shared/chat";
+import type { Action, Emotion, HeadAnchor } from "../../shared/chat";
 import type { ArmPose } from "../../shared/config";
 import { createArmPoser } from "./armPose";
 import type { Motion } from "./motion";
@@ -113,6 +113,8 @@ export interface Behavior {
     doAction(a: Action): void;
     /** 嘴巴张开程度 0..1，后面接语音时用 */
     setMouthOpen(v: number): void;
+    /** Where her mouth is in the window right now (CSS pixels), and how far beside it the speech bubble's tail stops */
+    speechAnchor(): HeadAnchor | null;
     /** Called live while the tuning panel's sliders move */
     setArmPose(pose: ArmPose): void;
     /** Shown in the tuning panel: bones used for the arm pose, bones/morphs not found */
@@ -384,6 +386,13 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
     // Once the sliders stop moving, re-initialise physics so hair / chest / skirt settle around the new pose
     let physicsTimer: number | undefined;
 
+    // The speech bubble's anchor. The 頭 bone sits about at the jaw hinge, so her mouth is a little above it;
+    // the tail stops far enough to the side to clear her face and the hair beside it. Both scale with her height.
+    const headRestY = bones.head ? bones.head.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation().y : 0;
+    const MOUTH_ABOVE_HEAD_BONE = 0.025;
+    const TAIL_GAP = 0.11;
+    const mouthPos = new Vector3();
+
     return {
         poke(): void {
             pokeT = performance.now();
@@ -399,6 +408,21 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
         },
         setMouthOpen(v: number): void {
             mouthOpen = clamp(v, 0, 1);
+        },
+        speechAnchor(): HeadAnchor | null {
+            if (!bones.head || !stage.mesh || !stage.view || headRestY <= 0) return null;
+            bones.head.getWorldTranslationToRef(mouthPos);
+            mouthPos.y += headRestY * MOUTH_ABOVE_HEAD_BONE;
+            const engine = stage.engine;
+            const p = Vector3.Project(
+                Vector3.TransformCoordinates(mouthPos, stage.mesh.getWorldMatrix()),
+                Matrix.Identity(),
+                stage.scene.getTransformMatrix(),
+                stage.camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight())
+            );
+            const scale = window.innerWidth / engine.getRenderWidth();
+            const pxPerUnit = window.innerHeight / stage.view.height;
+            return { x: p.x * scale, y: p.y * scale, r: headRestY * TAIL_GAP * pxPerUnit };
         },
         setArmPose(pose: ArmPose): void {
             arms.setPose(pose);

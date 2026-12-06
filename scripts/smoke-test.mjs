@@ -6,12 +6,15 @@
 //   5. the Snowbreak render style loads and classifies the face / hair / clothes materials
 //   6. a saved position on a screen that is gone is brought back; she drops onto the bottom of the screen
 //   7. turning: trackpad swipe and the "转身" presets, saved to the config
+//   7b. the mouse, for real: hovering is found from the cursor position main reports; a click makes her talk;
+//       press-and-drag moves her window, lifts her, and she falls back down when let go
 //   8. carried: arms lift; hiding fades out, hides the window and stops rendering; showing brings her back
 //   9. falling onto a window below, following it when it moves, falling again when it closes; chest spring and squat
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
-//  13. chat (with scripted replies, no API key, no cost): her greeting, the input bar, the bubble,
+//  13. chat (with scripted replies, no API key, no cost): her greeting, the input bar, the speech bubble beside
+//      her head (its own window: clear of her face, switches sides at the screen edge, hides with her),
 //      the chat log on disk, the chat history window and the chat settings window
 //  14. her voice (fake engine): the service starts, the bubble fills in as she speaks, her mouth moves,
 //      a new line interrupts the old one, switching the voice off falls back to text
@@ -299,6 +302,115 @@ try {
     check(st.tray, "menu bar icon created");
     console.log(`  info  global shortcut: ${st.shortcut ?? "not registered on this system"}`);
 
+    // Hovering is detected from the cursor position the main process reports, not only from mouse-move events
+    // (macOS sends none to a click-through window while another app is in front, so clicks went to the window behind)
+    check(st.ignoringMouse === true, "click-through while the cursor is elsewhere");
+    const overHer = { x: st.bounds.x + Math.round(st.bounds.width / 2), y: st.bounds.y + Math.round(st.bounds.height * 0.45) };
+    await hooks("h.setFakeCursor(a)", overHer);
+    await sleep(300);
+    check((await state()).ignoringMouse === false, "cursor over her body: the window takes the mouse, without any mouse-move event");
+    await hooks("h.setFakeCursor(a)", { x: st.bounds.x + 4, y: st.bounds.y + 4 });
+    await sleep(300);
+    check((await state()).ignoringMouse === true, "cursor over the empty corner of the window: click-through again");
+    await hooks("h.setFakeCursor(a)", { x: st.bounds.x - 50, y: st.bounds.y + 100 });
+    await sleep(300);
+    check((await state()).ignoringMouse === true, "cursor outside the window: click-through");
+    // keep the reported cursor over her from here on: on xvfb the real cursor is not where the test's mouse is
+    await hooks("h.setFakeCursor(a)", overHer);
+    await sleep(300);
+
+    // a click on her: she reacts with one of her poke lines
+    const POKE = ["你在找我吗", "这一乐章还没有结束", "指挥棒可不是用来戳的", "旋律还在继续", "节拍，有点乱"];
+    await run.pet.mouse.click(overHer.x - st.bounds.x, overHer.y - st.bounds.y);
+    const poked = await run.pet
+        .waitForFunction((lines) => lines.some((l) => document.getElementById("bubble")?.textContent?.includes(l)), POKE, { timeout: 5_000 })
+        .then(() => true, () => false);
+    check(poked, "clicking her makes her say a line");
+    await sleep(1500); // let the fall a click starts settle
+
+    // press on her and drag: the window follows the cursor, she is lifted, and she falls back down when let go
+    const start = (await state()).bounds;
+    const local = { x: overHer.x - start.x, y: overHer.y - start.y };
+    await run.pet.mouse.move(local.x, local.y);
+    await run.pet.mouse.down();
+    // up and a little to the right: on xvfb the real X cursor rests mid-screen with no button down, and a window
+    // sliding under it gets real button-less mouse moves (on a real computer the button is down during a drag)
+    for (let i = 1; i <= 10; i++) {
+        await hooks("h.setFakeCursor(a)", { x: overHer.x + 5 * i, y: overHer.y - 25 * i });
+        await run.pet.mouse.move(local.x + 1 * i, local.y - 3 * i); // the page sees the mouse move a little
+        await sleep(40);
+    }
+    await sleep(300);
+    const carried = await state();
+    const held = await run.pet.evaluate(() => window.__phrolova.motion.held);
+    check(carried.dragging && near(carried.bounds.x, start.x + 50, 2) && near(carried.bounds.y, start.y - 250, 2), `dragging moves her window with the cursor (${carried.bounds.x}, ${carried.bounds.y})`);
+    check(held > 0.3, `she is lifted while carried (held ${held.toFixed(2)})`);
+    await run.pet.mouse.up();
+    await sleep(2500);
+    st = await state();
+    check(!st.dragging && st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `let go: she falls back to the bottom of the screen (gap ${footGap(st).toFixed(1)})`);
+
+    // The release can get lost while the window moves (seen on a Mac): she must not stay hanging in the air
+    const carry = async () => {
+        const from = (await state()).bounds;
+        const at = { x: from.x + Math.round(from.width / 2), y: from.y + Math.round(from.height * 0.45) };
+        await hooks("h.setFakeCursor(a)", at);
+        await sleep(200);
+        const p = { x: at.x - from.x, y: at.y - from.y };
+        await run.pet.mouse.move(p.x, p.y);
+        await run.pet.mouse.down();
+        for (let i = 1; i <= 6; i++) {
+            await hooks("h.setFakeCursor(a)", { x: at.x + 5 * i, y: at.y - 40 * i });
+            await run.pet.mouse.move(p.x + 1 * i, p.y - 3 * i);
+            await sleep(40);
+        }
+        await sleep(400);
+        return p;
+    };
+    // 1) the page sees the mouse move with no button down
+    let p = await carry();
+    check((await state()).dragging, "carried again");
+    await run.pet.evaluate(([x, y]) => window.dispatchEvent(new MouseEvent("mousemove", { clientX: x, clientY: y, buttons: 0 })), [p.x, p.y]);
+    await run.pet.mouse.move(p.x + 1, p.y - 1); // a real drag move (button down) comes next
+    await sleep(300);
+    check((await state()).dragging, "one stray button-less move does not drop her");
+    // a few button-less moves over a moment (one alone is not enough, so an odd event can't drop her mid-drag)
+    for (let i = 0; i < 4; i++) {
+        await run.pet.evaluate(([x, y]) => window.dispatchEvent(new MouseEvent("mousemove", { clientX: x, clientY: y, buttons: 0 })), [p.x + 3 * i, p.y]);
+        await sleep(60);
+    }
+    await sleep(2500);
+    st = await state();
+    check(!st.dragging && st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `release lost, mouse moved without a button: she falls (gap ${footGap(st).toFixed(1)})`);
+    await run.pet.mouse.up(); // the test's own mouse is still down
+    // 2) the page hears nothing at all; on macOS the window-list helper reports the button up
+    p = await carry();
+    await hooks("h.noteMouseButton(a)", false);
+    await sleep(150);
+    await hooks("h.noteMouseButton(a)", false);
+    await sleep(2500);
+    st = await state();
+    const heldAfter = await run.pet.evaluate(() => window.__phrolova.motion.held);
+    check(!st.dragging && st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `release lost, button seen up by the system: she falls (gap ${footGap(st).toFixed(1)})`);
+    check(heldAfter < 0.05, `and she no longer hangs in the carried pose (held ${heldAfter.toFixed(2)})`);
+    await run.pet.mouse.up();
+    await sleep(300);
+    // 3) the page hears nothing at all and the system says nothing: the cursor moves on without her
+    p = await carry();
+    const hang = (await state()).bounds;
+    await hooks("h.setFakeCursor(a)", { x: hang.x + hang.width + 150, y: hang.y + 100 });
+    await sleep(2500);
+    st = await state();
+    const heldThen = await run.pet.evaluate(() => window.__phrolova.motion.held);
+    check(!st.dragging && st.perch?.kind === "ground" && heldThen < 0.05, `release lost, cursor moved away from her: she falls (gap ${footGap(st).toFixed(1)}, held ${heldThen.toFixed(2)})`);
+    await run.pet.mouse.up();
+    await sleep(300);
+    await hooks("h.resetPosition()");
+    await sleep(1500);
+    st = await state();
+    await hooks("h.setFakeCursor(a)", { x: st.bounds.x + Math.round(st.bounds.width / 2), y: st.bounds.y + Math.round(st.bounds.height * 0.45) });
+    await sleep(300);
+
     // turning
     const facingX = () =>
         run.pet.evaluate(() => {
@@ -442,6 +554,40 @@ try {
     await run.pet.waitForFunction(() => document.getElementById("bubble")?.textContent?.includes("旋律"), null, { timeout: 10_000 });
     check(true, "the second sentence replaces the first");
 
+    // The bubble is its own window beside her head, never over her face
+    const bubbleWin = async () => {
+        for (const p of run.app.windows()) if ((await p.title().catch(() => "")) === "弗洛洛的气泡") return p;
+        return null;
+    };
+    const bubblePage = await bubbleWin();
+    check(!!bubblePage, "the speech bubble has its own window");
+    /** Where things are on screen: pet and bubble windows, her mouth and tail gap, the bubble box */
+    const bubbleGeometry = async () => {
+        const wins = await run.app.evaluate(({ BrowserWindow }) => {
+            const all = BrowserWindow.getAllWindows();
+            const pet = all.find((w) => w.getTitle() === "弗洛洛");
+            const b = all.find((w) => w.getTitle() === "弗洛洛的气泡");
+            return { pet: pet.getBounds(), bubble: b?.getBounds(), visible: !!b?.isVisible() };
+        });
+        const anchor = await run.pet.evaluate(() => window.__phrolova.behavior.speechAnchor());
+        const page = await bubblePage.evaluate(() => {
+            const r = document.getElementById("box").getBoundingClientRect();
+            const el = document.getElementById("bubble");
+            return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, side: el.classList.contains("left") ? "left" : "right", show: el.classList.contains("show"), text: document.getElementById("text").textContent };
+        });
+        const box = { left: wins.bubble.x + page.left, right: wins.bubble.x + page.right, top: wins.bubble.y + page.top, bottom: wins.bubble.y + page.bottom };
+        const mouth = { x: wins.pet.x + anchor.x, y: wins.pet.y + anchor.y };
+        // her head as drawn: about 0.63 of the tail gap to each side of her mouth, up to 3 times that above it
+        const half = anchor.r * 0.63;
+        const head = { left: mouth.x - half, right: mouth.x + half, top: mouth.y - 3 * half, bottom: mouth.y + half };
+        const overlaps = box.left < head.right && box.right > head.left && box.top < head.bottom && box.bottom > head.top;
+        return { ...wins, anchor, mouth, box, side: page.side, show: page.show, text: page.text, overlaps };
+    };
+    let g = await bubbleGeometry();
+    check(g.visible && g.show && g.text.includes("旋律"), `the bubble window shows what she says (${g.text})`);
+    check(!g.overlaps, `the bubble stays clear of her face (box ${JSON.stringify(g.box)}, mouth ${JSON.stringify(g.mouth)})`);
+    check(g.box.bottom <= g.mouth.y && (g.side === "right" ? g.box.left > g.mouth.x : g.box.right < g.mouth.x), `it is beside her head, above her mouth, on the ${g.side}`);
+
     // The global shortcut / menu item sends this to the pet
     await run.app.evaluate(({ BrowserWindow }) => {
         BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛")?.webContents.send("chat:open-input");
@@ -454,6 +600,23 @@ try {
     await run.pet.waitForFunction(() => document.getElementById("bubble")?.textContent?.includes("休息"), null, { timeout: 10_000 });
     check(true, "a typed message gets a reply in the bubble");
     check((await run.pet.locator("#chat-text").inputValue()) === "", "the input bar clears after sending");
+
+    // Near an edge of the screen it moves to her other side; it moves with her
+    const area = await run.app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea);
+    const startPos = g.pet;
+    const movePet = (x) =>
+        run.app.evaluate(({ BrowserWindow }, [px, py]) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛").setPosition(px, py), [x, startPos.y]);
+    await movePet(area.x);
+    await sleep(400);
+    g = await bubbleGeometry();
+    check(g.side === "right" && g.box.left > g.mouth.x && !g.overlaps, `at the left edge of the screen it is on her right (${g.side})`);
+    await movePet(area.x + area.width - startPos.width);
+    await sleep(400);
+    g = await bubbleGeometry();
+    check(g.side === "left" && g.box.right < g.mouth.x && !g.overlaps, `at the right edge it is on her left (${g.side})`);
+    check(g.box.left >= area.x && g.box.right <= area.x + area.width, "and stays on the screen");
+    await movePet(startPos.x);
+    await sleep(400);
 
     // A head shake moves the head bone
     const headYaws = await run.pet.evaluate(async () => {
@@ -473,6 +636,15 @@ try {
     const logText = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
     check(logText.includes("今天好累") && logText.includes("\"proactive\":true"), "the chat log on disk has her greeting and the message");
     check(readdirSync(join(userData, "弗洛洛的记忆")).includes("人设卡.md"), "the memory folder has the character card");
+
+    // Hiding her hides the bubble too
+    const mainHooks = (fn) => run.app.evaluate((_electron, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
+    await mainHooks("h.hide()");
+    await sleep(3200);
+    g = await bubbleGeometry();
+    check(!g.visible, "the bubble window hides with her");
+    await mainHooks("h.show()");
+    await sleep(1200);
 
     const historyPromise = run.app.waitForEvent("window");
     await run.pet.evaluate(() => window.companion.chat.openWindow("history"));
@@ -511,21 +683,58 @@ try {
             const suffix = theme === "dark" ? "-dark" : "";
             await settingsWin.screenshot({ path: join(shots, `chat-settings${suffix}.png`) });
             await history.screenshot({ path: join(shots, `chat-history${suffix}.png`) });
+            // her replies are over; stand her where the bubble goes to her right (where it usually is)
+            await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking(), null, { timeout: 20_000 });
+            await movePet(area.x);
+            await sleep(200);
+            await movePet(area.x + 80);
             await run.pet.locator("#chat-text").fill("你在想什么？");
+            await bubblePage.emulateMedia({ colorScheme: theme });
             await run.pet.evaluate(() => {
                 const b = document.getElementById("bubble");
                 b.textContent = "那就先休息一下，我替你守着这一小节。";
+                b.classList.remove("thinking");
                 b.classList.add("show");
             });
-            await sleep(400);
-            const png = await run.app.evaluate(async ({ BrowserWindow }) => {
-                const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛");
-                return (await win.webContents.capturePage()).toPNG().toString("base64");
+            await sleep(600);
+            // The pet and the bubble window as they sit on the screen, over a plain desktop
+            const parts = await run.app.evaluate(async ({ BrowserWindow }) => {
+                const all = BrowserWindow.getAllWindows();
+                const shot = async (title) => {
+                    const w = all.find((x) => x.getTitle() === title);
+                    return { bounds: w.getBounds(), png: (await w.webContents.capturePage()).toPNG().toString("base64") };
+                };
+                return [await shot("弗洛洛"), await shot("弗洛洛的气泡")];
             });
-            writeFileSync(join(shots, `chat-pet${suffix}.png`), Buffer.from(png, "base64"));
+            const composite = await run.pet.evaluate(
+                async ([layers, dark]) => {
+                    const left = Math.min(...layers.map((l) => l.bounds.x)) - 30;
+                    const top = Math.min(...layers.map((l) => l.bounds.y)) - 20;
+                    const right = Math.max(...layers.map((l) => l.bounds.x + l.bounds.width)) + 30;
+                    const bottom = Math.max(...layers.map((l) => l.bounds.y + l.bounds.height)) + 10;
+                    const canvas = new OffscreenCanvas(right - left, bottom - top);
+                    const ctx = canvas.getContext("2d");
+                    const bg = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+                    bg.addColorStop(0, dark ? "#1d2230" : "#dfe7f2");
+                    bg.addColorStop(1, dark ? "#2b2438" : "#f2e9f0");
+                    ctx.fillStyle = bg;
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    for (const l of layers) {
+                        const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${l.png}`)).blob());
+                        ctx.drawImage(img, l.bounds.x - left, l.bounds.y - top, l.bounds.width, l.bounds.height);
+                    }
+                    const blob = await canvas.convertToBlob({ type: "image/png" });
+                    const bytes = new Uint8Array(await blob.arrayBuffer());
+                    let bin = "";
+                    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                    return btoa(bin);
+                },
+                [parts, theme === "dark"]
+            );
+            writeFileSync(join(shots, `chat-pet${suffix}.png`), Buffer.from(composite, "base64"));
             await run.pet.locator("#chat-text").fill("");
         }
-        for (const page of [settingsWin, history, run.pet]) await page.emulateMedia({ colorScheme: null });
+        for (const page of [settingsWin, history, run.pet, bubblePage]) await page.emulateMedia({ colorScheme: null });
     }
 
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);

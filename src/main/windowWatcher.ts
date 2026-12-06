@@ -1,7 +1,7 @@
 // Reads where other apps' windows are, so she can land on top of them.
 // macOS only: a small JavaScript-for-Automation script (run by the built-in `osascript`, nothing to install) calls
-// CGWindowListCopyWindowInfo in a loop and prints one JSON line per snapshot. Window bounds, owner and layer do not
-// need the Screen Recording permission (only window titles would, and we do not read them).
+// CGWindowListCopyWindowInfo in a loop and prints one JSON line per snapshot. Window bounds, owner (pid and app name)
+// and layer do not need the Screen Recording permission (only window titles would, and we do not read them).
 // The helper exits after a fixed number of snapshots and is restarted, so memory the bridge may leak never builds up.
 // On other systems, or if the helper fails, the list stays empty and she simply lands on the bottom of the screen.
 import { type ChildProcess, spawn } from "node:child_process";
@@ -22,9 +22,14 @@ function run(argv) {
         for (var i = 0; i < list.length; i++) {
             var w = list[i];
             var b = w.kCGWindowBounds || {};
-            rows.push([w.kCGWindowNumber, w.kCGWindowOwnerPID, w.kCGWindowLayer, w.kCGWindowAlpha, b.X, b.Y, b.Width, b.Height]);
+            rows.push([w.kCGWindowNumber, w.kCGWindowOwnerPID, w.kCGWindowLayer, w.kCGWindowAlpha, b.X, b.Y, b.Width, b.Height, w.kCGWindowOwnerName || ""]);
         }
-        out.writeData($(JSON.stringify(rows) + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+        // whether the left mouse button is down right now (0 = combined session state, 0 = left button)
+        var button = -1;
+        try {
+            button = $.CGEventSourceButtonState(0, 0) ? 1 : 0;
+        } catch (e) {}
+        out.writeData($(JSON.stringify({ b: button, w: rows }) + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
         delay(interval);
     }
 }
@@ -33,6 +38,35 @@ function run(argv) {
 /** Windows smaller than this are tooltips, badges and the like */
 const MIN_SIZE = 60;
 
+/**
+ * One line from the helper: `{"b": 0|1|-1, "w": [[id, pid, layer, alpha, x, y, width, height, app], ...]}` (an
+ * older helper printed just the list, without the app name). Returns the ordinary windows of other apps, front to back, and whether the left
+ * mouse button is down (null when unknown), or null for a line that is not a snapshot.
+ */
+export function parseSnapshot(line: string, ownPid: number): { windows: ScreenWindow[]; leftButtonDown: boolean | null } | null {
+    let data: unknown;
+    try {
+        data = JSON.parse(line);
+    } catch {
+        return null;
+    }
+    const snapshot = data as { b?: unknown; w?: unknown } | null;
+    const rows = Array.isArray(data) ? data : snapshot?.w;
+    if (!Array.isArray(rows)) return null;
+    const windows: ScreenWindow[] = [];
+    for (const row of rows) {
+        if (!Array.isArray(row)) continue;
+        const [id, pid, layer, alpha, x, y, width, height] = row.slice(0, 8).map(Number) as number[];
+        const app = typeof row[8] === "string" && row[8] ? row[8] : undefined;
+        // layer 0 = ordinary app windows (the Dock, menu bar and floating panels are on higher layers)
+        if (layer !== 0 || pid === ownPid || !(alpha! > 0)) continue;
+        if (!(width! >= MIN_SIZE && height! >= MIN_SIZE)) continue;
+        windows.push({ id: id!, x: x!, y: y!, width: width!, height: height!, ...(app ? { app } : {}) });
+    }
+    const b = Array.isArray(data) ? undefined : snapshot?.b;
+    return { windows, leftButtonDown: b === 1 ? true : b === 0 ? false : null };
+}
+
 export class WindowWatcher {
     private child: ChildProcess | null = null;
     private intervalMs = 0;
@@ -40,12 +74,20 @@ export class WindowWatcher {
     private failures = 0;
     private fake: ScreenWindow[] | null = null;
     private waiters: (() => void)[] = [];
+    /** The first snapshot has been described in the log */
+    private reported = false;
     /** Latest snapshot, front-to-back, without our own windows; null until the first one arrives */
     latest: ScreenWindow[] | null = null;
     /** Called with every new snapshot */
     onUpdate: (windows: ScreenWindow[]) => void = () => {};
+    /** Called with every snapshot that says whether the left mouse button is down (macOS) */
+    onButton: (down: boolean) => void = () => {};
 
-    constructor(private readonly ownPid: number) {}
+    private readonly ownPid: number;
+
+    constructor(ownPid: number) {
+        this.ownPid = ownPid;
+    }
 
     /** Start (or change the rate of) polling */
     start(intervalMs: number): void {
@@ -131,24 +173,16 @@ export class WindowWatcher {
     }
 
     private parse(line: string): void {
-        let rows: unknown;
-        try {
-            rows = JSON.parse(line);
-        } catch {
-            return;
+        const snapshot = parseSnapshot(line, this.ownPid);
+        if (!snapshot) return;
+        if (!this.reported) {
+            this.reported = true;
+            const button = snapshot.leftButtonDown === null ? "not available" : "available";
+            console.log(`[windows] helper running: ${snapshot.windows.length} other windows; mouse button state ${button}`);
         }
-        if (!Array.isArray(rows)) return;
-        const windows: ScreenWindow[] = [];
-        for (const row of rows) {
-            if (!Array.isArray(row)) continue;
-            const [id, pid, layer, alpha, x, y, width, height] = row.map(Number) as number[];
-            // layer 0 = ordinary app windows (the Dock, menu bar and floating panels are on higher layers)
-            if (layer !== 0 || pid === this.ownPid || !(alpha! > 0)) continue;
-            if (!(width! >= MIN_SIZE && height! >= MIN_SIZE)) continue;
-            windows.push({ id: id!, x: x!, y: y!, width: width!, height: height! });
-        }
+        if (snapshot.leftButtonDown !== null) this.onButton(snapshot.leftButtonDown);
         this.failures = 0;
-        this.publish(windows);
+        this.publish(snapshot.windows);
     }
 
     private publish(windows: ScreenWindow[]): void {

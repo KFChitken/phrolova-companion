@@ -14,6 +14,7 @@ import {
     type SendMeta
 } from "../../shared/chat";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
+import { setupBubble } from "./bubble";
 import { ChatCore } from "./core";
 import { MemoryStore } from "./memory";
 import defaultPersona from "./persona-default.md?raw";
@@ -73,6 +74,9 @@ export function setupChat(host: ChatHost): ChatFeature {
         if (provider?.key !== found.key) provider = { ...found, instance: new AnthropicProvider(found.key) };
         return provider.instance;
     };
+
+    // the speech bubble beside her head (its own window, so it never covers her face)
+    const bubble = setupBubble(host);
 
     const windows = new Map<"history" | "settings", BrowserWindow>();
     const broadcast = (channel: string, payload: unknown): void => {
@@ -293,6 +297,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             clearInterval(timer);
             clearTimeout(startupConsolidation);
             if (registered) globalShortcut.unregister(registered);
+            bubble.dispose();
             await core.shutdown();
         }
     };

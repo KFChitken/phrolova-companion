@@ -24,7 +24,7 @@ import {
     type SizePreset,
     wrapDegrees
 } from "../shared/config";
-import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type ScreenWindow, updatePerch } from "../shared/geometry";
+import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
 import { normalizeVoice, type VoiceSettings } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
@@ -185,6 +185,11 @@ function registerLocalProtocol(): void {
 
 let pet: BrowserWindow | null = null;
 let cursorTimer: NodeJS.Timeout | null = null;
+/** Whether the pet window lets the mouse through (it does except over her body) */
+let ignoringMouse = true;
+/** Tests: a screen point used instead of the real cursor position */
+let fakeCursor: { x: number; y: number } | null = null;
+const cursorPoint = (): Electron.Point => fakeCursor ?? screen.getCursorScreenPoint();
 let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
 
 function createPetWindow(): void {
@@ -212,6 +217,10 @@ function createPetWindow(): void {
         skipTaskbar: true,
         fullscreenable: false,
         backgroundColor: "#00000000",
+        // macOS: she is click-through except over her body, so clicks around her activate other apps. Without
+        // this, the next press on her only brings the app to the front and never reaches the page, so
+        // press-and-drag (and a poke) does nothing the first time.
+        acceptFirstMouse: true,
         webPreferences: {
             preload: join(here, "../preload/index.cjs"),
             contextIsolation: true,
@@ -266,9 +275,10 @@ function createPetWindow(): void {
             pet.webContents.send("cursor", { x: fixedCursor[0], y: fixedCursor[1] });
             return;
         }
-        const p = screen.getCursorScreenPoint();
+        const p = cursorPoint();
         const b = pet.getBounds();
         pet.webContents.send("cursor", { x: p.x - b.x, y: p.y - b.y });
+        checkStuckDrag(p, b);
     }, 33);
 
     // 调试：PHROLOVA_DEBUG=1 时把渲染进程日志打到终端
@@ -308,6 +318,11 @@ const watcher = new WindowWatcher(process.pid);
 /** What she stands on; null while in the air or not known yet */
 let perch: Perch | null = null;
 let dragging = false;
+let dragStartedAt = 0;
+/** When the page last reported the mouse moving during a drag */
+let lastDragMoveAt = 0;
+/** Snapshots in a row that saw the mouse button up during a drag */
+let buttonUpSnapshots = 0;
 let dragSamples: { t: number; x: number; y: number }[] = [];
 let fall: { x: number; y: number; vx: number; vy: number; last: number; timer: NodeJS.Timeout } | null = null;
 let glide: { x: number; y: number; tx: number; ty: number; timer: NodeJS.Timeout } | null = null;
@@ -332,12 +347,22 @@ function displayUnderPet(): Electron.Display {
     return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) });
 }
 
+/**
+ * Carrying and falling write one line each to the terminal (npm run dev shows it), so a user's log tells where a drop
+ * went wrong on their machine: how the drag ended, where the fall started, and what she landed on.
+ */
+function logDrop(message: string): void {
+    console.log(`[drop] ${message}`);
+}
+const describeWindow = (w: Rect): string => `${Math.round(w.x)},${Math.round(w.y)} ${Math.round(w.width)}x${Math.round(w.height)}`;
+
 /** Poll the window list only while it matters: carried, falling, or standing on a window */
 function updateWatcher(): void {
     const want = config.dropToSurface && !!pet && !hidden && (dragging || !!fall || perch?.kind === "window");
     if (!want) watcher.stop();
     // falling needs fresh data; standing on a window only needs to notice it moving (the glide smooths the steps)
-    else watcher.start(dragging ? 500 : fall ? 150 : 400);
+    // while carried, it also tells us when the mouse button comes up (in case the page misses the release)
+    else watcher.start(dragging ? 150 : fall ? 150 : 400);
 }
 
 function stopFall(): void {
@@ -349,13 +374,34 @@ function stopFall(): void {
 
 /** Let her fall from where she is, with an initial velocity (a throw) */
 function startFall(vx = 0, vy = 0): void {
-    if (!pet || hidden || dragging) return;
+    if (!pet || hidden || dragging) {
+        logDrop(`not falling: ${!pet ? "no window" : hidden ? "she is hidden" : "still carried"}`);
+        return;
+    }
     stopFall();
     perch = null;
     const [x, y] = pet.getPosition() as [number, number];
-    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFall, 16) };
+    const display = displayUnderPet();
+    const known = watcher.latest;
+    logDrop(
+        `falling from feet y=${Math.round(y + footOffset())} (window ${x},${y}, speed ${Math.round(vx)},${Math.round(vy)}); ` +
+            `ground y=${display.workArea.y + display.workArea.height} on display ${display.id} (bounds ${describeWindow(display.bounds)}); ` +
+            `${known ? `${known.length} other windows known` : "window list not read yet"}`
+    );
+    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFallSafely, 16) };
     pet.webContents.send("pet:air", true);
     updateWatcher();
+}
+
+/** A fall step that fails would leave her hanging in the air: log it and stop instead of failing every 16 ms */
+function stepFallSafely(): void {
+    try {
+        stepFall();
+    } catch (err) {
+        logDrop(`fall stopped by an error: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+        stopFall();
+        pet?.webContents.send("pet:land", 0);
+    }
 }
 
 function stepFall(): void {
@@ -395,6 +441,10 @@ function stepFall(): void {
         const speed = fall.vy;
         stopFall();
         perch = landing.perch;
+        if (landing.perch.kind === "window") {
+            const w = landing.perch.bounds as ScreenWindow;
+            logDrop(`landed on top of a window of ${w.app ? `"${w.app}"` : "an unnamed app"} (${describeWindow(w)}), feet y=${landing.footY}`);
+        } else logDrop(`landed on the bottom of the screen, feet y=${landing.footY}`);
         movePet(nx, landing.footY - fo);
         pet.webContents.send("pet:land", speed);
         updateWatcher();
@@ -438,6 +488,7 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
     const b = pet.getBounds();
     const update = updatePerch(perch, windows, b.x + b.width / 2);
     if (update.kind === "fall") {
+        logDrop("the window she stood on moved away, closed or got covered");
         startFall();
         return;
     }
@@ -451,10 +502,50 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
 /** Drop onto whatever is below her now (start-up, after showing her again, after the option is switched on) */
 async function settle(): Promise<void> {
     if (!config.dropToSurface || !pet || hidden || dragging || fall) return;
+    logDrop("settling onto whatever is below her");
     watcher.start(200);
     await watcher.fresh(800);
     startFall();
 }
+
+/** Let go of her: carried somewhere (or caught mid-air), she falls from there, keeping the speed of the throw */
+function finishDrag(moved: boolean, how: string): void {
+    if (!dragging) return;
+    dragOrigin = null;
+    dragging = false;
+    logDrop(`let go (${how}), ${moved ? "carried" : "only clicked"}${config.dropToSurface ? "" : "; 松手后落下 is off, so she stays there"}`);
+    if (config.dropToSurface && (moved || !perch)) {
+        const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
+        startFall(v.vx, v.vy);
+    } else updateWatcher();
+}
+
+/**
+ * Carried, but the cursor has moved away from where she hangs and the page has sent no move for a while: the page
+ * is no longer getting the mouse, so the button was let go without it noticing (seen on a Mac). Let go of her.
+ * While the button really is held, every move of the mouse reaches the page and moves her along with it.
+ */
+function checkStuckDrag(cursor: Electron.Point, bounds: Electron.Rectangle): void {
+    if (!dragging || !dragOrigin || Date.now() - lastDragMoveAt < 300) return;
+    const ex = dragOrigin.win[0]! + cursor.x - dragOrigin.cursor.x;
+    const ey = dragOrigin.win[1]! + cursor.y - dragOrigin.cursor.y;
+    if (Math.hypot(ex - bounds.x, ey - bounds.y) < 24) return;
+    finishDrag(true, "main: the cursor moved on without her");
+    pet?.webContents.send("drag:cancel");
+}
+
+/**
+ * macOS: the window-list helper also reports whether the left mouse button is down. If it has been up for two
+ * snapshots in a row while she is still being carried, the release never reached the page: let go of her here.
+ */
+function noteMouseButton(down: boolean): void {
+    if (!dragging || Date.now() - dragStartedAt < 250) return;
+    buttonUpSnapshots = down ? 0 : buttonUpSnapshots + 1;
+    if (buttonUpSnapshots < 2) return;
+    finishDrag(true, "main: the system says the mouse button is up");
+    pet?.webContents.send("drag:cancel");
+}
+watcher.onButton = noteMouseButton;
 
 /** Speed of the last 100 ms of a drag, for throwing her */
 function releaseVelocity(): { vx: number; vy: number } {
@@ -1034,6 +1125,7 @@ function registerIpc(): void {
     ipcMain.handle("config:get", () => config);
     ipcMain.handle("voice:status", () => voice?.status() ?? { state: "off", settings: config.voice });
     ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
+        ignoringMouse = ignore;
         pet?.setIgnoreMouseEvents(ignore, { forward: true });
     });
     ipcMain.on("menu:show", () => showMenu());
@@ -1042,14 +1134,19 @@ function registerIpc(): void {
         if (!pet) return;
         stopFall(); // caught in mid-air
         dragging = true;
+        dragStartedAt = Date.now();
+        lastDragMoveAt = dragStartedAt;
+        buttonUpSnapshots = 0;
         perch = null;
         dragSamples = [];
-        dragOrigin = { cursor: screen.getCursorScreenPoint(), win: pet.getPosition() };
+        dragOrigin = { cursor: cursorPoint(), win: pet.getPosition() };
+        logDrop(`picked up (window ${dragOrigin.win.join(",")}, cursor ${dragOrigin.cursor.x},${dragOrigin.cursor.y})`);
         updateWatcher();
     });
     ipcMain.on("drag:move", () => {
         if (!pet || !dragOrigin) return;
-        const p = screen.getCursorScreenPoint();
+        lastDragMoveAt = Date.now();
+        const p = cursorPoint();
         const x = dragOrigin.win[0]! + p.x - dragOrigin.cursor.x;
         const y = dragOrigin.win[1]! + p.y - dragOrigin.cursor.y;
         movePet(x, y);
@@ -1057,15 +1154,7 @@ function registerIpc(): void {
         dragSamples.push({ t: now, x, y });
         while (dragSamples.length > 2 && now - dragSamples[0]!.t > 150) dragSamples.shift();
     });
-    ipcMain.on("drag:end", (_e, moved: boolean) => {
-        dragOrigin = null;
-        dragging = false;
-        // carried somewhere (or caught mid-air and let go): fall from there, keeping the speed of the throw
-        if (config.dropToSurface && (moved || !perch)) {
-            const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
-            startFall(v.vx, v.vy);
-        } else updateWatcher();
-    });
+    ipcMain.on("drag:end", (_e, moved: boolean, how: unknown) => finishDrag(moved, `page: ${typeof how === "string" ? how : "release"}`));
 
     // Falling, turning, hiding
     ipcMain.on("pet:metrics", (_e, m: { footRatio: number; worldPerPx: number }) => {
@@ -1192,6 +1281,10 @@ function exposeForTests(): void {
         voiceStatus: () => voice?.status(),
         updateVoice,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
+        noteMouseButton,
+        setFakeCursor: (p: { x: number; y: number } | null) => {
+            fakeCursor = p;
+        },
         menuLabels: () => {
             const labels = (items: Electron.MenuItemConstructorOptions[]): unknown[] =>
                 items.filter((i) => i.label).map((i) => (Array.isArray(i.submenu) ? { [i.label!]: labels(i.submenu) } : i.label));
@@ -1208,6 +1301,7 @@ function exposeForTests(): void {
             footOffset: footOffset(),
             metrics,
             shortcut: registeredShortcut,
+            ignoringMouse,
             tray: !!tray
         })
     };

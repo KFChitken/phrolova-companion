@@ -1,11 +1,14 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 import type {
+    BubbleSide,
+    BubbleState,
     ChatContext,
     ChatEvent,
     ChatSettings,
     ChatSource,
     ChatStatus,
+    HeadAnchor,
     InterruptReason,
     LogEntry,
     Playback,
@@ -44,6 +47,16 @@ const chat = {
     onOpenInput: (cb: () => void): void => {
         ipcRenderer.on("chat:open-input", () => cb());
     },
+    /** Pet: what the speech bubble shows (the bubble itself is a separate window beside her head) */
+    bubbleState: (s: BubbleState): void => ipcRenderer.send("bubble:state", s),
+    /** Pet: where her mouth is in the window, so the bubble's tail can point at it */
+    bubbleAnchor: (a: HeadAnchor | null): void => ipcRenderer.send("bubble:anchor", a),
+    /** Bubble window: what to show and on which side of her head */
+    onBubble: (cb: (s: BubbleState & { side: BubbleSide }) => void): void => {
+        ipcRenderer.on("bubble:state", (_e, s: BubbleState & { side: BubbleSide }) => cb(s));
+    },
+    /** Bubble window: the bubble's size, so it can be kept on the screen */
+    bubbleBox: (b: { width: number; height: number }): void => ipcRenderer.send("bubble:box", b),
     status: (): Promise<ChatStatus> => ipcRenderer.invoke("chat:status"),
     onStatus: (cb: (s: ChatStatus) => void): void => {
         ipcRenderer.on("chat:status", (_e, s: ChatStatus) => cb(s));
@@ -74,7 +87,11 @@ const api = {
     dragStart: (): void => ipcRenderer.send("drag:start"),
     dragMove: (): void => ipcRenderer.send("drag:move"),
     /** `moved` = she was actually carried (not just clicked) */
-    dragEnd: (moved: boolean): void => ipcRenderer.send("drag:end", moved),
+    dragEnd: (moved: boolean, how: string): void => ipcRenderer.send("drag:end", moved, how),
+    /** The main process ended a drag on its own (the mouse button was seen to be up) */
+    onDragCancel: (cb: () => void): void => {
+        ipcRenderer.on("drag:cancel", () => cb());
+    },
     onCursor: (cb: (p: { x: number; y: number }) => void): void => {
         ipcRenderer.on("cursor", (_e, p: { x: number; y: number }) => cb(p));
     },
