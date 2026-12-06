@@ -32,11 +32,21 @@ export interface AppConfig {
 /** Settings that belong to one model */
 export interface ModelSettings {
     armPose?: ArmPose;
+    /** Parts (material keys, see shared/parts.ts) hidden from the "隐藏部件" window */
+    hiddenParts?: string[];
+    /** The model's own switches (material morphs such as "隐藏鞋子") that are turned on */
+    switchesOn?: string[];
 }
 
 /** The arm pose a model actually uses: its own if it has one, otherwise the shared one */
 export function armPoseFor(config: AppConfig, modelPath: string | null): ArmPose {
     return (modelPath ? config.modelSettings[modelPath]?.armPose : undefined) ?? config.armPose;
+}
+
+/** Which parts a model hides and which of its own switches are on */
+export function partChoiceFor(config: AppConfig, modelPath: string | null): { hidden: string[]; switchesOn: string[] } {
+    const own = modelPath ? config.modelSettings[modelPath] : undefined;
+    return { hidden: own?.hiddenParts ?? [], switchesOn: own?.switchesOn ?? [] };
 }
 
 /** Wrap an angle in degrees into [-180, 180) */

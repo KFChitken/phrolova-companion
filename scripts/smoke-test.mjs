@@ -9,11 +9,13 @@
 //   8. carried: arms lift; hiding fades out, hides the window and stops rendering; showing brings her back
 //   9. falling onto a window below, following it when it moves, falling again when it closes; chest spring and squat
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
+//  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
+//  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -67,11 +69,11 @@ function writeConfig(extra) {
     );
 }
 
-async function launch() {
+async function launch(extraEnv = {}) {
     const app = await electronLauncher.launch({
         executablePath: electronPath,
         args: ["--no-sandbox", root],
-        env: { ...process.env, PHROLOVA_SOFTWARE_GL: "1", PHROLOVA_DEBUG: "1", PHROLOVA_USER_DATA: userData },
+        env: { ...process.env, PHROLOVA_SOFTWARE_GL: "1", PHROLOVA_DEBUG: "1", PHROLOVA_USER_DATA: userData, ...extraEnv },
         timeout: 60_000
     });
     const errors = [];
@@ -182,6 +184,75 @@ try {
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 
+    // ---------- hide-parts window ----------
+    console.log("Hiding parts");
+    writeConfig({ renderStyle: "mmd", modelSettings: { [modelPath]: { hiddenParts: ["顔", "不存在的部件"] } } });
+    run = await launch();
+    const partVisible = (key) => run.pet.evaluate((k) => window.__phrolova.stage.partMeshes.get(k).every((m) => m.isVisible), key);
+    const morphWeight = (name) => run.pet.evaluate((n) => window.__phrolova.stage.model.morph.getMorphWeight(n), name);
+    check(!(await partVisible("顔")) && (await partVisible("服")), "a part hidden last time is hidden again at start");
+    const partsHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+    const partsPromise = run.app.waitForEvent("window");
+    await partsHooks("h.openParts()");
+    const partsWin = await partsPromise;
+    run.watch(partsWin, "parts");
+    await partsWin.waitForLoadState("domcontentloaded");
+    await partsWin.waitForFunction(() => document.querySelectorAll("#parts .item").length > 0, null, { timeout: 10_000 });
+    const listed = await partsWin.evaluate(() => ({
+        parts: [...document.querySelectorAll("#parts .item .name")].map((e) => e.textContent),
+        switches: [...document.querySelectorAll("#switches .item .name")].map((e) => e.textContent),
+        unticked: [...document.querySelectorAll("#parts .item")].filter((e) => !e.querySelector("input").checked).map((e) => e.querySelector(".name").textContent)
+    }));
+    check(JSON.stringify(listed.parts) === JSON.stringify(["服", "顔", "髪"]), `every material is listed as a part (${listed.parts.join(", ")})`);
+    check(
+        JSON.stringify(listed.switches) === JSON.stringify(["隐藏头发", "头发开关"]),
+        `the model's own hide switches are found, colour-only morphs are not (${listed.switches.join(", ")})`
+    );
+    check(JSON.stringify(listed.unticked) === JSON.stringify(["顔"]), "the window shows the saved hidden part unticked");
+    const itemByName = (box, name) => partsWin.locator(`${box} .item`).filter({ has: partsWin.locator(".name", { hasText: new RegExp(`^${name}$`) }) });
+    if (shots) await partsWin.screenshot({ path: join(shots, "parts-window.png") });
+
+    const before = await opaquePixels(run.app);
+    await itemByName("#parts", "服").locator("input").click();
+    await sleep(600);
+    check(!(await partVisible("服")), "unticking a part hides it on the pet right away");
+    const afterHide = await opaquePixels(run.app);
+    check(afterHide < before * 0.8, `less of her is drawn (${before} → ${afterHide} pixels)`);
+    cfg = readConfig();
+    check(JSON.stringify(cfg.modelSettings?.[modelPath]?.hiddenParts) === JSON.stringify(["服", "顔"]), "hidden parts are saved for this model (unknown ones dropped)");
+
+    // hovering a row makes that part blink on the pet
+    await itemByName("#parts", "髪").hover();
+    const blinkStates = await run.pet.evaluate(async () => {
+        const seen = new Set();
+        for (let i = 0; i < 20; i++) {
+            seen.add(window.__phrolova.stage.partMeshes.get("髪")[0].isVisible);
+            await new Promise((r) => setTimeout(r, 60));
+        }
+        return [...seen];
+    });
+    check(blinkStates.length === 2, "hovering a part makes it blink on the pet");
+    await partsWin.mouse.move(5, 5);
+    await sleep(400);
+    check(await partVisible("髪"), "blinking stops when the mouse leaves the list");
+
+    await itemByName("#switches", "隐藏头发").locator("input").click();
+    await sleep(800);
+    check((await morphWeight("隐藏头发")) === 1, "turning on the model's own switch sets its morph");
+    check(JSON.stringify(readConfig().modelSettings?.[modelPath]?.switchesOn) === JSON.stringify(["隐藏头发"]), "switch is saved for this model");
+    const afterSwitch = await opaquePixels(run.app);
+    check(afterSwitch < afterHide, `the switch really hides the hair (${afterHide} → ${afterSwitch} pixels)`);
+
+    await partsWin.getByRole("button", { name: "恢复原样" }).click();
+    await sleep(800);
+    check((await partVisible("服")) && (await partVisible("顔")) && (await morphWeight("隐藏头发")) === 0, "恢复原样 shows everything again");
+    check(!readConfig().modelSettings?.[modelPath], "恢复原样 leaves no per-model entry behind");
+    const restored = await opaquePixels(run.app);
+    // the face sits in front of the body, so showing it adds few pixels; breathing and sway move her a little
+    check(near(restored, before, before * 0.05), `she is drawn whole again, hair included (${before} → ${restored} pixels)`);
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
     // ---------- turning, hiding, falling, wardrobe ----------
     console.log("Turning, hiding, falling, wardrobe");
     const model2Dir = join(work, "model2");
@@ -207,7 +278,10 @@ try {
             2
         )
     );
-    run = await launch();
+    const fakeHome = join(work, "home");
+    const trashFiles = join(fakeHome, ".local", "share", "Trash", "files");
+    mkdirSync(join(fakeHome, "Downloads"), { recursive: true });
+    run = await launch({ HOME: fakeHome, XDG_DATA_HOME: join(fakeHome, ".local", "share") });
     const hooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     const state = () => hooks("return h.state()");
     const footGap = (s) => s.workArea.y + s.workArea.height - (s.bounds.y + s.footOffset);
@@ -244,6 +318,7 @@ try {
     const menu = JSON.stringify(await hooks("return h.menuLabels()"));
     check(menu.includes("转身") && menu.includes("藏起来") && menu.includes("回到屏幕右下角") && menu.includes("松手后落下"), "new menu items present");
     check(menu.includes("不见了（找不到文件）") && menu.includes("移除模型"), "wardrobe marks the missing file and has 移除模型");
+    check(menu.includes("隐藏部件…"), "menu has 隐藏部件…");
 
     // carried: arms lift
     check(near(await armAngle(run.pet), 50), `own arm pose before lifting (~50°, got ${(await armAngle(run.pet)).toFixed(1)}°)`);
@@ -316,6 +391,40 @@ try {
     check(cfg.currentModel === model2Path, "removing the worn model switches to the next one");
     check(!cfg.models.some((m) => m.path === modelPath) && !cfg.modelSettings?.[modelPath], "removed from the wardrobe with its own settings");
     check((await opaquePixels(run.app)) > 1000, "the next model renders");
+
+    // removing with "move the folder to the Trash"
+    const ownDir = join(fakeHome, "Downloads", "扔掉的模型");
+    mkdirSync(join(ownDir, "tex"), { recursive: true });
+    const ownPath = join(ownDir, "扔掉.pmx");
+    makeTestModel(ownPath);
+    writeFileSync(join(ownDir, "tex", "a.png"), "");
+    const pairDir = join(fakeHome, "Downloads", "两套");
+    mkdirSync(pairDir, { recursive: true });
+    const pairPath = join(pairDir, "甲.pmx");
+    makeTestModel(pairPath);
+    makeTestModel(join(pairDir, "乙.pmx"));
+    const looseDir = join(fakeHome, "Downloads");
+    const loosePath = join(looseDir, "直接放在下载里.pmx");
+    makeTestModel(loosePath);
+    for (const p of [ownPath, pairPath, loosePath]) await hooks("h.addModel(a)", p);
+
+    const dialogFor = (p) => hooks("const o = h.removeDialogOptions(a); return { block: o.block, label: o.checkboxLabel ?? null, checked: o.checkboxChecked ?? null };", p);
+    const own = await dialogFor(ownPath);
+    check(own.block === null && own.label?.includes("废纸篓") && own.checked === false, "Trash option is offered for a model's own folder, unticked");
+    const pair = await dialogFor(pairPath);
+    check(pair.label === null && /乙\.pmx/.test(pair.block ?? ""), `no Trash option when the folder holds another model (${pair.block})`);
+    const loose = await dialogFor(loosePath);
+    check(loose.label === null && /大文件夹/.test(loose.block ?? ""), `no Trash option for Downloads itself (${loose.block})`);
+
+    const trashed = await hooks("return h.removeModelAndTrash(a, true)", ownPath);
+    check(trashed === null, `folder moved to the Trash (${trashed ?? "ok"})`);
+    check(!existsSync(ownDir) && existsSync(join(trashFiles, "扔掉的模型", "扔掉.pmx")), "the folder is in the Trash with its files, not deleted");
+    const refused = await hooks("return h.removeModelAndTrash(a, true)", pairPath);
+    check(/乙\.pmx/.test(refused ?? "") && existsSync(pairPath), "a shared folder is left alone even when asked");
+    await hooks("return h.removeModelAndTrash(a, false)", loosePath);
+    check(existsSync(loosePath), "without the option, files stay where they are");
+    cfg = readConfig();
+    check(![ownPath, pairPath, loosePath].some((p) => cfg.models.some((m) => m.path === p)), "all three left the wardrobe");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 } catch (err) {

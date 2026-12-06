@@ -1,6 +1,7 @@
 // Writes a tiny synthetic PMX for automated tests (no textures, so nothing copyrighted).
 // It has the bones the app looks for (頭, 首, 上半身, 両目, arms, elbows, wrists, fingers)
-// and three materials named like a real model (服 / 顔 / 髪) so the render-style classifier is exercised.
+// and three materials named like a real model (服 / 顔 / 髪) so the render-style classifier is exercised,
+// plus a material morph that hides the hair so the part-hiding window has a built-in switch to find.
 // Usage: node scripts/make-test-model.mjs out.pmx
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -171,7 +172,34 @@ export function makeTestModel(outPath) {
         w.u16(0x2 | 0x8 | 0x10); // rotatable, visible, enabled; tail given as an offset
         w.f32(0, 1, 0);
     }
-    w.i32(0); // morphs
+    // Morphs: a material morph that hides the hair (like the "隐藏鞋子" switches real models ship with),
+    // a group morph that wraps it, and a colour-only material morph that must not count as a switch
+    const materialMorph = (name, elements) => {
+        w.text(name);
+        w.text(name);
+        w.u8(4); // panel: other
+        w.u8(8); // material morph
+        w.i32(elements.length);
+        for (const e of elements) {
+            w.i32(e.index);
+            w.u8(0); // multiply
+            w.f32(...e.diffuse);
+            w.f32(1, 1, 1, 1); // specular, power
+            w.f32(1, 1, 1); // ambient
+            w.f32(1, 1, 1, e.diffuse[3], 1); // edge colour (alpha follows), edge size
+            w.f32(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1); // texture / sphere / toon tint
+        }
+    };
+    w.i32(3);
+    materialMorph("隐藏头发", [{ index: 2, diffuse: [1, 1, 1, 0] }]);
+    w.text("头发开关");
+    w.text("头发开关");
+    w.u8(4);
+    w.u8(0); // group morph
+    w.i32(1);
+    w.i32(0); // -> 隐藏头发
+    w.f32(1);
+    materialMorph("黒化", [{ index: 0, diffuse: [0, 0, 0, 1] }]);
     w.i32(0); // display frames
     w.i32(0); // rigid bodies
     w.i32(0); // joints

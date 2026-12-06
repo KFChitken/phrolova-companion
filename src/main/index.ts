@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, shell, Tray } from "electron";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -13,6 +13,7 @@ import {
     DEFAULT_CONFIG,
     type ModelSettings,
     type PanelState,
+    partChoiceFor,
     type PetStatus,
     removeModel,
     RENDER_STYLES,
@@ -21,6 +22,7 @@ import {
     wrapDegrees
 } from "../shared/config";
 import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type ScreenWindow, updatePerch } from "../shared/geometry";
+import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
 import { createTrayIcon } from "./trayIcon";
 import { WindowWatcher } from "./windowWatcher";
 
@@ -45,9 +47,16 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     const modelSettings: Record<string, ModelSettings> = {};
     for (const [path, settings] of Object.entries(raw.modelSettings ?? {})) {
         if (!settings || typeof settings !== "object") continue;
-        modelSettings[path] = settings.armPose
+        const clean: ModelSettings = settings.armPose
             ? { ...settings, armPose: { ...DEFAULT_CONFIG.armPose, ...settings.armPose } }
             : { ...settings };
+        for (const key of ["hiddenParts", "switchesOn"] as const) {
+            if (clean[key] === undefined) continue;
+            const list = Array.isArray(clean[key]) ? clean[key].filter((v) => typeof v === "string") : [];
+            if (list.length > 0) clean[key] = list;
+            else delete clean[key];
+        }
+        modelSettings[path] = clean;
     }
     const merged = {
         ...DEFAULT_CONFIG,
@@ -207,6 +216,7 @@ function createPetWindow(): void {
         stopFall();
         watcher.stop();
         panel?.close();
+        partsWin?.close();
     });
     // Refresh the tuning panel whenever the pet reloads (model / style / physics changed)
     pet.webContents.on("did-finish-load", () => {
@@ -252,7 +262,9 @@ function createPetWindow(): void {
 function reloadPet(): void {
     lastStatus = null;
     settledOnce = false;
+    lastParts = null;
     panel?.webContents.send("status", null);
+    partsWin?.webContents.send("parts:refresh");
     pet?.webContents.reload();
 }
 
@@ -605,6 +617,93 @@ function sendPoseToPet(): void {
     pet?.webContents.send("arm-pose", armPoseFor(config, config.currentModel));
 }
 
+// ---------- hide-parts window ----------
+
+let partsWin: BrowserWindow | null = null;
+/** The parts the pet found in the model it wears; null while it is loading */
+let lastParts: ModelParts | null = null;
+
+function openParts(): void {
+    if (partsWin) {
+        partsWin.show();
+        partsWin.focus();
+        return;
+    }
+    const width = 340;
+    const height = 600;
+    let x: number | undefined;
+    let y: number | undefined;
+    if (pet) {
+        // Next to the pet, like the tuning panel: on its left if there is room, otherwise on its right
+        const b = pet.getBounds();
+        const area = screen.getDisplayMatching(b).workArea;
+        x = b.x - width - 12 >= area.x ? b.x - width - 12 : Math.min(b.x + b.width + 12, area.x + area.width - width);
+        y = Math.max(area.y, Math.min(b.y + b.height - height, area.y + area.height - height));
+    }
+    partsWin = new BrowserWindow({
+        width,
+        height,
+        x,
+        y,
+        minWidth: 300,
+        minHeight: 320,
+        title: "隐藏部件 · 弗洛洛",
+        useContentSize: true,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        alwaysOnTop: true,
+        backgroundColor: "#1b1424",
+        autoHideMenuBar: true,
+        webPreferences: {
+            preload: join(here, "../preload/index.cjs"),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: false
+        }
+    });
+    partsWin.setAlwaysOnTop(true, "floating");
+    partsWin.on("closed", () => {
+        partsWin = null;
+        pet?.webContents.send("pet:parts-blink", null);
+    });
+    if (process.env["PHROLOVA_DEBUG"]) {
+        partsWin.webContents.on("console-message", (e) => console.log(`[parts:${e.level}] ${e.message}`));
+    }
+    if (process.env["ELECTRON_RENDERER_URL"]) {
+        void partsWin.loadURL(process.env["ELECTRON_RENDERER_URL"] + "/parts.html");
+    } else {
+        void partsWin.loadFile(join(here, "../renderer/parts.html"));
+    }
+}
+
+function partsState(): PartsWindowState {
+    const path = config.currentModel;
+    const entry = config.models.find((m) => m.path === path);
+    const saved = partChoiceFor(config, path);
+    return {
+        modelName: path ? (entry?.name ?? basename(path)) : null,
+        model: path ? lastParts : null,
+        choice: lastParts ? cleanPartChoice(lastParts, saved) : saved
+    };
+}
+
+/** Save which parts the current model hides and which of its switches are on, and apply them right away */
+function setParts(raw: unknown): void {
+    const path = config.currentModel;
+    if (!path || !lastParts) return;
+    const choice = cleanPartChoice(lastParts, raw && typeof raw === "object" ? raw : {});
+    const own: ModelSettings = { ...(config.modelSettings[path] ?? {}) };
+    if (choice.hidden.length > 0) own.hiddenParts = choice.hidden;
+    else delete own.hiddenParts;
+    if (choice.switchesOn.length > 0) own.switchesOn = choice.switchesOn;
+    else delete own.switchesOn;
+    config.modelSettings[path] = own;
+    pruneModelSettings();
+    saveConfig();
+    pet?.webContents.send("pet:parts", choice);
+}
+
 // ---------- 右键菜单 ----------
 
 async function pickModel(): Promise<void> {
@@ -660,20 +759,101 @@ function applyRemoveModel(path: string): void {
     else panel?.webContents.send("panel:refresh");
 }
 
-async function confirmRemoveModel(model: { name: string; path: string }): Promise<void> {
+/**
+ * Why the model's folder must not go to the Trash together with it (big folders, folders shared with other wardrobe
+ * models or the idle motion), or null if it may. `others` = every other file the app still uses.
+ */
+function trashBlock(modelPath: string): string | null {
+    const folder = dirname(modelPath);
+    if (!existsSync(folder)) return "文件夹已经不在了";
+    const others = config.models.filter((m) => m.path !== modelPath).map((m) => m.path);
+    if (config.idleMotion) others.push(config.idleMotion);
+    const files = modelFilesInside(folder);
+    if (!files) return "文件夹里东西太多，不像是单独一个模型的文件夹";
+    const key = (p: string): string => (process.platform === "linux" ? p : p.toLowerCase()).normalize("NFC");
+    others.push(...files.filter((p) => key(p) !== key(modelPath)));
+    return trashBlockReason(folder, { home: app.getPath("home"), otherFiles: others, ignoreCase: process.platform !== "linux" });
+}
+
+/**
+ * Model and motion files (PMX / PMD / VMD) in a folder and its subfolders, or null when the folder is too big or too
+ * deep to be one model's folder. Links are not followed.
+ */
+function modelFilesInside(folder: string): string[] | null {
+    const found: string[] = [];
+    let entries = 0;
+    const walk = (dir: string, depth: number): boolean => {
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+            if (++entries > 5000) return false;
+            const path = join(dir, e.name);
+            if (e.isDirectory()) {
+                if (depth >= 6 || !walk(path, depth + 1)) return false;
+            } else if (/\.(pmx|pmd|vmd)$/i.test(e.name)) found.push(path);
+        }
+        return true;
+    };
+    try {
+        return walk(folder, 0) ? found : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Remove a model from the wardrobe and, if asked, move its folder to the Trash (never deleted for good: it can be put
+ * back from the Trash). Returns why the folder was not moved, or null.
+ */
+async function removeModelAndTrash(path: string, trash: boolean): Promise<string | null> {
+    applyRemoveModel(path);
+    if (!trash) return null;
+    // checked again after removing, in case the wardrobe changed while the dialog was open
+    const block = trashBlock(path);
+    if (block) return block;
+    try {
+        await shell.trashItem(dirname(path));
+        return null;
+    } catch (err) {
+        return (err as Error).message || String(err);
+    }
+}
+
+/** The "remove from wardrobe" dialog; the Trash option is offered only when trashBlock allows it, and starts unticked */
+function removeDialogOptions(model: { name: string; path: string }): Electron.MessageBoxOptions & { block: string | null } {
     const wearing = model.path === config.currentModel;
-    const r = await dialog.showMessageBox({
+    const folder = dirname(model.path);
+    const block = trashBlock(model.path);
+    return {
+        block,
         type: "question",
         buttons: ["移除", "在访达中显示", "取消"],
         defaultId: 0,
         cancelId: 2,
         message: `从衣柜移除「${model.name}」？`,
         detail:
-            "电脑上的模型文件不会被删除，想再穿可以重新「添加模型」。" +
-            (wearing ? "\n她现在穿的就是这套，移除后会换成衣柜里的下一套。" : "")
-    });
+            "只从衣柜里拿掉，电脑上的模型文件不会被删除，想再穿可以重新「添加模型」。" +
+            (wearing ? "\n她现在穿的就是这套，移除后会换成衣柜里的下一套。" : "") +
+            (block
+                ? `\n\n不能顺便把文件夹移到废纸篓：${block}。`
+                : `\n\n勾选下面的选项，会把整个文件夹移到废纸篓：\n${folder}`),
+        ...(block ? {} : { checkboxLabel: `同时把模型文件夹「${basename(folder)}」移到废纸篓（废纸篓里还能找回）`, checkboxChecked: false })
+    };
+}
+
+async function confirmRemoveModel(model: { name: string; path: string }): Promise<void> {
+    const { block, ...options } = removeDialogOptions(model);
+    const r = await dialog.showMessageBox(options);
     if (r.response === 1) shell.showItemInFolder(model.path);
-    if (r.response === 0) applyRemoveModel(model.path);
+    if (r.response !== 0) return;
+    const trash = !block && r.checkboxChecked;
+    const failed = await removeModelAndTrash(model.path, trash);
+    if (trash && failed) {
+        await dialog.showMessageBox({
+            type: "warning",
+            buttons: ["好"],
+            message: "模型已经从衣柜移除，但文件夹没能移到废纸篓",
+            detail: `${dirname(model.path)}\n\n${failed}\n\n文件夹还在原地，需要的话可以自己在访达里删。`
+        });
+    }
 }
 
 async function confirmRemoveMissing(model: { name: string; path: string }): Promise<void> {
@@ -729,6 +909,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         ...(forTray ? [hideItem, { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
         { label: "衣柜", submenu: wardrobeMenu() },
+        { label: "隐藏部件…", enabled: !!config.currentModel, click: () => openParts() },
         { type: "separator" },
         {
             label: "转身",
@@ -905,6 +1086,15 @@ function registerIpc(): void {
         sendPoseToPet();
     });
     ipcMain.on("panel:show-config", () => shell.showItemInFolder(configPath()));
+
+    // Hide-parts window
+    ipcMain.on("parts:report", (_e, parts: ModelParts) => {
+        lastParts = Array.isArray(parts?.parts) && Array.isArray(parts?.switches) ? parts : null;
+        partsWin?.webContents.send("parts:refresh");
+    });
+    ipcMain.handle("parts:get", () => partsState());
+    ipcMain.on("parts:set", (_e, raw: unknown) => setParts(raw));
+    ipcMain.on("parts:blink", (_e, target: unknown) => pet?.webContents.send("pet:parts-blink", target ?? null));
 }
 
 // ---------- 启动 ----------
@@ -933,6 +1123,14 @@ function exposeForTests(): void {
         turnTo,
         resetPosition,
         removeModel: applyRemoveModel,
+        removeModelAndTrash,
+        trashBlock,
+        removeDialogOptions: (path: string) => removeDialogOptions({ name: basename(path), path }),
+        addModel: (path: string) => {
+            if (!config.models.some((m) => m.path === path)) config.models.push({ name: basename(path), path });
+            saveConfig();
+        },
+        openParts,
         startFall,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
         menuLabels: () => {

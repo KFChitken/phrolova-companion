@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
+import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
+
+/** A part (material key) or one of the model's own switches; null = stop blinking */
+type PartTarget = { kind: "part" | "switch"; name: string } | null;
 
 // One API shared by the pet window and the tuning panel
 const api = {
@@ -52,6 +56,14 @@ const api = {
         ipcRenderer.on("pet:show", () => cb());
     },
     openPanel: (): void => ipcRenderer.send("panel:open"),
+    /** After loading a model: the parts that can be hidden */
+    reportParts: (parts: ModelParts): void => ipcRenderer.send("parts:report", parts),
+    onParts: (cb: (choice: PartChoice) => void): void => {
+        ipcRenderer.on("pet:parts", (_e, choice: PartChoice) => cb(choice));
+    },
+    onPartsBlink: (cb: (target: PartTarget) => void): void => {
+        ipcRenderer.on("pet:parts-blink", (_e, target: PartTarget) => cb(target));
+    },
 
     // ---- tuning panel ----
     panelGet: (): Promise<PanelState> => ipcRenderer.invoke("panel:get"),
@@ -67,6 +79,16 @@ const api = {
     },
     onStatus: (cb: (status: PetStatus | null) => void): void => {
         ipcRenderer.on("status", (_e, status: PetStatus | null) => cb(status));
+    },
+
+    // ---- hide-parts window ----
+    partsGet: (): Promise<PartsWindowState> => ipcRenderer.invoke("parts:get"),
+    /** Save and apply which parts are hidden and which switches are on (current model) */
+    partsSet: (choice: PartChoice): void => ipcRenderer.send("parts:set", choice),
+    /** Make a part blink on the pet while the mouse is over its row */
+    partsBlink: (target: PartTarget): void => ipcRenderer.send("parts:blink", target),
+    onPartsRefresh: (cb: () => void): void => {
+        ipcRenderer.on("parts:refresh", () => cb());
     }
 };
 

@@ -1,6 +1,7 @@
 import type { CompanionApi } from "../../preload/index";
-import { armPoseFor } from "../../shared/config";
+import { armPoseFor, partChoiceFor } from "../../shared/config";
 import { attachBehavior, type Behavior } from "./behavior";
+import { attachParts } from "./modelParts";
 import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
@@ -191,10 +192,17 @@ async function boot(): Promise<void> {
         console.error(err);
         empty.innerHTML = "模型加载失败：<br />" + String(err) + "<br />右键 →「添加模型」换一个文件";
         empty.style.display = "block";
+        api.reportParts({ parts: [], kinds: [], switches: [], unseen: [] });
         setupPointer(null, null, null);
         setupHideShow(stage);
         return;
     }
+    // Parts hidden from the "隐藏部件" window, applied before the first frame so they never flash
+    const parts = attachParts(stage, partChoiceFor(config, config.currentModel));
+    api.reportParts(stage.parts);
+    api.onParts((choice) => parts.apply(choice));
+    api.onPartsBlink((target) => parts.blink(target));
+
     if (config.renderStyle === "snowbreak") {
         try {
             applySnowbreakStyle(stage);
@@ -240,7 +248,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts };
 
     if (api.debug && stage.hasIdleMotion) {
         // 调试：确认待机动作在循环（时间一直增加，头的转动来回变化）

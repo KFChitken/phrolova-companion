@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { cleanPartChoice, findPartSwitches, partKeys, trashBlockReason } from "../src/shared/parts.ts";
+
+const mul = (index: number, alpha: number) => ({ index, type: 0, diffuse: [1, 1, 1, alpha] });
+const add = (index: number, alpha: number) => ({ index, type: 1, diffuse: [0, 0, 0, alpha] });
+
+test("material morphs that hide or show specific parts are switches", () => {
+    const materials = ["脸", "鞋子", "鞋子1", "袖子", "切替パーツ"];
+    const switches = findPartSwitches(
+        [
+            { name: "隐藏鞋子", type: 8, elements: [mul(1, 0), mul(2, 0)] },
+            { name: "隐藏袖子", type: 8, elements: [mul(3, 0)] },
+            { name: "LUNA切替", type: 8, elements: [add(4, 1)] }, // makes a normally invisible part appear
+            { name: "透過", type: 8, elements: [{ index: -1, type: 0, diffuse: [1, 1, 1, 0] }] }, // whole model
+            { name: "黒化", type: 8, elements: [{ index: 0, type: 0, diffuse: [0, 0, 0, 1] }] }, // colour only
+            { name: "まばたき", type: 1 }, // vertex morph
+            { name: "鞋袖全藏", type: 0, indices: [0, 1], ratios: [1, 1] }, // group of two switches
+            { name: "表情组合", type: 0, indices: [0, 6], ratios: [1, 1] } // group that also blinks: not a switch
+        ],
+        materials
+    );
+    assert.deepEqual(switches, [
+        { name: "隐藏鞋子", materials: ["鞋子", "鞋子1"] },
+        { name: "隐藏袖子", materials: ["袖子"] },
+        { name: "LUNA切替", materials: ["切替パーツ"] },
+        { name: "鞋袖全藏", materials: ["鞋子", "鞋子1", "袖子"] }
+    ]);
+});
+
+test("every material gets a unique key", () => {
+    assert.deepEqual(partKeys(["髪", "服", "髪", "", "髪"]), ["髪", "服", "髪 #2", "部件 4", "髪 #3"]);
+});
+
+test("only parts and switches the model has are kept", () => {
+    const model = { parts: ["髪", "服", "鞋子"], kinds: [], switches: [{ name: "隐藏鞋子", materials: ["鞋子"] }], unseen: [] };
+    assert.deepEqual(cleanPartChoice(model, { hidden: ["鞋子", "不存在", 3, "髪", "鞋子"], switchesOn: ["隐藏鞋子", "x"] }), {
+        hidden: ["髪", "鞋子"],
+        switchesOn: ["隐藏鞋子"]
+    });
+    assert.deepEqual(cleanPartChoice(model, { hidden: "髪" }), { hidden: [], switchesOn: [] });
+});
+
+test("model folders that are safe to move to the Trash", () => {
+    const home = "/Users/breeze";
+    const ok = { home, otherFiles: ["/Users/breeze/Downloads/芬妮/芬妮.pmx"] };
+    assert.equal(trashBlockReason("/Users/breeze/Downloads/弗洛洛_LUNA", ok), null);
+    assert.equal(trashBlockReason("/Users/breeze/Downloads/弗洛洛/弗洛洛", ok), null);
+    assert.equal(trashBlockReason("/Volumes/T7/models/弗洛洛", ok), null);
+    assert.equal(trashBlockReason("D:\\MMD\\弗洛洛", { home: "C:\\Users\\breeze", otherFiles: [], ignoreCase: true }), null);
+});
+
+test("big folders, system folders and shared folders are never moved to the Trash", () => {
+    const home = "/Users/breeze";
+    const opts = { home, otherFiles: ["/Users/breeze/Downloads/芬妮/芬妮_隐藏版.pmx", "/Users/breeze/stuff/motions/idle.vmd"] };
+    assert.match(trashBlockReason("/Users/breeze/Downloads", opts)!, /大文件夹/);
+    assert.match(trashBlockReason("/Users/breeze/Desktop/", opts)!, /大文件夹/);
+    assert.match(trashBlockReason("/Users/breeze", opts)!, /个人文件夹/);
+    assert.match(trashBlockReason("/Users", opts)!, /个人文件夹/);
+    assert.match(trashBlockReason("/", opts)!, /磁盘/);
+    assert.match(trashBlockReason("/Volumes/T7", opts)!, /磁盘/);
+    assert.match(trashBlockReason("/tmp", opts)!, /大文件夹/);
+    assert.match(trashBlockReason("/Applications/MMD", opts)!, /系统/);
+    assert.match(trashBlockReason("/Users/breeze/Library/Caches/x", opts)!, /系统/);
+    assert.match(trashBlockReason("C:\\Program Files\\MMD", { home: "C:\\Users\\breeze", otherFiles: [], ignoreCase: true })!, /系统/);
+    // the other Fenny variant lives in the same folder
+    assert.match(trashBlockReason("/Users/breeze/Downloads/芬妮", opts)!, /芬妮_隐藏版\.pmx/);
+    // a parent of the idle motion's folder
+    assert.match(trashBlockReason("/Users/breeze/stuff/motions", opts)!, /idle\.vmd/);
+});
+
+test("on macOS, letter case and Unicode forms do not get around the rules", () => {
+    const opts = { home: "/Users/breeze", otherFiles: ["/Users/breeze/Downloads/ダンス/idle.vmd"], ignoreCase: true };
+    assert.match(trashBlockReason("/users/Breeze/downloads", opts)!, /大文件夹/);
+    // "ダ" written as タ + combining dakuten (how macOS file names often arrive)
+    assert.match(trashBlockReason("/Users/breeze/Downloads/タ\u3099ンス", opts)!, /idle\.vmd/);
+});
