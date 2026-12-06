@@ -1,7 +1,8 @@
 // The workshop's 3D view: an ordinary (not see-through) scene with a camera you can orbit, pan and zoom without
 // limit, the lights from the 灯光 tab (main light with shadows, ambient, a rim light from behind), a floor with a grid,
-// post effects, and the MMD runtime with physics. Unlike the pet, Babylon keeps its own pointer input here: the
-// camera needs it.
+// post effects, and the MMD runtime with physics. Up to four models stand on it at once; each gets a physics world of
+// its own (babylon-mmd's default), so one's hair never catches on another's. Unlike the pet, Babylon keeps its own
+// pointer input here: the camera needs it.
 import "@babylonjs/core/Loading/loadingScreen";
 import "@babylonjs/core/Culling/ray"; // scene.createPickingRay (posing, zoom toward the mouse)
 import "@babylonjs/core/Rendering/depthRendererSceneComponent";
@@ -20,7 +21,7 @@ import { ColorCurves } from "@babylonjs/core/Materials/colorCurves";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
-import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import { CreateLineSystem } from "@babylonjs/core/Meshes/Builders/linesBuilder";
@@ -44,6 +45,7 @@ import { GetMmdWasmInstance } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmIns
 import { MultiPhysicsRuntime } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/Impl/multiPhysicsRuntime";
 import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdBulletPhysics";
 
+import type { Placement } from "../../../shared/cast";
 import type { ModelParts } from "../../../shared/parts";
 import type { LightSettings, RenderSettings } from "../../../shared/workshop";
 import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
@@ -96,6 +98,9 @@ export interface LoadedModel {
     info: ModelInfo;
     /** Every material, with the outline it came with */
     materials: { material: MmdStandardMaterial; color: Color3; width: number; outline: boolean }[];
+    container: AssetContainer;
+    /** Her height at rest (from the vertices: bounding boxes of skinned meshes can be far too big) */
+    height: number;
 }
 
 const hex = (c: string): Color3 => Color3.FromHexString(c);
@@ -120,19 +125,18 @@ export class WorkshopScene {
     readonly ground: Mesh;
     readonly grid: LinesMesh;
     runtime!: MmdRuntime;
-    current: LoadedModel | null = null;
-    private container: AssetContainer | null = null;
-    private style: StyleHandle | null = null;
+    /** Everyone on the stage */
+    readonly models: LoadedModel[] = [];
+    private styles = new Map<LoadedModel, StyleHandle>();
     readonly tuning: StyleTuning = defaultTuning();
     private renderSettings: RenderSettings | null = null;
     /** A copy of the render settings last applied: the panels change the settings object in place */
     private appliedRender: RenderSettings | null = null;
     private lightSettings: LightSettings | null = null;
-    private shading!: SoftShading;
+    /** Soft shading swaps each model's toon textures: kept per model, so taking one off gives hers back */
+    private shadings = new Map<LoadedModel, SoftShading>();
     /** Ambient occlusion (缝隙暗影), made when first wanted and thrown away when turned off */
     private ssao: SSAO2RenderingPipeline | null = null;
-    /** Her height at rest, for sizing effects that work in world units */
-    private modelHeight = 20;
     /** Physics: rigid bodies move the bones (true) or follow them (false) */
     physicsOn = true;
     private rendering = true;
@@ -202,7 +206,6 @@ export class WorkshopScene {
         this.pipeline.imageProcessing.colorCurves = new ColorCurves();
         this.pipeline.bloomThreshold = 0.75;
         this.pipeline.bloomKernel = 64;
-        this.shading = new SoftShading(scene);
     }
 
     static async create(canvas: HTMLCanvasElement): Promise<WorkshopScene> {
@@ -248,13 +251,12 @@ export class WorkshopScene {
 
     // ---------- model ----------
 
-    async loadModel(path: string): Promise<LoadedModel> {
-        this.unloadModel();
+    /** One more model on the stage (the others stay) */
+    async addModel(path: string): Promise<LoadedModel> {
         const container = await LoadAssetContainerAsync(toLocalUrl(path), this.scene, {
             pluginOptions: { mmdmodel: { materialBuilder: new MmdStandardMaterialBuilder(), loggingEnabled: true } }
         });
         container.addAllToScene();
-        this.container = container;
         const mesh = container.meshes[0] as MmdMesh;
         const meta = mesh.metadata;
 
@@ -322,35 +324,51 @@ export class WorkshopScene {
                 if (pos[i]! > maxY) maxY = pos[i]!;
             }
         }
-        this.modelHeight = maxY > minY ? maxY - minY : 20;
-        this.current = { path, mesh, model, bones, morphs, parts, partMeshes, info, materials };
-        this.setPhysics(this.physicsOn);
+        const height = maxY > minY ? maxY - minY : 20;
+        const loaded: LoadedModel = { path, mesh, model, bones, morphs, parts, partMeshes, info, materials, container, height };
+        this.models.push(loaded);
+        this.physicsOf(loaded, this.physicsOn);
         if (this.renderSettings) this.applyRender(this.renderSettings, true);
-        return this.current;
+        return loaded;
     }
 
-    unloadModel(): void {
-        if (!this.current) return;
-        this.style?.dispose();
-        this.style = null;
-        this.shading.reset();
-        for (const m of [this.current.mesh, ...this.current.mesh.getChildMeshes(false)]) this.shadows.removeShadowCaster(m, false);
-        this.runtime.destroyMmdModel(this.current.model);
-        this.container?.dispose();
-        this.container = null;
-        this.current = null;
+    /** Take a model off the stage */
+    removeModel(loaded: LoadedModel): void {
+        const i = this.models.indexOf(loaded);
+        if (i < 0) return;
+        this.models.splice(i, 1);
+        this.styles.get(loaded)?.dispose();
+        this.styles.delete(loaded);
+        this.shadings.get(loaded)?.reset();
+        this.shadings.delete(loaded);
+        for (const m of [loaded.mesh, ...loaded.mesh.getChildMeshes(false)]) this.shadows.removeShadowCaster(m, false);
+        this.runtime.destroyMmdModel(loaded.model);
+        loaded.container.dispose();
+    }
+
+    /** Her spot on the floor: the whole model moves and turns (her pose and motion stay her own) */
+    place(loaded: LoadedModel, p: Placement): void {
+        const mesh = loaded.mesh;
+        mesh.position.set(p.x, 0, p.z);
+        // a model faces -z; turning by -yaw around y makes her face (sin yaw, 0, -cos yaw)
+        mesh.rotationQuaternion = Quaternion.RotationAxis(Vector3.Up(), (-p.yaw * Math.PI) / 180);
+        mesh.computeWorldMatrix(true);
     }
 
     setPhysics(on: boolean): void {
         this.physicsOn = on;
-        const model = this.current?.model;
-        if (!model) return;
-        model.rigidBodyStates.fill(on ? 1 : 0);
-        if (on) model.initializePhysics();
+        for (const m of this.models) this.physicsOf(m, on);
     }
 
-    resetPhysics(): void {
-        this.current?.model.initializePhysics();
+    private physicsOf(loaded: LoadedModel, on: boolean): void {
+        loaded.model.rigidBodyStates.fill(on ? 1 : 0);
+        if (on) loaded.model.initializePhysics();
+    }
+
+    /** Hair and skirts back to hanging naturally: one model (after she was moved) or everyone */
+    resetPhysics(loaded?: LoadedModel): void {
+        if (!this.physicsOn) return;
+        for (const m of loaded ? [loaded] : this.models) m.model.initializePhysics();
     }
 
     // ---------- lights ----------
@@ -408,8 +426,7 @@ export class WorkshopScene {
         }
         this.shadows.bias = self ? 0.006 : 0.002;
         this.shadows.normalBias = self ? 0.05 : 0.02;
-        const cur = this.current;
-        if (cur) for (const m of [cur.mesh, ...cur.mesh.getChildMeshes(false)]) m.receiveShadows = self;
+        for (const cur of this.models) for (const m of [cur.mesh, ...cur.mesh.getChildMeshes(false)]) m.receiveShadows = self;
     }
 
     // ---------- rendering ----------
@@ -418,7 +435,6 @@ export class WorkshopScene {
         const prev = this.appliedRender;
         this.renderSettings = r;
         this.appliedRender = { ...r, snowbreak: { ...r.snowbreak } };
-        const model = this.current;
 
         // style: the game look is added once per model and then only switched on and off
         const t = this.tuning;
@@ -428,19 +444,32 @@ export class WorkshopScene {
         t.faceFlatten = r.snowbreak.faceFlatten;
         t.hairShine = r.snowbreak.hairShine;
         t.saturation = r.snowbreak.saturation;
-        if (model && r.style === "snowbreak" && !this.style) {
-            t.enabled = true;
-            this.style = applySnowbreakStyle({ scene: this.scene, mesh: model.mesh, model: model.model, sun: this.sun, hemi: this.hemi }, { tuning: t, setLights: false });
-            void this.style?.ready.then(() => this.applyOutline());
-        } else if (this.style) {
-            this.style.setEnabled(r.style === "snowbreak");
+        for (const model of this.models) {
+            const style = this.styles.get(model);
+            if (r.style === "snowbreak" && !style) {
+                t.enabled = true;
+                const made = applySnowbreakStyle({ scene: this.scene, mesh: model.mesh, model: model.model, sun: this.sun, hemi: this.hemi }, { tuning: t, setLights: false });
+                if (made) {
+                    this.styles.set(model, made);
+                    void made.ready.then(() => this.applyOutline());
+                }
+            } else if (style) {
+                style.setEnabled(r.style === "snowbreak");
+            }
         }
         if (modelChanged || !prev || prev.style !== r.style || prev.outline !== r.outline || prev.outlineScale !== r.outlineScale || prev.outlineColor !== r.outlineColor) {
             this.applyOutline();
         }
 
         // light and shade: the model's own toon steps or a smooth gradient; shadows on her body; creases
-        if (model) this.shading.apply(model.materials.map((m) => m.material), r.shading === "soft", r.softness, r.shadowDepth);
+        for (const model of this.models) {
+            let shading = this.shadings.get(model);
+            if (!shading) {
+                shading = new SoftShading(this.scene);
+                this.shadings.set(model, shading);
+            }
+            shading.apply(model.materials.map((m) => m.material), r.shading === "soft", r.softness, r.shadowDepth);
+        }
         this.syncShadows();
         this.applyAo(r);
 
@@ -485,7 +514,7 @@ export class WorkshopScene {
                 this.ssao.base = 0.1;
             }
             this.ssao.totalStrength = r.ao;
-            this.ssao.radius = this.modelHeight * 0.05;
+            this.ssao.radius = Math.max(0, ...this.models.map((m) => m.height)) * 0.05 || 1;
             this.ssao.maxZ = 2000;
             this.ssao.textureSamples = r.antialias === "msaa" ? 4 : 1;
         } else if (this.ssao) {
@@ -497,61 +526,73 @@ export class WorkshopScene {
     /** Outlines: on / off, width as a multiple of the model's (or the style's) own, one colour for all or their own */
     applyOutline(): void {
         const r = this.renderSettings;
-        if (!r || !this.current) return;
-        for (const m of this.current.materials) {
-            const base = this.style?.originalOutline(m.material) ?? { color: m.color, width: m.width };
-            m.material.renderOutline = m.outline && r.outline;
-            m.material.outlineWidth = base.width * r.outlineScale;
-            m.material.outlineColor = r.outlineColor ? hex(r.outlineColor) : base.color.clone();
+        if (!r) return;
+        for (const model of this.models) {
+            const style = this.styles.get(model);
+            for (const m of model.materials) {
+                const base = style?.originalOutline(m.material) ?? { color: m.color, width: m.width };
+                m.material.renderOutline = m.outline && r.outline;
+                m.material.outlineWidth = base.width * r.outlineScale;
+                m.material.outlineColor = r.outlineColor ? hex(r.outlineColor) : base.color.clone();
+            }
         }
     }
 
     /**
-     * The point of her body under the mouse (CSS pixels in the view), on the posed and skinned mesh as it is drawn
-     * (hidden parts left out), or null. For zooming toward what is under the mouse and double-click centring.
+     * The point of a body under the mouse (CSS pixels in the view), on the posed and skinned mesh as it is drawn
+     * (hidden parts and hidden people left out), or null. For zooming toward what is under the mouse and double-click
+     * centring.
      */
     surfaceAt(x: number, y: number): Vector3 | null {
-        const cur = this.current;
-        if (!cur) return null;
+        return this.pickAt(x, y)?.point ?? null;
+    }
+
+    /** Whose body is under the mouse, and where */
+    pickAt(x: number, y: number): { point: Vector3; model: LoadedModel } | null {
         const ray = this.scene.createPickingRay(x, y, Matrix.Identity(), this.camera);
         let best = Number.POSITIVE_INFINITY;
         let hit: Vector3 | null = null;
+        let who: LoadedModel | null = null;
         const skinned = new Map<string, Float32Array | null>();
         const inv = new Matrix();
-        for (const node of [cur.mesh, ...cur.mesh.getChildMeshes(false)]) {
-            const mesh = node as Mesh;
-            if (!mesh.isEnabled() || !mesh.isVisible || !mesh.subMeshes?.length) continue;
-            const indices = mesh.getIndices();
-            if (!indices?.length) continue;
-            // skinned positions, worked out once per geometry + expression set (meshes may share them)
-            const key = `${mesh.geometry?.uniqueId ?? mesh.uniqueId}:${mesh.morphTargetManager?.uniqueId ?? -1}`;
-            let pos = skinned.get(key);
-            if (pos === undefined) {
-                pos = (mesh.getPositionData(true, true) as Float32Array | null) ?? null;
-                skinned.set(key, pos);
-            }
-            if (!pos) continue;
-            const world = mesh.getWorldMatrix();
-            world.invertToRef(inv);
-            const o = Vector3.TransformCoordinates(ray.origin, inv);
-            const d = Vector3.TransformNormal(ray.direction, inv);
-            for (const sub of mesh.subMeshes) {
-                const end = sub.indexStart + sub.indexCount;
-                for (let i = sub.indexStart; i + 2 < end; i += 3) {
-                    const t = rayTriangle(o, d, pos, indices[i]! * 3, indices[i + 1]! * 3, indices[i + 2]! * 3);
-                    if (t > 0 && t < best) {
-                        const local = o.add(d.scale(t));
-                        const p = Vector3.TransformCoordinates(local, world);
-                        const dist = Vector3.Distance(p, ray.origin);
-                        if (dist < best) {
-                            best = dist;
-                            hit = p;
+        for (const cur of this.models) {
+            if (!cur.mesh.isEnabled()) continue;
+            for (const node of [cur.mesh, ...cur.mesh.getChildMeshes(false)]) {
+                const mesh = node as Mesh;
+                if (!mesh.isEnabled() || !mesh.isVisible || !mesh.subMeshes?.length) continue;
+                const indices = mesh.getIndices();
+                if (!indices?.length) continue;
+                // skinned positions, worked out once per geometry + skeleton + expression set (meshes may share them)
+                const key = `${mesh.geometry?.uniqueId ?? mesh.uniqueId}:${mesh.skeleton?.uniqueId ?? -1}:${mesh.morphTargetManager?.uniqueId ?? -1}`;
+                let pos = skinned.get(key);
+                if (pos === undefined) {
+                    pos = (mesh.getPositionData(true, true) as Float32Array | null) ?? null;
+                    skinned.set(key, pos);
+                }
+                if (!pos) continue;
+                const world = mesh.getWorldMatrix();
+                world.invertToRef(inv);
+                const o = Vector3.TransformCoordinates(ray.origin, inv);
+                const d = Vector3.TransformNormal(ray.direction, inv);
+                for (const sub of mesh.subMeshes) {
+                    const end = sub.indexStart + sub.indexCount;
+                    for (let i = sub.indexStart; i + 2 < end; i += 3) {
+                        const t = rayTriangle(o, d, pos, indices[i]! * 3, indices[i + 1]! * 3, indices[i + 2]! * 3);
+                        if (t > 0) {
+                            const local = o.add(d.scale(t));
+                            const p = Vector3.TransformCoordinates(local, world);
+                            const dist = Vector3.Distance(p, ray.origin);
+                            if (dist < best) {
+                                best = dist;
+                                hit = p;
+                                who = cur;
+                            }
                         }
                     }
                 }
             }
         }
-        return hit;
+        return hit && who ? { point: hit, model: who } : null;
     }
 
     /** Depth of field focuses on what the camera looks at */

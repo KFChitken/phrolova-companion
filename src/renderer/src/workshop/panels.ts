@@ -3,6 +3,7 @@
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 
 import { boneLabel, type Side } from "../../../shared/bones";
+import type { LineUp, Placement } from "../../../shared/cast";
 import type { ArmPose } from "../../../shared/config";
 import { FACE_GROUPS, FACE_PRESETS, resolvePreset } from "../../../shared/faces";
 import { CURL_DEGREES, curlAngles, FINGER_LABEL, FINGERS, fingerBones, HAND_SHAPES, type Finger } from "../../../shared/hands";
@@ -26,6 +27,29 @@ import { buttons, checkbox, choice, colorRow, el, note, section, slider, type Sl
 
 const DEG = Math.PI / 180;
 
+/** Who stands where, who looks where, and the others' poses (for the selected one) */
+export interface StageCtl {
+    /** How many people are on the stage */
+    count: () => number;
+    /** The selected one's name */
+    name: () => string;
+    place: () => Placement | null;
+    /** `final`: the move is over (her hair and skirt start again from there) */
+    setPlace: (p: Partial<Placement>, final: boolean) => void;
+    lineUp: (kind: LineUp) => void;
+    gaze: () => Gaze;
+    setGaze: (g: Gaze) => void;
+    others: () => { id: number; name: string; color: string }[];
+    copyPose: (id: number, mirror: boolean) => void;
+}
+
+const GAZE_OPTIONS: { value: Gaze; label: string; title: string }[] = [
+    { value: "fixed", label: "按姿势", title: "不额外转头，就是姿势里的方向" },
+    { value: "camera", label: "看镜头", title: "头和眼睛转向镜头" },
+    { value: "mouse", label: "跟着鼠标", title: "头和眼睛跟着鼠标" },
+    { value: "other", label: "看对方", title: "看离她最近的另一个人" }
+];
+
 export interface PanelCtx {
     settings: WorkshopSettings;
     save: () => void;
@@ -45,6 +69,8 @@ export interface PanelCtx {
     missing: () => { bones: string[]; morphs: string[] } | null;
     setPartsHidden: (hidden: string[]) => void;
     setSwitches: (on: string[]) => void;
+    setAutoBlink: (on: boolean) => void;
+    stage: StageCtl;
 }
 
 interface Tab {
@@ -453,27 +479,14 @@ function faceTab(ctx: PanelCtx): Tab {
             }
         }
     ]);
-    const blink = checkbox("自动眨眼", ctx.settings.autoBlink, (on) => {
-        ctx.settings.autoBlink = on;
-        const r = ctx.rig();
-        if (r) r.autoBlink = on;
-        ctx.save();
-    });
+    const blink = checkbox("自动眨眼", ctx.settings.autoBlink, (on) => ctx.setAutoBlink(on));
     const gaze = choice<Gaze>(
         "视线",
-        ctx.settings.gaze,
-        [
-            { value: "fixed", label: "按姿势（不额外转）" },
-            { value: "camera", label: "看镜头" },
-            { value: "mouse", label: "跟着鼠标" }
-        ],
-        (v) => {
-            ctx.settings.gaze = v;
-            const r = ctx.rig();
-            if (r) r.gaze = v;
-            ctx.save();
-        }
+        ctx.stage.gaze(),
+        GAZE_OPTIONS.filter((o) => o.value !== "other" || ctx.stage.count() > 1).map((o) => ({ value: o.value, label: o.value === "fixed" ? "按姿势（不额外转）" : o.label })),
+        (v) => ctx.stage.setGaze(v)
     );
+    const gazeSelect = gaze.querySelector("select")!;
     const search = el("input", { type: "search", placeholder: "搜索表情名" });
     let onlyChanged = false;
     const changedBox = checkbox("只看改过的", false, (on) => {
@@ -529,6 +542,7 @@ function faceTab(ctx: PanelCtx): Tab {
             row.row.classList.toggle("changed", w > 0);
         }
         if (onlyChanged) filter();
+        gazeSelect.value = ctx.stage.gaze();
     };
     return { el: root, sync };
 }
@@ -540,6 +554,8 @@ class PoseTab implements Tab {
     private boneRows = new Map<string, { block: HTMLElement; rot: SliderRow[]; pos: SliderRow[] }>();
     private fingerRows = new Map<string, SliderRow>();
     private ikBoxes = new Map<string, HTMLInputElement>();
+    private placeRows: SliderRow[] = [];
+    private gazeButtons = new Map<Gaze, HTMLButtonElement>();
     private list = el("div");
 
     constructor(private ctx: PanelCtx) {
@@ -639,17 +655,71 @@ class PoseTab implements Tab {
         this.el = el(
             "div",
             {},
+            ...this.stageSections(),
             section("整体", top, sym, all, local),
             legs.childElementCount ? section("腿", legs) : null,
             section(
                 "怎么摆",
-                note("点关节上的白点，出现三个圈：拖圈绕那个方向转，拖圈里面自由转。黄色菱形拖手，橙色方块拖脚和重心，紫色准星拖视线。"),
+                note("点关节上的白点，出现三个圈：拖圈绕那个方向转，拖圈里面自由转。黄色菱形拖手，橙色方块拖脚和重心，紫色准星拖视线。脚下的大圈拖动挪位置，圈前面的箭头拖动转身。"),
                 note("撤销 ⌘Z，重做 ⇧⌘Z。")
             ),
             hands.childElementCount ? section("手型", hands) : null,
             section("骨骼", this.list)
         );
         this.buildList();
+    }
+
+    /** 站位, 视线 and, with others on the stage, 别人的姿势 */
+    private stageSections(): HTMLElement[] {
+        const st = this.ctx.stage;
+        const many = st.count() > 1;
+        const p = st.place() ?? { x: 0, z: 0, yaw: 0 };
+        const final = (): void => st.setPlace({}, true);
+        this.placeRows = [
+            slider("左右", p.x, { min: -40, max: 40, step: 0.1, numberBox: true, format: (v) => v.toFixed(1), title: "往右为正（从正面看）", input: (v) => st.setPlace({ x: v }, false), end: final }),
+            slider("前后", -p.z, { min: -40, max: 40, step: 0.1, numberBox: true, format: (v) => v.toFixed(1), title: "往前（靠近正面）为正", input: (v) => st.setPlace({ z: -v }, false), end: final }),
+            slider("朝向", p.yaw, { min: -180, max: 180, step: 1, numberBox: true, format: (v) => `${v.toFixed(0)}`, title: "0 = 面朝正面；90 = 朝右", input: (v) => st.setPlace({ yaw: v }, false), end: final })
+        ];
+        const lineUps: { kind: LineUp; label: string; title: string }[] = [
+            { kind: "row", label: "并排站", title: "排成一排，都面朝正面" },
+            { kind: "face", label: "面对面", title: "两个人面对面（更多人时围成一圈面朝中间）" },
+            { kind: "circle", label: "围一圈", title: "围成一圈，面朝中间" },
+            { kind: "motion", label: "按动作里的位置站", title: "都站回台子中间，让各自的动作决定站在哪（双人舞的动作文件会把每个人带到自己的位置）" }
+        ];
+        const place = section(
+            many ? `站位 · ${st.name()}` : "站位",
+            ...this.placeRows.map((r) => r.row),
+            many ? buttons(lineUps.map((l) => ({ label: l.label, title: l.title, click: () => st.lineUp(l.kind) }))) : null,
+            note(many ? "也可以在画面里拖她脚下的圈挪位置、拖箭头转身。" : "也可以拖她脚下的圈挪位置、拖箭头转身。上面「＋ 加角色」可以再放人上台。")
+        );
+        this.gazeButtons.clear();
+        const gazeRow = el("div", { cls: "btns" });
+        for (const o of GAZE_OPTIONS) {
+            if (o.value === "other" && !many) continue;
+            const b = el("button", { textContent: o.label, title: o.title, data: { gaze: o.value } });
+            b.addEventListener("click", () => {
+                st.setGaze(o.value);
+                this.sync();
+            });
+            this.gazeButtons.set(o.value, b);
+            gazeRow.append(b);
+        }
+        const out = [place, section("视线", gazeRow)];
+        const others = st.others();
+        if (others.length) {
+            out.push(
+                section(
+                    "别人的姿势",
+                    ...others.map((o) =>
+                        buttons([
+                            { label: `把${o.name}的姿势抄过来`, title: "她现在的姿势和表情（在播动作就取这一帧），套到选中的人身上", click: () => st.copyPose(o.id, false) },
+                            { label: "镜像后抄过来", title: "左右镜像后再套上：面对面摆对称的姿势", click: () => st.copyPose(o.id, true) }
+                        ])
+                    )
+                )
+            );
+        }
+        return out;
     }
 
     private buildList(): void {
@@ -795,6 +865,10 @@ class PoseTab implements Tab {
         }
         for (const [key, row] of this.fingerRows) row.set(this.curlOf(key.slice(0, 1) as Side, key.slice(1) as Finger) * 100);
         for (const [ik, box] of this.ikBoxes) box.checked = !(ed.pose.ikOff ?? []).includes(ik);
+        const p = this.ctx.stage.place();
+        if (p) [p.x, -p.z, p.yaw].forEach((v, i) => this.placeRows[i]?.set(v));
+        const g = this.ctx.stage.gaze();
+        for (const [value, b] of this.gazeButtons) b.classList.toggle("on", value === g);
     }
 }
 

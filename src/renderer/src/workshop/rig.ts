@@ -57,7 +57,7 @@ export class Rig {
     switchesOn = new Set<string>();
     autoBlink = true;
     gaze: Gaze = "fixed";
-    /** Where "look at the camera / the mouse" looks, in the model's space */
+    /** Where "look at the camera / the mouse / the other one" looks, in the scene */
     gazeTarget: Vector3 | null = null;
 
     private blinkStart = -1;
@@ -67,6 +67,7 @@ export class Rig {
     private lookWritten = new Map<RigBone, { base: Quaternion; out: Quaternion }>();
     private readonly morphIndex = new Map<string, number>();
     private readonly tmp = new Matrix();
+    private readonly tmp2 = new Matrix();
 
     constructor(readonly loaded: LoadedModel) {
         const model = loaded.model;
@@ -143,16 +144,23 @@ export class Rig {
     }
 
     // ---------- reading the model as it is drawn ----------
+    // In the scene, not the model: she may stand anywhere on the floor, turned (her spot on the stage moves the whole
+    // model), and everything that poses her by the mouse works in what the camera sees.
 
     worldPosition(b: RigBone, out = new Vector3()): Vector3 {
-        return b.rt.getWorldTranslationToRef(out);
+        b.rt.getWorldTranslationToRef(out);
+        return Vector3.TransformCoordinatesToRef(out, this.loaded.mesh.getWorldMatrix(), out);
     }
 
     worldRotation(b: RigBone | null): Quaternion {
-        if (!b) return Quaternion.Identity();
-        Matrix.FromArrayToRef(b.rt.worldMatrix, 0, this.tmp);
         const q = new Quaternion();
-        this.tmp.decompose(undefined, q);
+        if (!b) {
+            this.loaded.mesh.getWorldMatrix().decompose(undefined, q);
+            return q.normalize();
+        }
+        Matrix.FromArrayToRef(b.rt.worldMatrix, 0, this.tmp);
+        this.tmp.multiplyToRef(this.loaded.mesh.getWorldMatrix(), this.tmp2);
+        this.tmp2.decompose(undefined, q);
         return q.normalize();
     }
 

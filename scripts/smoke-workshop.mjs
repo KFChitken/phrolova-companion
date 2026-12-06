@@ -11,6 +11,10 @@
 //   looks (一键效果): 柔光写实 swaps every toon texture for the soft gradient, turns on self-shadow and ambient
 //   occlusion (before the colour grading), the grey backdrop is shown as picked; the 描边 box works; MMD 原样 undoes it all
 //   switching to a second model keeps the pose (and the look) and lists what it lacks (惊); the pet is left alone
+//   several people: ＋加角色 puts a second one beside her, each gets a timeline row and a ring at her feet; dragging
+//   the ring moves her, the arrow turns her; 并排站 / 面对面; 看对方 turns her head to the other; copying the other's
+//   pose (and mirrored); ▶ plays her opened motion and the other's keyframes together; the line-up is saved; hiding
+//   and taking someone off the stage
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -55,9 +59,9 @@ function cameraVmd() {
     return out;
 }
 
-/** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, modelPath: string, litePath: string, shots?: string, armAngle: (pet: any) => Promise<number> }} t */
+/** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, settingsFile: string, modelPath: string, litePath: string, shots?: string, armAngle: (pet: any) => Promise<number> }} t */
 export async function workshopSmoke(t) {
-    const { run, check, sleep, workshopDir, modelPath, litePath, shots } = t;
+    const { run, check, sleep, workshopDir, settingsFile, modelPath, litePath, shots } = t;
     const petArm = await t.armAngle(run.pet);
 
     const opened = run.app.waitForEvent("window");
@@ -200,7 +204,7 @@ export async function workshopSmoke(t) {
     await sleep(900);
     await click(ws.locator("#tl-key"));
     await sleep(300);
-    const keys = await ws.evaluate(() => window.__workshop.settings.timeline.keys.map((k) => k.frame));
+    const keys = await ws.evaluate(() => window.__workshop.cast.selected.member.timeline.keys.map((k) => k.frame));
     check(keys.join() === "0,30", `two keyframes, one second apart (${keys.join(", ")})`);
     const track = await ws.locator("#tl-track").boundingBox();
     const span = await ws.evaluate(() => window.__workshop.timeline.span());
@@ -232,7 +236,7 @@ export async function workshopSmoke(t) {
     await sleep(800);
     await click(ws.locator('.lib-item[data-name="别处的动作"]'));
     await sleep(2500);
-    const file = await ws.evaluate(() => [window.__workshop.timeline.fileMotion?.name ?? null, window.__workshop.timeline.playing, window.__workshop.settings.timeline.keys.length]);
+    const file = await ws.evaluate(() => [window.__workshop.timeline.fileMotion?.name ?? null, window.__workshop.timeline.playing, window.__workshop.cast.selected.member.timeline.keys.length]);
     check(file[0] === "别处的动作" && file[1] && file[2] === 2, "a .vmd made elsewhere plays as it is (the keyframes being made are kept)");
     await click(ws.locator("#tl-take"));
     await sleep(800);
@@ -307,8 +311,8 @@ export async function workshopSmoke(t) {
         ws.evaluate(() => {
             const w = window.__workshop;
             const s = w.scene;
-            const meshes = [s.current.mesh, ...s.current.mesh.getChildMeshes(false)];
-            const mats = s.current.materials.map((m) => m.material);
+            const meshes = [s.models[0].mesh, ...s.models[0].mesh.getChildMeshes(false)];
+            const mats = s.models[0].materials.map((m) => m.material);
             const cc = s.scene.clearColor;
             const r = w.settings.render;
             return {
@@ -377,5 +381,165 @@ export async function workshopSmoke(t) {
     // her breathing and sway move the arm by about a degree; the workshop turned this arm by tens of degrees
     const petNow = await t.armAngle(run.pet);
     check(Math.abs(petNow - petArm) < 4, `the pet's pose is untouched (${petArm.toFixed(1)}° → ${petNow.toFixed(1)}°)`);
+
+    await castSmoke(t, ws, { click, clickAt, drag, sleep });
     return ws;
+}
+
+/** Turn a vector by a quaternion (in the page there is no Babylon to import, so the tests do it by hand) */
+const turn = (q, v) => {
+    const [x, y, z, w] = q;
+    const ix = w * v[0] + y * v[2] - z * v[1];
+    const iy = w * v[1] + z * v[0] - x * v[2];
+    const iz = w * v[2] + x * v[1] - y * v[0];
+    const iw = -x * v[0] - y * v[1] - z * v[2];
+    return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x];
+};
+const angleBetween = (a, b) => {
+    const d = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / Math.max(1e-9, Math.hypot(...a) * Math.hypot(...b));
+    return (Math.acos(Math.max(-1, Math.min(1, d))) * 180) / Math.PI;
+};
+
+async function castSmoke(t, ws, { click, clickAt, drag, sleep }) {
+    const { check, modelPath, settingsFile, shots } = t;
+    const people = () =>
+        ws.evaluate(() =>
+            window.__workshop.cast.actors.map((a) => ({
+                id: a.id,
+                path: a.member.path,
+                place: { ...a.member.place },
+                loaded: !!a.rig,
+                selected: a === window.__workshop.cast.selected,
+                playing: !!a.rig?.playing,
+                file: a.fileMotion?.name ?? null,
+                mesh: a.rig ? a.rig.loaded.mesh.position.asArray() : null
+            }))
+        );
+
+    await click(ws.locator('#panel-tabs button[data-tab="pose"]'));
+    await sleep(400);
+    await click(ws.locator("#cast-add"));
+    await sleep(400);
+    await click(ws.locator(`#cast-menu button[data-path=${JSON.stringify(modelPath)}]`));
+    await ws.waitForFunction(() => window.__workshop.cast.actors.length === 2 && window.__workshop.cast.actors.every((a) => a.rig), null, { timeout: 60_000 });
+    await sleep(2500);
+    let cast = await people();
+    const gap = Math.hypot(cast[1].place.x - cast[0].place.x, cast[1].place.z - cast[0].place.z);
+    check(cast.length === 2 && cast[1].selected && gap > 5, `「＋ 加角色」 puts a second person beside the first, and she is the one being edited (${gap.toFixed(1)} apart)`);
+    check(Math.abs(cast[1].mesh[0] - cast[1].place.x) < 1e-3, "her model stands on her spot");
+    check((await ws.locator(".cast-chip").count()) === 2 && (await ws.locator("#tl-labels .tl-label").count()) === 2, "each one gets a chip above the view and a row on the timeline");
+    check((await ws.locator("#overlay .cast-ring").count()) === 2 && (await ws.locator(".cast-name").count()) === 2, "each one gets a ring at her feet and her name over her head");
+
+    // ---- dragging the ring moves her, the arrow turns her ----
+    const ringPoints = async (id, cls) =>
+        ws.evaluate(
+            ([id, cls]) => {
+                const view = document.getElementById("view").getBoundingClientRect();
+                const node = document.querySelector(`#overlay .cast-ring[data-actor="${id}"] .${cls}`);
+                const pts = (node?.getAttribute("points") ?? "").trim().split(/\s+/).filter(Boolean);
+                return pts.map((s) => s.split(",").map(Number)).map(([x, y]) => ({ x: x + view.left, y: y + view.top }));
+            },
+            [id, cls]
+        );
+    const ring = await ringPoints(cast[1].id, "place-hit");
+    const viewBox = await ws.locator("#scene").boundingBox();
+    // the ring's right-hand side (its front may be below the view when everyone is framed)
+    const front = ring.filter((p) => p.y < viewBox.y + viewBox.height - 10).reduce((a, b) => (b.x > a.x ? b : a));
+    const before = cast[1].place;
+    await drag(front, Array.from({ length: 8 }, (_, i) => ({ x: front.x + (i + 1) * 10, y: front.y })));
+    await sleep(800);
+    cast = await people();
+    check(cast[1].place.x - before.x > 1 && Math.abs(cast[1].mesh[0] - cast[1].place.x) < 1e-3, `dragging the ring at her feet moves her (x ${before.x.toFixed(1)} → ${cast[1].place.x.toFixed(1)})`);
+    const arrow = await ringPoints(cast[1].id, "arrow-hit");
+    const arrowAt = { x: arrow.reduce((s, p) => s + p.x, 0) / arrow.length, y: arrow.reduce((s, p) => s + p.y, 0) / arrow.length };
+    const feet = { x: front.x + 80, y: front.y - 20 };
+    await drag(arrowAt, Array.from({ length: 6 }, (_, i) => ({ x: arrowAt.x - (i + 1) * 30, y: feet.y })));
+    await sleep(800);
+    cast = await people();
+    check(cast[1].place.yaw < -45, `dragging the arrow turns her toward the mouse (yaw ${cast[1].place.yaw.toFixed(0)}°)`);
+
+    // ---- line-ups ----
+    await click(ws.getByRole("button", { name: "并排站" }));
+    await sleep(1200);
+    cast = await people();
+    check(cast.every((p) => p.place.yaw === 0 && p.place.z === 0) && cast[1].place.x - cast[0].place.x > 5, "「并排站」 puts them side by side, facing the front");
+
+    // ---- 看对方 ----
+    const eyesToOther = () =>
+        ws.evaluate(() => {
+            const c = window.__workshop.cast;
+            const me = c.selected.rig;
+            const other = c.actors.find((a) => a !== c.selected).rig;
+            const eyes = (r) => r.bone(r.handles.eyes) ?? r.bone(r.handles.head);
+            const q = me.worldRotation(eyes(me));
+            const from = me.worldPosition(eyes(me));
+            const to = other.worldPosition(eyes(other));
+            return { q: [q.x, q.y, q.z, q.w], d: [to.x - from.x, to.y - from.y, to.z - from.z] };
+        });
+    let look = await eyesToOther();
+    const lookBefore = angleBetween(turn(look.q, [0, 0, -1]), look.d);
+    await click(ws.locator('#panel-body button[data-gaze="other"]'));
+    // the eyes turn a little each frame, and with two models and the soft look frames come slowly here
+    let lookAfter = 180;
+    for (let i = 0; i < 12 && lookAfter >= 20; i++) {
+        await sleep(1000);
+        look = await eyesToOther();
+        lookAfter = angleBetween(turn(look.q, [0, 0, -1]), look.d);
+    }
+    check(lookBefore > 60 && lookAfter < 20, `「看对方」 turns her head and eyes to the other one (${lookBefore.toFixed(0)}° → ${lookAfter.toFixed(0)}°)`);
+    await click(ws.locator('#panel-body button[data-gaze="fixed"]'));
+
+    // ---- the other's pose ----
+    const firstArm = await ws.evaluate(() => window.__workshop.cast.actors[0].member.pose.bones["左腕"]?.r ?? null);
+    await click(ws.getByRole("button", { name: /的姿势抄过来$/ }).first());
+    await sleep(800);
+    const copied = await ws.evaluate(() => window.__workshop.editor.pose.bones["左腕"]?.r ?? null);
+    check(!!firstArm && !!copied && qAngle(firstArm, copied) < 0.5, "「把她的姿势抄过来」 gives the selected one the other's pose");
+    await click(ws.getByRole("button", { name: "镜像后抄过来" }).first());
+    await sleep(800);
+    const mirrored = await ws.evaluate(() => window.__workshop.editor.pose.bones["右腕"]?.r ?? null);
+    check(!!mirrored && qAngle([firstArm[0], -firstArm[1], -firstArm[2], firstArm[3]], mirrored) < 0.5, "「镜像后抄过来」 gives it mirrored (her left arm on the right)");
+    await ws.keyboard.press("Control+z");
+    await sleep(400);
+    check(qAngle(copied, await ws.evaluate(() => window.__workshop.editor.pose.bones["左腕"]?.r ?? [0, 0, 0, 1])) < 0.5, "⌘Z undoes the copy (her own undo history)");
+
+    // ---- playing together: an opened motion on her, the first one's keyframes ----
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await sleep(800);
+    await click(ws.locator('.lib-item[data-name="别处的动作"]'));
+    await sleep(2500);
+    cast = await people();
+    const playing = await ws.evaluate(() => window.__workshop.timeline.playing);
+    check(playing && cast[1].file === "别处的动作" && cast[1].playing && cast[0].playing, "an opened motion plays on her and the other one's keyframes play along");
+    await click(ws.locator("#tl-play"));
+    await sleep(600);
+    cast = await people();
+    check(!cast[0].playing && cast[1].file === "别处的动作", "pausing: the one with keyframes goes back to editing, the opened motion stays");
+    check((await ws.locator("#tl-labels .tl-label", { hasText: "别处的动作" }).count()) === 1, "her timeline row names the motion opened on her");
+
+    // ---- face to face, the line-up is kept ----
+    await click(ws.getByRole("button", { name: "面对面" }));
+    await sleep(1500);
+    cast = await people();
+    const yaws = cast.map((p) => p.place.yaw);
+    check(Math.abs(yaws[0] - 90) < 1 && Math.abs(yaws[1] + 90) < 1 && cast[0].place.x < cast[1].place.x, `「面对面」 turns them to each other (${yaws.join("°, ")}°)`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-cast.png") });
+    await sleep(1500);
+    const saved = JSON.parse(readFileSync(settingsFile, "utf8"));
+    check(saved.cast?.length === 2 && saved.cast[1].path === modelPath && saved.selected === 1 && Math.abs(saved.cast[1].place.yaw + 90) < 1, "the line-up is saved: who, where, and who was selected");
+
+    // ---- hiding, taking off the stage ----
+    await click(ws.locator(`.cast-chip[data-actor="${cast[1].id}"] .eye`));
+    await sleep(600);
+    const hidden = await ws.evaluate(() => [window.__workshop.cast.visible().length, window.__workshop.cast.actors[1].rig.loaded.mesh.isEnabled()]);
+    check(hidden[0] === 1 && hidden[1] === false, "👁 hides her (she stays on the stage)");
+    await click(ws.locator(`.cast-chip[data-actor="${cast[1].id}"] .eye`));
+    await sleep(400);
+    await click(ws.locator(`.cast-chip[data-actor="${cast[1].id}"] .x`));
+    await sleep(300);
+    check((await people()).length === 2, "× asks first");
+    await click(ws.locator(`.cast-chip[data-actor="${cast[1].id}"] .x`));
+    await sleep(800);
+    const left = await ws.evaluate(() => [window.__workshop.cast.actors.length, window.__workshop.scene.models.length, window.__workshop.settings.cast.length, !!window.__workshop.cast.selected?.rig]);
+    check(left.join() === "1,1,1,true", "clicking × again takes her off the stage (her model is unloaded)");
 }

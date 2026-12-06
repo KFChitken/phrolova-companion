@@ -73,6 +73,8 @@
       .ctx-menu { position: fixed; z-index: 50; min-width: 150px; padding: 4px; display: flex; flex-direction: column; gap: 2px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); }
       .ctx-menu button { border: 0; background: none; text-align: left; padding: 5px 9px; }
       .ctx-menu button:hover { background: var(--accent-soft); }
+      .ctx-menu .ctx-head { padding: 6px 9px 2px; font-size: 11px; color: var(--dim); }
+      #cast-menu { max-height: calc(100vh - 140px); overflow-y: auto; flex-wrap: nowrap; }
       button.warn { background: var(--warn); border-color: var(--warn); color: #fff; }
       .lib-folder { grid-column: 1 / -1; color: var(--dim); font-size: 11.5px; padding: 6px 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .lib-empty { grid-column: 1 / -1; color: var(--dim); padding: 12px 4px; font-size: 12px; }
@@ -116,7 +118,32 @@
       }
       #toast.show { opacity: 1; }
       #busy { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: 14px; pointer-events: none; }
-      #view-hint { position: absolute; left: 10px; top: 8px; color: rgba(255, 255, 255, 0.55); font-size: 11px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
+      #view-hint { position: absolute; left: 10px; bottom: 8px; color: rgba(255, 255, 255, 0.55); font-size: 11px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
+
+      /* ---- the people on the stage: chips above the view, names over their heads, rings at their feet ---- */
+      #cast-bar { position: absolute; left: 10px; top: 8px; right: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; pointer-events: none; }
+      #cast-bar > * { pointer-events: auto; }
+      .cast-chip { display: flex; align-items: center; gap: 5px; padding: 2px 3px 2px 9px; border-radius: 999px; background: rgba(20, 22, 28, 0.74); color: #fff;
+        border: 1.5px solid rgba(255, 255, 255, 0.14); cursor: pointer; font-size: 12px; max-width: 220px; }
+      .cast-chip.sel { border-color: var(--c, var(--accent)); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.08); }
+      .cast-chip .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+      .cast-chip .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .cast-chip.off .name, .cast-chip.loading .name { opacity: 0.5; }
+      .cast-chip button.mini { border: 0; background: none; color: rgba(255, 255, 255, 0.75); padding: 0 5px; min-width: 0; font-size: 12px; border-radius: 999px; }
+      .cast-chip button.mini:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
+      .cast-chip button.mini.warn { background: var(--warn); color: #fff; }
+      #cast-bar .cast-add { border-radius: 999px; border: 1.5px dashed rgba(255, 255, 255, 0.45); background: rgba(20, 22, 28, 0.5); color: #fff; padding: 2px 10px; font-size: 12px; }
+      #cast-bar .cast-add:disabled { opacity: 0.4; }
+      #cast-names { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+      .cast-name { position: absolute; left: 0; top: 0; padding: 1px 8px; border-radius: 999px; background: rgba(20, 22, 28, 0.7); color: #fff; font-size: 12px;
+        border: 1.5px solid var(--c); white-space: nowrap; pointer-events: auto; cursor: pointer; }
+      .cast-name.sel { background: var(--c); }
+      #overlay .cast-ring .ring-line { fill: none; stroke: var(--c); stroke-width: 2; stroke-dasharray: 6 5; opacity: 0.7; }
+      #overlay .cast-ring .ring-arrow { fill: var(--c); opacity: 0.7; }
+      #overlay .cast-ring.sel .ring-line { stroke-dasharray: none; stroke-width: 2.5; opacity: 1; }
+      #overlay .cast-ring.sel .ring-arrow { opacity: 1; }
+      #overlay .cast-ring .place-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: move; }
+      #overlay .cast-ring .arrow-hit { fill: transparent; stroke: none; pointer-events: fill; cursor: grab; }
 
       /* ---- right: tabs ---- */
       #panel { grid-area: panel; border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-height: 0; }
@@ -153,8 +180,22 @@
       #timeline { grid-area: time; border-top: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-width: 0; }
       #tl-controls { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex-wrap: nowrap; overflow: hidden; }
       #tl-controls .grow { flex: 1; }
-      #tl-frame { font: 11px var(--mono); color: var(--dim); min-width: 120px; }
+      #tl-controls label, #tl-controls button { white-space: nowrap; flex: none; }
+      #tl-frame { font: 11px var(--mono); color: var(--dim); min-width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #tl-body { position: relative; flex: 1; display: flex; min-height: 0; }
+      #tl-labels { flex: none; width: 176px; display: flex; flex-direction: column; padding-top: 18px; border-right: 1px solid var(--line); }
+      .tl-label { flex: 1; min-height: 0; display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 11.5px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+      .tl-label.sel { background: var(--accent-soft); }
+      .tl-label .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+      .tl-label .who { font-weight: 600; }
+      .tl-label .what { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
       #tl-track { position: relative; flex: 1; margin: 0 14px; cursor: pointer; }
+      .tl-row { position: absolute; left: 0; right: 0; }
+      .tl-row.sel { background: var(--accent-soft); }
+      .tl-file { position: absolute; left: 0; top: 50%; height: 16px; margin-top: -8px; border-radius: 4px; background: var(--accent-soft); border: 1px solid var(--accent);
+        color: var(--accent); font-size: 10.5px; line-height: 14px; padding: 0 6px; overflow: hidden; white-space: nowrap; pointer-events: none; }
+      .tl-hint { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; color: var(--dim); font-size: 12px; pointer-events: none; white-space: nowrap; overflow: hidden; }
+      .tl-file + .tl-hint { top: calc(50% + 12px); transform: none; }
       #tl-ruler { position: absolute; left: 0; right: 0; top: 0; height: 18px; border-bottom: 1px solid var(--line); }
       #tl-ruler .tick { position: absolute; top: 0; height: 18px; border-left: 1px solid var(--line); font: 10px var(--mono); color: var(--dim); padding-left: 3px; }
       #tl-keys { position: absolute; left: 0; right: 0; top: 18px; bottom: 0; }
@@ -163,8 +204,8 @@
       #tl-keys .key { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; transform: rotate(45deg); background: var(--surface-2); border: 2px solid var(--accent); cursor: ew-resize; }
       #tl-keys .key.sel { background: var(--accent); }
       #tl-keys .key.loop-end { opacity: 0.4; border-style: dashed; cursor: default; }
+      #tl-keys .key.ghost { width: 10px; height: 10px; margin: -5px 0 0 -5px; border-width: 1.5px; opacity: 0.6; pointer-events: none; }
       #tl-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ff4d5e; pointer-events: none; }
-      #tl-empty { position: absolute; left: 0; right: 0; top: 24px; text-align: center; color: var(--dim); font-size: 12px; pointer-events: none; }
     </style>
   </head>
   <body>
@@ -177,7 +218,8 @@
         <button id="redo" class="icon" title="重做（⇧⌘Z）">↷</button>
         <span class="sep"></span>
         <span class="dim">镜头</span>
-        <button data-frame="full">全身</button>
+        <button id="frame-all" data-frame="all" title="台上所有人都拍进来（⇧F）" hidden>全员</button>
+        <button data-frame="full" title="选中的人的全身（F）">全身</button>
         <button data-frame="half">半身</button>
         <button data-frame="face">脸</button>
         <button data-frame="hand">手</button>
@@ -207,6 +249,8 @@
       <main id="view">
         <canvas id="scene"></canvas>
         <svg id="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="cast-names"></div>
+        <div id="cast-bar"></div>
         <div id="hover-label" hidden></div>
         <div id="view-hint">左键拖：转镜头 · 右键或两指拖：平移 · 滚轮或捏合：缩放 · 双击她：以那里为中心</div>
         <div id="busy">正在加载…</div>
@@ -237,11 +281,13 @@
           <button id="tl-take" title="把播放到这一帧的姿势取出来接着改">取出这一帧</button>
           <button id="tl-clear" title="清空时间轴，开始做新动作">新动作</button>
         </div>
-        <div id="tl-track">
-          <div id="tl-ruler"></div>
-          <div id="tl-keys"></div>
-          <div id="tl-head"></div>
-          <div id="tl-empty"></div>
+        <div id="tl-body">
+          <div id="tl-labels" hidden></div>
+          <div id="tl-track">
+            <div id="tl-ruler"></div>
+            <div id="tl-keys"></div>
+            <div id="tl-head"></div>
+          </div>
         </div>
       </footer>
     </div>
