@@ -5,6 +5,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+import { type ChatFeature, setupChat } from "./chat";
+
 import {
     type AppConfig,
     ARM_SLIDERS,
@@ -12,6 +14,7 @@ import {
     armPoseFor,
     DEFAULT_CONFIG,
     type ModelSettings,
+    normalizeChatSettings,
     type PanelState,
     partChoiceFor,
     type PetStatus,
@@ -62,7 +65,8 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
         ...DEFAULT_CONFIG,
         ...rest,
         armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) },
-        modelSettings
+        modelSettings,
+        chat: normalizeChatSettings(raw.chat)
     } as AppConfig;
     if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
     merged.rotation = Number.isFinite(Number(merged.rotation)) ? wrapDegrees(Number(merged.rotation)) : 0;
@@ -907,6 +911,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
     };
     return [
         ...(forTray ? [hideItem, { type: "separator" as const }] : []),
+        ...(chat ? [...chat.menuItems(), { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
         { label: "衣柜", submenu: wardrobeMenu() },
         { label: "隐藏部件…", enabled: !!config.currentModel, click: () => openParts() },
@@ -1097,6 +1102,18 @@ function registerIpc(): void {
     ipcMain.on("parts:blink", (_e, target: unknown) => pet?.webContents.send("pet:parts-blink", target ?? null));
 }
 
+// ---------- 对话 ----------
+
+let chat: ChatFeature | null = null;
+
+function loadPage(win: BrowserWindow, page: string, hash: string): void {
+    if (process.env["ELECTRON_RENDERER_URL"]) {
+        void win.loadURL(`${process.env["ELECTRON_RENDERER_URL"]}/${page}#${hash}`);
+    } else {
+        void win.loadFile(join(here, "../renderer", page), { hash });
+    }
+}
+
 // ---------- 启动 ----------
 
 app.whenReady().then(() => {
@@ -1105,6 +1122,15 @@ app.whenReady().then(() => {
     watchConfig();
     registerLocalProtocol();
     registerIpc();
+    chat = setupChat({
+        getConfig: () => config,
+        saveConfig,
+        getPet: () => pet,
+        showPet,
+        isHidden: () => hidden,
+        preload: join(here, "../preload/index.cjs"),
+        loadPage
+    });
     createPetWindow();
     createTray();
     registerShortcut();
@@ -1163,6 +1189,12 @@ app.on("will-quit", () => {
     watcher.stop();
 });
 
-app.on("before-quit", () => {
+// Before quitting, let the chat log the reply in progress and fold the conversation into memory
+let quitting = false;
+app.on("before-quit", (e) => {
     if (saveTimer) saveConfig(); // flush changes that are still waiting to be written
+    if (quitting || !chat) return;
+    quitting = true;
+    e.preventDefault();
+    void chat.shutdown().finally(() => app.quit());
 });

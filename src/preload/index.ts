@@ -1,10 +1,62 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+import type {
+    ChatContext,
+    ChatEvent,
+    ChatSettings,
+    ChatSource,
+    ChatStatus,
+    InterruptReason,
+    LogEntry,
+    Playback,
+    SendMeta
+} from "../shared/chat";
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
+
+/**
+ * Talking with her. The pet, "home", voice and the chat windows all use this one conversation.
+ * Every reply arrives as events: start → sentence × n → end (an `error` comes right before an `end` with reason "error").
+ */
+const chat = {
+    /** Send what the user said; resolves to the new turn's id (null if the text was empty) */
+    send: (text: string, source: ChatSource = "pet", meta?: SendMeta): Promise<number | null> => ipcRenderer.invoke("chat:send", text, source, meta),
+    /** Stop the reply being written or spoken; what was already said is kept, cut where it stopped */
+    interrupt: (reason: InterruptReason = "manual"): void => ipcRenderer.send("chat:interrupt", reason),
+    /** "Home": where she is and the furniture she can walk to; null when she leaves home */
+    setContext: (ctx: ChatContext | null): void => ipcRenderer.send("chat:set-context", ctx),
+    /** Voice: playback progress of a sentence (re-broadcast to every window as a `playback` event) */
+    reportPlayback: (p: Playback): void => ipcRenderer.send("chat:playback", p),
+    onEvent: (cb: (e: ChatEvent) => void): (() => void) => {
+        const listener = (_e: unknown, ev: ChatEvent): void => cb(ev);
+        ipcRenderer.on("chat:event", listener);
+        return () => ipcRenderer.off("chat:event", listener);
+    },
+    /** The user clicked her (mentioned to Claude in the next message) */
+    notePoke: (): void => ipcRenderer.send("chat:poke"),
+    /** The pet finished loading; resolves to true when she will greet on her own (skip the local greeting) */
+    petReady: (): Promise<boolean> => ipcRenderer.invoke("chat:pet-ready"),
+    /** The global shortcut or the menu asks the pet to open the input bar */
+    onOpenInput: (cb: () => void): void => {
+        ipcRenderer.on("chat:open-input", () => cb());
+    },
+    status: (): Promise<ChatStatus> => ipcRenderer.invoke("chat:status"),
+    onStatus: (cb: (s: ChatStatus) => void): void => {
+        ipcRenderer.on("chat:status", (_e, s: ChatStatus) => cb(s));
+    },
+    setSettings: (patch: Partial<ChatSettings>): Promise<ChatStatus> => ipcRenderer.invoke("chat:set-settings", patch),
+    /** Checks the key with Claude (free) and saves it encrypted */
+    setKey: (key: string): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke("chat:set-key", key),
+    clearKey: (): Promise<ChatStatus> => ipcRenderer.invoke("chat:clear-key"),
+    historyDays: (): Promise<string[]> => ipcRenderer.invoke("chat:history-days"),
+    historyDay: (day: string): Promise<LogEntry[]> => ipcRenderer.invoke("chat:history-day", day),
+    openMemory: (): void => ipcRenderer.send("chat:open-memory"),
+    openWindow: (kind: "history" | "settings"): void => ipcRenderer.send("chat:open-window", kind),
+    consolidate: (): Promise<void> => ipcRenderer.invoke("chat:consolidate")
+};
 
 // One API shared by the pet window and the tuning panel
 const api = {
@@ -89,7 +141,9 @@ const api = {
     partsBlink: (target: PartTarget): void => ipcRenderer.send("parts:blink", target),
     onPartsRefresh: (cb: () => void): void => {
         ipcRenderer.on("parts:refresh", () => cb());
-    }
+    },
+
+    chat
 };
 
 export type CompanionApi = typeof api;

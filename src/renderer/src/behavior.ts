@@ -3,6 +3,7 @@
 import { Quaternion, Vector3, Matrix } from "@babylonjs/core/Maths/math.vector";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
+import type { Action, Emotion } from "../../shared/chat";
 import type { ArmPose } from "../../shared/config";
 import { createArmPoser } from "./armPose";
 import type { Motion } from "./motion";
@@ -46,6 +47,46 @@ const MORPH_NAMES = {
     surprised: ["びっくり", "驚き", "惊讶", "惊", "surprised"]
 };
 
+/**
+ * Facial morphs for each emotion in her replies. Each entry lists alternative names (the first one the
+ * model has is used) and the weight to blend to. Models name morphs differently; missing ones are skipped.
+ */
+const EMOTION_MORPHS: Record<Emotion, { names: string[]; weight: number }[]> = {
+    平静: [],
+    微笑: [
+        { names: ["にこり", "微笑", "smile"], weight: 0.55 },
+        { names: ["口角上げ", "嘴角上扬", "mouth_smile"], weight: 0.4 }
+    ],
+    轻笑: [
+        { names: ["にこり", "微笑", "smile"], weight: 0.85 },
+        { names: ["笑い", "笑眼", "eye_smile"], weight: 0.45 },
+        { names: ["にやり", "坏笑", "口角上げ", "嘴角上扬"], weight: 0.35 }
+    ],
+    害羞: [
+        { names: ["照れ", "頬染め", "脸红", "blush"], weight: 0.85 },
+        { names: ["にこり", "微笑", "smile"], weight: 0.3 },
+        { names: ["困る", "为难"], weight: 0.25 }
+    ],
+    不悦: [
+        { names: ["じと目", "ジト目", "半眼"], weight: 0.45 },
+        { names: ["怒り", "生气", "angry"], weight: 0.35 },
+        { names: ["口角下げ", "嘴角下垂", "∧"], weight: 0.35 }
+    ],
+    惊讶: [
+        { names: ["びっくり", "驚き", "惊讶", "瞳小"], weight: 0.6 },
+        { names: ["上", "眉上", "brow_up"], weight: 0.55 }
+    ],
+    哀伤: [
+        { names: ["困る", "为难", "悲しい", "伤心", "sad"], weight: 0.65 },
+        { names: ["口角下げ", "嘴角下垂"], weight: 0.3 },
+        { names: ["なごみ", "和み", "眯眼"], weight: 0.2 }
+    ],
+    思考: [
+        { names: ["真面目", "认真", "serious"], weight: 0.5 },
+        { names: ["困る", "为难"], weight: 0.15 }
+    ]
+};
+
 function findBone(stage: Stage, names: string[]): IMmdRuntimeBone | null {
     const bones = stage.model?.runtimeBones ?? [];
     for (const n of names) {
@@ -66,6 +107,10 @@ const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(
 export interface Behavior {
     /** 被点击时调用：歪头 + 微笑 */
     poke(): void;
+    /** Blend her face to an emotion from a reply (平静 = neutral) */
+    setEmotion(e: Emotion): void;
+    /** Nod, shake or tilt her head; the actions that need VMD motions are ignored for now */
+    doAction(a: Action): void;
     /** 嘴巴张开程度 0..1，后面接语音时用 */
     setMouthOpen(v: number): void;
     /** Called live while the tuning panel's sliders move */
@@ -114,6 +159,29 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
         console.info(`[motion] chest ${chestSpring ? "spring (no chest physics)" : chestPair ? "uses the model's physics" : "bones not found"}`);
     }
     const missing = [...Object.entries(bones), ...Object.entries(morphs)].filter(([, v]) => !v).map(([k]) => MISSING_LABELS[k] ?? k);
+
+    // Emotion morphs this model has: name -> current weight, and the weights to blend towards
+    const emotionMorphs = new Map<Emotion, { name: string; weight: number }[]>();
+    const faceWeights = new Map<string, number>();
+    for (const [emotion, groups] of Object.entries(EMOTION_MORPHS) as [Emotion, { names: string[]; weight: number }[]][]) {
+        const found: { name: string; weight: number }[] = [];
+        for (const g of groups) {
+            const name = findMorph(stage, g.names);
+            // The poke smile and blinking are driven separately; don't fight over them
+            if (name && name !== morphs.blink && !found.some((f) => f.name === name)) found.push({ name, weight: g.weight });
+        }
+        emotionMorphs.set(emotion, found);
+        for (const f of found) faceWeights.set(f.name, 0);
+    }
+    let faceTarget = new Map<string, number>();
+    if (window.companion.debug) {
+        const summary = [...emotionMorphs].map(([e, f]) => `${e}=${f.map((x) => x.name).join("+") || "（无）"}`).join("  ");
+        console.info("[表情] 情绪对应的表情：", summary);
+    }
+
+    // Head actions from replies: nod / shake / tilt
+    let actionKind: "nod" | "shake" | "tilt" | null = null;
+    let actionT = -1;
     if (missing.length) console.warn("[弗洛洛] 没找到:", missing.join("、"), "（打开开发者工具看实际名字后改 behavior.ts）");
 
     // ---- 视线目标：主进程推来的鼠标位置（窗口坐标） ----
@@ -253,8 +321,27 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
             else tilt = Math.sin(Math.min(1, k * 3) * Math.PI * 0.5) * (1 - k) * 0.18;
         }
 
-        apply(bones.neck, Quaternion.RotationYawPitchRollToRef(look.yaw * 0.4, look.pitch * 0.4, 0, tmpQ).clone());
-        apply(bones.head, Quaternion.RotationYawPitchRollToRef(look.yaw * 0.6, look.pitch * 0.6, tilt, tmpQ).clone());
+        // ---- 回复里的动作：点头、摇头、歪头 ----
+        let nod = 0;
+        let shake = 0;
+        if (actionT >= 0 && actionKind) {
+            const dur = actionKind === "tilt" ? 1600 : 900;
+            const k = (now - actionT) / dur;
+            if (k >= 1) {
+                actionT = -1;
+                actionKind = null;
+            } else if (actionKind === "nod") {
+                // Two dips, the second smaller (positive pitch = looking down)
+                nod = Math.sin(k * Math.PI * 2) ** 2 * (1 - k * 0.5) * 0.16;
+            } else if (actionKind === "shake") {
+                shake = Math.sin(k * Math.PI * 4) * (1 - k) * 0.16;
+            } else {
+                tilt += Math.sin(Math.min(1, k * 3) * Math.PI * 0.5) * (1 - k) * 0.16;
+            }
+        }
+
+        apply(bones.neck, Quaternion.RotationYawPitchRollToRef(look.yaw * 0.4 + shake * 0.3, look.pitch * 0.4 + nod * 0.3, 0, tmpQ).clone());
+        apply(bones.head, Quaternion.RotationYawPitchRollToRef(look.yaw * 0.6 + shake * 0.7, look.pitch * 0.6 + nod * 0.7, tilt, tmpQ).clone());
         apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(look.yaw * 0.35, look.pitch * 0.35, 0, tmpQ).clone());
 
         // ---- 呼吸和轻微摇摆 ----
@@ -280,7 +367,16 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
             }
         }
         if (morphs.blink) model.morph.setMorphWeight(morphs.blink, clamp(blink, 0, 1));
-        if (morphs.smile) model.morph.setMorphWeight(morphs.smile, pokeT >= 0 ? 0.7 : 0);
+
+        // ---- 表情：慢慢过渡到回复里的情绪 ----
+        for (const [name, w] of faceWeights) {
+            let next = w + ((faceTarget.get(name) ?? 0) - w) * 0.1;
+            if (Math.abs(next) < 1e-3) next = 0;
+            faceWeights.set(name, next);
+            // Only touch a morph while we use it, so an idle VMD can still animate it otherwise
+            if (name !== morphs.smile && (next !== 0 || w !== 0)) model.morph.setMorphWeight(name, next);
+        }
+        if (morphs.smile) model.morph.setMorphWeight(morphs.smile, Math.max(pokeT >= 0 ? 0.7 : 0, faceWeights.get(morphs.smile) ?? 0));
         if (morphs.mouthA) model.morph.setMorphWeight(morphs.mouthA, mouthOpen);
         if (surprised && motion) model.morph.setMorphWeight(surprised, clamp(0.35 * motion.held + 0.6 * motion.air, 0, 1));
     }
@@ -291,6 +387,15 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
     return {
         poke(): void {
             pokeT = performance.now();
+        },
+        setEmotion(e: Emotion): void {
+            faceTarget = new Map((emotionMorphs.get(e) ?? []).map((f) => [f.name, f.weight]));
+        },
+        doAction(a: Action): void {
+            const kind = a === "点头" ? "nod" : a === "摇头" ? "shake" : a === "歪头" ? "tilt" : null;
+            if (!kind) return; // 抬手指挥 / 抱臂 / 行礼 need VMD motions (not yet)
+            actionKind = kind;
+            actionT = performance.now();
         },
         setMouthOpen(v: number): void {
             mouthOpen = clamp(v, 0, 1);

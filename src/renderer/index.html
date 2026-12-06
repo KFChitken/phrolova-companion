@@ -10,13 +10,58 @@
       canvas { width: 100%; height: 100%; display: block; outline: none; }
       body { transition: opacity .4s; }
       body.faded { opacity: 0; }
-      #bubble {
-        position: absolute; left: 50%; top: 6%; transform: translateX(-50%);
-        max-width: 80%; padding: 8px 12px; border-radius: 12px;
-        background: rgba(24, 16, 32, 0.82); color: #f3e9ff; font: 13px/1.5 -apple-system, "PingFang SC", sans-serif;
-        opacity: 0; transition: opacity .25s; pointer-events: none; white-space: pre-wrap; text-align: center;
+      /* Chat-app style speech bubble and input bar; light or dark with the system appearance */
+      :root {
+        --glass: rgba(255, 255, 255, 0.9); --glass-line: rgba(16, 24, 40, 0.08); --ink: #1c1e22; --ink-dim: #8a9099;
+        --accent: #2f6bff; --accent-2: #19b5ff;
       }
-      #bubble.show { opacity: 1; }
+      @media (prefers-color-scheme: dark) {
+        :root { --glass: rgba(32, 34, 39, 0.9); --glass-line: rgba(255, 255, 255, 0.1); --ink: #eceef2; --ink-dim: #8b919c; --accent: #4d86ff; --accent-2: #2cc2ff; }
+      }
+      #bubble {
+        position: absolute; left: 50%; top: 6%; transform: translateX(-50%) translateY(4px);
+        max-width: 78%; padding: 8px 13px; border-radius: 16px;
+        background: var(--glass); color: var(--ink); font: 13px/1.55 -apple-system, "PingFang SC", sans-serif;
+        border: 1px solid var(--glass-line); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+        backdrop-filter: blur(14px) saturate(1.5);
+        opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; white-space: pre-wrap; text-align: center;
+      }
+      #bubble::before {
+        /* a thin blue-cyan line along the top edge */
+        content: ""; position: absolute; left: 14px; right: 14px; top: -1px; height: 2px; border-radius: 2px;
+        background: linear-gradient(90deg, var(--accent), var(--accent-2)); opacity: 0.8;
+      }
+      #bubble.show { opacity: 1; transform: translateX(-50%); }
+      #bubble.thinking { color: var(--ink-dim); letter-spacing: 2px; animation: breathe 1.2s ease-in-out infinite; }
+      @keyframes breathe { 50% { opacity: 0.55; } }
+      #chat-input {
+        position: absolute; left: 12px; right: 12px; bottom: 10px; margin: 0;
+        display: none; flex-direction: column; gap: 6px;
+      }
+      #chat-input.show { display: flex; }
+      #chat-input .row {
+        display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 14px; border-radius: 999px;
+        background: var(--glass); border: 1px solid var(--glass-line); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+        backdrop-filter: blur(14px) saturate(1.5);
+      }
+      #chat-input .row:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(47, 107, 255, 0.18), 0 6px 20px rgba(0, 0, 0, 0.2); }
+      #chat-input input {
+        flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--ink);
+        font: 13px/28px -apple-system, "PingFang SC", sans-serif;
+      }
+      #chat-input input::placeholder { color: var(--ink-dim); }
+      #chat-input .accessories { display: flex; gap: 4px; }
+      #chat-input .accessories:empty { display: none; }
+      #chat-input button, #chat-input .accessories > * {
+        width: 28px; height: 28px; border: 0; border-radius: 50%; padding: 0; cursor: pointer;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font: 600 15px/28px -apple-system, sans-serif;
+      }
+      #chat-input button:hover { filter: brightness(1.08); }
+      #chat-hint {
+        display: none; align-self: center; padding: 3px 12px; border-radius: 999px; cursor: pointer;
+        background: var(--glass); border: 1px solid var(--glass-line); color: var(--accent); font: 12px/1.6 -apple-system, "PingFang SC", sans-serif;
+        backdrop-filter: blur(14px);
+      }
       #empty {
         position: absolute; inset: auto 12px 24px 12px; padding: 12px; border-radius: 12px;
         background: rgba(24, 16, 32, 0.85); color: #f3e9ff; font: 13px/1.6 -apple-system, "PingFang SC", sans-serif;
@@ -27,7 +72,15 @@
   <body>
     <canvas id="stage"></canvas>
     <div id="bubble"></div>
-    <div id="empty">还没有模型。<br />点这里或右键 →「添加模型（PMX）」<br />选择从模之屋下载并解压的弗洛洛 .pmx 文件</div>
+    <form id="chat-input" class="ui" autocomplete="off">
+      <div id="chat-hint">还没有填 API 密钥 · 点这里打开对话设置</div>
+      <div class="row">
+        <input id="chat-text" type="text" maxlength="500" placeholder="和她说点什么……" spellcheck="false" />
+        <div class="accessories" id="chat-accessories"></div>
+        <button type="submit" title="发送（回车）">↑</button>
+      </div>
+    </form>
+    <div id="empty" class="ui">还没有模型。<br />点这里或右键 →「添加模型（PMX）」<br />选择从模之屋下载并解压的弗洛洛 .pmx 文件</div>
     <script type="module" src="./src/main.ts"></script>
   </body>
 </html>
