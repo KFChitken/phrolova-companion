@@ -35,6 +35,7 @@ export class Listener {
     private abort: AbortController | null = null;
     /** Bumped on every start and end, so a slow microphone that opens after a cancel is let go */
     private gen = 0;
+    private readonly watchers = new Set<(phase: ListenPhase) => void>();
 
     constructor(private readonly opts: ListenerOptions) {}
 
@@ -42,10 +43,17 @@ export class Listener {
         return this.phase !== "idle";
     }
 
+    /** Also tell `cb` about every phase change, however short (returns a function that stops it) */
+    watch(cb: (phase: ListenPhase) => void): () => void {
+        this.watchers.add(cb);
+        return () => this.watchers.delete(cb);
+    }
+
     private setPhase(phase: ListenPhase): void {
         if (phase === this.phase) return;
         this.phase = phase;
         this.opts.onPhase?.(phase);
+        for (const cb of this.watchers) cb(phase);
     }
 
     /** Listen for one sentence. `hold`: until finish() (button released), not until a pause */

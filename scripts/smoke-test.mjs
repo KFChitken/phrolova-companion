@@ -890,7 +890,9 @@ try {
     });
     check(!!mic && !mic.disabled && mic.title.includes("说话"), `the input bar has a mic button (${mic?.title})`);
 
-    // the shortcut while she is talking: she stops, listens, hears the sentence and answers it
+    // the shortcut while she is talking: she stops, listens, hears the sentence and answers it.
+    // Everything is recorded as it happens (phase changes and chat events), not by sampling:
+    // with the fake recognizer "thinking" lasts only a few milliseconds.
     const wasSpeaking = await run.pet.evaluate(async () => {
         const p = window.__phrolova;
         p.speak("这一句很长很长很长很长，还没有说完你就开口了。");
@@ -898,38 +900,60 @@ try {
         while (!p.voice.speaking && performance.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 30));
         return p.voice.speaking;
     });
-    await voiceHooks("h.listen()");
-    const listened = await run.pet.evaluate(async () => {
+    await run.pet.evaluate(() => {
         const p = window.__phrolova;
-        const t0 = performance.now();
-        const phases = new Set();
-        const placeholders = new Set();
-        let stoppedAfter = null;
         const input = document.getElementById("chat-text");
-        while (performance.now() - t0 < 15_000) {
-            await new Promise((r) => setTimeout(r, 30));
-            phases.add(p.ears.listener.phase);
-            placeholders.add(input.placeholder);
-            if (stoppedAfter === null && !p.voice.speaking) stoppedAfter = Math.round(performance.now() - t0);
-            if (phases.has("thinking") && p.ears.listener.phase === "idle") break;
-        }
-        return { phases: [...phases], placeholders: [...placeholders], stoppedAfter, open: document.getElementById("chat-input").classList.contains("show") };
+        const rec = { t0: performance.now(), phases: [], placeholders: [], stoppedAfter: null, turn: null, sentences: 0, started: 0, ended: null, mouthMax: 0 };
+        window.__listenRec = rec;
+        // the placeholder is set by the ears' own phase handler, which runs before watchers
+        rec.unwatch = p.ears.listener.watch((ph) => {
+            rec.phases.push(ph);
+            rec.placeholders.push(input.placeholder);
+        });
+        rec.unlisten = window.companion.chat.onEvent((e) => {
+            if (e.type === "user" && e.source === "voice") rec.turn = "next";
+            else if (e.type === "start" && rec.turn === "next") rec.turn = e.turnId;
+            else if (e.turnId !== rec.turn) return;
+            else if (e.type === "sentence") rec.sentences++;
+            else if (e.type === "playback" && e.phase === "start") rec.started++;
+            else if (e.type === "end") rec.ended = e.reason;
+        });
+        // she stops at once, and her mouth moves while she answers (both last long enough to sample)
+        rec.timer = setInterval(() => {
+            if (rec.stoppedAfter === null && !p.voice.speaking) rec.stoppedAfter = Math.round(performance.now() - rec.t0);
+            if (rec.started > 0) rec.mouthMax = Math.max(rec.mouthMax, ...Object.values(p.mouth.weights));
+        }, 20);
+    });
+    await voiceHooks("h.listen()");
+    // done when she has heard it, answered, and finished saying the answer
+    await run.pet
+        .waitForFunction(
+            () => {
+                const rec = window.__listenRec;
+                const p = window.__phrolova;
+                return rec.ended !== null && !p.voice.speaking && !p.chatUi.talking() && p.ears.listener.phase === "idle";
+            },
+            null,
+            { timeout: 35_000, polling: 100 }
+        )
+        .catch(() => undefined);
+    const listened = await run.pet.evaluate(() => {
+        const rec = window.__listenRec;
+        clearInterval(rec.timer);
+        rec.unwatch();
+        rec.unlisten?.();
+        const open = document.getElementById("chat-input").classList.contains("show");
+        const { phases, placeholders, stoppedAfter, sentences, started, ended, mouthMax } = rec;
+        return { phases, placeholders, stoppedAfter, sentences, started, ended, mouthMax, open };
     });
     check(wasSpeaking && listened.stoppedAfter !== null, `she stops talking when you start (${listened.stoppedAfter} ms)`);
-    check(["waiting", "speech", "thinking"].every((ph) => listened.phases.includes(ph)), `listening goes waiting → speech → thinking (${listened.phases.join(", ")})`);
+    const order = ["waiting", "speech", "thinking", "idle"].map((ph) => listened.phases.indexOf(ph));
+    check(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `listening goes waiting → speech → thinking (${listened.phases.join(", ")})`);
     check(listened.open && listened.placeholders.some((t) => t.includes("在听")), `the input bar shows she is listening (${listened.placeholders.join(" / ")})`);
-    const answered = await run.pet.evaluate(async () => {
-        const p = window.__phrolova;
-        const t0 = performance.now();
-        let spoke = false;
-        while (performance.now() - t0 < 20_000) {
-            await new Promise((r) => setTimeout(r, 50));
-            if (p.voice.speaking) spoke = true;
-            if (spoke && !p.voice.speaking && !p.chatUi.talking()) break;
-        }
-        return spoke;
-    });
-    check(answered, "she answers what she heard, out loud");
+    check(
+        listened.ended === "done" && listened.sentences > 0 && listened.started >= listened.sentences && listened.mouthMax > 0.1,
+        `she answers what she heard, out loud (${listened.sentences} sentences, ${listened.started} played, end ${listened.ended}, mouth ${listened.mouthMax.toFixed(2)})`
+    );
     await sleep(500);
     const heardLog = readdirSync(voiceLogDir).map((f) => readFileSync(join(voiceLogDir, f), "utf8")).join("");
     const heardLine = heardLog.split("\n").find((l) => l.includes("今天下雪了"));
