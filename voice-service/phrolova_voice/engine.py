@@ -290,11 +290,6 @@ class GsvEngine:
     def _load(self) -> None:
         t0 = time.perf_counter()
         try:
-            if self.prepare is not None:
-                try:
-                    self.installed = self.prepare(self.installed)
-                except Exception:
-                    log.exception("could not refresh reference clips; using the ones on disk")
             from gsv_tts import TTS, cut_text
             from gsv_tts.LangSegment import LangSegment
 
@@ -324,6 +319,35 @@ class GsvEngine:
             log.exception("voice failed to load")
             self.error = f"{type(err).__name__}: {err}"
             self.state = "error"
+            return
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Take in reference clips added or replaced since setup, once she can already speak.
+
+        The wiki CDN can take minutes, so this runs after loading: until a clip arrives its
+        emotion keeps the clip it had (or falls back to calm).
+        """
+        if self.prepare is None:
+            return
+        try:
+            new = self.prepare(self.installed)
+        except Exception:
+            log.exception("could not refresh reference clips; using the ones on disk")
+            return
+        changed = [e for e, ref in new.refs.items() if self.installed.refs.get(e) != ref]
+        if not changed:
+            return
+        with self._lock:
+            self.installed = new
+        for emotion in changed:
+            try:
+                with self._lock:  # one at a time, between whatever she is saying
+                    for _ in self._synth("嗯。", emotion, 1.0, None):
+                        pass
+            except Exception:
+                log.exception("new reference clip for %s did not warm up", emotion)
+        log.info("reference clips updated: %s", ", ".join(changed))
 
     def _synth(self, text: str, emotion: str | None, speed: float, cancel: threading.Event | None):
         # timbre from the calm clip, delivery (emotion) from the emotion's own clip

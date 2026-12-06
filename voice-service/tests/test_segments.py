@@ -193,3 +193,28 @@ def test_stream_stops_when_cancelled_between_segments():
         cancel.set()
     assert len(got) == 1 and [c["text"] for c in e._tts.calls] == [a]
     assert e._lock.acquire(blocking=False)
+
+
+def test_refresh_takes_in_new_clips_after_loading_and_warms_them():
+    calm = (Path("calm.wav"), "平静的话。")
+    shy = (Path("shy-2.wav"), "害羞的话。")
+    e = engine({"嗯。": [whole("嗯。", 0.3)]})
+    e.prepare = lambda inst: Installed(inst.gpt, inst.sovits, {"平静": calm, "害羞": shy})
+    e.refresh()
+    assert e.installed.ref_for("害羞") == shy
+    warmed = [c for c in e._tts.calls if c["text"] == "嗯。"]
+    assert [c["prompt_audio_path"] for c in warmed] == ["shy-2.wav"]
+    e.refresh()  # nothing new: no more warm-ups
+    assert len([c for c in e._tts.calls if c["text"] == "嗯。"]) == 1
+
+
+def test_refresh_keeps_the_old_clips_when_fetching_fails():
+    e = engine({})
+    before = e.installed
+
+    def broken(inst):
+        raise OSError("CDN down")
+
+    e.prepare = broken
+    e.refresh()
+    assert e.installed is before
