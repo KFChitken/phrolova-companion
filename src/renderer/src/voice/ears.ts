@@ -1,8 +1,10 @@
 // Talking to her out loud, in the pet and in her home: the mic button in the input bar and the
-// listening shortcut. A tap (or the shortcut) listens until you pause; holding the button listens
-// until you let go. Starting to talk stops her mid-sentence. What was heard is sent like typed text.
-import { cleanHeard, inSpokenLanguage, userEmotionFrom } from "../../../shared/listen";
-import type { VoiceStatus } from "../../../shared/voice";
+// listening shortcut. A tap (or the shortcut) starts listening; by default the sentence ends when you
+// press again (so pausing to think never sends it early), or, if chosen in the settings, after a pause.
+// Holding the button listens until you let go. Starting to talk stops her mid-sentence. What was heard
+// is sent like typed text.
+import { cleanHeard, type EndBy, inSpokenLanguage, userEmotionFrom, type VadOptions } from "../../../shared/listen";
+import { DEFAULT_VOICE, type VoiceStatus } from "../../../shared/voice";
 import type { ChatUi } from "../chatUi";
 import { prettyHotkey } from "../hotkey";
 import { Listener, type ListenOutcome, type ListenPhase } from "./listen";
@@ -10,15 +12,27 @@ import type { VoicePlayer } from "./player";
 
 const api = window.companion;
 
-/** A press shorter than this is a tap: listen until a pause instead of until release */
+/** A press shorter than this is a tap: the sentence ends like a shortcut press, not on release */
 const TAP_MS = 300;
 
-const PLACEHOLDER: Partial<Record<ListenPhase, string>> = {
-    opening: "正在打开麦克风……",
-    waiting: "说吧，我在听……",
-    speech: "在听……",
-    thinking: "正在听写……"
-};
+/** With "press again to send", someone may take a while to start: give up only after this */
+const PRESS_NO_SPEECH_MS = 15000;
+
+function placeholder(phase: ListenPhase, endBy: EndBy | null, again: string): string | undefined {
+    switch (phase) {
+        case "opening":
+            return "正在打开麦克风……";
+        case "waiting":
+            return endBy === "press" ? `说吧，我在听……说完${again}` : "说吧，我在听……";
+        case "speech":
+            if (endBy === "press") return `在听……说完${again}`;
+            return endBy === "release" ? "在听……松开就发" : "在听……";
+        case "thinking":
+            return "正在听写……";
+        default:
+            return undefined;
+    }
+}
 
 const MIC_ICON =
     '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>';
@@ -84,28 +98,47 @@ export function setupEars(o: EarsOptions): Ears {
     button.innerHTML = MIC_ICON;
     o.chatUi.input.addAccessory(button);
 
+    const isMac = navigator.platform.toLowerCase().includes("mac");
+    const settings = () => status?.settings ?? DEFAULT_VOICE;
+    const hotkeyText = () => (settings().listenHotkey ? prettyHotkey(settings().listenHotkey, isMac) : "");
+
+    /** How a tap or the shortcut ends a sentence, and the listening limits that go with it */
+    function mode(): { tap: EndBy; vad: Partial<VadOptions> } {
+        const s = settings();
+        return s.listenEnd === "pause"
+            ? { tap: "pause", vad: { endSilenceMs: Math.round(s.listenPause * 1000) } }
+            : { tap: "press", vad: { noSpeechMs: PRESS_NO_SPEECH_MS } };
+    }
+
+    function showPhase(phase: ListenPhase): void {
+        button.classList.toggle("on", phase === "waiting" || phase === "speech" || phase === "opening");
+        button.classList.toggle("thinking", phase === "thinking");
+        o.form.classList.toggle("listening", phase !== "idle");
+        if (phase !== "idle") {
+            window.clearTimeout(noteTimer);
+            const again = hotkeyText() ? `再按一次 ${hotkeyText()}（或点麦克风）` : "再点一下麦克风";
+            o.input.placeholder = placeholder(phase, listener.endBy, again) ?? defaultPlaceholder;
+        } else if (!noteTimer) {
+            o.input.placeholder = defaultPlaceholder;
+        }
+    }
+
     const listener = new Listener({
         endpoint: () => (status?.state === "ready" && status.stt === "ready" ? (status.endpoint ?? null) : null),
         micAccess: () => api.voice.micAccess(),
-        onPhase: (phase) => {
-            button.classList.toggle("on", phase === "waiting" || phase === "speech" || phase === "opening");
-            button.classList.toggle("thinking", phase === "thinking");
-            o.form.classList.toggle("listening", phase !== "idle");
-            if (phase !== "idle") {
-                window.clearTimeout(noteTimer);
-                o.input.placeholder = PLACEHOLDER[phase] ?? defaultPlaceholder;
-            } else if (!noteTimer) {
-                o.input.placeholder = defaultPlaceholder;
-            }
-        },
+        onPhase: (phase) => showPhase(phase),
         onLevel: (level) => button.style.setProperty("--level", level.toFixed(2))
     });
 
     function refresh(): void {
         const why = readyText(status);
-        const hotkey = status?.settings.listenHotkey ? `（${prettyHotkey(status.settings.listenHotkey, navigator.platform.toLowerCase().includes("mac"))}）` : "";
+        const hotkey = hotkeyText() ? `（快捷键 ${hotkeyText()}）` : "";
         button.disabled = !!why && !listener.active;
-        button.title = why ?? `点一下说话，说完停一下就好；也可以按住说，松开就发${hotkey}`;
+        button.title =
+            why ??
+            (mode().tap === "press"
+                ? `点一下开始说话，说完再点一下发出去；也可以按住说，松开就发${hotkey}`
+                : `点一下说话，说完停一下就发出去；也可以按住说，松开就发${hotkey}`);
     }
 
     /** A short note in the input bar where the placeholder goes */
@@ -152,7 +185,7 @@ export function setupEars(o: EarsOptions): Ears {
         }
     }
 
-    function start(hold: boolean): void {
+    function start(endBy: EndBy): void {
         const why = readyText(status);
         if (why) {
             o.chatUi.input.open();
@@ -160,10 +193,10 @@ export function setupEars(o: EarsOptions): Ears {
         }
         hush();
         if (!o.chatUi.input.isOpen()) o.chatUi.input.open();
-        void listener.listen(hold).then(handle);
+        void listener.listen(endBy, mode().vad).then(handle);
     }
 
-    // the button: tap to talk until a pause, or hold and let go
+    // the button: a tap starts it like the shortcut; or hold it and let go
     let pressedAt = 0;
     let holding = false;
     button.addEventListener("pointerdown", (e) => {
@@ -178,13 +211,17 @@ export function setupEars(o: EarsOptions): Ears {
         pressedAt = performance.now();
         holding = true;
         button.setPointerCapture(e.pointerId);
-        start(true);
+        start("release");
     });
     const release = (): void => {
         if (!holding) return;
         holding = false;
-        if (performance.now() - pressedAt < TAP_MS) listener.untilPause();
-        else listener.finish();
+        if (performance.now() - pressedAt < TAP_MS) {
+            listener.endOn(mode().tap);
+            if (listener.active) showPhase(listener.phase);
+        } else {
+            listener.finish();
+        }
     };
     button.addEventListener("pointerup", release);
     button.addEventListener("pointercancel", release);
@@ -196,7 +233,7 @@ export function setupEars(o: EarsOptions): Ears {
             if (listener.phase === "waiting" || listener.phase === "speech") listener.finish();
             return;
         }
-        start(false);
+        start(mode().tap);
     });
 
     o.input.addEventListener("keydown", (e) => {
@@ -216,7 +253,7 @@ export function setupEars(o: EarsOptions): Ears {
 
     return {
         listener,
-        listen: () => start(false),
+        listen: () => start(mode().tap),
         get ready() {
             return !readyText(status);
         }

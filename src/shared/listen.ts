@@ -14,7 +14,7 @@ export interface VadOptions {
     endSilenceMs: number;
     /** Nothing said for this long: give up */
     noSpeechMs: number;
-    /** A sentence never runs longer than this */
+    /** A sentence never runs longer than this (the voice service takes up to 60 s) */
     maxMs: number;
     /** Audio kept from before the onset, so the first syllable is not clipped */
     preRollMs: number;
@@ -27,12 +27,18 @@ export const DEFAULT_VAD: VadOptions = {
     minSpeechMs: 200,
     endSilenceMs: 600,
     noSpeechMs: 8000,
-    maxMs: 30000,
+    maxMs: 55000,
     preRollMs: 300,
     tailMs: 200
 };
 
 export type VadPhase = "waiting" | "speech" | "done" | "nothing";
+
+/**
+ * What ends a sentence: a pause, pressing the shortcut or the mic button again, or letting go of
+ * the held button. Only "pause" listens for quiet; "press" still gives up if nothing is said at all.
+ */
+export type EndBy = "pause" | "press" | "release";
 
 const CALIBRATION_FRAMES = 5;
 /** Louder than this is not a room any more: someone is talking from the first moment */
@@ -40,8 +46,8 @@ const MAX_FLOOR = 0.03;
 
 /**
  * Energy-based voice activity detection on 20 ms frames, with a noise floor that follows the room.
- * Feed it each frame's RMS level; `phase` says where the sentence is. In hold-to-talk mode
- * (`autoEnd` false) quiet never ends it: the caller does, when the button is released.
+ * Feed it each frame's RMS level; `phase` says where the sentence is. Unless it ends by a pause,
+ * quiet never ends it: the caller does (finish()), when the key is pressed again or the button let go.
  */
 export class Vad {
     phase: VadPhase = "waiting";
@@ -55,12 +61,12 @@ export class Vad {
     private speechFrames = 0;
     private lastLoud = 0;
 
-    private autoEnd: boolean;
+    endBy: EndBy;
     private readonly o: VadOptions;
 
-    constructor(autoEnd = true, options: VadOptions = DEFAULT_VAD) {
-        this.autoEnd = autoEnd;
-        this.o = options;
+    constructor(endBy: EndBy = "pause", options: Partial<VadOptions> = {}) {
+        this.endBy = endBy;
+        this.o = { ...DEFAULT_VAD, ...options };
     }
 
     private ms(n: number): number {
@@ -94,7 +100,7 @@ export class Vad {
                 this.speechFrames = this.loudRun;
                 this.lastLoud = i;
                 this.quietRun = 0;
-            } else if (this.autoEnd && i + 1 >= this.ms(this.o.noSpeechMs)) {
+            } else if (this.endBy !== "release" && i + 1 >= this.ms(this.o.noSpeechMs)) {
                 this.phase = "nothing";
             }
         } else if (rms > keep) {
@@ -103,7 +109,7 @@ export class Vad {
             this.quietRun = 0;
         } else {
             this.quietRun++;
-            if (this.autoEnd && this.quietRun >= this.ms(this.o.endSilenceMs)) {
+            if (this.endBy === "pause" && this.quietRun >= this.ms(this.o.endSilenceMs)) {
                 if (this.speechFrames >= this.ms(this.o.minSpeechMs)) this.finishAt();
                 else this.reset(); // a cough or a bump: keep waiting for the sentence
             }
@@ -112,9 +118,9 @@ export class Vad {
         return this.phase;
     }
 
-    /** From now on a pause ends the sentence (a tap on the button rather than a hold) */
-    untilPause(): void {
-        this.autoEnd = true;
+    /** It was a tap on the button, not a hold: from now on the sentence ends like that */
+    endOn(by: EndBy): void {
+        this.endBy = by;
     }
 
     /** The button was released or pressed again: end now */
