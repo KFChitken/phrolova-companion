@@ -10,7 +10,7 @@ import { boneLabel, findBoneName, handleNames, isMainBone, sideOf } from "../src
 import { FACE_PRESETS, resolvePreset } from "../src/shared/faces.ts";
 import { curlAngles, fingerBones } from "../src/shared/hands.ts";
 import { poseAt, slerp, type TimelineData } from "../src/shared/timeline.ts";
-import { sortLibrary } from "../src/shared/workshop.ts";
+import { folderTrail, sortLibrary } from "../src/shared/workshop.ts";
 import {
     besideFile,
     COMPANION_MAX_VMD,
@@ -18,10 +18,13 @@ import {
     findCompanions,
     libraryEntry,
     libraryFile,
+    libraryFolder,
+    listFolder,
     listKind,
     newFileName,
     readSidecar,
     shotName,
+    thumbBeside,
     vmdCounts
 } from "../src/main/workshopFiles.ts";
 
@@ -140,8 +143,8 @@ test("downloads dropped into 姿势 / 动作 as folders show up, and stay inside
     mkdirSync(pose("撮影ポーズ", "vmd版"), { recursive: true });
     mkdirSync(pose("__MACOSX", "撮影ポーズ"), { recursive: true });
     mkdirSync(pose(".hidden"), { recursive: true });
-    mkdirSync(pose("a", "b", "c", "d"), { recursive: true });
-    for (const f of ["站姿.vpd", "撮影ポーズ/02.vpd", "撮影ポーズ/10.vpd", "撮影ポーズ/readme.txt", "撮影ポーズ/vmd版/01.vmd", "__MACOSX/撮影ポーズ/._02.vpd", ".hidden/x.vpd", "a/b/c/deep.vpd", "a/b/c/d/too-deep.vpd"]) {
+    mkdirSync(pose("a", "b", "c", "d", "e", "f", "g", "h", "i"), { recursive: true });
+    for (const f of ["站姿.vpd", "撮影ポーズ/02.vpd", "撮影ポーズ/10.vpd", "撮影ポーズ/readme.txt", "撮影ポーズ/vmd版/01.vmd", "__MACOSX/撮影ポーズ/._02.vpd", ".hidden/x.vpd", "a/b/c/deep.vpd", "a/b/c/d/e/f/g/h/i/too-deep.vpd"]) {
         writeFileSync(pose(...f.split("/")), "x");
     }
     utimesSync(pose("站姿.vpd"), new Date(2020, 1, 1), new Date(2020, 1, 1));
@@ -169,13 +172,69 @@ test("downloads dropped into 姿势 / 动作 as folders show up, and stay inside
     assert.equal(libraryEntry(root, "pose", "撮影ポーズ/vmd版/01.vmd"), pose("撮影ポーズ", "vmd版", "01.vmd"));
     assert.equal(libraryEntry(root, "motion", "WAVEFILE/dance.vmd"), join(root, "动作", "WAVEFILE", "dance.vmd"));
     assert.equal(libraryEntry(root, "preset", "a.json"), join(root, "预设", "a.json"));
-    for (const bad of ["../config.json", "撮影ポーズ/../../x.vpd", "/etc/x.vpd", "a//b.vpd", ".hidden/x.vpd", "a\\b.vpd", "x.json", "x", "", "a/b/c/d/too-deep.vpd", "x\u0000.vpd"]) {
+    for (const bad of ["../config.json", "撮影ポーズ/../../x.vpd", "/etc/x.vpd", "a//b.vpd", ".hidden/x.vpd", "a\\b.vpd", "x.json", "x", "", "a/b/c/d/e/f/g/h/i/too-deep.vpd", "x\u0000.vpd"]) {
         assert.equal(libraryEntry(root, "pose", bad), null, `refuses ${JSON.stringify(bad)}`);
     }
     assert.equal(libraryEntry(root, "motion", "x.vpd"), null, "a motion is a .vmd");
     assert.equal(libraryEntry(root, "preset", "sub/p.json"), null, "presets are not looked for in folders");
     assert.equal(besideFile(pose("撮影ポーズ", "02.vpd"), ".png"), pose("撮影ポーズ", "02.png"));
     assert.equal(besideFile(pose("a.b", "x.VMD"), ".json"), pose("a.b", "x.json"));
+});
+
+test("a big pack is browsed one folder at a time, with pictures beside its poses", () => {
+    const root = mkdtempSync(join(tmpdir(), "workshop-"));
+    ensureLibrary(root);
+    const pose = (...p: string[]): string => join(root, "姿势", ...p);
+    // 合集/站 holds 30 poses with a pack's .jpg beside each; 合集/坐/椅子 is a folder in a folder; 合集/空 has none
+    mkdirSync(pose("合集", "站"), { recursive: true });
+    mkdirSync(pose("合集", "坐", "椅子"), { recursive: true });
+    mkdirSync(pose("合集", "空"), { recursive: true });
+    mkdirSync(pose("__MACOSX"), { recursive: true });
+    for (let i = 1; i <= 30; i++) {
+        writeFileSync(pose("合集", "站", `Stand ${i}.vmd`), "x");
+        writeFileSync(pose("合集", "站", `Stand ${i}.jpg`), "x");
+    }
+    writeFileSync(pose("合集", "站", "no picture.vmd"), "x");
+    writeFileSync(pose("合集", "坐", "椅子", "a.vmd"), "x");
+    writeFileSync(pose("合集", "坐", "b.vpd"), "x");
+    writeFileSync(pose("合集", "readme.txt"), "x");
+    writeFileSync(pose("__MACOSX", "x.vpd"), "x");
+    writeFileSync(pose("我的.vpd"), "x");
+    writeFileSync(pose("我的.png"), "x");
+
+    const top = listFolder(root, "pose", "");
+    assert.equal(top.folder, "");
+    assert.deepEqual(top.folders, [{ name: "合集", path: "合集", count: 33 }], "folders with how many poses are in them (all the way down), __MACOSX left out");
+    assert.deepEqual(top.files.map((f) => [f.rel, f.hasThumb]), [["我的.vpd", true]]);
+
+    const pack = listFolder(root, "pose", "合集");
+    assert.deepEqual(pack.folders.map((f) => [f.name, f.count]), [["站", 31], ["坐", 2]], "empty folders are left out, the rest in name order (pinyin: zhan, zuo)");
+    assert.deepEqual(pack.files, [], "readme.txt is not a pose");
+
+    const stand = listFolder(root, "pose", "合集/站");
+    assert.equal(stand.files.length, 31);
+    assert.deepEqual(stand.files.slice(0, 3).map((f) => f.name), ["no picture", "Stand 1", "Stand 2"].sort((a, b) => a.localeCompare(b, "zh", { numeric: true })));
+    assert.equal(stand.files.find((f) => f.name === "Stand 10")!.rel, "合集/站/Stand 10.vmd");
+    assert.equal(stand.files.find((f) => f.name === "Stand 10")!.hasThumb, true, "a pack's .jpg of the same name is its picture");
+    assert.equal(stand.files.find((f) => f.name === "no picture")!.hasThumb, false);
+    assert.equal(thumbBeside(pose("合集", "站", "Stand 3.vmd")), pose("合集", "站", "Stand 3.jpg"));
+    assert.equal(thumbBeside(pose("我的.vpd")), pose("我的.png"));
+    assert.equal(thumbBeside(pose("合集", "站", "no picture.vmd")), null);
+
+    // a folder that is gone, or a path that could reach outside: the top instead
+    for (const bad of ["没有这个", "../动作", "合集/../..", "/etc", ".hidden", "__MACOSX", "合集//站"]) {
+        assert.equal(listFolder(root, "pose", bad).folder, "", `falls back from ${JSON.stringify(bad)}`);
+    }
+    assert.equal(libraryFolder(root, "pose", "合集/站"), pose("合集", "站"));
+    assert.equal(libraryFolder(root, "pose", "a/b/c/d/e/f/g/h/i"), null, "deeper than the library looks");
+    assert.equal(libraryFolder(root, "preset", "sub"), null, "presets have no folders");
+    assert.equal(listFolder(root, "preset", "sub").folder, "");
+    assert.deepEqual(folderTrail("合集/坐/椅子"), [
+        { name: "合集", path: "合集" },
+        { name: "坐", path: "合集/坐" },
+        { name: "椅子", path: "合集/坐/椅子" }
+    ]);
+    assert.deepEqual(folderTrail(""), []);
 });
 
 test("only the workshop's own .json counts as a sidecar, and an older one is marked stale", () => {

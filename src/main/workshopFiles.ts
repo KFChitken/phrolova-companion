@@ -4,7 +4,20 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, rea
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 
-import { AUDIO_EXTS, LIBRARY_DEPTH, LIBRARY_EXT, LIBRARY_FOLDERS, LIBRARY_KINDS, LIBRARY_LIST_EXT, type LibraryKind, safeFileName } from "../shared/workshop.ts";
+import {
+    AUDIO_EXTS,
+    byName,
+    LIBRARY_DEPTH,
+    LIBRARY_EXT,
+    LIBRARY_FOLDERS,
+    LIBRARY_KINDS,
+    LIBRARY_LIST_EXT,
+    type LibraryFolder,
+    type LibraryKind,
+    safeFileName,
+    sortLibrary,
+    THUMB_EXT
+} from "../shared/workshop.ts";
 
 /** The folder of one kind of file (姿势 / 动作 / 预设 / 截图) */
 export function kindFolder(root: string, kind: LibraryKind): string {
@@ -52,7 +65,7 @@ export function libraryEntry(root: string, kind: LibraryKind, rel: string): stri
 }
 
 /** The workshop's own .json / .png beside a library file */
-export function besideFile(file: string, ext: ".json" | ".png"): string {
+export function besideFile(file: string, ext: ".json" | ".png" | ".jpg" | ".jpeg"): string {
     return file.slice(0, file.length - extname(file).length) + ext;
 }
 
@@ -109,6 +122,115 @@ export function listKind(root: string, kind: LibraryKind): LibraryEntry[] {
     };
     walk(base, "", 0);
     return out;
+}
+
+/**
+ * A folder inside a kind's folder, from its path as listed (「合集/站」; "" is the kind's folder itself), or null when
+ * the path could reach outside, is hidden, or is deeper than the library looks.
+ */
+export function libraryFolder(root: string, kind: LibraryKind, rel: string): string | null {
+    const folder = resolve(kindFolder(root, kind));
+    if (rel === "") return folder;
+    if (typeof rel !== "string" || rel.length > 600 || /[\\\u0000]/.test(rel)) return null;
+    const parts = rel.split("/");
+    if (parts.length > LIBRARY_DEPTH[kind] || parts.some((p) => !p || p.startsWith(".") || p.length > 255 || SKIP_FOLDERS.has(p))) return null;
+    const dir = resolve(folder, ...parts);
+    return dir.startsWith(folder + sep) ? dir : null;
+}
+
+/** The picture beside a pose / motion: the workshop's own .png, or a pack's .jpg of the same name */
+export function thumbBeside(file: string): string | null {
+    for (const ext of THUMB_EXT) {
+        const pic = besideFile(file, ext);
+        if (existsSync(pic)) return pic;
+    }
+    return null;
+}
+
+/** At most this many files are listed in one folder (the biggest folder of a 30,000-pose pack holds about 4,500) */
+export const FOLDER_MAX = 8000;
+
+/** Files of a kind in a folder and in the folders inside it, up to the library's depth (no stat: names only) */
+function countFiles(dir: string, exts: readonly string[], depthLeft: number, cap = 100_000): number {
+    let n = 0;
+    let entries;
+    try {
+        entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return 0;
+    }
+    for (const e of entries) {
+        if (e.name.startsWith(".")) continue;
+        if (e.isDirectory()) {
+            if (depthLeft > 0 && !SKIP_FOLDERS.has(e.name)) n += countFiles(join(dir, e.name), exts, depthLeft - 1, cap - n);
+        } else if (exts.includes(extname(e.name).toLowerCase())) n++;
+        if (n >= cap) break;
+    }
+    return n;
+}
+
+export interface FolderListing {
+    /** The folder shown ("" for the kind's folder); "" when the one asked for is gone or not allowed */
+    folder: string;
+    folders: LibraryFolder[];
+    /** Sorted the library's way (loose files newest first, a download's files in name order) */
+    files: (LibraryEntry & { hasThumb: boolean })[];
+    truncated: boolean;
+}
+
+/**
+ * One folder of a tab, the way the library browses a big pack: the folders in it (with how many files each holds)
+ * and its own files, not everything at once. Presets and screenshots have no folders.
+ */
+export function listFolder(root: string, kind: LibraryKind, rel: string): FolderListing {
+    let folder = LIBRARY_DEPTH[kind] > 0 ? rel : "";
+    let dir = libraryFolder(root, kind, folder);
+    if (!dir || !existsSync(dir)) {
+        folder = "";
+        dir = resolve(kindFolder(root, kind));
+    }
+    const empty: FolderListing = { folder, folders: [], files: [], truncated: false };
+    let entries;
+    try {
+        entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return empty;
+    }
+    const exts = LIBRARY_LIST_EXT[kind];
+    const depth = folder ? folder.split("/").length : 0;
+    const names = new Set(entries.map((e) => e.name.toLowerCase()));
+    const folders: LibraryFolder[] = [];
+    const files: FolderListing["files"] = [];
+    let truncated = false;
+    for (const entry of entries) {
+        const name = entry.name;
+        if (name.startsWith(".")) continue;
+        const file = join(dir, name);
+        if (entry.isDirectory()) {
+            if (depth < LIBRARY_DEPTH[kind] && !SKIP_FOLDERS.has(name)) {
+                const count = countFiles(file, exts, LIBRARY_DEPTH[kind] - depth - 1);
+                if (count) folders.push({ name, path: folder ? `${folder}/${name}` : name, count });
+            }
+            continue;
+        }
+        const ext = extname(name);
+        if (!exts.includes(ext.toLowerCase())) continue;
+        if (files.length >= FOLDER_MAX) {
+            truncated = true;
+            continue;
+        }
+        const base = name.slice(0, -ext.length);
+        try {
+            const st = statSync(file);
+            if (!st.isFile()) continue;
+            const hasThumb = kind === "shot" || (kind !== "preset" && THUMB_EXT.some((x) => names.has((base + x).toLowerCase())));
+            files.push({ name: base, rel: folder ? `${folder}/${name}` : name, folder, file, mtime: st.mtimeMs, hasThumb });
+        } catch {
+            // vanished while listing
+        }
+    }
+    folders.sort((a, b) => byName(a.name, b.name));
+    return { folder, folders, files: sortLibrary(files), truncated };
 }
 
 /** The workshop's .json next to a .vpd / .vmd, if it is one of ours; anything else is ignored */

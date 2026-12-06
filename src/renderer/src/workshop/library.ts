@@ -1,8 +1,9 @@
 // The left sidebar: what is saved in ~/Documents/弗洛洛工坊/ (poses, motions, light + render presets, screenshots).
 // Click to open, right-click to show in Finder or move to the Trash; the box at the bottom saves the current one
 // under a name. Poses and motions are MMD files, so .vpd / .vmd made elsewhere open too (「打开 .vpd / .vmd…」), and
-// a downloaded folder dropped into 姿势 / 动作 shows up as it is, under its folder's name. A dance opens with what came
-// with it in its folder: the camera, a face / lip-sync file (played on top) and the music.
+// a downloaded folder dropped into 姿势 / 动作 shows up as it is: browsed folder by folder (a pack of 30,000 poses
+// sorted into 80 kinds), with a path bar to go back up, a box to find by name, and pictures loaded as they scroll in.
+// A dance opens with what came with it in its folder: the camera, a face / lip-sync file (played on top) and the music.
 import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 
 import type { CompanionApi } from "../../../preload/index";
@@ -10,6 +11,8 @@ import { clonePose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
 import {
+    folderTrail,
+    type LibraryFolder,
     type LibraryItem,
     type LibraryKind,
     normalizeLight,
@@ -58,6 +61,13 @@ const SAVE_LABEL: Record<LibraryKind, { placeholder: string; button: string; emp
     shot: { placeholder: "", button: "截图", empty: "还没有截图。" }
 };
 const ICON: Record<LibraryKind, string> = { pose: "🧍", motion: "🎞", preset: "💡", shot: "🖼" };
+/** Tabs whose files may sit in folders (browsed one folder at a time) */
+const HAS_FOLDERS: Record<LibraryKind, boolean> = { pose: true, motion: true, preset: false, shot: false };
+/** The find box shows once a folder holds this many things */
+const FILTER_FROM = 24;
+/** Pictures kept in memory (each is a small data: URL) */
+const THUMB_CACHE = 800;
+const FOLDER_KEY = "workshop.libraryFolder";
 
 /** First few names of a list, for a toast */
 export function nameList(names: string[], max = 6): string {
@@ -68,7 +78,17 @@ export function nameList(names: string[], max = 6): string {
 export class Library {
     kind: LibraryKind = "pose";
     items: LibraryItem[] = [];
+    folders: LibraryFolder[] = [];
+    /** The folder each tab is in ("" = its top), kept across restarts */
+    folder: Record<LibraryKind, string> = { pose: "", motion: "", preset: "", shot: "" };
     private list = document.getElementById("lib-items")!;
+    private pathBar = document.getElementById("lib-path")!;
+    private filterBox = document.getElementById("lib-filter") as HTMLInputElement;
+    private truncated = false;
+    private thumbCache = new Map<string, string | null>();
+    private thumbQueue = new Set<HTMLElement>();
+    private thumbTimer = 0;
+    private thumbObserver = new IntersectionObserver((entries) => this.onVisible(entries), { root: this.list, rootMargin: "300px 0px" });
     private nameBox = document.getElementById("lib-name") as HTMLInputElement;
     private saveBtn = document.getElementById("lib-save-btn") as HTMLButtonElement;
     private menu: HTMLElement | null = null;
@@ -86,7 +106,20 @@ export class Library {
         });
         this.nameBox.addEventListener("input", () => this.disarm());
         document.getElementById("lib-import")!.addEventListener("click", () => void this.importFile());
-        document.getElementById("lib-reveal")!.addEventListener("click", () => deps.api.reveal(this.kind));
+        document.getElementById("lib-reveal")!.addEventListener("click", () => deps.api.reveal(this.kind, this.folder[this.kind] || undefined));
+        this.filterBox.addEventListener("input", () => this.render());
+        this.filterBox.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && this.filterBox.value) {
+                this.filterBox.value = "";
+                this.render();
+            }
+        });
+        try {
+            const saved = JSON.parse(localStorage.getItem(FOLDER_KEY) ?? "{}") as Record<string, unknown>;
+            for (const k of ["pose", "motion"] as const) if (typeof saved[k] === "string") this.folder[k] = saved[k];
+        } catch {
+            // nothing kept yet
+        }
         deps.api.onLibraryChanged(() => this.refreshSoon());
         window.addEventListener("focus", () => this.refreshSoon());
         window.addEventListener("pointerdown", (e) => {
@@ -102,6 +135,7 @@ export class Library {
         this.nameBox.placeholder = label.placeholder;
         this.nameBox.hidden = kind === "shot";
         this.disarm();
+        this.filterBox.value = "";
         const motionName = this.deps.motionName();
         if (kind === "motion" && motionName && !this.nameBox.value) this.nameBox.value = motionName;
         void this.refresh();
@@ -112,43 +146,171 @@ export class Library {
         this.refreshTimer = window.setTimeout(() => void this.refresh(), 200);
     }
 
+    /** Go into a folder of this tab ("" = its top) */
+    async goTo(folder: string): Promise<void> {
+        this.folder[this.kind] = folder;
+        this.filterBox.value = "";
+        this.rememberFolder();
+        await this.refresh();
+        this.list.scrollTop = 0;
+    }
+
+    private rememberFolder(): void {
+        try {
+            localStorage.setItem(FOLDER_KEY, JSON.stringify({ pose: this.folder.pose, motion: this.folder.motion }));
+        } catch {
+            // storage full or off: start at the top next time
+        }
+    }
+
     async refresh(): Promise<void> {
         const kind = this.kind;
-        const items = await this.deps.api.list(kind);
-        if (kind !== this.kind) return;
-        this.items = items;
-        if (!items.length) {
-            this.list.replaceChildren(el("div", { cls: "lib-empty", textContent: SAVE_LABEL[kind].empty }));
+        const asked = this.folder[kind];
+        const r = await this.deps.api.list(kind, asked);
+        if (kind !== this.kind || asked !== this.folder[kind]) return;
+        // the folder went away (moved, renamed): back to the top
+        if (r && r.folder !== asked) {
+            this.folder[kind] = r.folder;
+            this.rememberFolder();
+        }
+        this.items = r?.items ?? [];
+        this.folders = r?.folders ?? [];
+        this.truncated = !!r?.truncated;
+        this.render();
+    }
+
+    /** The path bar, the find box and the grid, from what was last listed */
+    private render(): void {
+        const kind = this.kind;
+        const folder = this.folder[kind];
+        this.renderPath(folder);
+        const big = this.items.length + this.folders.length >= FILTER_FROM;
+        this.filterBox.hidden = !big && !this.filterBox.value;
+        const q = this.filterBox.value.trim().toLowerCase();
+        const folders = q ? this.folders.filter((f) => f.name.toLowerCase().includes(q)) : this.folders;
+        const items = q ? this.items.filter((i) => i.name.toLowerCase().includes(q)) : this.items;
+        this.thumbObserver.disconnect();
+        this.thumbQueue.clear();
+        if (!folders.length && !items.length) {
+            const text = q ? `这个文件夹里没有名字带「${this.filterBox.value.trim()}」的` : folder ? "这个文件夹是空的。" : SAVE_LABEL[kind].empty;
+            this.list.replaceChildren(el("div", { cls: "lib-empty", textContent: text }));
             return;
         }
-        // items come sorted: loose files first, then each folder's (a download dropped in) under its name
-        const nodes: HTMLElement[] = [];
-        let folder = "";
-        for (const item of items) {
-            if (item.folder && item.folder !== folder) {
-                folder = item.folder;
-                nodes.push(el("div", { cls: "lib-folder", textContent: `📁 ${folder}`, title: folder }));
-            }
-            nodes.push(this.itemNode(item));
-        }
+        const nodes: HTMLElement[] = folders.map((f) => this.folderNode(f));
+        if (folders.length && items.length) nodes.push(el("div", { cls: "lib-sep" }));
+        for (const item of items) nodes.push(this.itemNode(item));
+        if (this.truncated) nodes.push(el("div", { cls: "lib-empty", textContent: "这个文件夹里的文件太多，只列出了前一部分。可以把它们分到几个子文件夹里。" }));
         this.list.replaceChildren(...nodes);
     }
 
+    private renderPath(folder: string): void {
+        if (!HAS_FOLDERS[this.kind] || !folder) {
+            this.pathBar.hidden = true;
+            this.pathBar.replaceChildren();
+            return;
+        }
+        this.pathBar.hidden = false;
+        const trail = folderTrail(folder);
+        const crumb = (name: string, path: string, here: boolean): HTMLElement => {
+            const b = el("button", { cls: here ? "crumb here" : "crumb", textContent: name, title: here ? folder : `回到「${name}」` });
+            if (!here) b.addEventListener("click", () => void this.goTo(path));
+            return b;
+        };
+        const parent = trail.length > 1 ? trail[trail.length - 2]!.path : "";
+        const up = el("button", { cls: "crumb up", textContent: "‹", title: "上一层" });
+        up.addEventListener("click", () => void this.goTo(parent));
+        // the way back up stays put; a long path scrolls, showing its end (where you are)
+        const path = el("div", { cls: "trail" }, crumb(SAVE_LABEL_SHORT[this.kind], "", false));
+        for (const [i, t] of trail.entries()) {
+            path.append(el("span", { cls: "crumb-sep", textContent: "›" }), crumb(t.name, t.path, i === trail.length - 1));
+        }
+        this.pathBar.replaceChildren(up, path);
+        path.scrollLeft = path.scrollWidth;
+    }
+
+    private folderNode(f: LibraryFolder): HTMLElement {
+        const node = el(
+            "div",
+            { cls: "lib-folder", title: `${f.path}\n${f.count} 个`, data: { path: f.path } },
+            el("span", { cls: "name", textContent: f.name }),
+            el("span", { cls: "count", textContent: `📁 ${f.count} 个` })
+        );
+        node.addEventListener("click", () => void this.goTo(f.path));
+        node.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            this.deps.api.reveal(this.kind, f.path);
+        });
+        return node;
+    }
+
     private itemNode(item: LibraryItem): HTMLElement {
-        const thumb = el("div", { cls: "thumb", textContent: item.thumb ? "" : ICON[item.kind] });
-        if (item.thumb) thumb.style.backgroundImage = `url("${item.thumb}")`;
+        const thumb = el("div", { cls: "thumb", textContent: ICON[item.kind] });
         const node = el(
             "div",
             { cls: "lib-item", title: `${item.file}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / 移到废纸篓`, data: { name: item.name, file: item.file } },
             thumb,
             el("div", { cls: "name", textContent: item.name })
         );
+        if (item.hasThumb) {
+            const cached = this.thumbCache.get(this.thumbKey(item));
+            if (cached !== undefined) this.setThumb(thumb, cached);
+            else this.thumbObserver.observe(node);
+        }
         node.addEventListener("click", () => void this.open(item));
         node.addEventListener("contextmenu", (e) => {
             e.preventDefault();
             this.openMenu(item, e.clientX, e.clientY);
         });
         return node;
+    }
+
+    // ---------- pictures, loaded as they scroll into view ----------
+
+    private thumbKey(item: { kind: LibraryKind; file: string; mtime: number }): string {
+        return `${item.kind}:${item.file}:${item.mtime}`;
+    }
+
+    private setThumb(thumb: HTMLElement, url: string | null): void {
+        if (!url) return;
+        thumb.textContent = "";
+        thumb.style.backgroundImage = `url("${url}")`;
+    }
+
+    private onVisible(entries: IntersectionObserverEntry[]): void {
+        for (const e of entries) {
+            const node = e.target as HTMLElement;
+            if (e.isIntersecting) this.thumbQueue.add(node);
+            else this.thumbQueue.delete(node);
+        }
+        if (this.thumbQueue.size && !this.thumbTimer) this.thumbTimer = window.setTimeout(() => void this.loadThumbs(), 30);
+    }
+
+    /** A batch of the pictures in view; the rest follow while they stay in view */
+    private async loadThumbs(): Promise<void> {
+        const kind = this.kind;
+        const nodes = [...this.thumbQueue].slice(0, 24);
+        const byFile = new Map(this.items.map((i) => [i.file, i]));
+        const batch = nodes.map((n) => byFile.get(n.dataset["file"] ?? "")).filter((i): i is LibraryItem => !!i);
+        for (const n of nodes) {
+            this.thumbQueue.delete(n);
+            this.thumbObserver.unobserve(n);
+        }
+        let urls: (string | null)[] = [];
+        try {
+            urls = batch.length ? await this.deps.api.thumbs(kind, batch.map((i) => i.file)) : [];
+        } catch {
+            // the window is closing
+        }
+        this.thumbTimer = 0;
+        if (kind !== this.kind) return;
+        for (const [i, item] of batch.entries()) {
+            const url = urls[i] ?? null;
+            this.thumbCache.set(this.thumbKey(item), url);
+            const node = nodes.find((n) => n.dataset["file"] === item.file);
+            if (node?.isConnected) this.setThumb(node.querySelector<HTMLElement>(".thumb")!, url);
+        }
+        while (this.thumbCache.size > THUMB_CACHE) this.thumbCache.delete(this.thumbCache.keys().next().value!);
+        if (this.thumbQueue.size) this.thumbTimer = window.setTimeout(() => void this.loadThumbs(), 0);
     }
 
     // ---------- right-click menu ----------
@@ -216,7 +378,7 @@ export class Library {
         }
         const opened = await this.openFile(r as FileData);
         // a file from elsewhere has no picture: take one of how it looks on her, the first time (a camera moves no one)
-        if (opened === true && !item.thumb && (item.kind === "pose" || item.kind === "motion")) this.thumbLater(item);
+        if (opened === true && !item.hasThumb && (item.kind === "pose" || item.kind === "motion")) this.thumbLater(item);
     }
 
     private thumbLater(item: LibraryItem): void {
@@ -488,7 +650,9 @@ export class Library {
         this.nameBox.value = result.name;
         const extra = skipped.length ? `（${nameList(skipped)} 的名字 MMD 文件存不下，记在旁边的 .json 里，在工坊里打开不会丢）` : "";
         toast(`存好了：${SAVE_LABEL_SHORT[kind]}「${result.name}」${extra}`, extra ? 5200 : 2600);
-        await this.refresh();
+        // saved right in 姿势 / 动作: show that folder so the new one is in view, on top
+        if (this.folder[kind]) await this.goTo("");
+        else await this.refresh();
     }
 
     /** A small picture of the view for the library */

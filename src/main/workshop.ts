@@ -9,11 +9,10 @@ import { type AppConfig, type ArmPose, armPoseFor } from "../shared/config";
 import {
     AUDIO_EXTS,
     isLibraryKind,
-    type LibraryItem,
     type LibraryKind,
+    type LibraryListing,
     LIBRARY_KINDS,
     normalizeWorkshop,
-    sortLibrary,
     type StageCompanion,
     type WorkshopSettings,
     type WorkshopState
@@ -25,10 +24,12 @@ import {
     kindFolder,
     libraryEntry,
     libraryFile,
-    listKind,
+    libraryFolder,
+    listFolder,
     newFileName,
     readSidecar,
-    shotName
+    shotName,
+    thumbBeside
 } from "./workshopFiles";
 
 export interface WorkshopDeps {
@@ -220,14 +221,14 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         watchLibrary();
     }
 
-    function item(kind: LibraryKind, f: { name: string; rel: string; folder: string; file: string; mtime: number }): LibraryItem {
-        let thumb: string | null = null;
-        const png = kind === "shot" ? f.file : kind === "preset" ? null : besideFile(f.file, ".png");
-        if (png && existsSync(png)) {
-            const img = nativeImage.createFromPath(png);
-            if (!img.isEmpty()) thumb = img.resize({ width: 160, quality: "good" }).toDataURL();
-        }
-        return { kind, name: f.name, file: f.rel, folder: f.folder, thumb, mtime: f.mtime };
+    /** A small picture of a library file as a data: URL (a screenshot itself, or the picture beside a pose / motion) */
+    function thumbOf(kind: LibraryKind, rel: string): string | null {
+        const file = libraryEntry(libraryDir(), kind, rel);
+        if (!file || kind === "preset") return null;
+        const pic = kind === "shot" ? file : thumbBeside(file);
+        if (!pic || !existsSync(pic)) return null;
+        const img = nativeImage.createFromPath(pic);
+        return img.isEmpty() ? null : img.resize({ width: 160, quality: "good" }).toDataURL();
     }
 
     // files that came with a dance (camera, face, music) may be anywhere the user opened a motion from: the window
@@ -312,9 +313,22 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const ext = extname(path).toLowerCase();
         return { kind: "audio", name: basename(path, extname(path)), ext, ref: companionRef(path) };
     });
-    ipcMain.handle("workshop:list", (_e, kind: unknown): LibraryItem[] => {
-        if (!isLibraryKind(kind)) return [];
-        return sortLibrary(listKind(libraryDir(), kind)).map((f) => item(kind, f));
+    /** One folder of a tab (`folder` from the kind's folder, "" for the top): its folders, then its own files */
+    ipcMain.handle("workshop:list", (_e, kind: unknown, folder: unknown = ""): LibraryListing | null => {
+        if (!isLibraryKind(kind)) return null;
+        const r = listFolder(libraryDir(), kind, typeof folder === "string" ? folder : "");
+        return {
+            kind,
+            folder: r.folder,
+            folders: r.folders,
+            items: r.files.map((f) => ({ kind, name: f.name, file: f.rel, folder: f.folder, thumb: null, hasThumb: f.hasThumb, mtime: f.mtime })),
+            truncated: r.truncated
+        };
+    });
+    /** Pictures for the items scrolled into view (a few dozen at a time, so a folder of thousands stays quick) */
+    ipcMain.handle("workshop:thumbs", (_e, kind: unknown, rels: unknown): (string | null)[] => {
+        if (!isLibraryKind(kind) || !Array.isArray(rels)) return [];
+        return rels.slice(0, 80).map((rel) => (typeof rel === "string" ? thumbOf(kind, rel) : null));
     });
     /** `rel`: the item's file (its path from the kind's folder, as listed) */
     ipcMain.handle("workshop:read", (_e, kind: unknown, rel: unknown): WorkshopFile | { preset: unknown } | null => {
@@ -341,7 +355,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const file = libraryEntry(libraryDir(), kind, rel);
         if (!file || !existsSync(file)) return false;
         const out = besideFile(file, ".png");
-        if (existsSync(out)) return false;
+        if (thumbBeside(file)) return false;
         try {
             writeFileSync(out, png, { flag: "wx" });
             return true;
@@ -384,8 +398,13 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     ipcMain.on("workshop:reveal", (_e, kind: unknown, rel: unknown) => {
         if (!isLibraryKind(kind)) return;
         const file = typeof rel === "string" ? libraryEntry(libraryDir(), kind, rel) : null;
-        if (file && existsSync(file)) shell.showItemInFolder(file);
-        else void shell.openPath(kindFolder(libraryDir(), kind));
+        if (file && existsSync(file)) {
+            shell.showItemInFolder(file);
+            return;
+        }
+        // a folder of the library (the one being browsed), or the kind's own
+        const dir = typeof rel === "string" ? libraryFolder(libraryDir(), kind, rel) : null;
+        void shell.openPath(dir && existsSync(dir) ? dir : kindFolder(libraryDir(), kind));
     });
     ipcMain.handle("workshop:trash", async (_e, kind: unknown, rel: unknown): Promise<boolean> => {
         if (!isLibraryKind(kind) || typeof rel !== "string") return false;
@@ -403,7 +422,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const answer = await (win ? dialog.showMessageBox(win, ask) : dialog.showMessageBox(ask));
         if (answer.response !== 0) return false;
         // the file and the workshop's own .json / .png beside it; never deleted for good
-        const extra = kind === "pose" || kind === "motion" ? ([".json", ".png"] as const).map((ext) => besideFile(file, ext)) : [];
+        const extra = kind === "pose" || kind === "motion" ? ([".json", ".png", ".jpg", ".jpeg"] as const).map((ext) => besideFile(file, ext)) : [];
         for (const f of [file, ...extra]) {
             if (f && existsSync(f)) await shell.trashItem(f);
         }

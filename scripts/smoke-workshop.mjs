@@ -292,12 +292,51 @@ export async function workshopSmoke(t) {
     writeFileSync(join(motionDir, "镜头.vmd"), cameraVmd());
     await click(ws.locator('#lib-tabs button[data-kind="pose"]'));
     await sleep(1000);
-    check((await ws.locator(".lib-folder", { hasText: "网上的姿势包" }).count()) === 1 && (await ws.locator('.lib-item[data-file="网上的姿势包/01.vmd"]').count()) === 1, "a folder dropped into 姿势 shows under its name");
+    check((await ws.locator('.lib-folder[data-path="网上的姿势包"]', { hasText: "网上的姿势包" }).count()) === 1 && (await ws.locator('.lib-item[data-file="网上的姿势包/01.vmd"]').count()) === 0, "a folder dropped into 姿势 shows as a folder, not as one long list");
+    await click(ws.locator('.lib-folder[data-path="网上的姿势包"]'));
+    await sleep(800);
+    check((await ws.locator('.lib-item[data-file="网上的姿势包/01.vmd"]').count()) === 1 && (await ws.locator("#lib-path .crumb.here", { hasText: "网上的姿势包" }).count()) === 1, "clicking the folder shows what is in it, with a path bar");
     await click(ws.locator('.lib-item[data-file="网上的姿势包/01.vmd"]'));
     await sleep(3500);
     const fromVmd = await ws.evaluate(() => [window.__workshop.timeline.fileMotion, window.__workshop.rig.playing, window.__workshop.editor.pose.bones["左腕"]?.r ?? null]);
     check(fromVmd[0] === null && !fromVmd[1] && !!fromVmd[2] && qAngle(fromVmd[2], ARM_TURN) < 0.5, "a one-frame .vmd opens as a pose to edit, not as a motion");
     check(existsSync(join(workshopDir, "姿势", "网上的姿势包", "01.png")), "a pose from elsewhere gets a picture the first time it is opened");
+
+    // ---- a big pack: folders inside folders, a pack's own .jpg pictures, found by name, back up the path bar ----
+    const pack = join(workshopDir, "姿势", "网上的姿势包", "大合集");
+    for (const kind of ["站", "坐", "躺"]) mkdirSync(join(pack, kind), { recursive: true });
+    const picture = readFileSync(join(workshopDir, "姿势", "网上的姿势包", "01.png"));
+    for (let i = 1; i <= 120; i++) {
+        writeFileSync(join(pack, "站", `Stand ${i}.vmd`), oneFrameVmd());
+        writeFileSync(join(pack, "站", `Stand ${i}.jpg`), picture); // Chromium reads it by its bytes, whatever the name
+    }
+    writeFileSync(join(pack, "坐", "Sit 1.vmd"), oneFrameVmd());
+    writeFileSync(join(pack, "躺", "Lie 1.vmd"), oneFrameVmd());
+    await ws.evaluate(() => window.__workshop.library.refresh());
+    await sleep(1000);
+    check((await ws.locator('.lib-folder[data-path="网上的姿势包/大合集"] .count').textContent()).includes(" 122 "), "a folder shows how many poses are in it, all the way down");
+    await click(ws.locator('.lib-folder[data-path="网上的姿势包/大合集"]'));
+    await sleep(600);
+    await click(ws.locator('.lib-folder[data-path="网上的姿势包/大合集/站"]'));
+    await sleep(1500);
+    const pics = await ws.evaluate(() => {
+        const items = [...document.querySelectorAll("#lib-items .lib-item")];
+        const withPic = items.filter((n) => n.querySelector(".thumb").style.backgroundImage.startsWith('url("data:image'));
+        return [items.length, withPic.length];
+    });
+    check(pics[0] === 120 && pics[1] > 0 && pics[1] < 120, `pictures load for what is in view first (${pics[1]} of ${pics[0]})`);
+    check(!(await ws.locator("#lib-filter").isHidden()), "a big folder gets a find box");
+    await ws.locator("#lib-filter").fill("Stand 11");
+    await sleep(300);
+    check((await ws.locator("#lib-items .lib-item").count()) === 11, "the find box keeps the ones whose name has it (Stand 11, 110–119)");
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-library-folders.png") });
+    await click(ws.locator('#lib-path .crumb[title="回到「姿势」"]'));
+    await sleep(800);
+    check((await ws.locator("#lib-path").isHidden()) && (await ws.locator('.lib-folder[data-path="网上的姿势包"]').count()) === 1, "the path bar goes back to the top");
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await sleep(600);
+    await click(ws.locator('#lib-tabs button[data-kind="pose"]'));
+    await sleep(600);
     await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
     await sleep(1000);
     await click(ws.locator('.lib-item[data-name="镜头"]'));
@@ -631,6 +670,8 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
 
     await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
     await sleep(1000);
+    await click(ws.locator('.lib-folder[data-path="舞蹈包"]'));
+    await sleep(800);
     await click(ws.locator('.lib-item[data-file="舞蹈包/dance.vmd"]'));
     await sleep(2500);
     let m = await media();
@@ -680,10 +721,14 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     check(!m.playing && m.paused, "pausing pauses the music too");
 
     // a lip-sync file opened on its own goes on top of what plays (the camera and music from before stay, and it says so)
+    await click(ws.locator('#lib-path .crumb[title="回到「动作」"]'));
+    await sleep(800);
     await click(ws.locator('.lib-item[data-name="别处的动作"]'));
     await sleep(2000);
     m = await media();
     check(m.file === "别处的动作" && m.camera === "camera" && m.toast.includes("之前打开的"), "a motion from elsewhere keeps the stage's camera and music, and says they are from before");
+    await click(ws.locator('.lib-folder[data-path="舞蹈包"]'));
+    await sleep(800);
     await click(ws.locator('.lib-item[data-file="舞蹈包/face.vmd"]'));
     await sleep(2000);
     m = await media();

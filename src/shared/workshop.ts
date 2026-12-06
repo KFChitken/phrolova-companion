@@ -602,10 +602,12 @@ export const isLibraryKind = (v: unknown): v is LibraryKind => typeof v === "str
  */
 export const LIBRARY_LIST_EXT: Record<LibraryKind, readonly string[]> = { pose: [".vpd", ".vmd"], motion: [".vmd"], preset: [".json"], shot: [".png"] };
 /**
- * How deep poses and motions are looked for: a download unzips into a folder (often with a folder inside), and it
- * should show up as it is, dropped into 姿势 / 动作.
+ * How many folders deep poses and motions are looked for: a download unzips into a folder (often with folders
+ * inside: a big pack sorts its poses by kind), and it should show up as it is, dropped into 姿势 / 动作.
  */
-export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 3, motion: 3, preset: 0, shot: 0 };
+export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 8, motion: 8, preset: 0, shot: 0 };
+/** Pictures a pack may ship beside a pose (same name): the workshop's own .png first, then a pack's .jpg */
+export const THUMB_EXT = [".png", ".jpg", ".jpeg"] as const;
 
 /**
  * What comes with a dance in its folder: the camera file, a face (expressions / lip-sync) file, the music. Found by the
@@ -631,17 +633,47 @@ export interface LibraryItem {
     file: string;
     /** The folder it is in, from the kind's folder ("" when it is right in it) */
     folder: string;
-    /** Small PNG preview as a data: URL, when there is one */
+    /** Small PNG preview as a data: URL, when there is one (fetched separately, as the item scrolls into view) */
     thumb: string | null;
+    /** There is a picture beside it (or, for a screenshot, it is one) */
+    hasThumb: boolean;
     mtime: number;
 }
+
+/** A folder inside 姿势 / 动作, as the library shows it */
+export interface LibraryFolder {
+    name: string;
+    /** From the kind's folder, "/" between folders */
+    path: string;
+    /** Poses / motions in it and in the folders inside it */
+    count: number;
+}
+
+/** One folder of a tab: the folders in it, then its own files */
+export interface LibraryListing {
+    kind: LibraryKind;
+    /** The folder shown ("" for the kind's own folder); falls back to "" when the asked one is gone */
+    folder: string;
+    folders: LibraryFolder[];
+    items: LibraryItem[];
+    /** More files than are listed (a folder of tens of thousands) */
+    truncated: boolean;
+}
+
+/** The folder a path is in, and each folder above it, for the 「姿势 › 合集 › 站」 path bar */
+export function folderTrail(folder: string): { name: string; path: string }[] {
+    const parts = folder.split("/").filter(Boolean);
+    return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join("/") }));
+}
+
+/** Name order for the library: packs number their files (01, 02… 10) */
+export const byName = (a: string, b: string): number => a.localeCompare(b, "zh", { numeric: true });
 
 /**
  * The order the library shows: what sits right in the folder first, newest first (what was just saved is on top);
  * then each downloaded folder in name order, its files in name order (packs number them: 01, 02… 10).
  */
 export function sortLibrary<T extends { name: string; folder: string; mtime: number }>(items: T[]): T[] {
-    const byName = (a: string, b: string): number => a.localeCompare(b, "zh", { numeric: true });
     return [...items].sort((a, b) => {
         if (!a.folder !== !b.folder) return a.folder ? 1 : -1;
         if (!a.folder) return b.mtime - a.mtime;

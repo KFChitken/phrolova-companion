@@ -19,7 +19,7 @@ import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
-import type { LibraryItem, LibraryKind, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { LibraryKind, LibraryListing, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -96,7 +96,10 @@ const workshop = {
     companion: (ref: string): Promise<Uint8Array | null> => ipcRenderer.invoke("workshop:companion", ref),
     /** 「音乐…」: pick a song from anywhere */
     pickAudio: (): Promise<StageCompanion | null> => ipcRenderer.invoke("workshop:pick-audio"),
-    list: (kind: LibraryKind): Promise<LibraryItem[]> => ipcRenderer.invoke("workshop:list", kind),
+    /** One folder of a tab ("" for the top): its folders and its own files; pictures come from thumbs() */
+    list: (kind: LibraryKind, folder = ""): Promise<LibraryListing | null> => ipcRenderer.invoke("workshop:list", kind, folder),
+    /** Small pictures (data: URLs) for listed files, null where there is none */
+    thumbs: (kind: LibraryKind, files: string[]): Promise<(string | null)[]> => ipcRenderer.invoke("workshop:thumbs", kind, files),
     /** `file`: a listed item's file (its path from the kind's folder) */
     read: (kind: LibraryKind, file: string): Promise<WorkshopFile | { preset: unknown } | null> => ipcRenderer.invoke("workshop:read", kind, file),
     /** A picture beside a pose / motion from elsewhere that has none (never replaces one) */
@@ -109,8 +112,9 @@ const workshop = {
         opts: { sidecar?: unknown; thumb?: Uint8Array; overwrite?: boolean } = {}
     ): Promise<{ name: string } | { error: string }> => ipcRenderer.invoke("workshop:write", kind, name, data, opts),
     exists: (kind: LibraryKind, name: string): Promise<boolean> => ipcRenderer.invoke("workshop:exists", kind, name),
+    /** `file`: a listed file, or a folder being browsed (opens it in Finder) */
     reveal: (kind: LibraryKind, file?: string): void => ipcRenderer.send("workshop:reveal", kind, file),
-    /** Asks first; moves the file (and its .json / .png) to the Trash, never deletes it */
+    /** Asks first; moves the file (and its .json / .png / .jpg) to the Trash, never deletes it */
     trash: (kind: LibraryKind, file: string): Promise<boolean> => ipcRenderer.invoke("workshop:trash", kind, file),
     onLibraryChanged: (cb: () => void): void => {
         ipcRenderer.on("workshop:library-changed", () => cb());
