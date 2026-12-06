@@ -26,7 +26,9 @@ import { GetMmdWasmInstance } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmIns
 import { MultiPhysicsRuntime } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/Impl/multiPhysicsRuntime";
 import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdBulletPhysics";
 
+import type { ChestMode, ChestStrength } from "../../shared/chest";
 import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
+import { type ChestSetup, NO_CHEST, prepareChest } from "./chest";
 import { classifyMaterial, PART_LABEL } from "./renderStyle";
 
 RegisterPmxLoader();
@@ -52,8 +54,8 @@ export interface Stage {
     hasIdleMotion: boolean;
     /** 模型里所有表情名（createMmdModel 会裁掉元数据，所以先记下来） */
     morphNames: string[];
-    /** Bones moved by physics (hair, skirt, chest...), recorded before createMmdModel strips the metadata */
-    physicsBones: Set<string>;
+    /** What moves her chest: the model's own physics, the simulated spring, or nothing */
+    chest: ChestSetup;
     /** How the camera frames her: visible scene height at her depth, its centre, and the camera target */
     view: { height: number; centerY: number; target: Vector3 } | null;
     /** Parts that can be hidden (one per material) and the model's own hide/show switches */
@@ -133,14 +135,19 @@ export async function createStage(canvas: HTMLCanvasElement, opts: StageOptions)
         mesh: null,
         hasIdleMotion: false,
         morphNames: [],
-        physicsBones: new Set(),
+        chest: NO_CHEST,
         view: null,
         parts: { parts: [], kinds: [], switches: [], unseen: [] },
         partMeshes: new Map()
     };
 }
 
-export async function loadModel(stage: Stage, pmxPath: string, physics: boolean): Promise<void> {
+export async function loadModel(
+    stage: Stage,
+    pmxPath: string,
+    physics: boolean,
+    chest: { mode: ChestMode; strength: ChestStrength } = { mode: "auto", strength: "mid" }
+): Promise<void> {
     const materialBuilder = new MmdStandardMaterialBuilder();
     const container = await LoadAssetContainerAsync(toLocalUrl(pmxPath), stage.scene, {
         pluginOptions: { mmdmodel: { materialBuilder, loggingEnabled: true } }
@@ -148,14 +155,9 @@ export async function loadModel(stage: Stage, pmxPath: string, physics: boolean)
     container.addAllToScene();
     const mesh = container.meshes[0] as MmdMesh;
     stage.morphNames = mesh.metadata.morphs.map((m) => m.name);
-    if (physics) {
-        // physicsMode 0 = follows its bone; 1 and 2 = simulated
-        const bones = mesh.metadata.bones;
-        for (const body of mesh.metadata.rigidBodies) {
-            const bone = bones[body.boneIndex];
-            if (body.physicsMode !== 0 && bone) stage.physicsBones.add(bone.name);
-        }
-    }
+    // before the physics is built: a chest that is not left to the model's own physics follows its bones
+    stage.chest = prepareChest(mesh.metadata, chest, physics);
+    console.info(`[弗洛洛] 胸部：${stage.chest.why}`);
     recordParts(stage, mesh);
     const model = stage.runtime.createMmdModel(mesh, {
         materialProxyConstructor: MmdStandardMaterialProxy,

@@ -13,6 +13,7 @@ import {
     ARM_SLIDERS,
     type ArmPose,
     armPoseFor,
+    chestFor,
     DEFAULT_CONFIG,
     type ModelEntry,
     type ModelSettings,
@@ -27,6 +28,7 @@ import {
     wrapDegrees
 } from "../shared/config";
 import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
+import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
 import { normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
@@ -68,6 +70,9 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
             if (list.length > 0) clean[key] = list;
             else delete clean[key];
         }
+        // the defaults (auto, mid) are not stored
+        if (!isChestMode(clean.chest) || clean.chest === "auto") delete clean.chest;
+        if (!isChestStrength(clean.chestStrength) || clean.chestStrength === "mid") delete clean.chestStrength;
         modelSettings[path] = clean;
     }
     const merged = {
@@ -896,6 +901,46 @@ function setParts(raw: unknown): void {
 
 // ---------- 右键菜单 ----------
 
+/** 胸部晃动: what moves the current model's chest, and how far the spring swings (saved per model) */
+function chestMenu(): Electron.MenuItemConstructorOptions[] {
+    const path = config.currentModel;
+    const now = chestFor(config, path);
+    const save = (change: Pick<ModelSettings, "chest" | "chestStrength">): void => {
+        if (!path) return;
+        const own: ModelSettings = { ...(config.modelSettings[path] ?? {}), ...change };
+        // the defaults are not stored
+        if (own.chest === "auto") delete own.chest;
+        if (own.chestStrength === "mid") delete own.chestStrength;
+        config.modelSettings[path] = own;
+        pruneModelSettings();
+        saveConfig();
+        reloadPet();
+    };
+    return [
+        // what the pet says is moving the chest right now (auto tells which one it picked)
+        ...(lastStatus?.chest ? [{ label: `现在：${lastStatus.chest}`, enabled: false }, { type: "separator" as const }] : []),
+        ...CHEST_MODES.map((m) => ({
+            label: m.label,
+            type: "radio" as const,
+            checked: now.mode === m.id,
+            click: () => {
+                if (now.mode !== m.id) save({ chest: m.id });
+            }
+        })),
+        { type: "separator" as const },
+        ...CHEST_STRENGTHS.map((st) => ({
+            label: st.label,
+            type: "radio" as const,
+            checked: now.strength === st.id,
+            // only the simulated spring has a size; the model's own physics is the model's
+            enabled: now.mode !== "model" && now.mode !== "off",
+            click: () => {
+                if (now.strength !== st.id) save({ chestStrength: st.id });
+            }
+        }))
+    ];
+}
+
 async function pickModel(): Promise<void> {
     const r = await dialog.showOpenDialog({
         title: "选择弗洛洛的 PMX 模型",
@@ -1217,6 +1262,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
                 reloadPet();
             }
         },
+        { label: "胸部晃动", enabled: !!config.currentModel, submenu: chestMenu() },
         { label: "调整面板（手臂姿势）…", click: () => openPanel() },
         {
             label: "渲染风格",

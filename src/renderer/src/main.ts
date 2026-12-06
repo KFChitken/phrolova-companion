@@ -1,5 +1,5 @@
 import type { CompanionApi } from "../../preload/index";
-import { armPoseFor, partChoiceFor } from "../../shared/config";
+import { armPoseFor, chestFor, partChoiceFor } from "../../shared/config";
 import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
 import { attachParts } from "./modelParts";
@@ -324,7 +324,7 @@ async function boot(): Promise<void> {
 
     const stage = await createStage(canvas, { physics: config.physics });
     try {
-        await loadModel(stage, config.currentModel, config.physics);
+        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel));
     } catch (err) {
         console.error(err);
         empty.innerHTML = "模型加载失败：<br />" + String(err) + "<br />右键 →「添加模型」换一个文件";
@@ -383,7 +383,8 @@ async function boot(): Promise<void> {
             fps: Math.round(stage.engine.getFps()),
             armBones: behavior.armBones,
             hasIdleMotion: stage.hasIdleMotion,
-            missing: behavior.missing
+            missing: behavior.missing,
+            chest: stage.chest.why
         });
     report();
     window.setInterval(report, 1000);
