@@ -24,7 +24,12 @@ function run(argv) {
             var b = w.kCGWindowBounds || {};
             rows.push([w.kCGWindowNumber, w.kCGWindowOwnerPID, w.kCGWindowLayer, w.kCGWindowAlpha, b.X, b.Y, b.Width, b.Height]);
         }
-        out.writeData($(JSON.stringify(rows) + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
+        // whether the left mouse button is down right now (0 = combined session state, 0 = left button)
+        var button = -1;
+        try {
+            button = $.CGEventSourceButtonState(0, 0) ? 1 : 0;
+        } catch (e) {}
+        out.writeData($(JSON.stringify({ b: button, w: rows }) + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
         delay(interval);
     }
 }
@@ -32,6 +37,34 @@ function run(argv) {
 
 /** Windows smaller than this are tooltips, badges and the like */
 const MIN_SIZE = 60;
+
+/**
+ * One line from the helper: `{"b": 0|1|-1, "w": [[id, pid, layer, alpha, x, y, width, height], ...]}` (an older
+ * helper printed just the list). Returns the ordinary windows of other apps, front to back, and whether the left
+ * mouse button is down (null when unknown), or null for a line that is not a snapshot.
+ */
+export function parseSnapshot(line: string, ownPid: number): { windows: ScreenWindow[]; leftButtonDown: boolean | null } | null {
+    let data: unknown;
+    try {
+        data = JSON.parse(line);
+    } catch {
+        return null;
+    }
+    const snapshot = data as { b?: unknown; w?: unknown } | null;
+    const rows = Array.isArray(data) ? data : snapshot?.w;
+    if (!Array.isArray(rows)) return null;
+    const windows: ScreenWindow[] = [];
+    for (const row of rows) {
+        if (!Array.isArray(row)) continue;
+        const [id, pid, layer, alpha, x, y, width, height] = row.map(Number) as number[];
+        // layer 0 = ordinary app windows (the Dock, menu bar and floating panels are on higher layers)
+        if (layer !== 0 || pid === ownPid || !(alpha! > 0)) continue;
+        if (!(width! >= MIN_SIZE && height! >= MIN_SIZE)) continue;
+        windows.push({ id: id!, x: x!, y: y!, width: width!, height: height! });
+    }
+    const b = Array.isArray(data) ? undefined : snapshot?.b;
+    return { windows, leftButtonDown: b === 1 ? true : b === 0 ? false : null };
+}
 
 export class WindowWatcher {
     private child: ChildProcess | null = null;
@@ -44,8 +77,14 @@ export class WindowWatcher {
     latest: ScreenWindow[] | null = null;
     /** Called with every new snapshot */
     onUpdate: (windows: ScreenWindow[]) => void = () => {};
+    /** Called with every snapshot that says whether the left mouse button is down (macOS) */
+    onButton: (down: boolean) => void = () => {};
 
-    constructor(private readonly ownPid: number) {}
+    private readonly ownPid: number;
+
+    constructor(ownPid: number) {
+        this.ownPid = ownPid;
+    }
 
     /** Start (or change the rate of) polling */
     start(intervalMs: number): void {
@@ -131,24 +170,11 @@ export class WindowWatcher {
     }
 
     private parse(line: string): void {
-        let rows: unknown;
-        try {
-            rows = JSON.parse(line);
-        } catch {
-            return;
-        }
-        if (!Array.isArray(rows)) return;
-        const windows: ScreenWindow[] = [];
-        for (const row of rows) {
-            if (!Array.isArray(row)) continue;
-            const [id, pid, layer, alpha, x, y, width, height] = row.map(Number) as number[];
-            // layer 0 = ordinary app windows (the Dock, menu bar and floating panels are on higher layers)
-            if (layer !== 0 || pid === this.ownPid || !(alpha! > 0)) continue;
-            if (!(width! >= MIN_SIZE && height! >= MIN_SIZE)) continue;
-            windows.push({ id: id!, x: x!, y: y!, width: width!, height: height! });
-        }
+        const snapshot = parseSnapshot(line, this.ownPid);
+        if (!snapshot) return;
+        if (snapshot.leftButtonDown !== null) this.onButton(snapshot.leftButtonDown);
         this.failures = 0;
-        this.publish(windows);
+        this.publish(snapshot.windows);
     }
 
     private publish(windows: ScreenWindow[]): void {

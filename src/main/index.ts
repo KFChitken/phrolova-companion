@@ -278,6 +278,7 @@ function createPetWindow(): void {
         const p = cursorPoint();
         const b = pet.getBounds();
         pet.webContents.send("cursor", { x: p.x - b.x, y: p.y - b.y });
+        checkStuckDrag(p, b);
     }, 33);
 
     // 调试：PHROLOVA_DEBUG=1 时把渲染进程日志打到终端
@@ -317,6 +318,11 @@ const watcher = new WindowWatcher(process.pid);
 /** What she stands on; null while in the air or not known yet */
 let perch: Perch | null = null;
 let dragging = false;
+let dragStartedAt = 0;
+/** When the page last reported the mouse moving during a drag */
+let lastDragMoveAt = 0;
+/** Snapshots in a row that saw the mouse button up during a drag */
+let buttonUpSnapshots = 0;
 let dragSamples: { t: number; x: number; y: number }[] = [];
 let fall: { x: number; y: number; vx: number; vy: number; last: number; timer: NodeJS.Timeout } | null = null;
 let glide: { x: number; y: number; tx: number; ty: number; timer: NodeJS.Timeout } | null = null;
@@ -346,7 +352,8 @@ function updateWatcher(): void {
     const want = config.dropToSurface && !!pet && !hidden && (dragging || !!fall || perch?.kind === "window");
     if (!want) watcher.stop();
     // falling needs fresh data; standing on a window only needs to notice it moving (the glide smooths the steps)
-    else watcher.start(dragging ? 500 : fall ? 150 : 400);
+    // while carried, it also tells us when the mouse button comes up (in case the page misses the release)
+    else watcher.start(dragging ? 150 : fall ? 150 : 400);
 }
 
 function stopFall(): void {
@@ -464,6 +471,46 @@ async function settle(): Promise<void> {
     await watcher.fresh(800);
     startFall();
 }
+
+/** Let go of her: carried somewhere (or caught mid-air), she falls from there, keeping the speed of the throw */
+function finishDrag(moved: boolean): void {
+    if (!dragging) return;
+    dragOrigin = null;
+    dragging = false;
+    if (config.dropToSurface && (moved || !perch)) {
+        const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
+        startFall(v.vx, v.vy);
+    } else updateWatcher();
+}
+
+/**
+ * Carried, but the cursor has moved away from where she hangs and the page has sent no move for a while: the page
+ * is no longer getting the mouse, so the button was let go without it noticing (seen on a Mac). Let go of her.
+ * While the button really is held, every move of the mouse reaches the page and moves her along with it.
+ */
+function checkStuckDrag(cursor: Electron.Point, bounds: Electron.Rectangle): void {
+    if (!dragging || !dragOrigin || Date.now() - lastDragMoveAt < 300) return;
+    const ex = dragOrigin.win[0]! + cursor.x - dragOrigin.cursor.x;
+    const ey = dragOrigin.win[1]! + cursor.y - dragOrigin.cursor.y;
+    if (Math.hypot(ex - bounds.x, ey - bounds.y) < 24) return;
+    console.log("[drag] the cursor moved on without her: letting go of her");
+    finishDrag(true);
+    pet?.webContents.send("drag:cancel");
+}
+
+/**
+ * macOS: the window-list helper also reports whether the left mouse button is down. If it has been up for two
+ * snapshots in a row while she is still being carried, the release never reached the page: let go of her here.
+ */
+function noteMouseButton(down: boolean): void {
+    if (!dragging || Date.now() - dragStartedAt < 250) return;
+    buttonUpSnapshots = down ? 0 : buttonUpSnapshots + 1;
+    if (buttonUpSnapshots < 2) return;
+    console.log("[drag] mouse button is up but the page never saw the release: letting go of her");
+    finishDrag(true);
+    pet?.webContents.send("drag:cancel");
+}
+watcher.onButton = noteMouseButton;
 
 /** Speed of the last 100 ms of a drag, for throwing her */
 function releaseVelocity(): { vx: number; vy: number } {
@@ -1052,6 +1099,9 @@ function registerIpc(): void {
         if (!pet) return;
         stopFall(); // caught in mid-air
         dragging = true;
+        dragStartedAt = Date.now();
+        lastDragMoveAt = dragStartedAt;
+        buttonUpSnapshots = 0;
         perch = null;
         dragSamples = [];
         dragOrigin = { cursor: cursorPoint(), win: pet.getPosition() };
@@ -1059,6 +1109,7 @@ function registerIpc(): void {
     });
     ipcMain.on("drag:move", () => {
         if (!pet || !dragOrigin) return;
+        lastDragMoveAt = Date.now();
         const p = cursorPoint();
         const x = dragOrigin.win[0]! + p.x - dragOrigin.cursor.x;
         const y = dragOrigin.win[1]! + p.y - dragOrigin.cursor.y;
@@ -1067,15 +1118,7 @@ function registerIpc(): void {
         dragSamples.push({ t: now, x, y });
         while (dragSamples.length > 2 && now - dragSamples[0]!.t > 150) dragSamples.shift();
     });
-    ipcMain.on("drag:end", (_e, moved: boolean) => {
-        dragOrigin = null;
-        dragging = false;
-        // carried somewhere (or caught mid-air and let go): fall from there, keeping the speed of the throw
-        if (config.dropToSurface && (moved || !perch)) {
-            const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
-            startFall(v.vx, v.vy);
-        } else updateWatcher();
-    });
+    ipcMain.on("drag:end", (_e, moved: boolean) => finishDrag(moved));
 
     // Falling, turning, hiding
     ipcMain.on("pet:metrics", (_e, m: { footRatio: number; worldPerPx: number }) => {
@@ -1202,6 +1245,7 @@ function exposeForTests(): void {
         voiceStatus: () => voice?.status(),
         updateVoice,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
+        noteMouseButton,
         setFakeCursor: (p: { x: number; y: number } | null) => {
             fakeCursor = p;
         },
