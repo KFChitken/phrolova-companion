@@ -28,6 +28,7 @@ import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdB
 
 import type { ChestMode, ChestStrength } from "../../shared/chest";
 import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
+import { describeRepair, repairPhysics } from "../../shared/physicsRepair";
 import { type ChestSetup, NO_CHEST, prepareChest } from "./chest";
 import { classifyMaterial, PART_LABEL } from "./renderStyle";
 
@@ -56,6 +57,8 @@ export interface Stage {
     morphNames: string[];
     /** What moves her chest: the model's own physics, the simulated spring, or nothing */
     chest: ChestSetup;
+    /** Broken physics values of the model that were repaired when it loaded, in words ("" = none) */
+    physicsFix: string;
     /** How the camera frames her: visible scene height at her depth, its centre, and the camera target */
     view: { height: number; centerY: number; target: Vector3 } | null;
     /** Parts that can be hidden (one per material) and the model's own hide/show switches */
@@ -136,6 +139,7 @@ export async function createStage(canvas: HTMLCanvasElement, opts: StageOptions)
         hasIdleMotion: false,
         morphNames: [],
         chest: NO_CHEST,
+        physicsFix: "",
         view: null,
         parts: { parts: [], kinds: [], switches: [], unseen: [] },
         partMeshes: new Map()
@@ -155,6 +159,9 @@ export async function loadModel(
     container.addAllToScene();
     const mesh = container.meshes[0] as MmdMesh;
     stage.morphNames = mesh.metadata.morphs.map((m) => m.name);
+    // before the physics is built: values the engine cannot simulate (hair that vanishes or falls off) are repaired
+    stage.physicsFix = describeRepair(repairPhysics(mesh.metadata));
+    if (stage.physicsFix) console.info(`[弗洛洛] 物理：${stage.physicsFix}`);
     // before the physics is built: a chest that is not left to the model's own physics follows its bones
     stage.chest = prepareChest(mesh.metadata, chest, physics);
     console.info(`[弗洛洛] 胸部：${stage.chest.why}`);

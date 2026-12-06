@@ -199,6 +199,7 @@ try {
     check(statusText.includes("测试模型"), "panel shows the model name");
     check(statusText.includes("手臂骨骼"), "panel shows live status from the pet");
     check(statusText.includes("胸部：自动：模型没有胸部物理，用自然晃动"), "panel says what moves the chest (the test model has no chest physics: the spring)");
+    check(!statusText.includes("物理："), "a model whose physics is sound gets no repair note in the panel");
     if (shots) await panel.screenshot({ path: join(shots, "panel.png") });
 
     await setSlider(panel, 0, 40);

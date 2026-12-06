@@ -939,7 +939,7 @@ function modelTab(ctx: PanelCtx): Tab {
         ),
         loaded.parts.switches.length ? section("模型自带的开关", switches) : null,
         missingBox,
-        section("模型信息", grid),
+        section("模型信息", grid, info.physicsFix ? note(`物理：${info.physicsFix}`) : null),
         info.textures.length ? section("贴图", el("div", { cls: "list-box" }, ...info.textures.map((t) => el("div", { textContent: t })))) : null,
         info.comment ? section("作者说明", el("div", { cls: "list-box", style: "white-space: pre-wrap; font-family: inherit", textContent: info.comment })) : null
     );
