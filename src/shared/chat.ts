@@ -58,6 +58,9 @@ export type ChatEvent =
     | { type: "error"; turnId: number; message: string; fallbackLine: string };
 
 export type ChatModelId = "claude-sonnet-5-5" | "claude-opus-5-5" | "claude-haiku-5-5";
+/** Models that can fold conversations into memory: the chat models, plus Fable (too slow to start talking) */
+export type MemoryModelId = ChatModelId | "claude-fable-5-2";
+export type ModelId = MemoryModelId;
 
 export const CHAT_MODELS: { id: ChatModelId; label: string; note: string }[] = [
     { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5（推荐）", note: "开口最快，中文角色扮演够好" },
@@ -65,11 +68,18 @@ export const CHAT_MODELS: { id: ChatModelId; label: string; note: string }[] = [
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", note: "最便宜，角色味道弱" }
 ];
 
+export const MEMORY_MODELS: { id: MemoryModelId; label: string; note: string }[] = [
+    { id: "claude-opus-5-5", label: "Claude Opus 5.5（推荐）", note: "Opus：细腻，整理一次约 0.1–0.2 美元。" },
+    { id: "claude-fable-5-2", label: "Claude Fable 5.2", note: "Fable：推测和日记最细腻，整理一次约 0.3–0.55 美元，是 Opus 的 2–3 倍。" },
+    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", note: "Sonnet：便宜一半，推测和日记粗一些。" },
+    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", note: "Haiku：最便宜，不推荐，记忆会很简略。" }
+];
+
 export interface ChatSettings {
     /** Model for talking */
     model: ChatModelId;
     /** Model for folding conversations into memory (one call per conversation, so a slower, finer model is fine) */
-    memoryModel: ChatModelId;
+    memoryModel: MemoryModelId;
     /** Let her speak first: at startup, when you come back, late at night */
     proactive: boolean;
     /** Global shortcut that opens the input bar (Electron accelerator syntax) */

@@ -10,7 +10,7 @@ import Anthropic, {
     RateLimitError
 } from "@anthropic-ai/sdk";
 
-import type { ChatModelId } from "../../shared/chat";
+import type { ModelId } from "../../shared/chat";
 import type { SystemBlock } from "./prompt";
 import type { TokenUsage } from "./usage";
 
@@ -20,7 +20,7 @@ export interface ChatMessage {
 }
 
 export interface ChatRequest {
-    model: ChatModelId;
+    model: ModelId;
     system: SystemBlock[];
     messages: ChatMessage[];
 }
@@ -71,7 +71,7 @@ function toUsage(u: RawUsage | undefined, prev: TokenUsage = EMPTY_USAGE): Token
 }
 
 /** Request fields that depend on the model */
-function modelOptions(model: ChatModelId): Record<string, unknown> {
+function modelOptions(model: ModelId): Record<string, unknown> {
     switch (model) {
         case "claude-sonnet-5-5":
             // Thinking only between tool calls; with no tools that means none, so the first sentence comes fast
@@ -82,6 +82,9 @@ function modelOptions(model: ChatModelId): Record<string, unknown> {
         case "claude-haiku-5-5":
             // No server-side fallback on Haiku
             return { max_tokens: 2048, thinking: { type: "disabled" } };
+        case "claude-fable-5-2":
+            // Memory only: thinking is always on, so it is far too slow to start talking
+            return { max_tokens: 16000, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
     }
 }
 
@@ -144,8 +147,8 @@ export class AnthropicProvider implements ChatProvider {
                 messages: req.messages,
                 output_config: { effort: "medium", format: { type: "json_schema", schema: req.schema } },
                 ...options,
-                // Room for Opus's own thinking on top of the three files
-                max_tokens: 16000
+                // Room for the model's own thinking on top of every memory file it rewrites
+                max_tokens: 32000
             } as Parameters<Anthropic["beta"]["messages"]["stream"]>[0]);
             const final = await stream.finalMessage();
             if (final.stop_reason === "refusal") throw new ChatError("other", "refusal");

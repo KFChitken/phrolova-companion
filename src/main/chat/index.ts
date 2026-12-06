@@ -56,10 +56,18 @@ const FAKE_REPLIES = [
     "〔轻笑〕你还真是不肯停下来。〔平静〕去喝点水吧。"
 ];
 
+/** Her past as shipped (her-past/*.md), by file name; copied into her memory folder, never over the user's edits */
+const PAST: Record<string, string> = Object.fromEntries(
+    Object.entries(import.meta.glob<string>("./her-past/*.md", { query: "?raw", import: "default", eager: true })).map(([path, text]) => [
+        path.slice(path.lastIndexOf("/") + 1),
+        text
+    ])
+);
+
 export function setupChat(host: ChatHost): ChatFeature {
     const userData = app.getPath("userData");
     const memoryDir = join(userData, "弗洛洛的记忆");
-    const memory = new MemoryStore(memoryDir, defaultPersona);
+    const memory = new MemoryStore(memoryDir, defaultPersona, undefined, { past: PAST });
     const ledger = new UsageLedger(join(userData, "chat-usage.json"), () => memory.today());
     const keys = new KeyStore(join(userData, "api-key.bin"));
     const fake = process.env["PHROLOVA_FAKE_CHAT"] === "1";

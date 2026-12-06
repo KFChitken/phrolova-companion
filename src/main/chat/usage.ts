@@ -2,13 +2,14 @@
 // so the daily cap can stop calls and the menu can show the month's total.
 import { readFileSync, writeFileSync } from "node:fs";
 
-import type { ChatModelId } from "../../shared/chat";
+import type { ModelId } from "../../shared/chat";
 
 /** USD per million tokens (prompts of 100K tokens or fewer, which is always the case here) */
-export const PRICES: Record<ChatModelId, { input: number; cacheWrite: number; cacheRead: number; output: number }> = {
+export const PRICES: Record<ModelId, { input: number; cacheWrite: number; cacheRead: number; output: number }> = {
     "claude-sonnet-5-5": { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
     "claude-opus-5-5": { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
-    "claude-haiku-5-5": { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 }
+    "claude-haiku-5-5": { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 },
+    "claude-fable-5-2": { input: 8, cacheWrite: 10, cacheRead: 0.2, output: 40 }
 };
 
 export interface TokenUsage {
@@ -18,7 +19,7 @@ export interface TokenUsage {
     output: number;
 }
 
-export function costOf(model: ChatModelId, u: TokenUsage): number {
+export function costOf(model: ModelId, u: TokenUsage): number {
     const p = PRICES[model];
     return (u.input * p.input + u.cacheWrite * p.cacheWrite + u.cacheRead * p.cacheRead + u.output * p.output) / 1_000_000;
 }

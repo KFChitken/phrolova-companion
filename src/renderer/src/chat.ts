@@ -1,6 +1,6 @@
 // The chat history window (#history) and the chat settings window (#settings).
 import type { CompanionApi } from "../../preload/index";
-import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry } from "../../shared/chat";
+import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry, MEMORY_MODELS } from "../../shared/chat";
 import type { VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 
@@ -213,20 +213,21 @@ function setupSettings(): void {
     }
 
     const memoryModel = $<HTMLSelectElement>("memory-model");
-    for (const m of CHAT_MODELS) {
+    for (const m of MEMORY_MODELS) {
         const o = document.createElement("option");
         o.value = m.id;
         o.textContent = m.label.replace("（推荐）", "");
         memoryModel.appendChild(o);
     }
     memoryModel.addEventListener("change", () => {
-        const id = CHAT_MODELS.find((m) => m.id === memoryModel.value)?.id;
+        const id = MEMORY_MODELS.find((m) => m.id === memoryModel.value)?.id;
         if (id) void chat.setSettings({ memoryModel: id }).then(render);
     });
 
     function render(s: ChatStatus): void {
         current = s;
         memoryModel.value = s.settings.memoryModel;
+        $("memory-model-note").textContent = MEMORY_MODELS.find((m) => m.id === s.settings.memoryModel)?.note ?? "";
         presence($("settings-sub"), s);
         const keyStatus = $("key-status");
         keyStatus.className = "label " + (s.hasKey ? "ok" : "warn");
