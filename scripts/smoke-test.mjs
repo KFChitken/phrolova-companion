@@ -16,6 +16,11 @@
 //      the chat log on disk, the chat history window and the chat settings window
 //  14. her voice (fake engine): the service starts, the bubble fills in as she speaks, her mouth moves,
 //      a new line interrupts the old one, switching the voice off falls back to text
+//  15. her home (a synthetic room and a glTF piano, no motion files: built-in poses): opens full screen and hides
+//      the pet, the layout mode places the piano / points / door and saves them with the room, she walks to the
+//      sofa when it is clicked, goes to the piano when her reply says so, lies on the bed, looks out of the window,
+//      the chat knows where she is, lighting presets, swiping away and back, going out brings the pet back;
+//      with motion files (synthetic 走路.vmd / 坐着.vmd) they play instead of the built-in poses
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
@@ -27,6 +32,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { makeTestModel } from "./make-test-model.mjs";
+import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
+import { makeHomeMotions } from "./make-test-vmd.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
     const r = spawnSync("xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", process.execPath, ...process.argv.slice(1)], {
@@ -687,6 +694,277 @@ try {
     });
     check(textOnly === "好。", "with her voice off a line shows as text at once");
     check(readConfig().voice?.enabled === false, "the voice setting is saved");
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
+    // ---------- her home (synthetic room and piano; no motion files, so her built-in poses) ----------
+    console.log("her home");
+    const homeDir = join(work, "home");
+    mkdirSync(homeDir, { recursive: true });
+    const legsModel = join(modelDir, "测试模型（有腿）.pmx");
+    makeTestModel(legsModel, { legs: true, solid: true });
+    const roomPath = join(homeDir, "测试房间.pmx");
+    makeTestRoom(roomPath);
+    const pianoPath = join(homeDir, "钢琴.glb");
+    makeTestPiano(pianoPath);
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "测试模型（有腿）", path: legsModel }], currentModel: legsModel, home: { rooms: [{ name: "测试房间", path: roomPath }], currentRoom: roomPath } }, null, 2)
+    );
+    run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    const homeHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+    check(JSON.stringify(await homeHooks("return h.menuLabels()")).includes("回家"), "the menu offers 回家");
+    const homeWinPromise = run.app.waitForEvent("window");
+    await homeHooks("h.home.open()");
+    let homePage = await homeWinPromise;
+    run.watch(homePage, "home");
+    await homePage.waitForFunction(() => !!window.__home, null, { timeout: 60_000 });
+    // software rendering draws a few frames a second: half resolution, and her time runs 4× faster
+    await homePage.evaluate(() => {
+        window.__home.her.timeScale = 4;
+        window.__home.stage.engine.setHardwareScalingLevel(2);
+    });
+    await sleep(2500);
+    const homeState = () => homeHooks("return h.home.state()");
+    const petVisible = async () => (await homeHooks("return h.state()")).visible;
+    let hs = await homeState();
+    check(hs.open && hs.present && hs.fullScreen, "the home opens full screen");
+    check(!(await petVisible()), "the desktop pet is hidden while she is home");
+    const homePixels = () =>
+        run.app.evaluate(async ({ BrowserWindow }) => {
+            const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "弗洛洛的家");
+            const bm = (await w.webContents.capturePage()).toBitmap();
+            let sum = 0;
+            let sq = 0;
+            let n = 0;
+            for (let i = 0; i < bm.length; i += 64) {
+                const l = (bm[i] + bm[i + 1] + bm[i + 2]) / 3;
+                sum += l;
+                sq += l * l;
+                n++;
+            }
+            const mean = sum / n;
+            return { mean, sd: Math.sqrt(Math.max(0, sq / n - mean * mean)) };
+        });
+    let px = await homePixels();
+    check(px.sd > 12 && px.mean > 25, `the room is drawn (brightness ${px.mean.toFixed(0)} ± ${px.sd.toFixed(0)})`);
+    const herState = () =>
+        homePage.evaluate(() => {
+            const h = window.__home;
+            const a = h.her.activity;
+            const cam = h.cam.camera.position;
+            const center = h.stage.model.runtimeBones.find((b) => b.name === "センター");
+            const v = h.her.head().clone();
+            center.getWorldTranslationToRef(v);
+            return {
+                phase: a.phase,
+                at: a.at?.id ?? null,
+                pos: a.pos,
+                yaw: a.yaw,
+                amounts: { ...h.her.amounts },
+                head: h.her.head().asArray(),
+                hips: v.y,
+                facingCamera: -Math.sin((a.yaw * Math.PI) / 180) * (cam.x - a.pos[0]) - Math.cos((a.yaw * Math.PI) / 180) * (cam.z - a.pos[2]),
+                context: h.context()
+            };
+        });
+    let her = await herState();
+    check(!!(await homePage.evaluate(() => !!window.__home.nav())), "a walkable floor is worked out from the room");
+    check(Math.abs(her.pos[1]) < 0.5, `she stands on the floor (y ${her.pos[1].toFixed(2)})`);
+    check(her.facingCamera > 0, "with no door marked she is already in the room, facing you");
+    if (shots) await homePage.screenshot({ path: join(shots, "home-arrive.png") });
+
+    // layout mode: the piano (glTF, in metres), a sofa, the piano bench, the bed, the window, the door
+    const ids = await homePage.evaluate(async (piano) => {
+        const h = window.__home;
+        const t = h.layoutMode.test;
+        h.layoutMode.toggle(true);
+        const f = await t.addFurniture(piano, [30, 0, -42], 0);
+        const sofa = t.addPoint("sit", [-21, 0, -37.5], 180);
+        const bench = t.addPoint("piano", [30, 0, -32], 0, f?.id ?? null);
+        const bed = t.addPoint("sit", [-49, 0, 17], 180);
+        t.setKind(bed.id, "lie");
+        const win = t.addPoint("window", [-2, 0, -40], 0);
+        t.setDoor([26, 0, 40]);
+        t.select(sofa.id);
+        return { furniture: f?.id ?? null, sofa: sofa.id, piano: bench.id, bed: bed.id, win: win.id };
+    }, pianoPath);
+    check(!!ids.furniture, "a glTF piano can be placed in the room");
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 1.25;
+            c.beta = 0.75;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-layout.png") });
+    }
+    await homePage.evaluate(() => window.__home.layoutMode.toggle(false));
+    await sleep(1500);
+    const layoutFile = await homeHooks("return h.home.layoutPath(a)", roomPath);
+    const saved = existsSync(layoutFile) ? JSON.parse(readFileSync(layoutFile, "utf8")) : {};
+    const savedPoint = (id) => saved.points?.find((p) => p.id === id);
+    check(saved.points?.length === 4 && savedPoint(ids.bed)?.kind === "lie", "the points are saved in the room's layout file");
+    check(near(savedPoint(ids.bed)?.pos?.[1], 5.5, 0.3), `the bed's point is on the mattress (y ${savedPoint(ids.bed)?.pos?.[1]?.toFixed?.(2)})`);
+    check(savedPoint(ids.piano)?.furniture === ids.furniture, "the bench point belongs to the piano (moves with it)");
+    check(saved.furniture?.[0]?.path === pianoPath && near(saved.door?.pos?.[1], 0, 0.5), "the piano and the door are saved");
+
+    /** Waits until she has settled into a point (or gives up) */
+    const settleAt = async (id, seconds = 45) => {
+        const t0 = Date.now();
+        let st = await herState();
+        while (Date.now() - t0 < seconds * 1000 && !(st.phase === "hold" && st.at === id)) {
+            await sleep(400);
+            st = await herState();
+        }
+        await sleep(1500); // the pose blends in
+        return herState();
+    };
+    const standingHips = (await herState()).hips;
+
+    // clicking the sofa, as a person would: she walks there and sits down
+    await homePage.evaluate(() => {
+        const c = window.__home.cam.camera;
+        c.alpha = Math.PI / 2;
+        c.beta = 1.05;
+    });
+    await sleep(2500);
+    const sofaBox = await homePage.evaluate(() => window.__home.screenOf([-21, 5, -40.5]));
+    const viewport = await homePage.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+    check(sofaBox.x > 0 && sofaBox.x < viewport.w && sofaBox.y > 0 && sofaBox.y < viewport.h, "the sofa is on the screen");
+    await homePage.mouse.click(sofaBox.x, sofaBox.y);
+    her = await settleAt(ids.sofa);
+    check(her.phase === "hold" && her.at === ids.sofa, `clicking the sofa: she walks there and sits down (${her.phase})`);
+    check(near(her.amounts.sit, 1, 0.05) && her.hips < standingHips - 2, `her hips go down onto the seat (${standingHips.toFixed(1)} → ${her.hips.toFixed(1)})`);
+    check(her.context?.[0] === "测试房间，坐在沙发上", `the chat is told where she is (${her.context?.[0]})`);
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 0.35;
+            c.beta = 1.2;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-sofa.png") });
+    }
+
+    // her reply says she goes to the piano: she gets up, walks there and plays (built-in hands)
+    await homeHooks("h.chat.script(a)", ["〔微笑·去=钢琴〕嗯，我去弹一会儿。"]);
+    await homePage.locator("#chat-text").fill("弹首曲子吧");
+    await homePage.locator("#chat-text").press("Enter");
+    her = await settleAt(ids.piano);
+    check(her.at === ids.piano && her.amounts.piano > 0.9, `"去=钢琴" in her reply: she sits at the piano and plays (${her.phase}, ${her.amounts.piano.toFixed(2)})`);
+    check(her.context?.[0] === "测试房间，坐在钢琴前弹琴", `the chat knows she is at the piano (${her.context?.[0]})`);
+    const requests = JSON.stringify(await homeHooks("return h.chat.requests()"));
+    check(requests.includes("测试房间") && requests.includes("钢琴"), "the message to the model says she is at home, with the furniture names");
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 0.2;
+            c.beta = 1.25;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-piano.png") });
+    }
+
+    // the bed: she lies down on top of it, head toward the headboard
+    await homePage.evaluate((id) => window.__home.sendTo(id), ids.bed);
+    her = await settleAt(ids.bed);
+    check(her.at === ids.bed && near(her.amounts.lie, 1, 0.05), `she lies down on the bed (${her.phase})`);
+    check(her.head[1] > 5.5 && her.head[1] < 9 && her.head[2] < her.pos[2] - 5, `her head rests on the bed near the headboard (head at ${her.head.map((v) => v.toFixed(1)).join(", ")})`);
+    check(her.context?.[0] === "测试房间，躺在床上", "the chat knows she is lying in bed");
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 0;
+            c.beta = 1.2;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-bed.png") });
+    }
+
+    // the window: she stands there looking out
+    await homePage.evaluate((id) => window.__home.sendTo(id), ids.win);
+    her = await settleAt(ids.win);
+    check(her.at === ids.win && near(her.amounts.lie, 0, 0.05) && her.head[1] > standingHips, "she gets up and goes to the window");
+    check(her.context?.[0] === "测试房间，站在窗边看外面", "the chat knows she is at the window");
+
+    // lighting: presets change the room and are saved with it
+    await homePage.locator("#btn-settings").click();
+    await homePage.locator('#light-presets button[data-preset="moon"]').click();
+    await sleep(2000);
+    const moon = await homePixels();
+    if (shots) await homePage.screenshot({ path: join(shots, "home-settings-moon.png") });
+    await homePage.locator('#light-presets button[data-preset="day"]').click();
+    await sleep(2000);
+    const day = await homePixels();
+    check(day.mean > moon.mean + 10, `深夜月光 is darker than 白天 (${moon.mean.toFixed(0)} vs ${day.mean.toFixed(0)})`);
+    await homePage.locator("#settings-close").click();
+    await sleep(1200);
+    check(JSON.parse(readFileSync(layoutFile, "utf8")).lighting?.preset === "day", "the lighting is saved with the room");
+    if (shots) await homePage.screenshot({ path: join(shots, "home-day.png") });
+
+    // swiping to another desktop: she comes along as the pet and the home stops drawing; swiping back she walks in
+    const frameId = () => homePage.evaluate(() => window.__home.stage.scene.getFrameId());
+    await homeHooks("h.home.away()");
+    await sleep(2000);
+    check(await petVisible(), "swiping away: she comes along as the desktop pet");
+    const f1 = await frameId();
+    await sleep(1500);
+    check((await frameId()) === f1, "the home stops drawing while nobody looks at it");
+    await homeHooks("h.home.back()");
+    await sleep(2500);
+    hs = await homeState();
+    her = await herState();
+    check(hs.present && !(await petVisible()), "swiping back: the pet hides again");
+    check(Math.hypot(her.pos[0] - 26, her.pos[2] - 40) < 25 && (await frameId()) > f1, "she walks in through the door");
+
+    // going out: she walks to the door, the home closes, the pet is back on the desktop
+    const closed = homePage.waitForEvent("close", { timeout: 40_000 });
+    await homePage.locator("#btn-out").click();
+    await closed;
+    await sleep(1500);
+    hs = await homeState();
+    check(!hs.open && (await petVisible()), "going out closes the home and the pet is back");
+
+    // with her motion files (a walk and a sitting VMD): they play instead of the built-in poses
+    const motionDir = join(homeDir, "动作");
+    makeHomeMotions(motionDir);
+    await homeHooks("h.home.setHome(a)", { motionFolder: motionDir });
+    const homeAgain = run.app.waitForEvent("window");
+    await homeHooks("h.home.open()");
+    homePage = await homeAgain;
+    run.watch(homePage, "home");
+    await homePage.waitForFunction(() => !!window.__home, null, { timeout: 60_000 });
+    await homePage.evaluate(() => {
+        window.__home.her.timeScale = 4;
+        window.__home.stage.engine.setHardwareScalingLevel(2);
+    });
+    await sleep(2000);
+    check(await homePage.evaluate(() => window.__home.her.mixer.has("walk") && window.__home.her.mixer.has("sitIdle")), "her motion files are found by name (走路.vmd, 坐着.vmd)");
+    await homePage.evaluate((id) => window.__home.sendTo(id), ids.sofa);
+    let walking = null;
+    for (let i = 0; i < 80 && !walking; i++) {
+        const w = await homePage.evaluate(() => ({ phase: window.__home.her.activity.phase, weight: window.__home.her.mixer.weight("walk"), builtIn: window.__home.her.amounts.walk }));
+        if (w.phase === "walk" && w.weight > 0.9) walking = w;
+        else await sleep(150);
+    }
+    check(!!walking && walking.builtIn < 0.05, "walking plays 走路.vmd instead of the built-in walk");
+    her = await settleAt(ids.sofa);
+    const sitWeight = await homePage.evaluate(() => window.__home.her.mixer.weight("sitIdle"));
+    check(her.at === ids.sofa && sitWeight > 0.95 && her.amounts.sit === 0, `sitting plays 坐着.vmd (weight ${sitWeight.toFixed(2)})`);
+    check(her.hips < standingHips - 2, `the motion file lowers her hips onto the seat (${her.hips.toFixed(1)})`);
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 0.35;
+            c.beta = 1.2;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-sofa-vmd.png") });
+    }
+    const closedAgain = homePage.waitForEvent("close", { timeout: 40_000 });
+    await homePage.locator("#btn-out").click();
+    await closedAgain;
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 } catch (err) {

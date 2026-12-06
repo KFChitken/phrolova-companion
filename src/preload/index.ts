@@ -15,6 +15,8 @@ import type {
     SendMeta
 } from "../shared/chat";
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
+import type { HomeSettings, RoomLayout } from "../shared/home";
+import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { VoiceStatus } from "../shared/voice";
 
@@ -72,6 +74,35 @@ const chat = {
     consolidate: (): Promise<void> => ipcRenderer.invoke("chat:consolidate")
 };
 
+/** Her home (the full-screen room) */
+const home = {
+    /** Settings, the room, its layout, her motion files and piano pieces */
+    getState: (): Promise<HomeState | null> => ipcRenderer.invoke("home:get-state"),
+    saveLayout: (layout: RoomLayout): void => ipcRenderer.send("home:save-layout", layout),
+    setSettings: (patch: Partial<HomeSettings>): Promise<HomeSettings> => ipcRenderer.invoke("home:set-settings", patch),
+    /** Open a file / folder dialog; resolves to the path (null = cancelled) */
+    pick: (kind: HomePick): Promise<string | null> => ipcRenderer.invoke("home:pick", kind),
+    /** Pop up the wardrobe or the rooms menu */
+    menu: (which: "wardrobe" | "rooms"): void => ipcRenderer.send("home:menu", which),
+    /** She has walked out of the door: close the home */
+    left: (): void => ipcRenderer.send("home:left"),
+    /** 出门 (from a menu): walk her to the door */
+    onLeave: (cb: () => void): void => {
+        ipcRenderer.on("home:leave", () => cb());
+    },
+    /** You swiped to another desktop (stop drawing) / came back (she walks in again) */
+    onPause: (cb: () => void): void => {
+        ipcRenderer.on("home:pause", () => cb());
+    },
+    onResume: (cb: () => void): void => {
+        ipcRenderer.on("home:resume", () => cb());
+    },
+    /** Her clothes, render style or physics changed */
+    onReloadModel: (cb: () => void): void => {
+        ipcRenderer.on("home:reload-model", () => cb());
+    }
+};
+
 // One API shared by the pet window and the tuning panel
 const api = {
     /** PHROLOVA_DEBUG=1 启动时为 true */
@@ -115,8 +146,9 @@ const api = {
     onLand: (cb: (speed: number) => void): void => {
         ipcRenderer.on("pet:land", (_e, speed: number) => cb(speed));
     },
-    onHide: (cb: () => void): void => {
-        ipcRenderer.on("pet:hide", () => cb());
+    /** `quiet`: she went home, so she fades out without a goodbye line */
+    onHide: (cb: (opts: { quiet: boolean }) => void): void => {
+        ipcRenderer.on("pet:hide", (_e, opts?: { quiet?: boolean }) => cb({ quiet: !!opts?.quiet }));
     },
     onShow: (cb: () => void): void => {
         ipcRenderer.on("pet:show", () => cb());
@@ -166,7 +198,8 @@ const api = {
         ipcRenderer.on("parts:refresh", () => cb());
     },
 
-    chat
+    chat,
+    home
 };
 
 export type CompanionApi = typeof api;

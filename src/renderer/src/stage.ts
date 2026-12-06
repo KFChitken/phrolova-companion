@@ -62,18 +62,28 @@ export interface Stage {
     partMeshes: Map<string, AbstractMesh[]>;
 }
 
-export async function createStage(canvas: HTMLCanvasElement, opts: { physics: boolean }): Promise<Stage> {
+export interface StageOptions {
+    physics: boolean;
+    /** The home is an opaque full-screen room; the pet is transparent */
+    opaque?: boolean;
+    /** Render resolution as a multiple of CSS pixels (default: the screen's, at most 2) */
+    resolution?: number;
+    /** The home draws its own frames (frame rate cap, pausing) */
+    manualLoop?: boolean;
+}
+
+export async function createStage(canvas: HTMLCanvasElement, opts: StageOptions): Promise<Stage> {
     const engine = new Engine(canvas, true, {
-        preserveDrawingBuffer: true, // 需要逐像素读透明度来判断鼠标是否在她身上
+        preserveDrawingBuffer: !opts.opaque, // 需要逐像素读透明度来判断鼠标是否在她身上
         stencil: true,
-        alpha: true,
+        alpha: !opts.opaque,
         premultipliedAlpha: false,
         antialias: true
     });
-    engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio, 2));
+    engine.setHardwareScalingLevel(1 / (opts.resolution ?? Math.min(window.devicePixelRatio, 2)));
 
     const scene = new Scene(engine);
-    scene.clearColor = new Color4(0, 0, 0, 0);
+    scene.clearColor = opts.opaque ? new Color4(0.05, 0.045, 0.06, 1) : new Color4(0, 0, 0, 0);
 
     const camera = new FreeCamera("camera", new Vector3(0, 10, -40), scene);
     camera.fov = 0.5;
@@ -105,7 +115,7 @@ export async function createStage(canvas: HTMLCanvasElement, opts: { physics: bo
     runtime.register(scene);
 
     window.addEventListener("resize", () => engine.resize());
-    engine.runRenderLoop(() => scene.render());
+    if (!opts.manualLoop) engine.runRenderLoop(() => scene.render());
 
     return {
         engine,

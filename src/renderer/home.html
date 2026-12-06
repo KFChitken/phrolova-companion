@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self' mmd-local:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' mmd-local: data: blob:; media-src 'self' mmd-local: blob:; connect-src 'self' mmd-local: data: blob: ws: http://127.0.0.1:*; worker-src 'self' blob:" />
+    <title>弗洛洛的家</title>
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0c0b10; user-select: none; }
+      canvas { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+      :root {
+        --glass: rgba(255, 255, 255, 0.86); --glass-line: rgba(16, 24, 40, 0.1); --ink: #1c1e22; --ink-dim: #7d838d;
+        --accent: #2f6bff; --accent-2: #19b5ff; --shadow: rgba(10, 14, 24, 0.28);
+        --ui-font: 13px/1.55 -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root { --glass: rgba(30, 32, 38, 0.86); --glass-line: rgba(255, 255, 255, 0.1); --ink: #eceef2; --ink-dim: #8b919c; --accent: #4d86ff; --accent-2: #2cc2ff; --shadow: rgba(0, 0, 0, 0.5); }
+      }
+      .glass {
+        background: var(--glass); border: 1px solid var(--glass-line); color: var(--ink);
+        box-shadow: 0 8px 28px var(--shadow); backdrop-filter: blur(16px) saturate(1.5); font: var(--ui-font);
+      }
+
+      /* loading: "……稍等，我去开门。" */
+      #loading {
+        position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 14px;
+        background: radial-gradient(ellipse at center, #1c1826 0%, #0c0b10 70%); color: #e9e4f2;
+        font: 18px/1.6 -apple-system, "PingFang SC", sans-serif; letter-spacing: 1px; transition: opacity .8s; z-index: 30;
+      }
+      #loading.done { opacity: 0; pointer-events: none; }
+      #loading .sub { font-size: 12px; color: #9c95ab; letter-spacing: 0; }
+      #fade { position: fixed; inset: 0; background: #0c0b10; opacity: 0; pointer-events: none; transition: opacity .6s; z-index: 25; }
+      #fade.on { opacity: 1; }
+
+      /* top-right buttons */
+      #toolbar { position: fixed; top: 16px; right: 18px; display: flex; gap: 6px; padding: 5px; border-radius: 14px; z-index: 10; transition: opacity .3s; }
+      #toolbar button {
+        border: 0; background: transparent; color: var(--ink); font: 13px/1 -apple-system, "PingFang SC", sans-serif;
+        padding: 8px 11px; border-radius: 10px; cursor: pointer;
+      }
+      #toolbar button:hover { background: rgba(127, 140, 160, 0.16); }
+      #toolbar button.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; }
+      body.idle-ui #toolbar:not(:hover) { opacity: 0.35; }
+
+      /* what she says: a bubble beside her head (positioned every frame) */
+      #bubble {
+        position: fixed; left: 0; top: 0; max-width: 320px; padding: 9px 14px 10px; border-radius: 16px; z-index: 8;
+        pointer-events: none; white-space: pre-wrap; overflow-wrap: anywhere; opacity: 0; transition: opacity .22s;
+      }
+      #bubble.show { opacity: 1; }
+      #bubble::before {
+        content: ""; position: absolute; left: 14px; right: 14px; top: -1px; height: 2px; border-radius: 2px;
+        background: linear-gradient(90deg, var(--accent), var(--accent-2)); opacity: 0.8;
+      }
+      #bubble.thinking { color: var(--ink-dim); letter-spacing: 2px; animation: breathe 1.2s ease-in-out infinite; }
+      @keyframes breathe { 50% { opacity: 0.55; } }
+
+      /* hover label over a piece of furniture */
+      #hover-label {
+        position: fixed; left: 0; top: 0; padding: 5px 11px; border-radius: 999px; z-index: 7; pointer-events: none;
+        opacity: 0; transition: opacity .18s; white-space: nowrap;
+      }
+      #hover-label.show { opacity: 1; }
+
+      /* the chat bar at the bottom */
+      #chat-input {
+        position: fixed; left: 50%; bottom: 22px; width: min(560px, 70vw); transform: translateX(-50%); margin: 0;
+        display: flex; flex-direction: column; gap: 6px; z-index: 10;
+      }
+      #chat-input .row { display: flex; align-items: center; gap: 6px; padding: 5px 5px 5px 16px; border-radius: 999px; }
+      #chat-input .row:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(47, 107, 255, 0.2), 0 8px 28px var(--shadow); }
+      #chat-input input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: 14px/30px -apple-system, "PingFang SC", sans-serif; }
+      #chat-input input::placeholder { color: var(--ink-dim); }
+      #chat-input .accessories { display: flex; gap: 4px; }
+      #chat-input .accessories:empty { display: none; }
+      #chat-input button, #chat-input .accessories > * {
+        width: 30px; height: 30px; border: 0; border-radius: 50%; padding: 0; cursor: pointer;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font: 600 15px/30px -apple-system, sans-serif;
+      }
+      #chat-hint { display: none; align-self: center; padding: 3px 12px; border-radius: 999px; cursor: pointer; color: var(--accent); font-size: 12px; }
+
+      /* side panels: layout mode and settings */
+      .panel {
+        position: fixed; top: 70px; right: 18px; width: 300px; max-height: calc(100vh - 170px); overflow: auto;
+        padding: 14px; border-radius: 16px; display: none; z-index: 11;
+      }
+      .panel.show { display: block; }
+      .panel .title { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px; margin-bottom: 8px; }
+      .panel .hint { color: var(--ink-dim); font-size: 12px; margin: 4px 0 10px; }
+      .panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 7px 0; }
+      .panel label { display: flex; align-items: center; gap: 6px; }
+      .panel .grow { flex: 1; }
+      .panel button {
+        border: 1px solid var(--glass-line); background: rgba(127, 140, 160, 0.1); color: var(--ink); border-radius: 9px;
+        padding: 5px 9px; font: 12px/1.4 -apple-system, "PingFang SC", sans-serif; cursor: pointer;
+      }
+      .panel button:hover { background: rgba(127, 140, 160, 0.2); }
+      .panel button.primary, .panel button.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-color: transparent; }
+      .panel input[type="text"], .panel select, .panel input[type="number"] {
+        border: 1px solid var(--glass-line); background: rgba(127, 140, 160, 0.08); color: var(--ink); border-radius: 8px;
+        padding: 4px 7px; font: 12px/1.4 -apple-system, "PingFang SC", sans-serif; min-width: 0;
+      }
+      .panel input[type="number"] { width: 52px; }
+      .panel input[type="range"] { flex: 1; accent-color: var(--accent); }
+      .panel .slider { display: grid; grid-template-columns: 70px 1fr 38px; align-items: center; gap: 8px; margin: 5px 0; font-size: 12px; }
+      .panel .slider .v { text-align: right; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+      .panel h4 { margin: 14px 0 4px; font-size: 12px; color: var(--ink-dim); font-weight: 600; }
+      .panel .list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+      .panel .list .item { text-align: left; }
+      .panel .list .item.sel { border-color: var(--accent); }
+      .panel .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+      .panel .tab { display: none; }
+      .panel .tab.show { display: block; }
+      .panel .note { font-size: 11px; color: var(--ink-dim); white-space: pre-wrap; }
+      .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+
+      #toast {
+        position: fixed; left: 50%; top: 22px; transform: translateX(-50%); padding: 7px 14px; border-radius: 999px; z-index: 12;
+        opacity: 0; transition: opacity .25s; pointer-events: none;
+      }
+      #toast.show { opacity: 1; }
+      #message { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); padding: 16px 20px; border-radius: 14px; display: none; text-align: center; z-index: 12; }
+      body.layout #chat-input { opacity: 0.4; }
+    </style>
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+    <div id="fade"></div>
+    <div id="loading"><div>……稍等，我去开门。</div><div class="sub" id="loading-sub"></div></div>
+
+    <div id="toolbar" class="glass">
+      <button id="btn-out" title="出门（Esc）">出门</button>
+      <button id="btn-wardrobe">衣柜</button>
+      <button id="btn-rooms">换房间</button>
+      <button id="btn-layout">布置</button>
+      <button id="btn-settings">设置</button>
+    </div>
+
+    <div id="bubble" class="glass"></div>
+    <div id="hover-label" class="glass"></div>
+    <div id="toast" class="glass"></div>
+    <div id="message" class="glass"></div>
+
+    <form id="chat-input" class="ui show" autocomplete="off">
+      <div id="chat-hint" class="glass">还没有填 API 密钥 · 点这里打开对话设置</div>
+      <div class="row glass">
+        <input id="chat-text" type="text" maxlength="500" placeholder="和她说点什么……（⌥空格）" spellcheck="false" />
+        <div class="accessories" id="chat-accessories"></div>
+        <button type="submit" title="发送（回车）">↑</button>
+      </div>
+    </form>
+
+    <!-- 布置 -->
+    <div id="layout-panel" class="panel glass">
+      <div class="title"><span>布置</span><button id="layout-done" class="primary">完成</button></div>
+      <div class="hint" id="layout-hint"></div>
+      <div class="row">
+        <button id="layout-door">标门口</button>
+        <button id="layout-add-furniture">添加家具…</button>
+      </div>
+      <div class="row"><label><input type="checkbox" id="layout-navmesh" checked /> 显示她能走的地面</label></div>
+
+      <div id="point-editor" hidden>
+        <h4>交互点</h4>
+        <div class="row"><span>名字</span><input type="text" id="pt-name" class="grow" maxlength="40" /></div>
+        <div class="row"><span>做什么</span><select id="pt-kind" class="grow"></select></div>
+        <div class="row"><button id="pt-motion">选择动作（VMD）…</button><span id="pt-motion-name" class="note"></span></div>
+        <h4>位置（按住 ⇧ 微调）</h4>
+        <div class="grid3">
+          <button id="turn-left">↺ 左转</button><button id="nudge-away">↑ 往里</button><button id="turn-right">↻ 右转</button>
+          <button id="nudge-left">← 左</button><button id="nudge-near">↓ 往外</button><button id="nudge-right">→ 右</button>
+          <button id="nudge-up">升高</button><span></span><button id="nudge-down">降低</button>
+        </div>
+        <h4>点击范围（方框）</h4>
+        <div class="row">宽 <input type="number" id="pt-box-w" step="1" /> 高 <input type="number" id="pt-box-h" step="1" /> 深 <input type="number" id="pt-box-d" step="1" /></div>
+        <div class="row">偏移 左右 <input type="number" id="pt-off-x" step="1" /> 上下 <input type="number" id="pt-off-y" step="1" /> 前后 <input type="number" id="pt-off-z" step="1" /></div>
+        <div class="row"><button id="pt-try" class="primary">让她试试</button><button id="pt-delete">删除这个点</button></div>
+      </div>
+
+      <div id="furniture-editor" hidden>
+        <h4>家具</h4>
+        <div class="row"><span>名字</span><input type="text" id="fu-name" class="grow" maxlength="40" /></div>
+        <div class="row"><span>大小</span><input type="range" id="fu-scale" min="0.2" max="3" step="0.01" /></div>
+        <div class="row"><button id="fu-add-point" class="primary">在它上面加交互点</button><button id="fu-delete">移除这件家具</button></div>
+      </div>
+      <h4>已经标好的</h4>
+      <div class="list" id="layout-list"></div>
+    </div>
+
+    <!-- 设置 -->
+    <div id="settings-panel" class="panel glass">
+      <div class="title"><span>设置</span><button id="settings-close">关闭</button></div>
+      <div class="tabs">
+        <button data-tab="light" class="on">灯光</button><button data-tab="quality">画质</button><button data-tab="her">她</button>
+      </div>
+      <div class="tab show" id="tab-light">
+        <div class="row" id="light-presets"></div>
+        <div id="light-sliders"></div>
+        <div class="row"><label><input type="checkbox" id="light-separate" /> 她单独打光（房间再暗脸也清楚）</label></div>
+        <div class="note">每个房间单独保存。</div>
+      </div>
+      <div class="tab" id="tab-quality">
+        <div class="row"><label><input type="radio" name="quality" value="standard" /> 标准（1.5 倍分辨率，省电）</label></div>
+        <div class="row"><label><input type="radio" name="quality" value="high" /> 高（Retina 满分辨率，可能发烫）</label></div>
+        <div class="row"><label><input type="radio" name="fps" value="60" /> 最高每秒 60 帧</label><label><input type="radio" name="fps" value="30" /> 30 帧（更省电）</label></div>
+        <div class="note" id="quality-status"></div>
+      </div>
+      <div class="tab" id="tab-her">
+        <div class="row"><label><input type="checkbox" id="her-autonomy" /> 你不操作时她自己走动</label></div>
+        <div class="row">隔 <input type="number" id="her-minutes" min="1" max="60" /> 分钟没操作就去找点事做</div>
+        <div class="row"><label><input type="checkbox" id="her-follow" /> 划到别的桌面时她跟你出门</label></div>
+        <h4>她的动作文件</h4>
+        <div class="row"><button id="her-motions">选择动作文件夹…</button></div>
+        <div class="note" id="her-motions-status"></div>
+        <h4>钢琴曲</h4>
+        <div class="row"><button id="her-music">选择钢琴曲文件夹…</button></div>
+        <div class="note" id="her-music-status"></div>
+      </div>
+    </div>
+    <script type="module" src="./src/home/main.ts"></script>
+  </body>
+</html>

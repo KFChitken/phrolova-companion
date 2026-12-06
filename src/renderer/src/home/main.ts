@@ -1,0 +1,595 @@
+// Her home, the full-screen room: loads the room, her and her furniture, and wires up walking, the camera, the
+// lights, the mouse, the layout mode, the settings, talking, walking in and out of the door, and pausing while you
+// are on another desktop.
+import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+
+import type { CompanionApi } from "../../../preload/index";
+import type { HomeState } from "../../../main/home";
+import { armPoseFor, partChoiceFor } from "../../../shared/config";
+import type { Action, Emotion } from "../../../shared/chat";
+import {
+    actionAllowed,
+    approachSpots,
+    forward,
+    type HomeSettings,
+    type Lighting,
+    pickAutonomous,
+    placeText,
+    resolvePoint,
+    type ResolvedPoint,
+    type RoomLayout,
+    type Vec3,
+    yawToward
+} from "../../../shared/home";
+import type { Goal } from "../../../shared/homeActivity";
+import { revealedLength, type VoiceStatus } from "../../../shared/voice";
+import { setupChatUi } from "../chatUi";
+import { attachParts } from "../modelParts";
+import { applySnowbreakStyle } from "../renderStyle";
+import { createStage, loadModel, type Stage } from "../stage";
+import { attachMouth } from "../voice/mouth";
+import { VoicePlayer } from "../voice/player";
+import { setupCamera } from "./camera";
+import { createHer, type Her } from "./her";
+import { setupLayout } from "./layout";
+import { setupLighting } from "./lighting";
+import { buildNav, type Nav } from "./nav";
+import { setupPointer } from "./pointer";
+import { boundsOf, type LoadedObject, loadObject } from "./room";
+import { setupSettings } from "./settings";
+
+declare global {
+    interface Window {
+        companion: CompanionApi;
+    }
+}
+
+const api = window.companion;
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+const canvas = $<HTMLCanvasElement>("stage");
+const bubble = $("bubble");
+const loading = $("loading");
+const fade = $("fade");
+
+const ARRIVE_LINES = ["……你来了。", "欢迎回来。", "门没锁，进来吧。"];
+const POKE_LINES = ["……嗯？", "在家里也要戳我吗。", "别闹，我在听。", "这里很安静，对吧。"];
+const LEAVE_LINES = ["我送你。", "走吧，我跟着你。"];
+const UNREACHABLE = "那里走不过去。";
+const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
+
+let toastTimer: number | undefined;
+function toast(text: string, ms = 2200): void {
+    const el = $("toast");
+    el.textContent = text;
+    el.classList.add("show");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => el.classList.remove("show"), ms);
+}
+
+function message(html: string): void {
+    const el = $("message");
+    el.innerHTML = html;
+    el.style.display = "block";
+    loading.classList.add("done");
+}
+
+async function boot(): Promise<void> {
+    const state = await api.home.getState();
+    if (!state || !state.room || !state.layout) return message("还没有房间。<br />点右上角「换房间」→「添加房间」选一个 PMX 或 GLB 文件。");
+    const { config } = state;
+    const room = state.room;
+    const layout: RoomLayout = state.layout;
+    let home: HomeSettings = config.home;
+    $("loading-sub").textContent = room.name;
+
+    // ---------- the scene ----------
+    const resolution = (h: HomeSettings): number => (h.quality === "high" ? Math.min(window.devicePixelRatio, 2) : Math.min(window.devicePixelRatio, 1.5));
+    const stage = await createStage(canvas, { physics: config.physics, opaque: true, resolution: resolution(home), manualLoop: true });
+
+    let roomObj: LoadedObject;
+    try {
+        roomObj = await loadObject(stage.scene, room.path, "room");
+    } catch (err) {
+        console.error(err);
+        return message(`房间文件读不了：<br />${room.path}<br />${String(err)}`);
+    }
+    if (roomObj.triangles > 500_000) console.warn(`[家] 房间有 ${roomObj.triangles} 个三角面，超过 50 万，可能会卡`);
+    const furniture = new Map<string, LoadedObject>();
+
+    // ---------- her ----------
+    if (!config.currentModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
+    try {
+        await loadModel(stage, config.currentModel, config.physics);
+    } catch (err) {
+        console.error(err);
+        return message(`她的模型读不了：<br />${String(err)}`);
+    }
+    attachParts(stage, partChoiceFor(config, config.currentModel));
+    if (config.renderStyle === "snowbreak") {
+        try {
+            applySnowbreakStyle(stage);
+        } catch (err) {
+            console.error("尘白禁区游戏风出错", err);
+        }
+    }
+
+    // ---------- furniture and where she can walk ----------
+    let nav: Nav | null = null;
+    const walkMeshes = (): AbstractMesh[] => [...roomObj.meshes, ...[...furniture.values()].flatMap((f) => f.meshes)];
+    async function rebuildNav(): Promise<void> {
+        const meshes = walkMeshes();
+        const next = await buildNav(meshes, boundsOf(roomObj.meshes));
+        nav?.dispose();
+        nav = next;
+        if (!nav) console.warn("[家] 没有算出能走的地面：她只能直线走");
+    }
+
+    const bounds = boundsOf(roomObj.meshes);
+    const centre: Vec3 = [(bounds.min.x + bounds.max.x) / 2, bounds.min.y, (bounds.min.z + bounds.max.z) / 2];
+    const straight = (from: Vec3, to: Vec3): Vec3[] => [from, to];
+    const planPath = (from: Vec3, to: Vec3): Vec3[] | null => (nav ? nav.path(from, to) : straight(from, to));
+
+    // where she starts: the door, or the middle of the room
+    const startSpot = (): { pos: Vec3; yaw: number } => {
+        if (layout.door) return { pos: layout.door.pos, yaw: layout.door.yaw };
+        const c = nav?.closest(centre, 60) ?? centre;
+        return { pos: c, yaw: 0 };
+    };
+
+    let floorLevel = 0;
+    let camRef: ReturnType<typeof setupCamera> | null = null;
+    let her: Her;
+
+    // layout mode needs her; her start needs the nav mesh; the nav mesh needs the furniture
+    for (const f of layout.furniture) {
+        try {
+            const obj = await loadObject(stage.scene, f.path, `furniture-${f.id}`);
+            obj.root.metadata = { unitScale: obj.root.scaling.x };
+            obj.root.position.set(f.pos[0], f.pos[1], f.pos[2]);
+            obj.root.rotation.y = (f.yaw * Math.PI) / 180;
+            obj.root.scaling.setAll(f.scale * obj.root.scaling.x);
+            furniture.set(f.id, obj);
+        } catch (err) {
+            console.warn(`[家] 家具 ${f.path} 读不了：`, err);
+        }
+    }
+    await rebuildNav();
+    floorLevel = startSpot().pos[1];
+
+    her = await createHer(stage, {
+        armPose: armPoseFor(config, config.currentModel),
+        clips: state.clips,
+        idleMotion: config.idleMotion,
+        planPath,
+        viewer: () => camRef?.camera.position ?? new Vector3(0, 15, -40),
+        start: startSpot()
+    });
+
+    // ---------- camera, lights, mouse ----------
+    const cam = setupCamera(stage.scene, { chest: () => her.chest(), head: () => her.head(), height: her.height });
+    camRef = cam;
+    cam.setObstacles(walkMeshes());
+    const herMeshes = [stage.mesh!, ...stage.mesh!.getChildMeshes()];
+    const lighting = setupLighting(stage, cam.camera, herMeshes);
+    lighting.apply(layout.lighting);
+
+    let resolved: ResolvedPoint[] = [];
+    const resolve = (): void => {
+        resolved = layout.points.map((p) => resolvePoint(p, layout));
+    };
+    resolve();
+
+    let saveTimer: number | undefined;
+    let navTimer: number | undefined;
+    const saveLayout = (): void => {
+        window.clearTimeout(saveTimer);
+        saveTimer = window.setTimeout(() => api.home.saveLayout(layout), 300);
+    };
+
+    let lastInput = performance.now();
+    const noteInput = (): void => {
+        lastInput = performance.now();
+        document.body.classList.remove("idle-ui");
+    };
+
+    // ---------- going somewhere ----------
+    /** Where she stands before she settles into a point: the first of its spots she can walk to from where she is */
+    const approachFor = (p: ResolvedPoint): Vec3 => {
+        const spots = approachSpots(p);
+        if (!nav) return spots[0]!;
+        const from = her.activity.standSpot;
+        // she stands on the floor, not on the bed or the sofa seat (they are walkable islands for the nav mesh)
+        const y = layout.door?.pos[1] ?? floorLevel;
+        for (const s of spots) {
+            const c = nav.closest([s[0], y, s[2]], 6);
+            if (c && nav.path(from, c)) return c;
+        }
+        return nav.closest(spots[0]!, 12) ?? spots[0]!;
+    };
+    const goalForPoint = (p: ResolvedPoint): Goal => ({ type: "point", point: p, approach: approachFor(p) });
+    let goingOnHerOwn = false;
+    function sendTo(p: ResolvedPoint, own = false): void {
+        goingOnHerOwn = own;
+        if (p.kind === "custom" && p.motion) void her.prepareCustom(p.motion).then(() => her.goTo(goalForPoint(p)));
+        else her.goTo(goalForPoint(p));
+    }
+
+    const pointer = setupPointer(canvas, stage.scene, cam, {
+        her,
+        points: () => resolved,
+        floorMeshes: walkMeshes,
+        label: $("hover-label"),
+        handlers: {
+            clickPoint(p) {
+                noteInput();
+                // she is there already: get up
+                if (her.activity.at?.id === p.id) her.leave();
+                else sendTo(p);
+            },
+            clickFloor(pos) {
+                noteInput();
+                const spot = nav ? nav.closest(pos, 4) : pos;
+                if (!spot) return toast(UNREACHABLE);
+                goingOnHerOwn = false;
+                her.goTo({ type: "spot", pos: spot, yaw: null, tag: null });
+            },
+            clickHer() {
+                noteInput();
+                if (her.activity.at) {
+                    her.leave();
+                    return;
+                }
+                her.behavior.poke();
+                api.chat.notePoke();
+                speak(pick(POKE_LINES));
+            },
+            doubleClickHer() {
+                noteInput();
+                cam.closeUp(!cam.isCloseUp);
+            },
+            activity: noteInput
+        }
+    });
+
+    const layoutMode = setupLayout({
+        scene: stage.scene,
+        cam,
+        her,
+        nav: () => nav,
+        approachFor,
+        floorY: () => layout.door?.pos[1] ?? floorLevel,
+        layout,
+        roomMeshes: roomObj.meshes,
+        furniture,
+        setClicks: (click, blocked) => pointer.setLayoutMode(click, blocked),
+        changed(what) {
+            resolve();
+            saveLayout();
+            updateContext();
+            if (what === "furniture") {
+                cam.setObstacles(walkMeshes());
+                window.clearTimeout(navTimer);
+                navTimer = window.setTimeout(() => void rebuildNav(), 700);
+            }
+        }
+    });
+
+    // ---------- settings ----------
+    const setLighting = (l: Lighting): void => {
+        layout.lighting = l;
+        lighting.apply(l);
+        saveLayout();
+        settings.refresh();
+    };
+    const settings = setupSettings({
+        lighting: () => layout.lighting,
+        setLighting,
+        home: () => home,
+        async setHome(patch) {
+            home = await api.home.setSettings(patch);
+            stage.engine.setHardwareScalingLevel(1 / resolution(home));
+            settings.refresh();
+        },
+        clips: () => state.clips,
+        music: () => state.music,
+        reload: () => location.reload()
+    });
+
+    // ---------- talking ----------
+    const voice = new VoicePlayer();
+    const applyVoice = (status: VoiceStatus): void => {
+        voice.setVolume(status.settings.volume);
+        voice.setEndpoint(status.state === "ready" && status.settings.enabled ? (status.endpoint ?? null) : null);
+    };
+    api.voice.onStatus(applyVoice);
+    applyVoice(await api.voice.getStatus());
+    attachMouth(stage, her.behavior, voice);
+
+    const actor = {
+        setEmotion: (e: Emotion) => her.behavior.setEmotion(e),
+        // standing actions (行礼, 抱臂 …) wait until she is on her feet
+        doAction: (a: Action) => {
+            if (actionAllowed(a, her.activity.posture)) her.behavior.doAction(a);
+        },
+        speechAnchor: () => null
+    };
+    const chatUi = setupChatUi({
+        bubble,
+        form: $<HTMLFormElement>("chat-input"),
+        input: $<HTMLInputElement>("chat-text"),
+        accessories: $("chat-accessories"),
+        hint: $("chat-hint"),
+        actor: () => actor,
+        source: "home"
+    });
+    $<HTMLInputElement>("chat-text").addEventListener("focus", noteInput);
+    $<HTMLInputElement>("chat-text").addEventListener("keydown", noteInput);
+
+    function speak(text: string): void {
+        if (chatUi.talking()) return;
+        const ok = voice.speak(text, {
+            onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
+            onEnd: (reason) => {
+                if (reason === "done") chatUi.sayPart(text, 1600);
+                else if (reason === "error") chatUi.say(text);
+            }
+        });
+        if (!ok) chatUi.say(text);
+    }
+
+    // what she is doing, for the conversation; she goes where a reply sends her
+    let lastContext = "";
+    function updateContext(force = false): void {
+        const target = her.activity.goal?.type === "point" ? her.activity.goal.point : null;
+        const place = placeText(room.name, { phase: her.activity.phase, point: her.activity.at, target });
+        const names = [...new Set(resolved.map((p) => p.name))];
+        const key = JSON.stringify([place, names]);
+        if (!force && key === lastContext) return;
+        lastContext = key;
+        api.chat.setContext({ place, furniture: names.length ? names : null });
+    }
+    api.chat.onEvent((e) => {
+        if (e.type === "start") voice.stop();
+        if (e.type === "sentence" && e.goTo && present) {
+            const p = resolved.find((x) => x.name === e.goTo);
+            if (p && her.activity.at?.id !== p.id) sendTo(p);
+        }
+        if (e.type === "user") noteInput();
+    });
+
+    // ---------- piano music ----------
+    const audio = new Audio();
+    audio.volume = 0.55;
+    let fadeTimer: number | undefined;
+    function playMusic(on: boolean): void {
+        window.clearInterval(fadeTimer);
+        if (on && state!.music.length) {
+            const file = state!.music[Math.floor(Math.random() * state!.music.length)]!;
+            audio.src = "mmd-local://file" + ("/" + file.replace(/\\/g, "/").replace(/^\//, "")).split("/").map(encodeURIComponent).join("/");
+            audio.volume = 0.55;
+            void audio.play().catch(() => undefined);
+        } else if (!on && !audio.paused) {
+            fadeTimer = window.setInterval(() => {
+                audio.volume = Math.max(0, audio.volume - 0.05);
+                if (audio.volume <= 0.01) {
+                    audio.pause();
+                    window.clearInterval(fadeTimer);
+                }
+            }, 60);
+        }
+    }
+
+    // ---------- coming in, going out ----------
+    let present = true;
+    let leaving = false;
+
+    function walkIn(): void {
+        const s = startSpot();
+        if (!layout.door) {
+            // no door marked yet: she is already there, facing you
+            her.teleport(s.pos, s.yaw);
+            cam.behind(s.yaw + 180);
+            return;
+        }
+        her.teleport(s.pos, s.yaw);
+        cam.behind(s.yaw);
+        const [fx, fz] = forward(s.yaw);
+        const inside: Vec3 = [s.pos[0] + fx * 18, s.pos[1], s.pos[2] + fz * 18];
+        const spot = nav?.closest(inside, 10);
+        if (spot) her.goTo({ type: "spot", pos: spot, yaw: null, tag: "in" });
+    }
+
+    function goOut(): void {
+        if (leaving) return;
+        leaving = true;
+        layoutMode.toggle(false);
+        settings.toggle(false);
+        playMusic(false);
+        if (!chatUi.talking()) chatUi.say(pick(LEAVE_LINES), 1800);
+        const door = layout.door;
+        const spot = door ? (nav?.closest(door.pos, 10) ?? door.pos) : null;
+        const finish = (): void => {
+            fade.classList.add("on");
+            api.chat.setContext(null);
+            window.setTimeout(() => api.home.left(), 650);
+        };
+        if (!spot) return void window.setTimeout(finish, 900);
+        her.goTo({ type: "spot", pos: spot, yaw: null, tag: "out" });
+        // she can't get there (or takes too long): go anyway
+        const giveUp = window.setTimeout(finish, 9000);
+        her.onEvent((e) => {
+            if ((e.type === "arrived" && e.goal.type === "spot" && e.goal.tag === "out") || e.type === "unreachable") {
+                window.clearTimeout(giveUp);
+                finish();
+            }
+        });
+    }
+
+    api.home.onLeave(goOut);
+    api.home.onPause(() => {
+        present = false;
+        playMusic(false);
+        api.chat.setContext(null);
+    });
+    api.home.onResume(() => {
+        present = true;
+        fade.classList.remove("on");
+        walkIn();
+        updateContext(true);
+        window.setTimeout(() => speak(pick(ARRIVE_LINES)), 900);
+    });
+    api.home.onReloadModel(() => location.reload());
+
+    // ---------- buttons and keys ----------
+    $("btn-out").addEventListener("click", goOut);
+    $("btn-wardrobe").addEventListener("click", () => api.home.menu("wardrobe"));
+    $("btn-rooms").addEventListener("click", () => api.home.menu("rooms"));
+    $("btn-layout").addEventListener("click", () => {
+        settings.toggle(false);
+        layoutMode.toggle();
+        $("btn-layout").classList.toggle("on", layoutMode.active);
+    });
+    $("btn-settings").addEventListener("click", () => {
+        if (layoutMode.active) {
+            layoutMode.toggle(false);
+            $("btn-layout").classList.remove("on");
+        }
+        settings.toggle();
+    });
+    $("layout-done").addEventListener("click", () => $("btn-layout").classList.remove("on"));
+    window.addEventListener("keydown", (e) => {
+        noteInput();
+        if (e.key !== "Escape" || e.isComposing) return;
+        if (document.activeElement === $("chat-text")) return; // the chat bar closes itself
+        if (layoutMode.active) {
+            layoutMode.toggle(false);
+            $("btn-layout").classList.remove("on");
+        } else if (settings.open) settings.toggle(false);
+        else if (cam.isCloseUp) cam.closeUp(false);
+        else goOut();
+    });
+
+    // ---------- her doing things on her own ----------
+    let lastOwnChoice = performance.now();
+    her.onEvent((e) => {
+        if (e.type === "phase") updateContext();
+        // in through the door: she turns round to you
+        if (e.type === "arrived" && e.goal.type === "spot" && e.goal.tag === "in") {
+            const c = cam.camera.position;
+            const p = her.activity.pos;
+            her.activity.face(yawToward(c.x - p[0], c.z - p[2]));
+        }
+        if (e.type === "arrived" && e.goal.type === "point" && e.goal.point.kind === "piano") playMusic(true);
+        if (e.type === "phase" && e.phase === "exit" && her.activity.point?.kind === "piano") playMusic(false);
+        if (e.type === "unreachable" && !goingOnHerOwn) toast(UNREACHABLE);
+    });
+    window.setInterval(() => {
+        // the toolbar fades a little when you leave the mouse alone
+        if (performance.now() - lastInput > 8000) document.body.classList.add("idle-ui");
+        if (!present || leaving || layoutMode.active || !home.autonomy) return;
+        const wait = home.autonomyMinutes * 60_000;
+        const now = performance.now();
+        if (now - lastInput < wait || now - lastOwnChoice < wait) return;
+        if (her.activity.phase === "walk" || her.activity.phase === "enter" || her.activity.phase === "exit" || chatUi.talking()) return;
+        lastOwnChoice = now;
+        const next = pickAutonomous(resolved, new Date().getHours(), her.activity.at?.id ?? null);
+        if (next) sendTo(next, true);
+        else {
+            const here = her.activity.pos;
+            const spot = nav?.randomAround(here, 40);
+            if (spot) her.goTo({ type: "spot", pos: spot, yaw: null, tag: null });
+        }
+    }, 5000);
+
+    // ---------- every frame ----------
+    const headTmp = new Vector3();
+    let last = performance.now();
+    let lastFrame = 0;
+    stage.engine.runRenderLoop(() => {
+        if (!present) return; // swiped away: nothing to draw
+        const now = performance.now();
+        // frame rate cap (30 fps saves battery)
+        if (home.fps <= 30 && now - lastFrame < 1000 / 31) return;
+        lastFrame = now;
+        const dt = Math.min(0.05, (now - last) / 1000) || 1 / 60;
+        last = now;
+        cam.update(dt);
+        pointer.update(dt);
+        stage.scene.render();
+        placeBubble();
+    });
+
+    const IDENTITY = Matrix.Identity();
+    /** The bubble floats beside her head, on the side with more room */
+    function placeBubble(): void {
+        if (!bubble.classList.contains("show")) return;
+        her.head(headTmp);
+        headTmp.y += her.height * 0.04;
+        const engine = stage.engine;
+        const p = Vector3.Project(headTmp, IDENTITY, stage.scene.getTransformMatrix(), cam.camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight()));
+        const s = canvas.clientWidth / engine.getRenderWidth();
+        const x = p.x * s;
+        const y = p.y * s;
+        const w = bubble.offsetWidth;
+        const h = bubble.offsetHeight;
+        const gap = Math.max(40, (her.height * 0.22 * canvas.clientHeight) / Math.max(1, cam.camera.radius * 1.2));
+        const right = x + gap + w < canvas.clientWidth - 12 || x < canvas.clientWidth / 2;
+        const left = right ? x + gap : x - gap - w;
+        const top = Math.min(canvas.clientHeight - h - 90, Math.max(12, y - h - 6));
+        bubble.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+    }
+
+    // ---------- start ----------
+    walkIn();
+    updateContext(true);
+    window.setTimeout(() => loading.classList.add("done"), 250);
+    const greeted = layout.points.length === 0;
+    window.setTimeout(() => {
+        speak(pick(ARRIVE_LINES));
+        if (greeted) toast("点右上角「布置」告诉她哪里是沙发、钢琴和床。", 5000);
+    }, 1100);
+    if (stage.model && !stage.hasIdleMotion) stage.model.initializePhysics();
+
+    // Debug / tests: inspect the live home
+    if (api.debug) {
+        (window as unknown as { __home: unknown }).__home = {
+            stage,
+            her,
+            cam,
+            pointer,
+            layoutMode,
+            settings,
+            layout,
+            lighting,
+            chatUi,
+            nav: () => nav,
+            resolved: () => resolved,
+            sendTo: (id: string) => {
+                const p = resolved.find((x) => x.id === id);
+                if (p) sendTo(p);
+            },
+            goOut,
+            speak,
+            context: () => (lastContext ? JSON.parse(lastContext) : null),
+            room: roomObj,
+            /** Where a point in the room is on the screen (CSS pixels), for clicking it in tests */
+            screenOf: (v: Vec3) => {
+                const engine = stage.engine;
+                const vp = cam.camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());
+                const p = Vector3.Project(new Vector3(v[0], v[1], v[2]), IDENTITY, stage.scene.getTransformMatrix(), vp);
+                const k = canvas.clientWidth / engine.getRenderWidth();
+                return { x: p.x * k, y: p.y * k };
+            }
+        };
+    }
+}
+
+void boot().catch((err) => {
+    console.error(err);
+    message(`家没能打开：<br />${String(err)}`);
+});
+
+/** Keeps a reference so the bundler does not drop the type-only import of HomeState */
+export type { HomeState };
+export type { Stage };
