@@ -2,6 +2,7 @@
 // Its settings live in userData/workshop.json, apart from config.json; nothing here changes the pet.
 // Pure data and checks (no Electron / Babylon) so the main process, the window and the tests share them.
 
+import { HOME_PLACE, MAX_CAST, normalizePlacement, type Placement } from "./cast.ts";
 import type { ArmPose } from "./config.ts";
 import { cleanPose, type PoseData } from "./pose.ts";
 import { emptyTimeline, normalizeTimeline, type TimelineData } from "./timeline.ts";
@@ -42,6 +43,8 @@ export interface LightSettings {
     sunIntensity: number;
     ambientColor: string;
     ambientIntensity: number;
+    /** How much darker the ambient light is from below than from above (0 = the same all round, 1 = none from below) */
+    ambientFalloff: number;
     /** Light from behind her that draws a bright edge */
     rim: boolean;
     rimColor: string;
@@ -56,6 +59,8 @@ export interface LightSettings {
 
 export type RenderStyleId = "mmd" | "snowbreak";
 export type Antialias = "off" | "fxaa" | "msaa";
+/** toon = the model's own light-to-shade steps (MMD's toon textures); soft = a smooth gradient worked out here */
+export type Shading = "toon" | "soft";
 
 export interface RenderSettings {
     style: RenderStyleId;
@@ -65,6 +70,17 @@ export interface RenderSettings {
     outlineScale: number;
     /** One colour for every outline; null = the model's own (or the style's matching colours) */
     outlineColor: string | null;
+    shading: Shading;
+    /** soft shading: how gradual the turn from light to shade is (0 = a sharp line, 1 = as gradual as real light) */
+    softness: number;
+    /** soft shading: how dark the side away from the light gets (0 = no shade, 1 = nearly black) */
+    shadowDepth: number;
+    /** Shadows fall on her own body too (hair on the face, arms on the body...), not only on the floor */
+    selfShadow: boolean;
+    /** Ambient occlusion: darkening in creases and where parts meet; 0 = off */
+    ao: number;
+    /** Film-like tone mapping: bright parts roll off softly instead of clipping to white */
+    filmic: boolean;
     /** 0 = off */
     bloom: number;
     exposure: number;
@@ -83,12 +99,30 @@ export interface RenderSettings {
     bones: boolean;
 }
 
-export type Gaze = "fixed" | "camera" | "mouse";
+/** Where she looks on top of her pose: nowhere else, the camera, the mouse, or the nearest other person */
+export type Gaze = "fixed" | "camera" | "mouse" | "other";
+export const GAZES: readonly Gaze[] = ["fixed", "camera", "mouse", "other"];
 export type WorkshopTab = "light" | "render" | "face" | "pose" | "model";
 
+/** One person on the stage, as she was left: her model, her spot, and the work on her */
+export interface CastMember {
+    path: string;
+    place: Placement;
+    /** Not drawn (kept on the stage with her work) */
+    hidden: boolean;
+    gaze: Gaze;
+    /** The pose being edited and the keyframes being made (null: start from the pet's arms) */
+    pose: PoseData | null;
+    timeline: TimelineData;
+    /** The name the timeline was last saved or opened as, offered again when saving */
+    motionName: string | null;
+}
+
 export interface WorkshopSettings {
-    /** The model last opened in the workshop */
-    modelPath: string | null;
+    /** Who is on the stage (the first time: nobody yet; the window then puts the pet's model there) */
+    cast: CastMember[];
+    /** Which of them the panels, the posing overlay and the library work on */
+    selected: number;
     /** Models opened with 「打开其他 PMX…」 (not in the wardrobe); their folders may be read */
     extraModels: string[];
     light: LightSettings;
@@ -96,7 +130,6 @@ export interface WorkshopSettings {
     /** Camera lens, degrees of vertical view */
     fov: number;
     autoBlink: boolean;
-    gaze: Gaze;
     tab: WorkshopTab;
     showLibrary: boolean;
     showTimeline: boolean;
@@ -111,11 +144,6 @@ export interface WorkshopSettings {
     hiddenParts: Record<string, string[]>;
     /** The model's own hide / show switches turned on in the workshop, per model path */
     switchesOn: Record<string, string[]>;
-    /** Where the work was left: the pose being edited and the timeline (carried over to whichever model is open) */
-    pose: PoseData | null;
-    timeline: TimelineData;
-    /** The name the timeline was last saved or opened as, offered again when saving */
-    motionName: string | null;
 }
 
 export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettings, "background" | "backgroundColor" | "floor"> }[] = [
@@ -130,6 +158,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 0.75,
             ambientColor: "#ffffff",
             ambientIntensity: 0.35,
+            ambientFalloff: 0,
             rim: false,
             rimColor: "#dbe6ff",
             rimIntensity: 0.5,
@@ -148,6 +177,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 1,
             ambientColor: "#ffffff",
             ambientIntensity: 0,
+            ambientFalloff: 0,
             rim: false,
             rimColor: "#dbe6ff",
             rimIntensity: 0.5,
@@ -165,6 +195,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 0.9,
             ambientColor: "#e8ecff",
             ambientIntensity: 0.3,
+            ambientFalloff: 0,
             rim: true,
             rimColor: "#ffffff",
             rimIntensity: 0.6,
@@ -182,6 +213,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 0.95,
             ambientColor: "#8a7fb0",
             ambientIntensity: 0.35,
+            ambientFalloff: 0,
             rim: true,
             rimColor: "#ffd2a0",
             rimIntensity: 0.45,
@@ -199,6 +231,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 0.55,
             ambientColor: "#2a3150",
             ambientIntensity: 0.45,
+            ambientFalloff: 0,
             rim: true,
             rimColor: "#c9d6ff",
             rimIntensity: 0.5,
@@ -221,6 +254,12 @@ export const DEFAULT_RENDER: RenderSettings = {
     outline: true,
     outlineScale: 1,
     outlineColor: null,
+    shading: "toon",
+    softness: 0.6,
+    shadowDepth: 0.6,
+    selfShadow: false,
+    ao: 0,
+    filmic: false,
     bloom: 0,
     exposure: 1,
     contrast: 1,
@@ -235,14 +274,174 @@ export const DEFAULT_RENDER: RenderSettings = {
     bones: false
 };
 
+// ---------- looks (一键效果): lights and rendering together ----------
+
+/** The render settings a look sets; the rest (resolution, anti-aliasing, depth of field, physics, debug) stay as they are */
+export const LOOK_RENDER_KEYS = [
+    "style",
+    "outline",
+    "outlineScale",
+    "outlineColor",
+    "shading",
+    "softness",
+    "shadowDepth",
+    "selfShadow",
+    "ao",
+    "filmic",
+    "bloom",
+    "exposure",
+    "contrast",
+    "saturation",
+    "vignette"
+] as const;
+export type LookRender = Pick<RenderSettings, (typeof LOOK_RENDER_KEYS)[number]>;
+
+export interface Look {
+    id: string;
+    label: string;
+    /** One line on what it is for, shown under the buttons */
+    hint: string;
+    light: LightSettings;
+    render: LookRender;
+}
+
+const lookRender = (r: Partial<LookRender>): LookRender => {
+    const out = {} as Record<string, unknown>;
+    for (const k of LOOK_RENDER_KEYS) out[k] = k in r ? r[k] : DEFAULT_RENDER[k];
+    return out as unknown as LookRender;
+};
+
+export const LOOKS: Look[] = [
+    {
+        id: "mmd",
+        label: "MMD 原样",
+        hint: "模型自带的卡通明暗和描边，和桌宠一样的灯光。",
+        light: { ...DEFAULT_LIGHT },
+        render: lookRender({})
+    },
+    {
+        // like a Blender render: plain mid-grey backdrop, light from the upper front, soft gradual shading,
+        // shadows and darker creases on the body, no outlines
+        id: "soft-real",
+        label: "柔光写实",
+        hint: "像 Blender 渲染图：中灰背景、柔和的明暗过渡、缝隙和身上的影子，没有描边。",
+        light: {
+            sunAzimuth: -40,
+            sunElevation: 40,
+            sunColor: "#fff4e8",
+            sunIntensity: 1,
+            ambientColor: "#c9ced8",
+            ambientIntensity: 0.38,
+            ambientFalloff: 0.6,
+            rim: false,
+            rimColor: "#ffffff",
+            rimIntensity: 0.4,
+            shadow: false,
+            shadowSoftness: 0.5,
+            background: "color",
+            backgroundColor: "#404040",
+            floor: false
+        },
+        render: lookRender({ outline: false, shading: "soft", softness: 1, shadowDepth: 0.92, selfShadow: true, ao: 1.2, contrast: 1.05 })
+    },
+    {
+        // still the anime look (outlines, a clear light / shade line) but with the body's volume showing
+        id: "sculpt",
+        label: "立体光影",
+        hint: "还是动漫的样子（有描边），但明暗交界柔一些、加了身上的影子，身体更有体积感。",
+        light: {
+            sunAzimuth: -50,
+            sunElevation: 35,
+            sunColor: "#ffffff",
+            sunIntensity: 0.75,
+            ambientColor: "#dde3ff",
+            ambientIntensity: 0.3,
+            ambientFalloff: 0.4,
+            rim: false,
+            rimColor: "#dbe6ff",
+            rimIntensity: 0.5,
+            shadow: true,
+            shadowSoftness: 0.4,
+            background: "color",
+            backgroundColor: "#2b2d34",
+            floor: true
+        },
+        render: lookRender({ outline: true, outlineScale: 0.7, shading: "soft", softness: 0.4, shadowDepth: 0.7, selfShadow: true, ao: 0.8, contrast: 1.05 })
+    },
+    {
+        // one strong light from the side, little fill: half of her in deep shade, every curve drawn by the light line
+        id: "side",
+        label: "戏剧侧光",
+        hint: "一盏强光从侧面打过来，另一半落在深影里，身体的曲线最明显。",
+        light: {
+            sunAzimuth: 75,
+            sunElevation: 20,
+            sunColor: "#ffe6cc",
+            sunIntensity: 1.4,
+            ambientColor: "#7d8aa8",
+            ambientIntensity: 0.18,
+            ambientFalloff: 0.6,
+            rim: true,
+            rimColor: "#9fc3ff",
+            rimIntensity: 0.7,
+            shadow: false,
+            shadowSoftness: 0.4,
+            background: "color",
+            backgroundColor: "#17181c",
+            floor: false
+        },
+        render: lookRender({ outline: false, shading: "soft", softness: 0.75, shadowDepth: 1, selfShadow: true, ao: 1.2, contrast: 1.15, vignette: 0.3 })
+    },
+    {
+        // light from high above, like a sculpture in a gallery: the undersides (chin, chest, hips, knees) fall into
+        // shade, so every rounded form shows
+        id: "top",
+        label: "顶光雕塑",
+        hint: "光从头顶斜上方照下来，下巴、胸下、臀下、膝盖下面都落进影子里，像美术馆里的雕塑。",
+        light: {
+            sunAzimuth: -15,
+            sunElevation: 68,
+            sunColor: "#fffaf2",
+            sunIntensity: 1.3,
+            ambientColor: "#b9c0cc",
+            ambientIntensity: 0.28,
+            ambientFalloff: 0.8,
+            rim: false,
+            rimColor: "#ffffff",
+            rimIntensity: 0.5,
+            shadow: false,
+            shadowSoftness: 0.4,
+            background: "color",
+            backgroundColor: "#2a2a2a",
+            floor: false
+        },
+        render: lookRender({ outline: false, shading: "soft", softness: 0.8, shadowDepth: 1, selfShadow: true, ao: 1.3, contrast: 1.1 })
+    }
+];
+
+/** The settings after choosing a look: its lights, and its part of the render settings */
+export function withLook(render: RenderSettings, look: Look): { light: LightSettings; render: RenderSettings } {
+    return { light: { ...look.light }, render: { ...render, snowbreak: { ...render.snowbreak }, ...look.render } };
+}
+
+/** Which look the settings match exactly, if any (to mark its button) */
+export function currentLook(light: LightSettings, render: RenderSettings): string | null {
+    for (const look of LOOKS) {
+        const sameLight = (Object.keys(look.light) as (keyof LightSettings)[]).every((k) => look.light[k] === light[k]);
+        const sameRender = LOOK_RENDER_KEYS.every((k) => look.render[k] === render[k]);
+        if (sameLight && sameRender) return look.id;
+    }
+    return null;
+}
+
 export const DEFAULT_WORKSHOP: WorkshopSettings = {
-    modelPath: null,
+    cast: [],
+    selected: 0,
     extraModels: [],
     light: { ...DEFAULT_LIGHT },
     render: { ...DEFAULT_RENDER, snowbreak: { ...DEFAULT_SNOWBREAK } },
     fov: 30,
     autoBlink: true,
-    gaze: "fixed",
     tab: "pose",
     showLibrary: true,
     showTimeline: true,
@@ -251,11 +450,12 @@ export const DEFAULT_WORKSHOP: WorkshopSettings = {
     localAxes: true,
     screenshotScale: 2,
     hiddenParts: {},
-    switchesOn: {},
-    pose: null,
-    timeline: emptyTimeline(),
-    motionName: null
+    switchesOn: {}
 };
+
+export function newCastMember(path: string, place: Placement = HOME_PLACE): CastMember {
+    return { path, place: { ...place }, hidden: false, gaze: "fixed", pose: null, timeline: emptyTimeline(), motionName: null };
+}
 
 // ---------- cleaning settings that come from disk or from the window ----------
 
@@ -280,6 +480,7 @@ export function normalizeLight(raw: unknown): LightSettings {
         sunIntensity: num(r.sunIntensity, 0, 3, d.sunIntensity),
         ambientColor: color(r.ambientColor, d.ambientColor),
         ambientIntensity: num(r.ambientIntensity, 0, 2, d.ambientIntensity),
+        ambientFalloff: num(r.ambientFalloff, 0, 1, d.ambientFalloff),
         rim: bool(r.rim, d.rim),
         rimColor: color(r.rimColor, d.rimColor),
         rimIntensity: num(r.rimIntensity, 0, 3, d.rimIntensity),
@@ -313,6 +514,12 @@ export function normalizeRender(raw: unknown): RenderSettings {
         outline: bool(r.outline, d.outline),
         outlineScale: num(r.outlineScale, 0, 4, d.outlineScale),
         outlineColor: r.outlineColor === null || r.outlineColor === undefined ? null : color(r.outlineColor, "#000000"),
+        shading: oneOf(r.shading, ["toon", "soft"] as const, d.shading),
+        softness: num(r.softness, 0, 1, d.softness),
+        shadowDepth: num(r.shadowDepth, 0, 1, d.shadowDepth),
+        selfShadow: bool(r.selfShadow, d.selfShadow),
+        ao: num(r.ao, 0, 2, d.ao),
+        filmic: bool(r.filmic, d.filmic),
         bloom: num(r.bloom, 0, 1, d.bloom),
         exposure: num(r.exposure, 0.2, 3, d.exposure),
         contrast: num(r.contrast, 0.2, 3, d.contrast),
@@ -340,14 +547,34 @@ export function normalizeWorkshop(raw: unknown): WorkshopSettings {
         }
         return out;
     };
+    const member = (raw: unknown): CastMember | null => {
+        const m = obj(raw);
+        if (typeof m.path !== "string" || !m.path) return null;
+        return {
+            path: m.path,
+            place: normalizePlacement(m.place),
+            hidden: bool(m.hidden, false),
+            gaze: oneOf(m.gaze, GAZES, "fixed"),
+            pose: m.pose && typeof m.pose === "object" ? cleanPose(m.pose) : null,
+            timeline: normalizeTimeline(m.timeline),
+            motionName: typeof m.motionName === "string" && m.motionName ? m.motionName : null
+        };
+    };
+    let cast: CastMember[];
+    if (Array.isArray(r.cast)) cast = r.cast.map(member).filter((m): m is CastMember => !!m).slice(0, MAX_CAST);
+    else {
+        // settings from before there could be more than one: the model that was open, with the work left on it
+        const one = member({ path: r.modelPath, gaze: r.gaze, pose: r.pose, timeline: r.timeline, motionName: r.motionName });
+        cast = one ? [one] : [];
+    }
     return {
-        modelPath: typeof r.modelPath === "string" && r.modelPath ? r.modelPath : null,
+        cast,
+        selected: Math.round(num(r.selected, 0, Math.max(0, cast.length - 1), 0)),
         extraModels: Array.isArray(r.extraModels) ? [...new Set(r.extraModels.filter((p): p is string => typeof p === "string" && !!p))] : [],
         light: normalizeLight(r.light),
         render: normalizeRender(r.render),
         fov: num(r.fov, 10, 90, d.fov),
         autoBlink: bool(r.autoBlink, d.autoBlink),
-        gaze: oneOf(r.gaze, ["fixed", "camera", "mouse"] as const, d.gaze),
         tab: oneOf(r.tab, ["light", "render", "face", "pose", "model"] as const, d.tab),
         showLibrary: bool(r.showLibrary, d.showLibrary),
         showTimeline: bool(r.showTimeline, d.showTimeline),
@@ -356,10 +583,7 @@ export function normalizeWorkshop(raw: unknown): WorkshopSettings {
         localAxes: bool(r.localAxes, d.localAxes),
         screenshotScale: oneOf(r.screenshotScale, [1, 2, 4] as const, d.screenshotScale),
         hiddenParts: perModel(r.hiddenParts),
-        switchesOn: perModel(r.switchesOn),
-        pose: r.pose && typeof r.pose === "object" ? cleanPose(r.pose) : null,
-        timeline: normalizeTimeline(r.timeline),
-        motionName: typeof r.motionName === "string" && r.motionName ? r.motionName : null
+        switchesOn: perModel(r.switchesOn)
     };
 }
 

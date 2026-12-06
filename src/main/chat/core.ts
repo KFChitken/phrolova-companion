@@ -16,7 +16,7 @@ import {
 } from "../../shared/chat";
 import { consolidate } from "./consolidate";
 import { shiftDay, type MemoryStore } from "./memory";
-import { buildContext, buildSystem, formatTime, proactiveNote, type ProactiveReason, userContent } from "./prompt";
+import { buildContext, buildSystem, countSentences, formatTime, proactiveNote, type ProactiveReason, userContent } from "./prompt";
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
 import { cutAt, parseSentence, SentenceSplitter, toSpeakText } from "./text";
 import { costOf, type UsageLedger } from "./usage";
@@ -40,6 +40,8 @@ const VOICE_ACTIVE_MS = 10 * 60_000;
 const SETTLE_TIMEOUT_MS = 3 * 60_000;
 const MAX_HISTORY = 100;
 const KEEP_HISTORY = 60;
+/** An entry of her past that came to mind isn't brought up again for this many entries (it is still in the history) */
+const RECENT_PAST = 6;
 
 export const LINES = {
     budget: "……今天说得够多了。剩下的，明天再继续吧。",
@@ -90,6 +92,8 @@ export class ChatCore {
     private context: ChatContext = { place: null, furniture: null };
     private pokes = 0;
     private wasInterrupted = false;
+    /** Entries of her past already put in a recent message's context */
+    private recentPast: string[] = [];
     private lastChatAt: Date | null = null;
     private lastPlaybackAt = -Infinity;
     private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -284,8 +288,9 @@ export class ChatCore {
         const system = buildSystem(this.deps.memory.readPersona(), {
             profile: this.deps.memory.readProfile(),
             relationship: this.deps.memory.readRelationship(),
+            thoughts: this.deps.memory.readThoughts(),
             recentDiaries: this.deps.memory.recentDiaries(7)
-        });
+        }, this.deps.memory.readPastOverview());
 
         try {
             const result = await provider.stream(
@@ -452,6 +457,10 @@ export class ChatCore {
         const now = this.now();
         const recentDays = new Set(Array.from({ length: 7 }, (_, i) => shiftDay(this.deps.memory.today(), i)));
         const oldDiaries = text ? this.deps.memory.searchDiaries(text, { exclude: recentDays, limit: 3 }) : [];
+        // What she just said counts too, so a question about something she brought up finds it
+        const lastReply = [...this.history].reverse().find((m) => m.role === "assistant")?.content.replace(/〔[^〕]*〕/g, "") ?? "";
+        const pastEntries = text ? this.deps.memory.searchPast(`${text}\n${lastReply}`, { exclude: new Set(this.recentPast), limit: 2 }) : [];
+        this.recentPast = [...this.recentPast, ...pastEntries.map((e) => e.id)].slice(-RECENT_PAST);
         const ctx = buildContext({
             now,
             lastChatAt: this.lastChatAt,
@@ -460,11 +469,22 @@ export class ChatCore {
             place: this.context.place,
             furniture: this.context.furniture,
             userEmotion,
-            oldDiaries
+            userChars: text ? Array.from(text).length : null,
+            recentReplySentences: this.recentReplySentences(3),
+            oldDiaries,
+            pastEntries
         });
         this.pokes = 0;
         this.wasInterrupted = false;
         return ctx;
+    }
+
+    /** Sentences in her last `n` replies, oldest first */
+    private recentReplySentences(n: number): number[] {
+        return this.history
+            .filter((m) => m.role === "assistant")
+            .slice(-n)
+            .map((m) => countSentences(m.content));
     }
 
     /** Adds a user message; one that never got an answer is merged with the new one */

@@ -35,7 +35,12 @@ export interface LibraryDeps {
     timeline: TimelineUi;
     settings: WorkshopSettings;
     save: () => void;
+    /** The keyframes of the one being edited (what 「存动作」 saves) */
+    timelineData: () => TimelineData;
     setTimeline: (t: TimelineData) => void;
+    /** The name her keyframes were last saved or opened as */
+    motionName: () => string | null;
+    setMotionName: (name: string) => void;
     /** Lights / render settings were replaced (a preset): apply them and refresh the panel */
     lookChanged: () => void;
     showTimeline: () => void;
@@ -124,7 +129,8 @@ export class Library {
         this.nameBox.hidden = kind === "shot";
         this.disarm();
         this.filterBox.value = "";
-        if (kind === "motion" && this.deps.settings.motionName && !this.nameBox.value) this.nameBox.value = this.deps.settings.motionName;
+        const motionName = this.deps.motionName();
+        if (kind === "motion" && motionName && !this.nameBox.value) this.nameBox.value = motionName;
         void this.refresh();
     }
 
@@ -428,8 +434,7 @@ export class Library {
                 this.deps.timeline.stopFileMotion();
                 if (this.deps.timeline.playing) this.deps.timeline.pause();
                 this.deps.setTimeline({ ...own, keys });
-                this.deps.settings.motionName = f.name;
-                this.deps.save();
+                this.deps.setMotionName(f.name);
                 if (this.kind === "motion") this.nameBox.value = f.name;
                 this.deps.showTimeline();
                 this.deps.timeline.selected = null;
@@ -489,7 +494,7 @@ export class Library {
     }
 
     private defaultName(): string {
-        if (this.kind === "motion") return this.deps.settings.motionName ?? "动作";
+        if (this.kind === "motion") return this.deps.motionName() ?? "动作";
         return this.kind === "pose" ? "姿势" : "预设";
     }
 
@@ -504,7 +509,7 @@ export class Library {
             toast("先打开一个模型");
             return;
         }
-        if (kind === "motion" && !this.deps.settings.timeline.keys.length) {
+        if (kind === "motion" && !this.deps.timelineData().keys.length) {
             toast("时间轴上还没有关键帧：先摆好姿势，在底部点「打关键帧」");
             this.deps.showTimeline();
             return;
@@ -537,13 +542,10 @@ export class Library {
                 skipped = file.skipped;
                 result = await this.deps.api.write("pose", typed, file.data, { sidecar: file.sidecar, thumb, overwrite: !!confirmed });
             } else {
-                const file = motionFile(this.deps.settings.timeline, modelName);
+                const file = motionFile(this.deps.timelineData(), modelName);
                 skipped = file.skipped;
                 result = await this.deps.api.write("motion", typed, file.data, { sidecar: file.sidecar, thumb, overwrite: !!confirmed });
-                if ("name" in result) {
-                    this.deps.settings.motionName = result.name;
-                    this.deps.save();
-                }
+                if ("name" in result) this.deps.setMotionName(result.name);
             }
         }
         if ("error" in result) {

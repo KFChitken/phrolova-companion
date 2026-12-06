@@ -26,8 +26,9 @@
 //      the chat knows where she is, lighting presets, swiping away and back, going out brings the pet back;
 //      with motion files (synthetic 走路.vmd / 坐着.vmd) they play instead of the built-in poses
 //  16. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
-//      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; the pet
-//      and its config are left alone
+//      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; several
+//      people on the stage (moving, turning, line-ups, 看对方, copying poses, playing together); the pet and its
+//      config are left alone
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
@@ -197,6 +198,7 @@ try {
     const statusText = await panel.locator("#status").innerText();
     check(statusText.includes("测试模型"), "panel shows the model name");
     check(statusText.includes("手臂骨骼"), "panel shows live status from the pet");
+    check(statusText.includes("胸部：自动：模型没有胸部物理，用自然晃动"), "panel says what moves the chest (the test model has no chest physics: the spring)");
     if (shots) await panel.screenshot({ path: join(shots, "panel.png") });
 
     await setSlider(panel, 0, 40);
@@ -483,6 +485,7 @@ try {
     check(menu.includes("转身") && menu.includes("藏起来") && menu.includes("回到屏幕右下角") && menu.includes("松手后落下"), "new menu items present");
     check(menu.includes("不见了（找不到文件）") && menu.includes("移除模型"), "wardrobe marks the missing file and has 移除模型");
     check(menu.includes("隐藏部件…"), "menu has 隐藏部件…");
+    check(menu.includes("胸部晃动") && menu.includes("自然晃动") && menu.includes("幅度：中"), "menu has 胸部晃动 with its choices");
 
     // carried: arms lift
     check(near(await armAngle(run.pet), 50), `own arm pose before lifting (~50°, got ${(await armAngle(run.pet)).toFixed(1)}°)`);
@@ -589,6 +592,25 @@ try {
     check(existsSync(loosePath), "without the option, files stay where they are");
     cfg = readConfig();
     check(![ownPath, pairPath, loosePath].some((p) => cfg.models.some((m) => m.path === p)), "all three left the wardrobe");
+
+    // adding a whole folder: every model below it, grouped by character, identical copies once
+    const bulk = join(fakeHome, "Downloads", "尘白合集");
+    for (const rel of ["芬妮-辉耀 疾速耀星/芬妮-辉耀 疾速耀星a1.0.pmx", "【尘白禁区】辉夜-东流映荷_by_神帝宇_0b48/辉夜-东流映荷.pmx", "深/一/层/晴-霆光 剑意逍遥/晴-霆光 剑意逍遥a1.0.pmx"]) {
+        mkdirSync(join(bulk, rel, ".."), { recursive: true });
+        makeTestModel(join(bulk, rel));
+        // test models are byte-identical; a different tail keeps them apart (these three are never loaded)
+        writeFileSync(join(bulk, rel), Buffer.concat([readFileSync(join(bulk, rel)), Buffer.from(rel)]));
+    }
+    mkdirSync(join(bulk, "copy"), { recursive: true });
+    writeFileSync(join(bulk, "copy", "辉夜.pmx"), readFileSync(join(bulk, "【尘白禁区】辉夜-东流映荷_by_神帝宇_0b48/辉夜-东流映荷.pmx")));
+    const wearingBefore = readConfig().currentModel;
+    const bulkResult = await hooks("return h.addModelsFrom([a])", bulk);
+    check(bulkResult.added.length === 3 && bulkResult.duplicates.length === 1, `folder import adds 3 models and skips the copy (${bulkResult.added.length} added, ${bulkResult.duplicates.length} copies)`);
+    check(readConfig().currentModel === wearingBefore, "folder import does not change what she wears");
+    const again = await hooks("return h.addModelsFrom([a])", bulk);
+    check(again.added.length === 0 && again.already === 3, "importing the same folder again adds nothing");
+    const tree = JSON.stringify(await hooks("return h.wardrobeLabels()"));
+    check(tree.includes('"芬妮（1）":["辉耀 疾速耀星"]') && tree.includes('"安卡希雅（1）":["辉夜-东流映荷"]') && tree.includes('"晴（1）"'), `wardrobe is grouped by character (${tree})`);
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 
@@ -684,6 +706,8 @@ try {
     const logText = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
     check(logText.includes("今天好累") && logText.includes("\"proactive\":true"), "the chat log on disk has her greeting and the message");
     check(readdirSync(join(userData, "弗洛洛的记忆")).includes("人设卡.md"), "the memory folder has the character card");
+    check(readdirSync(join(userData, "弗洛洛的记忆")).includes("我的心事.md"), "the memory folder has her thoughts");
+    check(existsSync(join(userData, "弗洛洛的记忆", "她的过去", "总览.md")) && readdirSync(join(userData, "弗洛洛的记忆", "她的过去")).length >= 20, "her past is copied into the memory folder");
 
     // Hiding her hides the bubble too
     const mainHooks = (fn) => run.app.evaluate((_electron, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
@@ -717,6 +741,10 @@ try {
     await settingsWin.locator("#budget").dispatchEvent("change");
     await sleep(400);
     check(readConfig().chat?.dailyBudgetUsd === 3, "the daily budget is saved to config.json");
+    await settingsWin.locator("#memory-model").selectOption("claude-fable-5-2");
+    await sleep(400);
+    check(readConfig().chat?.memoryModel === "claude-fable-5-2", "Fable 5.2 can be chosen to fold memory");
+    check((await settingsWin.locator("#memory-model-note").textContent())?.includes("Fable"), "the memory model note follows the choice");
     check(!JSON.stringify(readConfig()).includes("sk-ant"), "no API key in config.json");
     if (shots) {
         // Grow the settings window to fit everything, then capture each window in light and dark appearance
@@ -890,7 +918,9 @@ try {
     });
     check(!!mic && !mic.disabled && mic.title.includes("说话"), `the input bar has a mic button (${mic?.title})`);
 
-    // the shortcut while she is talking: she stops, listens, hears the sentence and answers it
+    // the shortcut while she is talking: she stops, listens, hears the sentence and answers it.
+    // Everything is recorded as it happens (phase changes and chat events), not by sampling:
+    // with the fake recognizer "thinking" lasts only a few milliseconds.
     const wasSpeaking = await run.pet.evaluate(async () => {
         const p = window.__phrolova;
         p.speak("这一句很长很长很长很长，还没有说完你就开口了。");
@@ -898,38 +928,60 @@ try {
         while (!p.voice.speaking && performance.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 30));
         return p.voice.speaking;
     });
-    await voiceHooks("h.listen()");
-    const listened = await run.pet.evaluate(async () => {
+    await run.pet.evaluate(() => {
         const p = window.__phrolova;
-        const t0 = performance.now();
-        const phases = new Set();
-        const placeholders = new Set();
-        let stoppedAfter = null;
         const input = document.getElementById("chat-text");
-        while (performance.now() - t0 < 15_000) {
-            await new Promise((r) => setTimeout(r, 30));
-            phases.add(p.ears.listener.phase);
-            placeholders.add(input.placeholder);
-            if (stoppedAfter === null && !p.voice.speaking) stoppedAfter = Math.round(performance.now() - t0);
-            if (phases.has("thinking") && p.ears.listener.phase === "idle") break;
-        }
-        return { phases: [...phases], placeholders: [...placeholders], stoppedAfter, open: document.getElementById("chat-input").classList.contains("show") };
+        const rec = { t0: performance.now(), phases: [], placeholders: [], stoppedAfter: null, turn: null, sentences: 0, started: 0, ended: null, mouthMax: 0 };
+        window.__listenRec = rec;
+        // the placeholder is set by the ears' own phase handler, which runs before watchers
+        rec.unwatch = p.ears.listener.watch((ph) => {
+            rec.phases.push(ph);
+            rec.placeholders.push(input.placeholder);
+        });
+        rec.unlisten = window.companion.chat.onEvent((e) => {
+            if (e.type === "user" && e.source === "voice") rec.turn = "next";
+            else if (e.type === "start" && rec.turn === "next") rec.turn = e.turnId;
+            else if (e.turnId !== rec.turn) return;
+            else if (e.type === "sentence") rec.sentences++;
+            else if (e.type === "playback" && e.phase === "start") rec.started++;
+            else if (e.type === "end") rec.ended = e.reason;
+        });
+        // she stops at once, and her mouth moves while she answers (both last long enough to sample)
+        rec.timer = setInterval(() => {
+            if (rec.stoppedAfter === null && !p.voice.speaking) rec.stoppedAfter = Math.round(performance.now() - rec.t0);
+            if (rec.started > 0) rec.mouthMax = Math.max(rec.mouthMax, ...Object.values(p.mouth.weights));
+        }, 20);
+    });
+    await voiceHooks("h.listen()");
+    // done when she has heard it, answered, and finished saying the answer
+    await run.pet
+        .waitForFunction(
+            () => {
+                const rec = window.__listenRec;
+                const p = window.__phrolova;
+                return rec.ended !== null && !p.voice.speaking && !p.chatUi.talking() && p.ears.listener.phase === "idle";
+            },
+            null,
+            { timeout: 35_000, polling: 100 }
+        )
+        .catch(() => undefined);
+    const listened = await run.pet.evaluate(() => {
+        const rec = window.__listenRec;
+        clearInterval(rec.timer);
+        rec.unwatch();
+        rec.unlisten?.();
+        const open = document.getElementById("chat-input").classList.contains("show");
+        const { phases, placeholders, stoppedAfter, sentences, started, ended, mouthMax } = rec;
+        return { phases, placeholders, stoppedAfter, sentences, started, ended, mouthMax, open };
     });
     check(wasSpeaking && listened.stoppedAfter !== null, `she stops talking when you start (${listened.stoppedAfter} ms)`);
-    check(["waiting", "speech", "thinking"].every((ph) => listened.phases.includes(ph)), `listening goes waiting → speech → thinking (${listened.phases.join(", ")})`);
+    const order = ["waiting", "speech", "thinking", "idle"].map((ph) => listened.phases.indexOf(ph));
+    check(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `listening goes waiting → speech → thinking (${listened.phases.join(", ")})`);
     check(listened.open && listened.placeholders.some((t) => t.includes("在听")), `the input bar shows she is listening (${listened.placeholders.join(" / ")})`);
-    const answered = await run.pet.evaluate(async () => {
-        const p = window.__phrolova;
-        const t0 = performance.now();
-        let spoke = false;
-        while (performance.now() - t0 < 20_000) {
-            await new Promise((r) => setTimeout(r, 50));
-            if (p.voice.speaking) spoke = true;
-            if (spoke && !p.voice.speaking && !p.chatUi.talking()) break;
-        }
-        return spoke;
-    });
-    check(answered, "she answers what she heard, out loud");
+    check(
+        listened.ended === "done" && listened.sentences > 0 && listened.started >= listened.sentences && listened.mouthMax > 0.1,
+        `she answers what she heard, out loud (${listened.sentences} sentences, ${listened.started} played, end ${listened.ended}, mouth ${listened.mouthMax.toFixed(2)})`
+    );
     await sleep(500);
     const heardLog = readdirSync(voiceLogDir).map((f) => readFileSync(join(voiceLogDir, f), "utf8")).join("");
     const heardLine = heardLog.split("\n").find((l) => l.includes("今天下雪了"));
@@ -1285,7 +1337,7 @@ try {
     const workshopDir = join(work, "workshop");
     run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir });
     const petConfig = JSON.stringify({ ...readConfig(), windowPos: undefined });
-    await workshopSmoke({ run, check, sleep, workshopDir, modelPath: wsModel, litePath, shots, armAngle });
+    await workshopSmoke({ run, check, sleep, workshopDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
     check(JSON.stringify({ ...readConfig(), windowPos: undefined }) === petConfig, "the pet's config.json is not touched by the workshop");

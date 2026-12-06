@@ -1,21 +1,23 @@
-// The workshop window: a model from the wardrobe (or any PMX) on a stage of its own, to try lights, render looks,
-// expressions, poses and motions. Nothing here changes the pet: settings live in userData/workshop.json and files in
-// ~/Documents/弗洛洛工坊/.
+// The workshop window: models from the wardrobe (or any PMX) on a stage of their own, to try lights, render looks,
+// expressions, poses and motions, alone or up to four together. Nothing here changes the pet: settings live in
+// userData/workshop.json and files in ~/Documents/弗洛洛工坊/.
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 
 import type { CompanionApi } from "../../../preload/index";
 import type { Side } from "../../../shared/bones";
-import { clonePose, emptyPose, type PoseData } from "../../../shared/pose";
+import { cleanPose, mirrorPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
-import type { TimelineData } from "../../../shared/timeline";
-import type { WorkshopState } from "../../../shared/workshop";
+import { emptyTimeline } from "../../../shared/timeline";
+import { groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
+import { newCastMember, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
+import { type Actor, Cast } from "./cast";
 import { PoseEditor } from "./editor";
 import { PoseGizmo } from "./gizmo";
 import { Library, nameList } from "./library";
 import { Panels } from "./panels";
 import { onViewPlane } from "./poseMath";
-import { Rig, toQuat } from "./rig";
+import { toQuat } from "./rig";
 import { WorkshopScene } from "./scene";
 import { TimelineUi } from "./timelineUi";
 import { toast } from "./ui";
@@ -38,17 +40,15 @@ const undoBtn = $<HTMLButtonElement>("undo");
 const redoBtn = $<HTMLButtonElement>("redo");
 const fovInput = $<HTMLInputElement>("fov");
 const shotScale = $<HTMLSelectElement>("shot-scale");
+const allBtn = $<HTMLButtonElement>("frame-all");
 
-type FrameKind = "full" | "half" | "face" | "hand";
+type FrameKind = "all" | "full" | "half" | "face" | "hand";
 
 async function start(): Promise<void> {
     const state: WorkshopState = await api.getState();
     const settings = state.settings;
     let models = state.models;
     let petArmPose = state.petArmPose;
-    let rig: Rig | null = null;
-    let loading = false;
-    let missing: { bones: string[]; morphs: string[] } | null = null;
     let framedOnce = false;
 
     let saveTimer = 0;
@@ -74,21 +74,123 @@ async function start(): Promise<void> {
     };
     const applyRender = (): void => scene.applyRender(settings.render);
 
-    const timeline = new TimelineUi({
+    // the rest of the window is made below; the people on the stage tell it when something changes
+    let panels: Panels | null = null;
+    let gizmo: PoseGizmo | null = null;
+    let timeline: TimelineUi | null = null;
+
+    const fillModels = (): void => {
+        const option = ({ item: m, label }: { item: (typeof models)[number]; label: string }): HTMLOptionElement => {
+            const o = document.createElement("option");
+            o.value = m.path;
+            o.textContent = label + (m.missing ? "（文件找不到）" : m.inWardrobe ? "" : "（只在工坊）");
+            o.disabled = m.missing;
+            return o;
+        };
+        const group = (label: string, list: { item: (typeof models)[number]; label: string }[]): HTMLOptGroupElement => {
+            const g = document.createElement("optgroup");
+            g.label = label;
+            g.append(...list.map(option));
+            return g;
+        };
+        // same grouping as the wardrobe menu: Phrolova first, then each Snowbreak character, then the rest
+        const groups = groupWardrobe(models);
+        const opts: HTMLElement[] = [];
+        if (groups.phrolova.length) opts.push(group(PHROLOVA, groups.phrolova));
+        for (const g of groups.snowbreak) opts.push(group(g.character, g.items));
+        if (groups.others.length) opts.push(group("其他", groups.others));
+        modelSelect.replaceChildren(...opts);
+        const current = cast.selected?.member.path ?? null;
+        if (!models.some((m) => m.path === current)) {
+            const o = document.createElement("option");
+            o.value = "";
+            o.textContent = "选一个模型…";
+            modelSelect.prepend(o);
+        }
+        modelSelect.value = current ?? "";
+        modelSelect.title = cast.actors.length > 1 ? "选中的这个人换成哪个模型（姿势和关键帧跟过去）" : "衣柜里的模型；「打开其他 PMX…」只在工坊里试，不进衣柜";
+    };
+    const syncUndo = (): void => {
+        undoBtn.disabled = !editor.canUndo;
+        redoBtn.disabled = !editor.canRedo;
+    };
+    /** The timeline grows a row per person */
+    const layout = (): void => {
+        const n = cast.actors.length;
+        app.style.setProperty("--tl", n > 1 ? `${104 + 28 * n}px` : "132px");
+        allBtn.hidden = cast.visible().length < 2;
+        requestAnimationFrame(() => {
+            scene.engine.resize();
+            timeline?.render();
+        });
+    };
+
+    const cast: Cast = new Cast({
         scene,
-        rig: () => rig,
         editor,
-        timeline: () => settings.timeline,
-        setTimeline: (t: TimelineData) => {
-            settings.timeline = t;
+        settings,
+        save,
+        models: () => models,
+        petArmPose: (path) => petArmPose[path] ?? null,
+        pickModel: async () => {
+            const r = await api.pickModel();
+            if (!r) return null;
+            models = r.models;
+            petArmPose = (await api.getState()).petArmPose;
+            fillModels();
+            return r.path;
+        },
+        forget: (a) => timeline?.forget(a),
+        changed: () => {
+            gizmo?.reset();
+            panels?.rebuild();
+            fillModels();
+            syncUndo();
+            layout();
+        },
+        placed: () => panels?.sync(),
+        posing: () => !!gizmo?.active,
+        busy: (text) => {
+            busy.hidden = text === null;
+            if (text !== null) busy.textContent = text;
+        },
+        settled: (_a, added) => {
+            if (!framedOnce && cast.actors.every((x) => x.rig)) {
+                cam.alpha = -Math.PI / 2;
+                cam.beta = Math.PI / 2.1;
+                frame(cast.visible().length > 1 ? "all" : "full", false);
+                framedOnce = true;
+            } else if (added) frame("all");
+        }
+    });
+
+    timeline = new TimelineUi({
+        scene,
+        actors: () => cast.actors,
+        selected: () => cast.selected,
+        select: (a) => cast.select(a),
+        name: (a) => cast.nameOf(a),
+        editor,
+        setTimeline: (a, t) => {
+            a.member.timeline = t;
+            save();
+        },
+        showPose: (a, pose) => {
+            if (a === cast.selected) {
+                editor.show(pose);
+                return;
+            }
+            const p = cleanPose(pose);
+            a.member.pose = p;
+            if (a.rig) a.rig.pose = p;
             save();
         }
     });
 
-    let panels: Panels;
-    const gizmo = new PoseGizmo({
+    gizmo = new PoseGizmo({
         scene,
-        rig: () => rig,
+        // someone hidden is not posed by the mouse (her dots would float in the air)
+        rig: () => (cast.selected && !cast.selected.member.hidden ? cast.rig : null),
         editor,
         localAxes: () => settings.localAxes,
         allBones: () => settings.allBones,
@@ -97,40 +199,93 @@ async function start(): Promise<void> {
     });
 
     const setPartsHidden = (hidden: string[]): void => {
-        if (!rig) return;
-        settings.hiddenParts[rig.loaded.path] = hidden;
+        const path = cast.selected?.member.path;
+        if (!path) return;
+        settings.hiddenParts[path] = hidden;
         save();
-        applyParts();
+        // the same model may stand there twice: both follow
+        const off = new Set(hidden);
+        for (const a of cast.actors) {
+            if (!a.rig || a.member.path !== path) continue;
+            for (const [key, meshes] of a.rig.loaded.partMeshes) for (const m of meshes) m.isVisible = !off.has(key);
+        }
     };
-    const applyParts = (): void => {
-        if (!rig) return;
-        const hidden = new Set(settings.hiddenParts[rig.loaded.path] ?? []);
-        for (const [key, meshes] of rig.loaded.partMeshes) for (const m of meshes) m.isVisible = !hidden.has(key);
+
+    /** 「把她的姿势抄过来」: someone else's pose (as she shows it now) onto the one being edited, mirrored or not */
+    const copyPose = (fromId: number, mirror: boolean): void => {
+        const from = cast.actors.find((a) => a.id === fromId);
+        const to = cast.selected;
+        const r = to?.rig;
+        if (!from || !to || !r || from === to) return;
+        let pose: PoseData = cast.poseOf(from);
+        if (mirror) pose = mirrorPose(pose, (n) => r.byName.has(n) || r.morphNames.includes(n));
+        const fitted = retargetPose(pose, r.bones.map((b) => b.name), r.morphNames.filter((n) => !r.switchNames.has(n)));
+        if (timeline?.fileMotion) timeline.stopFileMotion();
+        if (timeline?.playing) timeline.pause();
+        editor.replace(fitted.pose, "copy");
+        const lack: string[] = [];
+        if (fitted.missingBones.length) lack.push(`没有这些骨骼：${nameList(fitted.missingBones)}`);
+        if (fitted.missingMorphs.length) lack.push(`没有这些表情：${nameList(fitted.missingMorphs)}`);
+        toast(`抄好了「${cast.nameOf(from)}」的姿势${mirror ? "（左右镜像）" : ""}${lack.length ? `（这个模型${lack.join("；")}，跳过了）` : ""}`, lack.length ? 4200 : 2600);
     };
 
     panels = new Panels({
         settings,
         save,
         scene,
-        rig: () => rig,
+        rig: () => cast.rig,
         editor,
         gizmo,
         applyLight,
         applyRender,
-        petArmPose: () => (rig ? (petArmPose[rig.loaded.path] ?? null) : null),
+        lookChanged: () => {
+            applyLight();
+            applyRender();
+            panels?.rebuild();
+        },
+        petArmPose: () => (cast.selected ? (petArmPose[cast.selected.member.path] ?? null) : null),
         armPoseToPose: (arm) => {
-            if (!rig) return {};
+            const r = cast.rig;
+            if (!r) return {};
             const out: Record<string, [number, number, number, number]> = {};
-            for (const r of armRotations({ model: rig.loaded.model }, arm)) out[r.name] = toQuat(r.rotation);
+            for (const x of armRotations({ model: r.loaded.model }, arm)) out[x.name] = toQuat(x.rotation);
             return out;
         },
-        missing: () => missing,
+        missing: () => cast.selected?.missing ?? null,
         setPartsHidden,
         setSwitches: (on) => {
-            if (!rig) return;
-            settings.switchesOn[rig.loaded.path] = on;
-            rig.switchesOn = new Set(on);
+            const path = cast.selected?.member.path;
+            if (!path) return;
+            settings.switchesOn[path] = on;
+            for (const a of cast.actors) if (a.rig && a.member.path === path) a.rig.switchesOn = new Set(on);
             save();
+        },
+        setAutoBlink: (on) => {
+            settings.autoBlink = on;
+            for (const a of cast.actors) if (a.rig) a.rig.autoBlink = on;
+            save();
+        },
+        stage: {
+            count: () => cast.actors.length,
+            name: () => (cast.selected ? cast.nameOf(cast.selected) : ""),
+            place: () => cast.selected?.member.place ?? null,
+            setPlace: (p, final) => {
+                if (cast.selected) cast.setPlace(cast.selected, p, final);
+            },
+            lineUp: (kind) => {
+                cast.lineUp(kind);
+                frame("all");
+            },
+            gaze: () => cast.selected?.member.gaze ?? "fixed",
+            setGaze: (g) => {
+                const a = cast.selected;
+                if (!a) return;
+                a.member.gaze = g;
+                if (a.rig) a.rig.gaze = g;
+                save();
+            },
+            others: () => cast.actors.filter((a) => a !== cast.selected && a.rig).map((a) => ({ id: a.id, name: cast.nameOf(a), color: a.color })),
+            copyPose
         }
     });
 
@@ -140,7 +295,7 @@ async function start(): Promise<void> {
         save();
         requestAnimationFrame(() => {
             scene.engine.resize();
-            timeline.render();
+            timeline?.render();
         });
     };
     const showLibrary = (on: boolean): void => {
@@ -167,20 +322,28 @@ async function start(): Promise<void> {
     const library = new Library({
         api,
         scene,
-        rig: () => rig,
+        rig: () => cast.rig,
         editor,
         timeline,
         settings,
         save,
+        timelineData: () => cast.selected?.member.timeline ?? emptyTimeline(),
         setTimeline: (t) => {
-            settings.timeline = t;
+            const a = cast.selected;
+            if (!a) return;
+            a.member.timeline = t;
             save();
-            timeline.render();
+            timeline?.render();
+        },
+        motionName: () => cast.selected?.member.motionName ?? null,
+        setMotionName: (name) => {
+            if (cast.selected) cast.selected.member.motionName = name;
+            save();
         },
         lookChanged: () => {
             applyLight();
             applyRender();
-            panels.rebuild();
+            panels?.rebuild();
         },
         showTimeline: () => showTimeline(true),
         screenshot
@@ -188,131 +351,30 @@ async function start(): Promise<void> {
 
     // ---------- the pose follows the editor ----------
 
-    const syncUndo = (): void => {
-        undoBtn.disabled = !editor.canUndo;
-        redoBtn.disabled = !editor.canRedo;
-    };
     editor.onChange(() => {
-        if (rig) rig.pose = editor.pose;
-        settings.pose = editor.pose;
+        const a = cast.selected;
+        if (a) {
+            if (a.rig) a.rig.pose = editor.pose;
+            a.member.pose = editor.pose;
+        }
         save();
         syncUndo();
     });
 
     // ---------- models ----------
 
-    const fillModels = (): void => {
-        const opts = models.map((m) => {
-            const o = document.createElement("option");
-            o.value = m.path;
-            o.textContent = m.name + (m.missing ? "（文件找不到）" : m.inWardrobe ? "" : "（只在工坊）");
-            o.disabled = m.missing;
-            return o;
-        });
-        modelSelect.replaceChildren(...opts);
-        if (!models.some((m) => m.path === settings.modelPath)) {
-            const o = document.createElement("option");
-            o.value = "";
-            o.textContent = "选一个模型…";
-            modelSelect.prepend(o);
-        }
-        modelSelect.value = rig?.loaded.path ?? settings.modelPath ?? "";
-    };
     api.onModels((m) => {
         models = m;
         fillModels();
+        cast.renderBar();
     });
 
-    /** The pose and the keyframes put onto the model just opened; what it lacks is listed */
-    const carry = (pose: PoseData, t: TimelineData, r: Rig): { pose: PoseData; timeline: TimelineData; bones: string[]; morphs: string[] } => {
-        const bones = r.bones.map((b) => b.name);
-        const morphs = r.morphNames.filter((n) => !r.switchNames.has(n));
-        const missB = new Set<string>();
-        const missM = new Set<string>();
-        const fit = (p: PoseData): PoseData => {
-            const out = retargetPose(p, bones, morphs);
-            out.missingBones.forEach((n) => missB.add(n));
-            out.missingMorphs.forEach((n) => missM.add(n));
-            return out.pose;
-        };
-        const nextPose = fit(pose);
-        const keys = t.keys.map((k) => ({ ...k, pose: fit(k.pose) }));
-        return { pose: nextPose, timeline: { ...t, keys }, bones: [...missB], morphs: [...missM] };
-    };
-
+    /** The model of the one being edited (or the first one on an empty stage) */
     const openModel = async (path: string): Promise<boolean> => {
-        if (loading || !path) return false;
-        loading = true;
-        busy.hidden = false;
-        busy.textContent = "正在加载模型…";
-        const switching = !!rig;
-        const before = rig ? clonePose(editor.pose) : settings.pose;
-        timeline.reset();
-        gizmo.reset();
-        rig = null;
-        try {
-            const loaded = await scene.loadModel(path);
-            const r = new Rig(loaded);
-            r.autoBlink = settings.autoBlink;
-            r.gaze = settings.gaze;
-            r.switchesOn = new Set(settings.switchesOn[path] ?? []);
-            rig = r;
-            settings.modelPath = path;
-            editor.setExists((n) => r.byName.has(n) || r.morphNames.includes(n));
-            applyParts();
-
-            let pose: PoseData;
-            if (before) {
-                const c = carry(before, settings.timeline, r);
-                pose = c.pose;
-                settings.timeline = c.timeline;
-                missing = { bones: c.bones, morphs: c.morphs };
-                if (switching && (c.bones.length || c.morphs.length)) {
-                    const parts: string[] = [];
-                    if (c.bones.length) parts.push(`骨骼 ${nameList(c.bones, 4)}`);
-                    if (c.morphs.length) parts.push(`表情 ${nameList(c.morphs, 4)}`);
-                    toast(`姿势和表情已经套到「${models.find((m) => m.path === path)?.name ?? loaded.info.name}」上；这个模型没有：${parts.join("；")}（「模型」页有完整列表）`, 5200);
-                }
-            } else {
-                // first time: start from the pet's arms (her arms hang down instead of the T / A pose)
-                missing = null;
-                pose = emptyPose();
-                const arm = petArmPose[path];
-                if (arm) for (const x of armRotations({ model: loaded.model }, arm)) pose.bones[x.name] = { r: toQuat(x.rotation) };
-            }
-            editor.load(pose);
-            r.pose = editor.pose;
-            settings.pose = editor.pose;
-            save();
-            syncUndo();
-            fillModels();
-            panels.rebuild();
-            timeline.render();
-            // once the bones have been worked out (a frame or two): frame her the first time, and start the physics
-            // from the posed body, not from the T pose (else the hair flies on the first frame)
-            let frames = 0;
-            const settle = scene.scene.onAfterRenderObservable.add(() => {
-                if (++frames < 3 || rig !== r) return;
-                scene.scene.onAfterRenderObservable.remove(settle);
-                if (!framedOnce) {
-                    cam.alpha = -Math.PI / 2;
-                    cam.beta = Math.PI / 2.1;
-                    frame("full", false);
-                    framedOnce = true;
-                }
-                if (scene.physicsOn) scene.resetPhysics();
-            });
-            busy.hidden = true;
-            return true;
-        } catch (e) {
-            console.error("[工坊] 模型加载失败", e);
-            busy.hidden = false;
-            busy.textContent = `模型打不开：${e instanceof Error ? e.message : String(e)}`;
-            panels.rebuild();
-            return false;
-        } finally {
-            loading = false;
-        }
+        if (!path) return false;
+        const a = cast.selected;
+        if (a) return cast.setModel(a, path);
+        return !!(await cast.add(path));
     };
 
     modelSelect.addEventListener("change", () => void openModel(modelSelect.value));
@@ -333,7 +395,7 @@ async function start(): Promise<void> {
             document.execCommand(what);
             return;
         }
-        if (timeline.playing) timeline.pause();
+        if (timeline?.playing) timeline.pause();
         if (what === "undo") editor.undo();
         else editor.redo();
     };
@@ -371,7 +433,37 @@ async function start(): Promise<void> {
     };
 
     const frame = (kind: FrameKind, animate = true): void => {
-        const r = rig;
+        const aspect = Math.max(0.2, canvas.clientWidth / Math.max(1, canvas.clientHeight));
+        const fit = (center: Vector3, size: number): void => {
+            const radius = (size / 2 / Math.tan(cam.fov / 2)) * Math.max(1, 0.75 / aspect);
+            moveCamera(center, Math.max(1e-3, radius), animate);
+        };
+        if (kind === "all") {
+            // everyone who is drawn, whole, side by side as the camera sees them
+            const people = cast.visible();
+            if (!people.length) return;
+            const min = new Vector3(Infinity, 0, Infinity);
+            const max = new Vector3(-Infinity, -Infinity, -Infinity);
+            for (const a of people) {
+                const r = a.rig!;
+                for (const b of r.bones) {
+                    if (b.physics) continue;
+                    const p = r.worldPosition(b);
+                    min.minimizeInPlace(p);
+                    max.maximizeInPlace(p);
+                }
+                const head = r.bone(r.handles.head);
+                if (head) max.y = Math.max(max.y, r.worldPosition(head).y + 0.12 * r.height);
+            }
+            const right = cam.getDirection(Vector3.Right());
+            const width = Math.abs(right.x) * (max.x - min.x) + Math.abs(right.z) * (max.z - min.z);
+            const height = max.y - min.y;
+            // a little room above their heads for the names and the bar of chips
+            const center = Vector3.Center(min, max).add(new Vector3(0, 0.05 * height, 0));
+            fit(center, Math.max(height * 1.3, ((width + 0.25 * height) * 1.08) / aspect));
+            return;
+        }
+        const r = cast.rig;
         if (!r) return;
         const H = r.height;
         const pos = (name: string | null | undefined): Vector3 | null => {
@@ -404,7 +496,7 @@ async function start(): Promise<void> {
             center = eyes ? eyes.clone() : head.add(new Vector3(0, 0.05 * H, 0));
             size = 0.2 * H;
         } else {
-            const sel = gizmo.selected;
+            const sel = gizmo?.selected ?? null;
             const side: Side = sel && (sel.kind === "hand" || sel.kind === "foot") ? sel.side : sel?.kind === "bone" && sel.name.startsWith("左") ? "左" : "右";
             const h = r.handles.hands[side];
             const wrist = pos(h?.wrist);
@@ -413,9 +505,7 @@ async function start(): Promise<void> {
             center = tip ? Vector3.Center(wrist, tip) : wrist;
             size = 0.16 * H;
         }
-        const aspect = Math.max(0.2, canvas.clientWidth / Math.max(1, canvas.clientHeight));
-        const radius = (size / 2 / Math.tan(cam.fov / 2)) * Math.max(1, 0.75 / aspect);
-        moveCamera(center, Math.max(1e-3, radius), animate);
+        fit(center, size);
     };
     for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>("#toolbar [data-frame]"))) {
         b.addEventListener("click", () => frame(b.dataset["frame"] as FrameKind));
@@ -490,7 +580,7 @@ async function start(): Promise<void> {
 
     // double-click: what is under the mouse (or the nearest joint) becomes the centre the camera turns around
     canvas.addEventListener("dblclick", (e) => {
-        const r = rig;
+        const r = cast.rig;
         if (!r) return;
         const surface = scene.surfaceAt(e.offsetX, e.offsetY);
         if (surface) {
@@ -513,24 +603,47 @@ async function start(): Promise<void> {
     });
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
+    // a click (not a drag of the camera) on someone's body: she becomes the one being edited
+    let press: { x: number; y: number; at: number } | null = null;
+    canvas.addEventListener("pointerdown", (e) => {
+        press = e.button === 0 ? { x: e.offsetX, y: e.offsetY, at: performance.now() } : null;
+    });
+    canvas.addEventListener("pointerup", (e) => {
+        const p = press;
+        press = null;
+        if (!p || e.button !== 0 || cast.visible().length < 2) return;
+        if (Math.hypot(e.offsetX - p.x, e.offsetY - p.y) > 4 || performance.now() - p.at > 500) return;
+        const hit = scene.pickAt(e.offsetX, e.offsetY);
+        const who = hit ? cast.actors.find((a) => a.rig?.loaded === hit.model) : null;
+        if (who && who !== cast.selected) cast.select(who);
+    });
+
     // looking at the camera / the mouse
     let mouse: { x: number; y: number } | null = null;
     view.addEventListener("pointermove", (e) => {
         const rect = canvas.getBoundingClientRect();
         mouse = { x: e.clientX - rect.left, y: e.clientY - rect.top };
     });
+    // looking at the camera, the mouse or the nearest other person: each her own
     scene.scene.onBeforeRenderObservable.add(() => {
-        const r = rig;
-        if (!r) return;
-        r.gaze = settings.gaze;
-        if (settings.gaze === "camera") r.gazeTarget = cam.position.clone();
-        else if (settings.gaze === "mouse" && mouse) {
-            const head = r.bone(r.handles.head);
-            if (!head) return;
-            const ray = scene.scene.createPickingRay(mouse.x, mouse.y, Matrix.Identity(), cam);
-            const dir = viewDir();
-            const p = onViewPlane(ray.origin, ray.direction, r.worldPosition(head), dir);
-            if (p) r.gazeTarget = p.add(dir.scale(-r.height * 0.6));
+        for (const a of cast.actors) {
+            const r = a.rig;
+            if (!r) continue;
+            const gaze = a.member.gaze;
+            r.gaze = gaze;
+            if (gaze === "camera") r.gazeTarget = cam.position.clone();
+            else if (gaze === "mouse" && mouse) {
+                const head = r.bone(r.handles.head);
+                if (!head) continue;
+                const ray = scene.scene.createPickingRay(mouse.x, mouse.y, Matrix.Identity(), cam);
+                const dir = viewDir();
+                const p = onViewPlane(ray.origin, ray.direction, r.worldPosition(head), dir);
+                if (p) r.gazeTarget = p.add(dir.scale(-r.height * 0.6));
+            } else if (gaze === "other") {
+                const o = cast.nearestOther(a)?.rig;
+                const b = o ? (o.bone(o.handles.eyes) ?? o.bone(o.handles.head)) : null;
+                r.gazeTarget = o && b ? o.worldPosition(b) : null;
+            }
         }
     });
     scene.scene.onAfterRenderObservable.add(() => scene.updateFocus());
@@ -563,11 +676,11 @@ async function start(): Promise<void> {
         }
         if (e.code === "Space") {
             e.preventDefault();
-            timeline.toggle();
+            timeline?.toggle();
         } else if (e.key === "Escape") {
-            gizmo.select(null);
-        } else if (e.key === "f" && !e.metaKey && !e.ctrlKey) {
-            frame("full");
+            gizmo?.select(null);
+        } else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey) {
+            frame(e.shiftKey ? "all" : "full");
         }
     });
 
@@ -580,16 +693,26 @@ async function start(): Promise<void> {
     syncUndo();
     requestAnimationFrame(() => scene.engine.resize());
 
+    // everyone from last time whose model is still there; the first time, the model the pet wears
     const usable = (p: string | null | undefined): p is string => !!p && models.some((m) => m.path === p && !m.missing);
-    const first = usable(settings.modelPath) ? settings.modelPath : usable(state.petModel) ? state.petModel : models.find((m) => !m.missing)?.path;
-    if (first) await openModel(first);
-    else busy.textContent = "还没有模型：点上面的「打开其他 PMX…」选一个，或者先在桌宠的衣柜里加一个";
+    const wasSelected = settings.cast[settings.selected] ?? null;
+    let members = settings.cast.filter((m) => usable(m.path));
+    const lost = settings.cast.length - members.length;
+    if (!members.length) {
+        const first = usable(state.petModel) ? state.petModel : models.find((m) => !m.missing)?.path;
+        if (first) members = [newCastMember(first)];
+    }
+    if (members.length) {
+        await cast.start(members, wasSelected ? Math.max(0, members.indexOf(wasSelected)) : 0);
+        if (lost) toast(`上次台上有 ${lost} 个人的模型文件找不到了，先没放上来`, 4200);
+    } else busy.textContent = "还没有模型：点上面的「打开其他 PMX…」选一个，或者先在桌宠的衣柜里加一个";
 
     // hooks for the automatic tests (they drive the window with real mouse events and read the results here)
     (window as unknown as { __workshop: unknown }).__workshop = {
         scene,
+        cast,
         get rig() {
-            return rig;
+            return cast.rig;
         },
         editor,
         gizmo,
@@ -601,11 +724,12 @@ async function start(): Promise<void> {
         frame,
         screenOf: (p: { x: number; y: number; z: number }) => screenOf(new Vector3(p.x, p.y, p.z)),
         boneScreen: (name: string) => {
-            const b = rig?.bone(name);
-            return b ? screenOf(rig!.worldPosition(b)) : null;
+            const r = cast.rig;
+            const b = r?.bone(name);
+            return r && b ? screenOf(r.worldPosition(b)) : null;
         },
         get missing() {
-            return missing;
+            return cast.selected?.missing ?? null;
         },
         ready: true
     };
