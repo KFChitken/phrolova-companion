@@ -25,6 +25,9 @@
 //      sofa when it is clicked, goes to the piano when her reply says so, lies on the bed, looks out of the window,
 //      the chat knows where she is, lighting presets, swiping away and back, going out brings the pet back;
 //      with motion files (synthetic 走路.vmd / 坐着.vmd) they play instead of the built-in poses
+//  16. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
+//      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; the pet
+//      and its config are left alone
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
@@ -38,6 +41,7 @@ import { fileURLToPath } from "node:url";
 import { makeTestModel } from "./make-test-model.mjs";
 import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions } from "./make-test-vmd.mjs";
+import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
     const r = spawnSync("xvfb-run", ["-a", "-s", "-screen 0 1280x1024x24", process.execPath, ...process.argv.slice(1)], {
@@ -1263,6 +1267,28 @@ try {
     const closedAgain = homePage.waitForEvent("close", { timeout: 40_000 });
     await homePage.locator("#btn-out").click();
     await closedAgain;
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
+    // ---------- the workshop ----------
+    console.log("workshop");
+    // a model with legs, leg and toe IK, eyes and face morphs, and a second character that lacks some of them
+    const wsModel = join(work, "workshop-models", "工坊测试模型.pmx");
+    const litePath = join(work, "workshop-models", "测试模型二号.pmx");
+    mkdirSync(dirname(wsModel), { recursive: true });
+    makeTestModel(wsModel, { legs: true, face: true, toes: true });
+    makeTestModel(litePath, { legs: true, face: true, lite: true });
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "工坊测试模型", path: wsModel }, { name: "测试模型二号", path: litePath }], currentModel: wsModel }, null, 2)
+    );
+    const workshopDir = join(work, "workshop");
+    run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir });
+    const petConfig = JSON.stringify({ ...readConfig(), windowPos: undefined });
+    await workshopSmoke({ run, check, sleep, workshopDir, modelPath: wsModel, litePath, shots, armAngle });
+    await sleep(1000);
+    check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
+    check(JSON.stringify({ ...readConfig(), windowPos: undefined }) === petConfig, "the pet's config.json is not touched by the workshop");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 } catch (err) {

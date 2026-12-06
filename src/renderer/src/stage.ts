@@ -175,6 +175,13 @@ export async function loadModel(stage: Stage, pmxPath: string, physics: boolean)
  * createMmdModel, which strips the metadata. A model with a single material has nothing to hide separately.
  */
 function recordParts(stage: Stage, mesh: MmdMesh): void {
+    const found = partsOf(mesh);
+    stage.partMeshes = found.partMeshes;
+    stage.parts = found.parts;
+}
+
+/** The parts of a freshly loaded model (call before createMmdModel) and the meshes that draw each one */
+export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<string, AbstractMesh[]> } {
     const { materials, meshes, morphs } = mesh.metadata;
     const keys = partKeys(materials.map((m) => m.name));
     const partMeshes = new Map<string, AbstractMesh[]>();
@@ -188,12 +195,14 @@ function recordParts(stage: Stage, mesh: MmdMesh): void {
         }
     }
     const parts = keys.filter((k) => partMeshes.has(k));
-    stage.partMeshes = partMeshes;
-    stage.parts = {
-        parts,
-        kinds: parts.map((k) => PART_LABEL[classifyMaterial(k)]),
-        switches: findPartSwitches(morphs, keys),
-        unseen: keys.filter((k, i) => partMeshes.has(k) && materials[i]!.alpha === 0)
+    return {
+        partMeshes,
+        parts: {
+            parts,
+            kinds: parts.map((k) => PART_LABEL[classifyMaterial(k)]),
+            switches: findPartSwitches(morphs, keys),
+            unseen: keys.filter((k, i) => partMeshes.has(k) && materials[i]!.alpha === 0)
+        }
     };
 }
 

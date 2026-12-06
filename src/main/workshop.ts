@@ -1,0 +1,333 @@
+// The workshop window (工坊): try out a model with its own lights, rendering, expressions, poses and short motions.
+// Nothing here touches the pet: the workshop keeps its settings in userData/workshop.json and its files in
+// ~/Documents/弗洛洛工坊/ (姿势 / 动作 / 预设 / 截图).
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } from "electron";
+import { existsSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
+
+import { type AppConfig, type ArmPose, armPoseFor } from "../shared/config";
+import {
+    isLibraryKind,
+    type LibraryItem,
+    type LibraryKind,
+    LIBRARY_KINDS,
+    normalizeWorkshop,
+    type WorkshopSettings,
+    type WorkshopState
+} from "../shared/workshop";
+import { ensureLibrary, kindFolder, libraryFile, listKind, newFileName, readSidecar, shotName } from "./workshopFiles";
+
+export interface WorkshopDeps {
+    getConfig: () => AppConfig;
+    preload: string;
+    loadPage: (win: BrowserWindow, page: string, hash: string) => void;
+}
+
+export interface Workshop {
+    open: () => void;
+    /** Folders of models opened only in the workshop (the model loader may read them) */
+    extraRoots: () => string[];
+    /** The wardrobe changed: refresh the model list */
+    modelsChanged: () => void;
+    /** Tests: the window, if open */
+    window: () => BrowserWindow | null;
+    libraryDir: () => string;
+}
+
+interface WindowBox {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    maximized?: boolean;
+}
+
+/** Imported or library file sent to the window */
+export interface WorkshopFile {
+    kind: "pose" | "motion";
+    name: string;
+    data: Uint8Array;
+    /** The workshop's own .json beside it (names MMD files cannot hold, the timeline), when there is one */
+    sidecar: Record<string, unknown> | null;
+}
+
+export function setupWorkshop(deps: WorkshopDeps): Workshop {
+    const settingsPath = (): string => join(app.getPath("userData"), "workshop.json");
+    const libraryDir = (): string => process.env["PHROLOVA_WORKSHOP_DIR"] || join(app.getPath("documents"), "弗洛洛工坊");
+
+    let settings: WorkshopSettings = normalizeWorkshop({});
+    let box: WindowBox | null = null;
+    try {
+        const raw = JSON.parse(readFileSync(settingsPath(), "utf8")) as Record<string, unknown>;
+        settings = normalizeWorkshop(raw);
+        const b = raw["window"] as WindowBox | undefined;
+        if (b && [b.x, b.y, b.width, b.height].every((v) => Number.isFinite(v))) box = b;
+    } catch {
+        // first time, or a broken file: defaults
+    }
+
+    let saveTimer: NodeJS.Timeout | null = null;
+    const save = (): void => {
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = null;
+        try {
+            writeFileSync(settingsPath(), JSON.stringify({ ...settings, window: box }, null, 2));
+        } catch (e) {
+            console.warn("[工坊] 设置没存上:", e);
+        }
+    };
+    const saveSoon = (): void => {
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = setTimeout(save, 400);
+    };
+    app.on("before-quit", () => {
+        if (saveTimer) save();
+    });
+
+    let win: BrowserWindow | null = null;
+    let watchers: FSWatcher[] = [];
+    const openDialog = (opts: Electron.OpenDialogOptions): Promise<Electron.OpenDialogReturnValue> =>
+        win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts);
+
+    function models(): WorkshopState["models"] {
+        const config = deps.getConfig();
+        const list = config.models.map((m) => ({ name: m.name, path: m.path, inWardrobe: true, missing: !existsSync(m.path) }));
+        for (const path of settings.extraModels) {
+            if (list.some((m) => m.path === path)) continue;
+            list.push({ name: basename(path, extname(path)), path, inWardrobe: false, missing: !existsSync(path) });
+        }
+        return list;
+    }
+
+    function state(): WorkshopState {
+        const config = deps.getConfig();
+        const petArmPose: Record<string, ArmPose> = {};
+        for (const m of models()) petArmPose[m.path] = armPoseFor(config, m.inWardrobe ? m.path : null);
+        return {
+            settings,
+            models: models(),
+            petModel: config.currentModel,
+            libraryDir: libraryDir(),
+            petArmPose,
+            debug: !!process.env["PHROLOVA_DEBUG"]
+        };
+    }
+
+    function watchLibrary(): void {
+        for (const w of watchers) w.close();
+        watchers = [];
+        let timer: NodeJS.Timeout | null = null;
+        for (const kind of LIBRARY_KINDS) {
+            try {
+                watchers.push(
+                    watch(kindFolder(libraryDir(), kind), () => {
+                        if (timer) clearTimeout(timer);
+                        timer = setTimeout(() => win?.webContents.send("workshop:library-changed"), 300);
+                    })
+                );
+            } catch {
+                // folder missing or not watchable: the window refreshes on focus instead
+            }
+        }
+    }
+
+    function open(): void {
+        if (win) {
+            if (win.isMinimized()) win.restore();
+            win.show();
+            win.focus();
+            return;
+        }
+        try {
+            ensureLibrary(libraryDir());
+        } catch (e) {
+            console.warn("[工坊] 建不了素材文件夹:", e);
+        }
+        const area = screen.getPrimaryDisplay().workArea;
+        const fits = box && screen.getAllDisplays().some((d) => {
+            const a = d.workArea;
+            return box!.x < a.x + a.width - 80 && box!.x + box!.width > a.x + 80 && box!.y >= a.y - 20 && box!.y < a.y + a.height - 80;
+        });
+        const size = fits ? box! : { width: Math.min(1280, area.width), height: Math.min(800, area.height) };
+        win = new BrowserWindow({
+            ...size,
+            ...(fits ? { x: box!.x, y: box!.y } : {}),
+            minWidth: 960,
+            minHeight: 600,
+            title: "工坊 · 弗洛洛",
+            show: false,
+            backgroundColor: nativeTheme.shouldUseDarkColors ? "#1d1e23" : "#f3f3f5",
+            autoHideMenuBar: true,
+            webPreferences: {
+                preload: deps.preload,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: false
+            }
+        });
+        if (fits && box!.maximized) win.maximize();
+        const w = win;
+        w.once("ready-to-show", () => w.show());
+        const remember = (): void => {
+            if (w.isDestroyed() || w.isFullScreen() || w.isMinimized()) return;
+            box = { ...w.getNormalBounds(), maximized: w.isMaximized() };
+            saveSoon();
+        };
+        w.on("resize", remember);
+        w.on("move", remember);
+        w.on("closed", () => {
+            win = null;
+            for (const x of watchers) x.close();
+            watchers = [];
+        });
+        // ⌘Z / ⇧⌘Z: the default app menu would swallow them; the page decides (text box or pose undo)
+        w.webContents.on("before-input-event", (e, input) => {
+            if (input.type !== "keyDown" || !(input.meta || input.control) || input.alt) return;
+            const key = input.key.toLowerCase();
+            if (key === "z" || key === "y") {
+                e.preventDefault();
+                w.webContents.send("workshop:undo", key === "y" || input.shift ? "redo" : "undo");
+            }
+        });
+        if (process.env["PHROLOVA_DEBUG"]) {
+            w.webContents.on("console-message", (e) => console.log(`[workshop:${e.level}] ${e.message}`));
+        }
+        deps.loadPage(w, "workshop.html", "");
+        watchLibrary();
+    }
+
+    function item(kind: LibraryKind, name: string, file: string, mtime: number): LibraryItem {
+        let thumb: string | null = null;
+        const png = kind === "shot" ? file : kind === "preset" ? null : libraryFile(libraryDir(), kind, name, ".png");
+        if (png && existsSync(png)) {
+            const img = nativeImage.createFromPath(png);
+            if (!img.isEmpty()) thumb = img.resize({ width: 160, quality: "good" }).toDataURL();
+        }
+        return { kind, name, thumb, mtime };
+    }
+
+    function readFile(kind: "pose" | "motion", file: string, name: string): WorkshopFile | null {
+        try {
+            return { kind, name, data: new Uint8Array(readFileSync(file)), sidecar: readSidecar(file, kind) };
+        } catch {
+            return null;
+        }
+    }
+
+    ipcMain.handle("workshop:get", () => state());
+    ipcMain.on("workshop:settings", (_e, raw: unknown) => {
+        const next = normalizeWorkshop(raw);
+        // the window cannot add folders the model loader may read: keep the main process's own list
+        next.extraModels = settings.extraModels;
+        settings = next;
+        saveSoon();
+    });
+    ipcMain.handle("workshop:pick-model", async () => {
+        const r = await openDialog({
+            title: "在工坊里打开 PMX 模型（不加进衣柜）",
+            filters: [{ name: "MMD 模型", extensions: ["pmx", "pmd"] }],
+            properties: ["openFile"]
+        });
+        const path = r.canceled ? null : (r.filePaths[0] ?? null);
+        if (!path) return null;
+        settings.extraModels = [path, ...settings.extraModels.filter((p) => p !== path)].slice(0, 8);
+        saveSoon();
+        return { path, models: models() };
+    });
+    ipcMain.handle("workshop:import", async (): Promise<WorkshopFile | null> => {
+        const r = await openDialog({
+            title: "打开 MMD 姿势或动作",
+            filters: [{ name: "MMD 姿势 / 动作", extensions: ["vpd", "vmd"] }],
+            properties: ["openFile"]
+        });
+        const path = r.canceled ? null : r.filePaths[0];
+        if (!path) return null;
+        const kind = extname(path).toLowerCase() === ".vpd" ? "pose" : "motion";
+        return readFile(kind, path, basename(path, extname(path)));
+    });
+    ipcMain.handle("workshop:list", (_e, kind: unknown): LibraryItem[] => {
+        if (!isLibraryKind(kind)) return [];
+        return listKind(libraryDir(), kind).map((f) => item(kind, f.name, f.file, f.mtime));
+    });
+    ipcMain.handle("workshop:read", (_e, kind: unknown, name: unknown): WorkshopFile | { preset: unknown } | null => {
+        if (!isLibraryKind(kind) || typeof name !== "string") return null;
+        const file = libraryFile(libraryDir(), kind, name);
+        if (!file || !existsSync(file)) return null;
+        if (kind === "preset") {
+            try {
+                return { preset: JSON.parse(readFileSync(file, "utf8")) };
+            } catch {
+                return null;
+            }
+        }
+        if (kind === "shot") return null;
+        return readFile(kind, file, name);
+    });
+    ipcMain.handle(
+        "workshop:write",
+        (
+            _e,
+            kind: unknown,
+            typed: unknown,
+            data: unknown,
+            opts: { sidecar?: unknown; thumb?: unknown; overwrite?: boolean } = {}
+        ): { name: string } | { error: string } => {
+            if (!isLibraryKind(kind) || !(data instanceof Uint8Array)) return { error: "bad request" };
+            const root = libraryDir();
+            try {
+                ensureLibrary(root);
+                const name = kind === "shot" && !typed ? newFileName(root, kind, shotName(new Date()), false) : newFileName(root, kind, String(typed ?? ""), !!opts.overwrite);
+                const file = libraryFile(root, kind, name);
+                if (!file) return { error: "bad name" };
+                writeFileSync(file, data);
+                const json = libraryFile(root, kind, name, ".json");
+                if (opts.sidecar && json && kind !== "preset") writeFileSync(json, JSON.stringify(opts.sidecar, null, 2));
+                const png = libraryFile(root, kind, name, ".png");
+                if (opts.thumb instanceof Uint8Array && png && kind !== "shot") writeFileSync(png, opts.thumb);
+                return { name };
+            } catch (e) {
+                return { error: e instanceof Error ? e.message : String(e) };
+            }
+        }
+    );
+    ipcMain.handle("workshop:exists", (_e, kind: unknown, typed: unknown): boolean => {
+        if (!isLibraryKind(kind) || typeof typed !== "string") return false;
+        const file = libraryFile(libraryDir(), kind, newFileName(libraryDir(), kind, typed, true));
+        return !!file && existsSync(file);
+    });
+    ipcMain.on("workshop:reveal", (_e, kind: unknown, name: unknown) => {
+        if (!isLibraryKind(kind)) return;
+        const file = typeof name === "string" ? libraryFile(libraryDir(), kind, name) : null;
+        if (file && existsSync(file)) shell.showItemInFolder(file);
+        else void shell.openPath(kindFolder(libraryDir(), kind));
+    });
+    ipcMain.handle("workshop:trash", async (_e, kind: unknown, name: unknown): Promise<boolean> => {
+        if (!isLibraryKind(kind) || typeof name !== "string") return false;
+        const file = libraryFile(libraryDir(), kind, name);
+        if (!file || !existsSync(file)) return false;
+        const ask: Electron.MessageBoxOptions = {
+            type: "question",
+            buttons: ["移到废纸篓", "取消"],
+            defaultId: 1,
+            cancelId: 1,
+            message: `把「${name}」移到废纸篓？`,
+            detail: "可以在废纸篓里找回。"
+        };
+        const answer = await (win ? dialog.showMessageBox(win, ask) : dialog.showMessageBox(ask));
+        if (answer.response !== 0) return false;
+        // the file and the workshop's own .json / .png beside it; never deleted for good
+        const extra = kind === "pose" || kind === "motion" ? [".json", ".png"].map((ext) => libraryFile(libraryDir(), kind, name, ext)) : [];
+        for (const f of [file, ...extra]) {
+            if (f && existsSync(f)) await shell.trashItem(f);
+        }
+        return true;
+    });
+
+    return {
+        open,
+        extraRoots: () => settings.extraModels.map((p) => resolve(dirname(p))),
+        modelsChanged: () => win?.webContents.send("workshop:models", models()),
+        window: () => win,
+        libraryDir
+    };
+}

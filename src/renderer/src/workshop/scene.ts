@@ -1,0 +1,517 @@
+// The workshop's 3D view: an ordinary (not see-through) scene with a camera you can orbit, pan and zoom without
+// limit, the lights from the 灯光 tab (main light with shadows, ambient, a rim light from behind), a floor with a grid,
+// post effects, and the MMD runtime with physics. Unlike the pet, Babylon keeps its own pointer input here: the
+// camera needs it.
+import "@babylonjs/core/Loading/loadingScreen";
+import "@babylonjs/core/Culling/ray"; // scene.createPickingRay (posing, zoom toward the mouse)
+import "@babylonjs/core/Rendering/depthRendererSceneComponent";
+import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
+import "@babylonjs/core/PostProcesses/RenderPipeline/postProcessRenderPipelineManagerSceneComponent";
+
+import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
+import { Engine } from "@babylonjs/core/Engines/engine";
+import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
+import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
+import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
+import { LoadAssetContainerAsync } from "@babylonjs/core/Loading/sceneLoader";
+import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { ColorCurves } from "@babylonjs/core/Materials/colorCurves";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
+import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
+import { CreateLineSystem } from "@babylonjs/core/Meshes/Builders/linesBuilder";
+import type { LinesMesh } from "@babylonjs/core/Meshes/linesMesh";
+import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { DefaultRenderingPipeline } from "@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline";
+import { Scene } from "@babylonjs/core/scene";
+
+import { RegisterMmdOutlineRenderer } from "babylon-mmd/esm/Loader/mmdOutlineRenderer";
+import type { MmdStandardMaterial } from "babylon-mmd/esm/Loader/mmdStandardMaterial";
+import { MmdStandardMaterialBuilder } from "babylon-mmd/esm/Loader/mmdStandardMaterialBuilder";
+import { RegisterPmxLoader } from "babylon-mmd/esm/Loader/pmxLoader";
+import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeModelAnimation";
+import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
+import type { MmdModel } from "babylon-mmd/esm/Runtime/mmdModel";
+import { MmdRuntime } from "babylon-mmd/esm/Runtime/mmdRuntime";
+import { MmdStandardMaterialProxy } from "babylon-mmd/esm/Runtime/mmdStandardMaterialProxy";
+import { MmdWasmInstanceTypeSPR } from "babylon-mmd/esm/Runtime/Optimized/InstanceType/singlePhysicsRelease";
+import { GetMmdWasmInstance } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmInstance";
+import { MultiPhysicsRuntime } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/Impl/multiPhysicsRuntime";
+import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdBulletPhysics";
+
+import type { ModelParts } from "../../../shared/parts";
+import type { LightSettings, RenderSettings } from "../../../shared/workshop";
+import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
+import { partsOf, toLocalUrl } from "../stage";
+
+RegisterPmxLoader();
+RegisterMmdOutlineRenderer();
+
+const DEG = Math.PI / 180;
+
+export interface BoneMeta {
+    name: string;
+    parent: number;
+    flag: number;
+    /** IK bone: the bone it pulls and the bones it turns */
+    ik: { target: number; links: number[] } | null;
+    /** Takes (some of) another bone's rotation: eyes from 両目, D bones, twist helpers */
+    appendFrom: number | null;
+    /** Moved by a physics rigid body (hair, skirt, chest...) */
+    physics: boolean;
+}
+
+export interface MorphMeta {
+    name: string;
+    category: number;
+    type: number;
+}
+
+export interface ModelInfo {
+    name: string;
+    comment: string;
+    vertices: number;
+    faces: number;
+    materials: string[];
+    bones: number;
+    morphs: number;
+    rigidBodies: number;
+    textures: string[];
+}
+
+export interface LoadedModel {
+    path: string;
+    mesh: MmdMesh;
+    model: MmdModel;
+    bones: BoneMeta[];
+    morphs: MorphMeta[];
+    parts: ModelParts;
+    partMeshes: Map<string, AbstractMesh[]>;
+    info: ModelInfo;
+    /** Every material, with the outline it came with */
+    materials: { material: MmdStandardMaterial; color: Color3; width: number; outline: boolean }[];
+}
+
+const hex = (c: string): Color3 => Color3.FromHexString(c);
+
+/** Direction a light shines, from where it comes: azimuth 0 = from the camera side, positive = from screen right */
+export function lightDirection(azimuthDeg: number, elevationDeg: number): Vector3 {
+    const az = azimuthDeg * DEG;
+    const el = elevationDeg * DEG;
+    const from = new Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
+    return from.scale(-1);
+}
+
+export class WorkshopScene {
+    readonly engine: Engine;
+    readonly scene: Scene;
+    readonly camera: ArcRotateCamera;
+    readonly sun: DirectionalLight;
+    readonly hemi: HemisphericLight;
+    readonly rimLight: DirectionalLight;
+    readonly shadows: ShadowGenerator;
+    readonly pipeline: DefaultRenderingPipeline;
+    readonly ground: Mesh;
+    readonly grid: LinesMesh;
+    runtime!: MmdRuntime;
+    current: LoadedModel | null = null;
+    private container: AssetContainer | null = null;
+    private style: StyleHandle | null = null;
+    readonly tuning: StyleTuning = defaultTuning();
+    private renderSettings: RenderSettings | null = null;
+    private lightSettings: LightSettings | null = null;
+    /** Physics: rigid bodies move the bones (true) or follow them (false) */
+    physicsOn = true;
+    private rendering = true;
+
+    private constructor(readonly canvas: HTMLCanvasElement) {
+        this.engine = new Engine(canvas, false, {
+            preserveDrawingBuffer: true, // screenshots read the finished frame
+            stencil: true,
+            alpha: true,
+            premultipliedAlpha: false
+        });
+        this.scene = new Scene(this.engine);
+        const scene = this.scene;
+        scene.clearColor = new Color4(0.17, 0.18, 0.2, 1);
+        scene.ambientColor = new Color3(0, 0, 0);
+
+        this.camera = new ArcRotateCamera("camera", -Math.PI / 2, Math.PI / 2.15, 32, new Vector3(0, 10, 0), scene);
+        const cam = this.camera;
+        cam.lowerRadiusLimit = 1e-4;
+        cam.upperRadiusLimit = 400;
+        cam.lowerBetaLimit = 0.01;
+        cam.upperBetaLimit = Math.PI - 0.01;
+        cam.inertia = 0.55;
+        cam.panningInertia = 0.55;
+        cam.angularSensibilityX = 500;
+        cam.angularSensibilityY = 500;
+        cam.attachControl(canvas, true);
+        // the wheel is handled by the workshop itself (zoom toward the mouse, trackpad panning)
+        cam.inputs.removeByType("ArcRotateCameraMouseWheelInput");
+        scene.onBeforeRenderObservable.add(() => {
+            // close up: the near plane shrinks with the distance, so nothing gets cut away even at the eyelashes
+            cam.minZ = Math.min(1, Math.max(1e-4, cam.radius * 0.01));
+            cam.maxZ = Math.min(2000, Math.max(60, cam.radius * 4000));
+            // panning follows the mouse one to one at the target's distance
+            const viewHeight = 2 * cam.radius * Math.tan(cam.fov / 2);
+            cam.panningSensibility = Math.max(1e-3, this.engine.getRenderHeight() / Math.max(1e-6, viewHeight));
+        });
+
+        this.hemi = new HemisphericLight("ambient", new Vector3(0, 1, 0), scene);
+        this.hemi.specular = new Color3(0, 0, 0);
+        this.sun = new DirectionalLight("sun", lightDirection(-8.5, 26.3), scene);
+        this.sun.position = new Vector3(0, 40, -40);
+        this.rimLight = new DirectionalLight("rim", new Vector3(0, -0.35, -1).normalize(), scene);
+        this.rimLight.specular = new Color3(0, 0, 0);
+
+        this.shadows = new ShadowGenerator(2048, this.sun);
+        this.shadows.usePercentageCloserFiltering = true;
+        this.shadows.filteringQuality = ShadowGenerator.QUALITY_HIGH;
+        this.shadows.bias = 0.002;
+        this.shadows.normalBias = 0.02;
+        this.sun.autoUpdateExtends = true;
+        this.sun.shadowMinZ = 0.1;
+        this.sun.shadowMaxZ = 200;
+
+        this.ground = CreateGround("floor", { width: 120, height: 120 }, scene);
+        const floorMaterial = new StandardMaterial("floor", scene);
+        floorMaterial.specularColor = new Color3(0, 0, 0);
+        this.ground.material = floorMaterial;
+        this.ground.receiveShadows = true;
+        this.ground.isPickable = false;
+        this.grid = this.makeGrid();
+
+        this.pipeline = new DefaultRenderingPipeline("post", true, scene, [cam]);
+        this.pipeline.imageProcessingEnabled = true;
+        this.pipeline.imageProcessing.toneMappingEnabled = false;
+        this.pipeline.imageProcessing.colorCurvesEnabled = true;
+        this.pipeline.imageProcessing.colorCurves = new ColorCurves();
+        this.pipeline.bloomThreshold = 0.75;
+        this.pipeline.bloomKernel = 64;
+    }
+
+    static async create(canvas: HTMLCanvasElement): Promise<WorkshopScene> {
+        const ws = new WorkshopScene(canvas);
+        try {
+            const wasm = await GetMmdWasmInstance(new MmdWasmInstanceTypeSPR());
+            const physics = new MultiPhysicsRuntime(wasm);
+            physics.setGravity(new Vector3(0, -98, 0));
+            physics.register(ws.scene);
+            ws.runtime = new MmdRuntime(ws.scene, new MmdBulletPhysics(physics));
+        } catch (e) {
+            console.warn("[工坊] 物理引擎没加载上，先不用物理:", e);
+            ws.runtime = new MmdRuntime(ws.scene);
+        }
+        ws.runtime.loggingEnabled = true;
+        ws.runtime.register(ws.scene);
+        ws.engine.runRenderLoop(() => {
+            if (ws.rendering) ws.scene.render();
+        });
+        window.addEventListener("resize", () => ws.engine.resize());
+        // nothing to draw while the window is hidden or minimised
+        document.addEventListener("visibilitychange", () => {
+            ws.rendering = document.visibilityState === "visible";
+        });
+        return ws;
+    }
+
+    private makeGrid(): LinesMesh {
+        const lines: Vector3[][] = [];
+        const colors: Color4[][] = [];
+        const size = 30;
+        for (let i = -size; i <= size; i++) {
+            const major = i % 5 === 0;
+            const c = new Color4(1, 1, 1, i === 0 ? 0.32 : major ? 0.18 : 0.08);
+            lines.push([new Vector3(i, 0.003, -size), new Vector3(i, 0.003, size)]);
+            lines.push([new Vector3(-size, 0.003, i), new Vector3(size, 0.003, i)]);
+            colors.push([c, c], [c, c]);
+        }
+        const grid = CreateLineSystem("grid", { lines, colors, useVertexAlpha: true }, this.scene);
+        grid.isPickable = false;
+        return grid;
+    }
+
+    // ---------- model ----------
+
+    async loadModel(path: string): Promise<LoadedModel> {
+        this.unloadModel();
+        const container = await LoadAssetContainerAsync(toLocalUrl(path), this.scene, {
+            pluginOptions: { mmdmodel: { materialBuilder: new MmdStandardMaterialBuilder(), loggingEnabled: true } }
+        });
+        container.addAllToScene();
+        this.container = container;
+        const mesh = container.meshes[0] as MmdMesh;
+        const meta = mesh.metadata;
+
+        const physicsBones = new Set<number>();
+        for (const body of meta.rigidBodies) if (body.physicsMode !== 0 && body.boneIndex >= 0) physicsBones.add(body.boneIndex);
+        const bones: BoneMeta[] = meta.bones.map((b, i) => ({
+            name: b.name,
+            parent: b.parentBoneIndex,
+            flag: b.flag,
+            ik: b.ik ? { target: b.ik.target, links: b.ik.links.map((l) => l.target) } : null,
+            appendFrom: b.appendTransform && (b.flag & 0x0100) !== 0 ? b.appendTransform.parentIndex : null,
+            physics: physicsBones.has(i)
+        }));
+        const morphs: MorphMeta[] = meta.morphs.map((m) => ({ name: m.name, category: m.category, type: m.type }));
+        const { parts, partMeshes } = partsOf(mesh);
+
+        const allMeshes = [mesh, ...mesh.getChildMeshes(false)];
+        const geometries = new Set<unknown>();
+        let vertices = 0;
+        let faces = 0;
+        const textures = new Set<string>();
+        const materials: LoadedModel["materials"] = [];
+        const seen = new Set<unknown>();
+        for (const m of allMeshes) {
+            const g = (m as Mesh).geometry;
+            if (g && !geometries.has(g)) {
+                geometries.add(g);
+                vertices += g.getTotalVertices();
+            }
+            faces += m.getTotalIndices() / 3;
+            const mat = m.material as MmdStandardMaterial | null;
+            if (mat && !seen.has(mat)) {
+                seen.add(mat);
+                for (const t of mat.getActiveTextures()) if (t.name) textures.add(t.name.split(/[\\/]/).pop()!.split("?")[0]!);
+                if ("outlineColor" in mat) {
+                    materials.push({ material: mat, color: mat.outlineColor.clone(), width: mat.outlineWidth, outline: mat.renderOutline });
+                }
+            }
+            this.shadows.addShadowCaster(m, false);
+        }
+        const info: ModelInfo = {
+            name: meta.header.modelName || path.split(/[\\/]/).pop()!,
+            comment: meta.header.comment ?? "",
+            vertices,
+            faces: Math.round(faces),
+            materials: meta.materials.map((m) => m.name),
+            bones: meta.bones.length,
+            morphs: meta.morphs.length,
+            rigidBodies: meta.rigidBodies.length,
+            textures: [...textures].sort()
+        };
+
+        const model = this.runtime.createMmdModel(mesh, {
+            materialProxyConstructor: MmdStandardMaterialProxy,
+            buildPhysics: true
+        });
+        this.current = { path, mesh, model, bones, morphs, parts, partMeshes, info, materials };
+        this.setPhysics(this.physicsOn);
+        if (this.renderSettings) this.applyRender(this.renderSettings, true);
+        return this.current;
+    }
+
+    unloadModel(): void {
+        if (!this.current) return;
+        this.style?.dispose();
+        this.style = null;
+        for (const m of [this.current.mesh, ...this.current.mesh.getChildMeshes(false)]) this.shadows.removeShadowCaster(m, false);
+        this.runtime.destroyMmdModel(this.current.model);
+        this.container?.dispose();
+        this.container = null;
+        this.current = null;
+    }
+
+    setPhysics(on: boolean): void {
+        this.physicsOn = on;
+        const model = this.current?.model;
+        if (!model) return;
+        model.rigidBodyStates.fill(on ? 1 : 0);
+        if (on) model.initializePhysics();
+    }
+
+    resetPhysics(): void {
+        this.current?.model.initializePhysics();
+    }
+
+    // ---------- lights ----------
+
+    applyLight(l: LightSettings): void {
+        this.lightSettings = l;
+        this.sun.direction = lightDirection(l.sunAzimuth, l.sunElevation);
+        this.sun.position = this.sun.direction.scale(-40).add(new Vector3(0, 10, 0));
+        this.sun.diffuse = hex(l.sunColor);
+        this.sun.specular = hex(l.sunColor);
+        this.sun.intensity = l.sunIntensity;
+        this.hemi.diffuse = hex(l.ambientColor);
+        this.hemi.groundColor = hex(l.ambientColor);
+        this.hemi.intensity = l.ambientIntensity;
+        this.rimLight.setEnabled(l.rim);
+        this.rimLight.diffuse = hex(l.rimColor);
+        this.rimLight.intensity = l.rimIntensity;
+        this.sun.shadowEnabled = l.shadow;
+        this.shadows.useContactHardeningShadow = l.shadow && l.shadowSoftness > 0.05;
+        this.shadows.usePercentageCloserFiltering = !this.shadows.useContactHardeningShadow;
+        this.shadows.contactHardeningLightSizeUVRatio = 0.01 + 0.25 * l.shadowSoftness;
+        const transparent = l.background === "transparent";
+        const bg = hex(l.backgroundColor);
+        this.scene.clearColor = transparent ? new Color4(0, 0, 0, 0) : new Color4(bg.r, bg.g, bg.b, 1);
+        this.ground.setEnabled(l.floor && !transparent);
+        this.grid.setEnabled(l.floor);
+        // the floor: a touch lighter than the background, so the shadow shows on it
+        const lum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
+        (this.ground.material as StandardMaterial).diffuseColor = Color3.Lerp(bg, lum < 0.5 ? Color3.White() : Color3.Black(), 0.08);
+        (this.ground.material as StandardMaterial).emissiveColor = bg.scale(0.6);
+        this.grid.color = lum < 0.5 ? Color3.White() : Color3.Black();
+    }
+
+    // ---------- rendering ----------
+
+    applyRender(r: RenderSettings, modelChanged = false): void {
+        const prev = this.renderSettings;
+        this.renderSettings = r;
+        const model = this.current;
+
+        // style: the game look is added once per model and then only switched on and off
+        const t = this.tuning;
+        t.rim = r.snowbreak.rim;
+        t.rimColor = hex(r.snowbreak.rimColor);
+        t.rimPower = r.snowbreak.rimPower;
+        t.faceFlatten = r.snowbreak.faceFlatten;
+        t.hairShine = r.snowbreak.hairShine;
+        t.saturation = r.snowbreak.saturation;
+        if (model && r.style === "snowbreak" && !this.style) {
+            t.enabled = true;
+            this.style = applySnowbreakStyle({ scene: this.scene, mesh: model.mesh, model: model.model, sun: this.sun, hemi: this.hemi }, { tuning: t, setLights: false });
+            void this.style?.ready.then(() => this.applyOutline());
+        } else if (this.style) {
+            this.style.setEnabled(r.style === "snowbreak");
+        }
+        if (modelChanged || !prev || prev.style !== r.style || prev.outline !== r.outline || prev.outlineScale !== r.outlineScale || prev.outlineColor !== r.outlineColor) {
+            this.applyOutline();
+        }
+
+        const p = this.pipeline;
+        p.samples = r.antialias === "msaa" ? 4 : 1;
+        p.fxaaEnabled = r.antialias === "fxaa";
+        p.bloomEnabled = r.bloom > 0;
+        p.bloomWeight = r.bloom;
+        p.imageProcessing.exposure = r.exposure;
+        p.imageProcessing.contrast = r.contrast;
+        p.imageProcessing.colorCurves!.globalSaturation = (r.saturation - 1) * 100;
+        p.imageProcessing.vignetteEnabled = r.vignette > 0;
+        p.imageProcessing.vignetteWeight = r.vignette * 6;
+        p.imageProcessing.vignetteStretch = 0.4;
+        p.imageProcessing.vignetteColor = new Color4(0, 0, 0, 0);
+        p.depthOfFieldEnabled = r.dof;
+        if (r.dof) {
+            p.depthOfField.focalLength = 50;
+            p.depthOfField.fStop = 1.2 + (1 - r.dofStrength) * 10;
+        }
+        this.engine.setHardwareScalingLevel(1 / (Math.min(window.devicePixelRatio || 1, 2) * r.scale));
+        this.scene.forceWireframe = r.wireframe;
+        if (!prev || prev.physics !== r.physics || modelChanged) this.setPhysics(r.physics);
+    }
+
+    /** Outlines: on / off, width as a multiple of the model's (or the style's) own, one colour for all or their own */
+    applyOutline(): void {
+        const r = this.renderSettings;
+        if (!r || !this.current) return;
+        for (const m of this.current.materials) {
+            const base = this.style?.originalOutline(m.material) ?? { color: m.color, width: m.width };
+            m.material.renderOutline = m.outline && r.outline;
+            m.material.outlineWidth = base.width * r.outlineScale;
+            m.material.outlineColor = r.outlineColor ? hex(r.outlineColor) : base.color.clone();
+        }
+    }
+
+    /**
+     * The point of her body under the mouse (CSS pixels in the view), on the posed and skinned mesh as it is drawn
+     * (hidden parts left out), or null. For zooming toward what is under the mouse and double-click centring.
+     */
+    surfaceAt(x: number, y: number): Vector3 | null {
+        const cur = this.current;
+        if (!cur) return null;
+        const ray = this.scene.createPickingRay(x, y, Matrix.Identity(), this.camera);
+        let best = Number.POSITIVE_INFINITY;
+        let hit: Vector3 | null = null;
+        const skinned = new Map<string, Float32Array | null>();
+        const inv = new Matrix();
+        for (const node of [cur.mesh, ...cur.mesh.getChildMeshes(false)]) {
+            const mesh = node as Mesh;
+            if (!mesh.isEnabled() || !mesh.isVisible || !mesh.subMeshes?.length) continue;
+            const indices = mesh.getIndices();
+            if (!indices?.length) continue;
+            // skinned positions, worked out once per geometry + expression set (meshes may share them)
+            const key = `${mesh.geometry?.uniqueId ?? mesh.uniqueId}:${mesh.morphTargetManager?.uniqueId ?? -1}`;
+            let pos = skinned.get(key);
+            if (pos === undefined) {
+                pos = (mesh.getPositionData(true, true) as Float32Array | null) ?? null;
+                skinned.set(key, pos);
+            }
+            if (!pos) continue;
+            const world = mesh.getWorldMatrix();
+            world.invertToRef(inv);
+            const o = Vector3.TransformCoordinates(ray.origin, inv);
+            const d = Vector3.TransformNormal(ray.direction, inv);
+            for (const sub of mesh.subMeshes) {
+                const end = sub.indexStart + sub.indexCount;
+                for (let i = sub.indexStart; i + 2 < end; i += 3) {
+                    const t = rayTriangle(o, d, pos, indices[i]! * 3, indices[i + 1]! * 3, indices[i + 2]! * 3);
+                    if (t > 0 && t < best) {
+                        const local = o.add(d.scale(t));
+                        const p = Vector3.TransformCoordinates(local, world);
+                        const dist = Vector3.Distance(p, ray.origin);
+                        if (dist < best) {
+                            best = dist;
+                            hit = p;
+                        }
+                    }
+                }
+            }
+        }
+        return hit;
+    }
+
+    /** Depth of field focuses on what the camera looks at */
+    updateFocus(): void {
+        if (this.pipeline.depthOfFieldEnabled) this.pipeline.depthOfField.focusDistance = this.camera.radius * 1000;
+    }
+
+    // ---------- screenshots ----------
+
+    /**
+     * A PNG of the 3D view at `scale` × the window's size (post effects included, the overlay not). With a transparent
+     * background the PNG is see-through.
+     */
+    async screenshot(scale: number, maxSide = 0): Promise<Blob> {
+        const engine = this.engine;
+        const before = engine.getHardwareScalingLevel();
+        this.rendering = false;
+        try {
+            let level = 1 / scale;
+            if (maxSide > 0) level = Math.max(this.canvas.clientWidth, this.canvas.clientHeight) / maxSide;
+            engine.setHardwareScalingLevel(level);
+            this.scene.render();
+            this.scene.render(); // the first frame after a resize can still be the old size in post effects
+            return await new Promise<Blob>((resolve, reject) => {
+                this.canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("截图失败"))), "image/png");
+            });
+        } finally {
+            engine.setHardwareScalingLevel(before);
+            this.rendering = document.visibilityState === "visible";
+        }
+    }
+}
+
+/** Möller–Trumbore: distance along the ray (in units of d) to the triangle a b c (offsets into pos), or -1 */
+function rayTriangle(o: Vector3, d: Vector3, pos: Float32Array, a: number, b: number, c: number): number {
+    const ax = pos[a]!, ay = pos[a + 1]!, az = pos[a + 2]!;
+    const e1x = pos[b]! - ax, e1y = pos[b + 1]! - ay, e1z = pos[b + 2]! - az;
+    const e2x = pos[c]! - ax, e2y = pos[c + 1]! - ay, e2z = pos[c + 2]! - az;
+    const px = d.y * e2z - d.z * e2y, py = d.z * e2x - d.x * e2z, pz = d.x * e2y - d.y * e2x;
+    const det = e1x * px + e1y * py + e1z * pz;
+    if (Math.abs(det) < 1e-12) return -1;
+    const inv = 1 / det;
+    const tx = o.x - ax, ty = o.y - ay, tz = o.z - az;
+    const u = (tx * px + ty * py + tz * pz) * inv;
+    if (u < 0 || u > 1) return -1;
+    const qx = ty * e1z - tz * e1y, qy = tz * e1x - tx * e1z, qz = tx * e1y - ty * e1x;
+    const v = (d.x * qx + d.y * qy + d.z * qz) * inv;
+    if (v < 0 || u + v > 1) return -1;
+    return (e2x * qx + e2y * qy + e2z * qz) * inv;
+}

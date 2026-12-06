@@ -68,6 +68,12 @@ function solveSide(stage: Stage, side: "左" | "右", pose: ArmPose): BoneRotati
     return out;
 }
 
+/** The arm pose as plain bone rotations (the workshop's 「从桌宠的手臂开始」); `model` is enough of a stage */
+export function armRotations(stage: Pick<Stage, "model">, pose: ArmPose): { name: string; rotation: Quaternion }[] {
+    const s = stage as Stage;
+    return [...solveSide(s, "左", pose), ...solveSide(s, "右", pose)].map((t) => ({ name: t.bone.name, rotation: t.rotation }));
+}
+
 export interface ArmPoser {
     /** 每帧调用：把姿势写到骨骼上 */
     apply(): void;

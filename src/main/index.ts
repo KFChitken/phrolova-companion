@@ -33,6 +33,7 @@ import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
 import { VoiceService } from "./voice/service";
 import { WindowWatcher } from "./windowWatcher";
+import { setupWorkshop, type Workshop } from "./workshop";
 
 // Tests: keep the config in a throwaway folder instead of the real one
 if (process.env["PHROLOVA_USER_DATA"]) app.setPath("userData", process.env["PHROLOVA_USER_DATA"]);
@@ -101,6 +102,7 @@ function saveConfig(): void {
     mkdirSync(dirname(configPath()), { recursive: true });
     lastWritten = JSON.stringify(config, null, 2);
     writeFileSync(configPath(), lastWritten, "utf8");
+    workshop?.modelsChanged();
 }
 
 /** Sliders fire many changes; write the file once they pause for 300 ms */
@@ -218,7 +220,7 @@ protocol.registerSchemesAsPrivileged([
 
 function allowedRoots(): string[] {
     const paths = [...config.models.map((m) => m.path), config.idleMotion].filter((p): p is string => !!p);
-    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? [])];
+    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? []), ...(workshop?.extraRoots() ?? [])];
 }
 
 function registerLocalProtocol(): void {
@@ -1097,6 +1099,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         { label: "添加模型（PMX）…", click: () => void pickModel() },
         { label: "衣柜", submenu: wardrobeMenu() },
         { label: "隐藏部件…", enabled: !!config.currentModel, click: () => openParts() },
+        { label: "工坊…", click: () => workshop?.open() },
         { type: "separator" },
         {
             label: "转身",
@@ -1293,6 +1296,7 @@ function registerIpc(): void {
 
 let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
+let workshop: Workshop | null = null;
 
 function loadPage(win: BrowserWindow, page: string, hash: string): void {
     if (process.env["ELECTRON_RENDERER_URL"]) {
@@ -1332,6 +1336,7 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
+    workshop = setupWorkshop({ getConfig: () => config, preload: join(here, "../preload/index.cjs"), loadPage });
     createPetWindow();
     createTray();
     registerShortcut();
@@ -1358,6 +1363,8 @@ function exposeForTests(): void {
             saveConfig();
         },
         openParts,
+        openWorkshop: () => workshop?.open(),
+        workshopDir: () => workshop?.libraryDir(),
         startFall,
         chat: {
             script: (replies: string[]) => chat?.test.script(replies),
