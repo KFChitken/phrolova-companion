@@ -6,11 +6,13 @@ import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture
 import type { Scene } from "@babylonjs/core/scene";
 import type { MmdStandardMaterial } from "babylon-mmd/esm/Loader/mmdStandardMaterial";
 
-import { RAMP_SIZE, rampPixels, shadeHue, type RGB } from "../../../shared/shading";
+import { keepsOwnShading, RAMP_SIZE, rampPixels, shadeHue, type RGB } from "../../../shared/shading";
 
 interface Entry {
     original: Texture | null;
     ramp: RawTexture;
+    /** The model's author made this part look the same in any light (eyes, highlights...): it keeps its own toon */
+    keepOwn: boolean;
     /** The hue of the model's own shade and its lit colour, once read from the toon texture */
     shade: RGB;
     lit: RGB;
@@ -57,23 +59,30 @@ export class SoftShading {
 
     constructor(private readonly scene: Scene) {}
 
-    /** Switch the model's materials to the smooth gradient (on) or back to their own toon textures */
-    apply(materials: MmdStandardMaterial[], on: boolean, softness: number, depth: number): void {
+    /**
+     * Switch the model's materials to the smooth gradient (on) or back to their own toon textures. flag = the PMX
+     * material flags (which shadows it takes part in).
+     */
+    apply(materials: { material: MmdStandardMaterial; flag: number }[], on: boolean, softness: number, depth: number): void {
         const changed = softness !== this.softness || depth !== this.depth;
         this.softness = softness;
         this.depth = depth;
         this.on = on;
-        for (const m of materials) {
+        for (const { material: m, flag } of materials) {
             let e = this.entries.get(m);
             if (!e && !on) continue;
-            if (!e) e = this.add(m);
+            if (!e) e = this.add(m, flag);
             else if (changed) e.ramp.update(rampPixels(softness, depth, e.shade, e.lit));
-            const want = on ? e.ramp : e.original;
-            if (m.toonTexture !== want) m.toonTexture = want;
+            this.show(m, e);
         }
     }
 
-    private add(m: MmdStandardMaterial): Entry {
+    private show(m: MmdStandardMaterial, e: Entry): void {
+        const want = this.on && !e.keepOwn ? e.ramp : e.original;
+        if (m.toonTexture !== want) m.toonTexture = want;
+    }
+
+    private add(m: MmdStandardMaterial, flag: number): Entry {
         const shade: RGB = [1, 1, 1];
         const lit: RGB = [1, 1, 1];
         const ramp = RawTexture.CreateRGBATexture(
@@ -88,15 +97,18 @@ export class SoftShading {
         ramp.name = "soft-shading";
         ramp.wrapU = Texture.CLAMP_ADDRESSMODE;
         ramp.wrapV = Texture.CLAMP_ADDRESSMODE;
-        const e: Entry = { original: m.toonTexture, ramp, shade, lit };
+        const e: Entry = { original: m.toonTexture, ramp, keepOwn: keepsOwnShading(flag, null), shade, lit };
         this.entries.set(m, e);
-        // keep the model's own shade colour (a warm skin shade stays warm); the gradient updates when it is known
+        // keep the model's own shade colour (a warm skin shade stays warm); the gradient updates when it is known,
+        // and a toon with no shade at all (eyes) means the part keeps its own after all
         if (e.original) {
             void toonEnds(e.original).then((ends) => {
                 if (!ends || this.entries.get(m) !== e) return;
                 e.shade = shadeHue(ends.shade);
                 e.lit = ends.lit.map((c) => Math.max(c, 0.6)) as RGB;
                 e.ramp.update(rampPixels(this.softness, this.depth, e.shade, e.lit));
+                e.keepOwn = keepsOwnShading(flag, ends);
+                this.show(m, e);
             });
         }
         return e;

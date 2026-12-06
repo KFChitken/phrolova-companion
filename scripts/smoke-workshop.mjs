@@ -401,17 +401,23 @@ export async function workshopSmoke(t) {
         ws.evaluate(() => {
             const w = window.__workshop;
             const s = w.scene;
+            // the test model's 目 material, like real eyes, takes no self-shadow, so it keeps its own toon and stays unshaded
+            const eye = (m) => m?.name === "目";
             const meshes = [s.models[0].mesh, ...s.models[0].mesh.getChildMeshes(false)];
             const mats = s.models[0].materials.map((m) => m.material);
+            const soft = (m) => m.toonTexture?.name === "soft-shading";
             const cc = s.scene.clearColor;
             const r = w.settings.render;
             return {
                 settings: [r.shading, r.outline, r.selfShadow, r.ao, w.settings.light.backgroundColor, r.scale, r.antialias],
-                ramps: mats.filter((m) => m.toonTexture?.name === "soft-shading").length,
-                mats: mats.length,
+                ramps: mats.filter((m) => !eye(m) && soft(m)).length,
+                mats: mats.filter((m) => !eye(m)).length,
+                eyes: mats.filter(eye).length,
+                eyeRamps: mats.filter((m) => eye(m) && soft(m)).length,
                 outlines: mats.filter((m) => m.renderOutline).length,
-                receive: meshes.filter((m) => m.receiveShadows).length,
-                meshes: meshes.length,
+                receive: meshes.filter((m) => !eye(m.material) && m.receiveShadows).length,
+                meshes: meshes.filter((m) => !eye(m.material)).length,
+                eyeReceive: meshes.filter((m) => eye(m.material) && m.receiveShadows).length,
                 sunShadow: s.sun.shadowEnabled,
                 post: s.camera._postProcesses.filter(Boolean).map((p) => p.name),
                 clear: [cc.r, cc.g, cc.b],
@@ -424,7 +430,8 @@ export async function workshopSmoke(t) {
     const real = await lookState();
     check(real.settings.slice(0, 5).join() === "soft,false,true,1.2,#404040", `「柔光写实」 sets soft shading, no outline, self-shadow, creases, grey backdrop (${real.settings.join(", ")})`);
     check(real.settings.slice(5).join() === before.settings.slice(5).join(), "a look leaves resolution and anti-aliasing alone");
-    check(real.ramps === real.mats && real.mats > 0, `every material gets the soft gradient (${real.ramps} of ${real.mats})`);
+    check(real.ramps === real.mats && real.mats > 0, `every body material gets the soft gradient (${real.ramps} of ${real.mats})`);
+    check(real.eyes > 0 && real.eyeRamps === 0 && real.eyeReceive === 0, "the eyes keep their own shading and take no shadow, as the model says (whites stay white)");
     check(real.outlines === 0, "no outlines");
     check(real.receive === real.meshes && real.sunShadow, "her body receives shadows");
     const aoAt = real.post.indexOf("ssao");
@@ -461,7 +468,7 @@ export async function workshopSmoke(t) {
     check(qAngle(armOnFirst, await boneR("左腕")) < 0.01, "switching model keeps the pose");
     check(!!missing?.morphs.includes("惊"), `switching model lists what the new one lacks (${missing?.morphs.join("、")})`);
     const second = await lookState();
-    check(second.ramps === second.mats && second.receive === second.meshes, "the look carries over to the other model");
+    check(second.ramps === second.mats && second.receive === second.meshes && second.eyeRamps === 0 && second.eyeReceive === 0, "the look carries over to the other model");
     await click(ws.locator('#panel-tabs button[data-tab="model"]'));
     await sleep(500);
     check((await ws.locator("#panel-body").innerText()).includes("惊"), "the 模型 tab shows what was not carried over");

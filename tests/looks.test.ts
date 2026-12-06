@@ -3,7 +3,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { RAMP_SIZE, rampColor, rampPixels, shadeHue } from "../src/shared/shading.ts";
+import {
+    keepsOwnShading,
+    PMX_CAST_SELF_SHADOW,
+    PMX_GROUND_SHADOW,
+    PMX_RECEIVE_SELF_SHADOW,
+    RAMP_SIZE,
+    rampColor,
+    rampPixels,
+    shadeHue
+} from "../src/shared/shading.ts";
 import {
     currentLook,
     DEFAULT_LIGHT,
@@ -53,6 +62,20 @@ test("the gradient texture: one row per step, bottom row first, opaque", () => {
     assert.ok(px[0]! < 5, "bottom row (facing away) is dark");
     assert.ok(px[(RAMP_SIZE - 1) * 4]! > 250, "top row (facing the light) is lit");
     for (let i = 0; i < RAMP_SIZE; i++) assert.equal(px[i * 4 + 3], 255);
+});
+
+test("parts the model's author keeps out of light and shade keep their own shading (eye whites stay white)", () => {
+    const all = 0x01 | PMX_GROUND_SHADOW | PMX_CAST_SELF_SHADOW | PMX_RECEIVE_SELF_SHADOW | 0x10;
+    // Phrolova's eyes: double-sided only, no shadows at all, toon_no.png (white top to bottom)
+    assert.equal(keepsOwnShading(0x01, null), true, "no shadow flags: kept before the toon is even read");
+    assert.equal(keepsOwnShading(0x01, { shade: [0.5, 0.5, 0.5], lit: [1, 1, 1] }), true);
+    // a part that takes shadows but whose toon has no shade: lit the same everywhere on purpose
+    assert.equal(keepsOwnShading(all, { shade: [1, 1, 1], lit: [1, 1, 1] }), true);
+    assert.equal(keepsOwnShading(all, { shade: [0.5, 0.5, 0.5], lit: [0.5 + 1 / 255, 0.5, 0.5] }), true, "a rounding step apart is still flat");
+    // hair / clothes (toon_fog2: a faint cyan shade) and the face (floor shadow only, toon_skin0) get the gradient
+    assert.equal(keepsOwnShading(all, { shade: [248 / 255, 1, 1], lit: [1, 1, 1] }), false);
+    assert.equal(keepsOwnShading(0x01 | PMX_GROUND_SHADOW | 0x10, { shade: [1, 234 / 255, 228 / 255], lit: [1, 1, 1] }), false);
+    assert.equal(keepsOwnShading(all, null), false, "not read yet: gradient until known");
 });
 
 test("settings from before the looks get the old behaviour", () => {
