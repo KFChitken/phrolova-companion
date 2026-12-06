@@ -7,6 +7,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 import { type AppConfig, DEFAULT_CONFIG, SIZE_PRESETS, type SizePreset } from "../shared/config";
 
+// 调试用：没有 GPU 的环境（例如云端测试）用软件渲染 WebGL
+if (process.env["PHROLOVA_SOFTWARE_GL"]) {
+    app.commandLine.appendSwitch("use-gl", "angle");
+    app.commandLine.appendSwitch("use-angle", "swiftshader");
+    app.commandLine.appendSwitch("enable-unsafe-swiftshader");
+    app.commandLine.appendSwitch("ignore-gpu-blocklist");
+}
+
 // ---------- 配置 ----------
 
 const configPath = (): string => join(app.getPath("userData"), "config.json");

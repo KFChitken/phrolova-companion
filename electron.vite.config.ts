@@ -10,8 +10,9 @@ export default defineConfig({
         }
     },
     renderer: {
-        // babylon-mmd 用 new URL(..., import.meta.url) 加载 wasm，不能被预打包
-        optimizeDeps: { exclude: ["babylon-mmd"] },
+        // babylon-mmd 用 new URL(..., import.meta.url) 加载 wasm，不能被预打包；
+        // @babylonjs/core 也必须一起排除，否则开发模式下会出现两份 Babylon（着色器注册到另一份里，报 '<' 语法错误）
+        optimizeDeps: { exclude: ["babylon-mmd", "@babylonjs/core"] },
         build: { target: "esnext" }
     }
 });

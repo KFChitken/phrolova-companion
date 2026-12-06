@@ -24,9 +24,13 @@ npm install
 npm run dev
 ```
 
-第一次启动会在屏幕右下角看到一个提示框：点它，选择解压后的弗洛洛 `.pmx` 文件。
+第一次运行 `npm run dev` 会先下载 Electron 本体（约 100 MB），之后就不用了。
+
+启动成功后，屏幕右下角会出现一个深色提示框（窗口本身是透明的，没有标题栏）：点它，选择解压后的弗洛洛 `.pmx` 文件。终端窗口要保持开着，关掉终端程序就退出了。
 
 ## 如果看起来不对
+
+- **启动报 `Error: Electron uninstall`**：Electron 本体没下载。先 `git pull` 拿到最新代码，再 `npm run dev`（会自动下载）；或手动运行 `npx install-electron`。
 
 - **手臂往上抬而不是放下**：打开 `~/Library/Application Support/phrolova-companion/config.json`，把 `armDownDegrees` 改成负数（例如 `-38`），右键 → 重新选一次模型或重启程序。
 - **不眨眼 / 不转头**：右键 →「开发者工具」，Console 里会打印这个模型所有的骨骼名和表情名，以及哪些没找到。把名字告诉我，我加进 `src/renderer/src/behavior.ts`。
@@ -42,4 +46,4 @@ npm run dev
 | `src/renderer/src/behavior.ts` | 眨眼、呼吸、视线、点击反应、口型（给语音预留） |
 | `src/renderer/src/main.ts` | 启动、鼠标命中检测、对话气泡 |
 
-调试：`PHROLOVA_DEBUG=1 npm run dev` 会把渲染进程日志打到终端。
+调试：`PHROLOVA_DEBUG=1 npm run dev` 会把渲染进程日志打到终端；没有显卡的环境加 `PHROLOVA_SOFTWARE_GL=1`。
