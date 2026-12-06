@@ -212,6 +212,10 @@ function createPetWindow(): void {
         skipTaskbar: true,
         fullscreenable: false,
         backgroundColor: "#00000000",
+        // macOS: she is click-through except over her body, so clicks around her activate other apps. Without
+        // this, the next press on her only brings the app to the front and never reaches the page, so
+        // press-and-drag (and a poke) does nothing the first time.
+        acceptFirstMouse: true,
         webPreferences: {
             preload: join(here, "../preload/index.cjs"),
             contextIsolation: true,
