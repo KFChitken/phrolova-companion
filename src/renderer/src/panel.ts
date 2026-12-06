@@ -117,6 +117,7 @@ function renderStatus(): void {
     const arms = status.armBones > 0 ? `手臂骨骼 ${status.armBones} 根` : "没找到手臂骨骼";
     statusBox.append(line(`实时：${status.fps} FPS · ${arms}`, status.armBones > 0 ? "ok" : "warn"));
     if (status.chest) statusBox.append(line(`胸部：${status.chest}`, "dim"));
+    if (status.physicsFix) statusBox.append(line(`物理：${status.physicsFix}`, "dim"));
     if (status.missing.length) statusBox.append(line(`没找到：${status.missing.join("、")}`, "warn small"));
 }
 
