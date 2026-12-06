@@ -49,20 +49,56 @@ test("someone already talking when it starts is still heard", () => {
 });
 
 test("hold to talk: quiet does not end it, letting go does", () => {
-    const vad = new Vad(false);
+    const vad = new Vad("release");
     feed(vad, 0.002, 300);
     feed(vad, 0.1, 800);
     assert.equal(feed(vad, 0.002, 3000), "speech");
     assert.equal(vad.finish(), "done");
-    const empty = new Vad(false);
-    feed(empty, 0.002, 2000);
+    const empty = new Vad("release");
+    assert.equal(feed(empty, 0.002, 20000), "waiting"); // held without a word: still the holder's call
     assert.equal(empty.finish(), "nothing");
 });
 
-test("a sentence never runs past 30 s", () => {
-    const vad = new Vad();
+test("press again to send: pauses to think never end it", () => {
+    const vad = new Vad("press");
+    feed(vad, 0.002, 300);
+    feed(vad, 0.1, 1000);
+    assert.equal(feed(vad, 0.002, 5000), "speech"); // a long pause mid-sentence
+    feed(vad, 0.1, 800);
+    assert.equal(feed(vad, 0.002, 1000), "speech");
+    assert.equal(vad.finish(), "done");
+    assert.equal(vad.end, (300 + 1000 + 5000 + 800) / 20 + 10); // the quiet after the last word is not sent
+});
+
+test("press again to send: nobody speaking still gives up", () => {
+    const vad = new Vad("press", { noSpeechMs: 15000 });
+    assert.equal(feed(vad, 0.002, 14980), "waiting");
+    assert.equal(feed(vad, 0.002, 20), "nothing");
+});
+
+test("a longer pause setting waits longer", () => {
+    const vad = new Vad("pause", { endSilenceMs: 1500 });
+    feed(vad, 0.002, 300);
+    feed(vad, 0.1, 800);
+    assert.equal(feed(vad, 0.002, 1400), "speech"); // the old 0.6 s would have ended it long ago
+    assert.equal(feed(vad, 0.002, 100), "done");
+});
+
+test("a tap on the button: the sentence ends like the shortcut", () => {
+    const tap = new Vad("release");
+    tap.endOn("pause");
+    feed(tap, 0.002, 300);
+    feed(tap, 0.1, 800);
+    assert.equal(feed(tap, 0.002, 600), "done");
+    const press = new Vad("release");
+    press.endOn("press");
+    assert.equal(feed(press, 0.002, 15000), "nothing"); // and gives up like it when nothing is said
+});
+
+test("a sentence never runs past 55 s", () => {
+    const vad = new Vad("press");
     feed(vad, 0.002, 200);
-    feed(vad, 0.1, 29000);
+    feed(vad, 0.1, 54000);
     assert.equal(vad.phase, "speech");
     assert.equal(feed(vad, 0.1, 2000), "done");
 });

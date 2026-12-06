@@ -173,6 +173,16 @@ test("listening: its shortcut setting, the speech recognition extra and the menu
     assert.equal(normalizeVoice({ listenHotkey: "  Alt+L " }).listenHotkey, "Alt+L");
     assert.equal(normalizeVoice({ listenHotkey: "" }).listenHotkey, "");
     assert.equal(normalizeVoice({ listenHotkey: 3 }).listenHotkey, "Alt+Shift+Space");
+    // a sentence ends on a second press unless a pause is chosen; the pause is 0.6-5 s
+    assert.equal(DEFAULT_VOICE.listenEnd, "press");
+    assert.equal(normalizeVoice({}).listenEnd, "press");
+    assert.equal(normalizeVoice({ listenEnd: "pause" }).listenEnd, "pause");
+    assert.equal(normalizeVoice({ listenEnd: "shout" }).listenEnd, "press");
+    assert.equal(normalizeVoice({}).listenPause, 1.5);
+    assert.equal(normalizeVoice({ listenPause: 2 }).listenPause, 2);
+    assert.equal(normalizeVoice({ listenPause: 0.1 }).listenPause, 0.6);
+    assert.equal(normalizeVoice({ listenPause: 60 }).listenPause, 5);
+    assert.equal(normalizeVoice({ listenPause: "2" }).listenPause, 1.5);
     const opts = { projectDir: "/app/voice-service", voiceDir: "/v", settings: { device: "cpu" as const, bert: true }, port: 1, parentPid: 2 };
     const serve = serveArgs({ ...opts, fake: false });
     assert.ok(serve.join(" ").includes("--extra gsv --extra stt"));
