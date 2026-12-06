@@ -6,6 +6,10 @@ use it.
 
 An engine streams Chunks: 16-bit mono PCM plus the subtitles whose timing became
 final in that chunk. Subtitle times are seconds from the start of the stream.
+
+GsvEngine cuts the text the way gsv-tts-lite would and synthesises one segment per
+call, so that a segment the model ended too early can be made again before any of
+it is sent (see `cut_short`).
 """
 
 from __future__ import annotations
@@ -29,10 +33,20 @@ log = logging.getLogger(__name__)
 
 SAMPLE_RATE = 32000
 MAX_TEXT = 500
+CUT_MINLEN = 10  # gsv-tts-lite's own default: clauses are merged until this long
 WARM_UP_TEXT = "你好，我在这里。"
 
 # Characters that carry sound: anything but punctuation, symbols and spaces.
 _SPEAKABLE = re.compile(r"[\w㐀-䶿一-鿿]", re.UNICODE)
+# Units of speech for the length check: each CJK character, each Latin word or number.
+_SYLLABLE = re.compile(r"[぀-ヿ㐀-䶿一-鿿]|[A-Za-z0-9]+")
+
+# The model sometimes ends a segment early: "我在这里等你。" comes out as a short "呵".
+# When a segment arrives whole in its first clip (under about a second of audio) with
+# less speech than this per unit, it is made again, up to RETRIES times.
+MIN_SPEECH_PER_UNIT = 0.12  # seconds; she speaks about 0.2 s per character
+MIN_SPEECH = 0.25
+RETRIES = 2
 
 
 class Cancelled(Exception):
@@ -72,6 +86,82 @@ def is_speakable(text: str) -> bool:
 
 def to_pcm16(audio: np.ndarray) -> bytes:
     return (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
+def speech_units(text: str) -> int:
+    return len(_SYLLABLE.findall(text))
+
+
+def speech_seconds(audio: np.ndarray, sample_rate: int, threshold: float = 0.02) -> float:
+    """Seconds of audio louder than a whisper, measured in 20 ms frames."""
+    audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+    frame = max(1, sample_rate // 50)
+    n = len(audio) // frame
+    if n == 0:
+        return 0.0
+    rms = np.sqrt(np.mean(audio[: n * frame].reshape(n, frame) ** 2, axis=1))
+    return float(np.count_nonzero(rms > threshold)) * frame / sample_rate
+
+
+def is_whole(clip) -> bool:
+    """True when the clip ends its segment: gsv-tts-lite leaves the last subtitle open otherwise."""
+    subs = list(clip.subtitles or [])
+    return bool(subs) and subs[-1].get("end_s") is not None
+
+
+def cut_short(clip, text: str) -> bool:
+    """Whether a segment that arrived whole in one clip has too little speech for its text.
+
+    Only a whole first clip can be judged before anything is sent; a segment that streams
+    past its first clip is long enough to trust.
+    """
+    if not is_whole(clip):
+        return False
+    need = max(MIN_SPEECH, MIN_SPEECH_PER_UNIT * speech_units(text))
+    return speech_seconds(clip.audio_data, int(clip.samplerate)) < need
+
+
+@dataclass(frozen=True)
+class Segment:
+    start: int  # index of its first character in the whole text
+    text: str
+
+
+def locate_segments(text: str, cuts: list[str]) -> list[Segment]:
+    """Place each cut in the text it came from (the cutter may drop spaces)."""
+    out: list[Segment] = []
+    pos = 0
+    for cut in cuts:
+        if not cut or not is_speakable(cut):
+            continue
+        at = text.find(cut, pos)
+        if at < 0:
+            at = min(pos, max(len(text) - 1, 0))
+        out.append(Segment(at, cut))
+        pos = at + len(cut)
+    return out
+
+
+def shift_subtitles(subs: list[dict], segment: Segment, seconds: float) -> list[dict]:
+    """Move a segment's subtitles to their place in the whole text and stream.
+
+    Indices are kept inside the segment first: gsv-tts-lite appends "." to text without
+    final punctuation, and that entry must not point at the next segment's first character.
+    """
+    n = len(segment.text)
+    out = []
+    for sub in subs:
+        start = min(max(int(sub.get("orig_idx_start", 0) or 0), 0), max(n - 1, 0))
+        end = min(max(int(sub.get("orig_idx_end", start + 1) or start + 1), start + 1), n)
+        end_s = sub.get("end_s")
+        out.append({
+            **sub,
+            "orig_idx_start": segment.start + start,
+            "orig_idx_end": segment.start + end,
+            "start_s": float(sub.get("start_s") or 0.0) + seconds,
+            "end_s": None if end_s is None else float(end_s) + seconds,
+        })
+    return out
 
 
 class SubtitleMerger:
@@ -153,6 +243,7 @@ class GsvEngine:
         self.error: str | None = None
         self.load_seconds: float | None = None
         self._tts = None
+        self._cut: Callable[[str], list[str]] = lambda text: [text]
         self._lock = threading.Lock()
 
     def info(self) -> dict:
@@ -182,8 +273,9 @@ class GsvEngine:
                     self.installed = self.prepare(self.installed)
                 except Exception:
                     log.exception("could not refresh reference clips; using the ones on disk")
-            from gsv_tts import TTS
+            from gsv_tts import TTS, cut_text
 
+            self._cut = lambda text: cut_text(text, CUT_MINLEN)
             self.device = self._resolve_device()
             log.info("loading voice on %s (BERT %s)", self.device, "on" if self.bert else "off")
             tts = TTS(models_dir=str(self.models_dir), device=self.device, use_bert=self.bert)
@@ -216,6 +308,7 @@ class GsvEngine:
             text_language="zh",
             prompt_language="zh",
             return_subtitles=True,
+            is_cut_text=False,  # stream() hands it one segment at a time
             speed=speed,
             debug=False,
         )
@@ -224,6 +317,27 @@ class GsvEngine:
                 if cancel is not None and cancel.is_set():
                     raise Cancelled()
                 yield clip
+
+    def _segment_clips(self, text: str, emotion, speed: float, cancel):
+        """One segment's clips, made again (at most RETRIES times) when it comes out cut short."""
+        best = None
+        for attempt in range(RETRIES + 1):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            with contextlib.closing(self._synth(text, emotion, speed, cancel)) as gen:
+                first = next(gen, None)
+                if first is None:
+                    return
+                if not cut_short(first, text):
+                    yield first
+                    yield from gen
+                    return
+            log.warning("segment came out cut short (attempt %d): %r", attempt + 1, text[:20])
+            if best is None or speech_seconds(first.audio_data, int(first.samplerate)) > speech_seconds(
+                best.audio_data, int(best.samplerate)
+            ):
+                best = first
+        yield best  # every attempt was short: send the fullest one
 
     def stream(self, text, emotion=None, speed=1.0, cancel=None):
         if self.state != "ready":
@@ -237,17 +351,20 @@ class GsvEngine:
         try:
             merger = SubtitleMerger(text)
             total = 0.0
-            try:
-                for clip in self._synth(text, emotion, speed, cancel):
-                    pcm = to_pcm16(np.asarray(clip.audio_data, dtype=np.float32))
-                    chunk = Chunk(pcm, int(clip.samplerate), merger.feed(list(clip.subtitles or [])))
-                    total += chunk.seconds
-                    yield chunk
-            except Cancelled:
-                return
-            tail = merger.finish(total)
-            if tail:
-                yield Chunk(b"", SAMPLE_RATE, tail)
+            for segment in locate_segments(text, self._cut(text)):
+                offset = total
+                try:
+                    for clip in self._segment_clips(segment.text, emotion, speed, cancel):
+                        pcm = to_pcm16(np.asarray(clip.audio_data, dtype=np.float32))
+                        subs = shift_subtitles(list(clip.subtitles or []), segment, offset)
+                        chunk = Chunk(pcm, int(clip.samplerate), merger.feed(subs))
+                        total += chunk.seconds
+                        yield chunk
+                except Cancelled:
+                    return
+                tail = merger.finish(total)
+                if tail:
+                    yield Chunk(b"", SAMPLE_RATE, tail)
         finally:
             self._lock.release()
 

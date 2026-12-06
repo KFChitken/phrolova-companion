@@ -222,15 +222,22 @@ def cut_wav(data: bytes, start: float | None, end: float | None) -> bytes:
 
 
 def refresh_reference_clips(layout: Layout, installed: Installed) -> Installed:
-    """Fetch clips added since setup ran (best effort) and record them in installed.json."""
-    missing = tuple(c for c in REFERENCE_CLIPS if c.emotion not in installed.refs)
-    if not missing:
+    """Fetch clips added or replaced since setup ran (best effort) and record them in installed.json.
+
+    A replaced clip gets a new file name, so the old one is never overwritten; if the new
+    one cannot be fetched, the old one stays in use.
+    """
+
+    def current(clip: RefClip) -> bool:
+        return installed.refs.get(clip.emotion) == (layout.refs / clip.file, clip.text)
+
+    wanted = tuple(c for c in REFERENCE_CLIPS if not current(c))
+    if not wanted:
         return installed
-    got = fetch_reference_clips(layout, clips=missing, strict=False)
+    got = fetch_reference_clips(layout, clips=wanted, strict=False)
     if not got:
         return installed
-    known = {c.emotion: c for c in REFERENCE_CLIPS}
-    refs = {e: known[e] for e in installed.refs if e in known}
+    refs = {e: RefClip(e, path.name, "", text) for e, (path, text) in installed.refs.items()}
     refs.update(got)
     write_installed(layout, installed.gpt, installed.sovits, refs)
     return load_installed(layout) or installed

@@ -192,3 +192,31 @@ def test_refresh_adds_new_emotions_to_an_older_install(tmp_path, monkeypatch):
     assert inst.ref_for("微笑")[0].name == "smile.wav"
     assert inst.timbre.name == "calm.wav"
     assert set(assets.load_installed(layout).refs) == {"平静", "微笑"}
+
+
+def test_refresh_replaces_a_changed_clip_and_keeps_the_old_one_if_the_new_one_fails(tmp_path, monkeypatch):
+    layout, gpt, sovits, refs = make_install(tmp_path)
+    calm = refs["平静"]
+    old = assets.RefClip("不悦", "displeased.wav", "https://x/d.wav", "旧的话。")
+    (layout.refs / "displeased.wav").write_bytes(b"RIFF")
+    assets.write_installed(layout, gpt, sovits, {"平静": calm, "不悦": old})
+    new = assets.RefClip("不悦", "displeased-2.wav", "https://x/d2.wav", "新的话。")
+    monkeypatch.setattr(assets, "REFERENCE_CLIPS", (calm, new))
+
+    monkeypatch.setattr(assets, "fetch_reference_clips", lambda layout, clips, strict: {})
+    inst = assets.refresh_reference_clips(layout, assets.load_installed(layout))
+    assert inst.ref_for("不悦") == (layout.refs / "displeased.wav", "旧的话。")
+
+    asked = []
+
+    def fetch(layout, clips, strict):
+        asked.extend(c.emotion for c in clips)
+        (layout.refs / "displeased-2.wav").write_bytes(b"RIFF")
+        return {"不悦": new}
+
+    monkeypatch.setattr(assets, "fetch_reference_clips", fetch)
+    inst = assets.refresh_reference_clips(layout, assets.load_installed(layout))
+    assert asked == ["不悦"]
+    assert inst.ref_for("不悦") == (layout.refs / "displeased-2.wav", "新的话。")
+    assert inst.timbre.name == "calm.wav"
+    assert (layout.refs / "displeased.wav").exists()
