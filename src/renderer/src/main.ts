@@ -144,6 +144,21 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     window.addEventListener("mouseleave", () => {
         if (!dragging && !rotating) setIgnore(true);
     });
+    // The main process reports the cursor ~30 times a second. On macOS the window gets no mouse-move events while
+    // it lets the mouse through and another app is in front, so hovering over her is detected from these reports;
+    // otherwise the window would stay click-through and a press on her would go to the window behind.
+    let lastCursor = "";
+    api.onCursor((p) => {
+        if (dragging || rotating) return;
+        const key = `${p.x},${p.y}`;
+        if (key === lastCursor && ignoring) return;
+        lastCursor = key;
+        if (p.x < 0 || p.y < 0 || p.x >= window.innerWidth || p.y >= window.innerHeight) {
+            setIgnore(true);
+            return;
+        }
+        setIgnore(!(isUi(document.elementFromPoint(p.x, p.y)) || (stage && isOverModel(stage, p.x, p.y))));
+    });
     window.addEventListener("mousedown", (e) => {
         if (e.button !== 0 || ignoring || isUi(e.target)) return;
         if (e.altKey && motion) {
