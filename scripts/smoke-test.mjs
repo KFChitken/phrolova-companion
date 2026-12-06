@@ -26,8 +26,9 @@
 //      the chat knows where she is, lighting presets, swiping away and back, going out brings the pet back;
 //      with motion files (synthetic 走路.vmd / 坐着.vmd) they play instead of the built-in poses
 //  16. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
-//      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; the pet
-//      and its config are left alone
+//      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; several
+//      people on the stage (moving, turning, line-ups, 看对方, copying poses, playing together); the pet and its
+//      config are left alone
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
@@ -1309,7 +1310,7 @@ try {
     const workshopDir = join(work, "workshop");
     run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir });
     const petConfig = JSON.stringify({ ...readConfig(), windowPos: undefined });
-    await workshopSmoke({ run, check, sleep, workshopDir, modelPath: wsModel, litePath, shots, armAngle });
+    await workshopSmoke({ run, check, sleep, workshopDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
     check(JSON.stringify({ ...readConfig(), windowPos: undefined }) === petConfig, "the pet's config.json is not touched by the workshop");

@@ -4,6 +4,13 @@ import { clonePose, cleanPose, emptyPose, mirrorName, mirrorPose, mirrorQuat, ty
 
 const MAX_UNDO = 200;
 
+/** One person's pose with its undo history, kept while someone else on the stage is being edited */
+export interface EditorState {
+    pose: PoseData;
+    undo: PoseData[];
+    redo: PoseData[];
+}
+
 export class PoseEditor {
     pose: PoseData = emptyPose();
     symmetry = false;
@@ -91,6 +98,20 @@ export class PoseEditor {
         this.pose = cleanPose(pose);
         this.undoStack = [];
         this.redoStack = [];
+        this.gestureStart = null;
+        this.changed("load");
+    }
+
+    /** The pose and its history, to put aside while someone else is edited */
+    snapshot(): EditorState {
+        return { pose: this.pose, undo: this.undoStack, redo: this.redoStack };
+    }
+
+    /** Edit someone else: her pose and her own history come back */
+    restore(state: EditorState): void {
+        this.pose = cleanPose(state.pose);
+        this.undoStack = state.undo;
+        this.redoStack = state.redo;
         this.gestureStart = null;
         this.changed("load");
     }

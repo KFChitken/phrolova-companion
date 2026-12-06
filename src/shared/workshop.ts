@@ -2,6 +2,7 @@
 // Its settings live in userData/workshop.json, apart from config.json; nothing here changes the pet.
 // Pure data and checks (no Electron / Babylon) so the main process, the window and the tests share them.
 
+import { HOME_PLACE, MAX_CAST, normalizePlacement, type Placement } from "./cast.ts";
 import type { ArmPose } from "./config.ts";
 import { cleanPose, type PoseData } from "./pose.ts";
 import { emptyTimeline, normalizeTimeline, type TimelineData } from "./timeline.ts";
@@ -98,12 +99,30 @@ export interface RenderSettings {
     bones: boolean;
 }
 
-export type Gaze = "fixed" | "camera" | "mouse";
+/** Where she looks on top of her pose: nowhere else, the camera, the mouse, or the nearest other person */
+export type Gaze = "fixed" | "camera" | "mouse" | "other";
+export const GAZES: readonly Gaze[] = ["fixed", "camera", "mouse", "other"];
 export type WorkshopTab = "light" | "render" | "face" | "pose" | "model";
 
+/** One person on the stage, as she was left: her model, her spot, and the work on her */
+export interface CastMember {
+    path: string;
+    place: Placement;
+    /** Not drawn (kept on the stage with her work) */
+    hidden: boolean;
+    gaze: Gaze;
+    /** The pose being edited and the keyframes being made (null: start from the pet's arms) */
+    pose: PoseData | null;
+    timeline: TimelineData;
+    /** The name the timeline was last saved or opened as, offered again when saving */
+    motionName: string | null;
+}
+
 export interface WorkshopSettings {
-    /** The model last opened in the workshop */
-    modelPath: string | null;
+    /** Who is on the stage (the first time: nobody yet; the window then puts the pet's model there) */
+    cast: CastMember[];
+    /** Which of them the panels, the posing overlay and the library work on */
+    selected: number;
     /** Models opened with 「打开其他 PMX…」 (not in the wardrobe); their folders may be read */
     extraModels: string[];
     light: LightSettings;
@@ -111,7 +130,6 @@ export interface WorkshopSettings {
     /** Camera lens, degrees of vertical view */
     fov: number;
     autoBlink: boolean;
-    gaze: Gaze;
     tab: WorkshopTab;
     showLibrary: boolean;
     showTimeline: boolean;
@@ -126,11 +144,6 @@ export interface WorkshopSettings {
     hiddenParts: Record<string, string[]>;
     /** The model's own hide / show switches turned on in the workshop, per model path */
     switchesOn: Record<string, string[]>;
-    /** Where the work was left: the pose being edited and the timeline (carried over to whichever model is open) */
-    pose: PoseData | null;
-    timeline: TimelineData;
-    /** The name the timeline was last saved or opened as, offered again when saving */
-    motionName: string | null;
 }
 
 export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettings, "background" | "backgroundColor" | "floor"> }[] = [
@@ -422,13 +435,13 @@ export function currentLook(light: LightSettings, render: RenderSettings): strin
 }
 
 export const DEFAULT_WORKSHOP: WorkshopSettings = {
-    modelPath: null,
+    cast: [],
+    selected: 0,
     extraModels: [],
     light: { ...DEFAULT_LIGHT },
     render: { ...DEFAULT_RENDER, snowbreak: { ...DEFAULT_SNOWBREAK } },
     fov: 30,
     autoBlink: true,
-    gaze: "fixed",
     tab: "pose",
     showLibrary: true,
     showTimeline: true,
@@ -437,11 +450,12 @@ export const DEFAULT_WORKSHOP: WorkshopSettings = {
     localAxes: true,
     screenshotScale: 2,
     hiddenParts: {},
-    switchesOn: {},
-    pose: null,
-    timeline: emptyTimeline(),
-    motionName: null
+    switchesOn: {}
 };
+
+export function newCastMember(path: string, place: Placement = HOME_PLACE): CastMember {
+    return { path, place: { ...place }, hidden: false, gaze: "fixed", pose: null, timeline: emptyTimeline(), motionName: null };
+}
 
 // ---------- cleaning settings that come from disk or from the window ----------
 
@@ -533,14 +547,34 @@ export function normalizeWorkshop(raw: unknown): WorkshopSettings {
         }
         return out;
     };
+    const member = (raw: unknown): CastMember | null => {
+        const m = obj(raw);
+        if (typeof m.path !== "string" || !m.path) return null;
+        return {
+            path: m.path,
+            place: normalizePlacement(m.place),
+            hidden: bool(m.hidden, false),
+            gaze: oneOf(m.gaze, GAZES, "fixed"),
+            pose: m.pose && typeof m.pose === "object" ? cleanPose(m.pose) : null,
+            timeline: normalizeTimeline(m.timeline),
+            motionName: typeof m.motionName === "string" && m.motionName ? m.motionName : null
+        };
+    };
+    let cast: CastMember[];
+    if (Array.isArray(r.cast)) cast = r.cast.map(member).filter((m): m is CastMember => !!m).slice(0, MAX_CAST);
+    else {
+        // settings from before there could be more than one: the model that was open, with the work left on it
+        const one = member({ path: r.modelPath, gaze: r.gaze, pose: r.pose, timeline: r.timeline, motionName: r.motionName });
+        cast = one ? [one] : [];
+    }
     return {
-        modelPath: typeof r.modelPath === "string" && r.modelPath ? r.modelPath : null,
+        cast,
+        selected: Math.round(num(r.selected, 0, Math.max(0, cast.length - 1), 0)),
         extraModels: Array.isArray(r.extraModels) ? [...new Set(r.extraModels.filter((p): p is string => typeof p === "string" && !!p))] : [],
         light: normalizeLight(r.light),
         render: normalizeRender(r.render),
         fov: num(r.fov, 10, 90, d.fov),
         autoBlink: bool(r.autoBlink, d.autoBlink),
-        gaze: oneOf(r.gaze, ["fixed", "camera", "mouse"] as const, d.gaze),
         tab: oneOf(r.tab, ["light", "render", "face", "pose", "model"] as const, d.tab),
         showLibrary: bool(r.showLibrary, d.showLibrary),
         showTimeline: bool(r.showTimeline, d.showTimeline),
@@ -549,10 +583,7 @@ export function normalizeWorkshop(raw: unknown): WorkshopSettings {
         localAxes: bool(r.localAxes, d.localAxes),
         screenshotScale: oneOf(r.screenshotScale, [1, 2, 4] as const, d.screenshotScale),
         hiddenParts: perModel(r.hiddenParts),
-        switchesOn: perModel(r.switchesOn),
-        pose: r.pose && typeof r.pose === "object" ? cleanPose(r.pose) : null,
-        timeline: normalizeTimeline(r.timeline),
-        motionName: typeof r.motionName === "string" && r.motionName ? r.motionName : null
+        switchesOn: perModel(r.switchesOn)
     };
 }
 
