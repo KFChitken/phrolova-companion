@@ -245,15 +245,17 @@ export function makeTestModel(outPath, opts = {}) {
               { name: "服", diffuse: [0.9, 0.78, 0.72, 1], specular: [0.12, 0.12, 0.12, 12] },
               { name: "顔", diffuse: [0.97, 0.84, 0.78, 1], specular: [0.1, 0.1, 0.1, 12] },
               { name: "髪", diffuse: [0.45, 0.2, 0.17, 1], specular: [0.2, 0.2, 0.2, 30] },
-              ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1] }] : [])
+              ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1], eye: true }] : [])
           ]
         : [
               { name: "服", diffuse: [0.25, 0.22, 0.3, 1] },
               { name: "顔", diffuse: [1.0, 0.86, 0.8, 1] },
               { name: "髪", diffuse: [0.75, 0.8, 0.78, 1] },
-              ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1] }] : [])
+              ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1], eye: true }] : [])
           ];
     if (opts.wings && !opts.round) materials.push({ name: "翼", diffuse: [0.2, 0.2, 0.35, 1] });
+    // like real models: the body casts and takes shadows, the eyes take none (so the workshop keeps their own shading)
+    const shadowFlags = (m) => (opts.face || opts.round) && !m.eye ? 0x02 | 0x04 | 0x08 : 0;
     w.i32(materials.length);
     materials.forEach((m, i) => {
         w.text(m.name);
@@ -261,7 +263,7 @@ export function makeTestModel(outPath, opts = {}) {
         w.f32(...m.diffuse); // diffuse
         w.f32(...(m.specular ?? [0, 0, 0, 5])); // specular, power
         w.f32(0.5, 0.45, 0.5); // ambient
-        w.u8(0x01 | 0x10); // double sided + edge
+        w.u8(0x01 | 0x10 | shadowFlags(m)); // double sided + edge (+ ground shadow, cast and take self-shadow)
         w.f32(0, 0, 0, 1, 1); // black edge (exercises the outline recolor), size 1
         w.i32(-1); // texture
         w.i32(-1); // sphere
