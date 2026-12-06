@@ -1,10 +1,12 @@
 """Speech recognition: what Breeze said, and how it sounded.
 
-SttEngine runs SenseVoice-Small (int8 ONNX) through sherpa-onnx. It is small (about
-240 MB) and fast (a few hundred milliseconds for a sentence on the CPU), and besides the
-text it guesses the speaker's emotion. The model is fetched on first start if missing,
-in the background, so her voice is never held up by it. FakeStt answers with a fixed
-text for tests and `serve --fake`.
+SttEngine runs SenseVoice-Small (int8 ONNX) through sherpa-onnx: about 60 ms for a
+sentence on the Mac's CPU, and besides the text it guesses the speaker's emotion. The
+model is fetched on first start if missing, in the background, so her voice is never
+held up by it. Loaded it takes about 600 MB of memory, so it is only loaded when
+someone first talks to her (`warm()` is called as listening starts; loading takes half
+a second, less than the sentence). FakeStt answers with a fixed text for tests and
+`serve --fake`.
 """
 
 from __future__ import annotations
@@ -39,8 +41,10 @@ class Heard:
 
 
 class Stt(Protocol):
-    state: str  # "missing" | "downloading" | "loading" | "ready" | "error"
+    state: str  # "missing" | "downloading" | "ready" (usable; loaded on first use) | "error"
     error: str | None
+
+    def warm(self) -> None: ...
 
     def transcribe(self, pcm: bytes, sample_rate: int = STT_RATE) -> Heard: ...
 
@@ -73,11 +77,12 @@ class SttEngine:
         return self.model_dir / "model.int8.onnx", self.model_dir / "tokens.txt"
 
     def start_loading(self) -> threading.Thread:
-        t = threading.Thread(target=self._load, name="stt-load", daemon=True)
+        """Make sure the model is on disk (downloading it if needed); it is loaded on first use."""
+        t = threading.Thread(target=self._prepare, name="stt-prepare", daemon=True)
         t.start()
         return t
 
-    def _load(self) -> None:
+    def _prepare(self) -> None:
         try:
             model, tokens = self._files()
             if not (model.is_file() and tokens.is_file()):
@@ -86,29 +91,51 @@ class SttEngine:
                     return
                 self.state = "downloading"
                 self.fetch()
-            self.state = "loading"
+            self.state = "ready"
+        except Exception as err:  # surfaced through /health
+            log.exception("speech recognition model could not be fetched")
+            self.error = f"{type(err).__name__}: {err}"
+            self.state = "error"
+
+    def _recogniser(self):
+        """Load the model the first time it is needed (call with the lock held)."""
+        if self._rec is None:
             import sherpa_onnx
 
+            model, tokens = self._files()
             t0 = time.perf_counter()
             self._rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=str(model), tokens=str(tokens), num_threads=self.threads, use_itn=True, language="auto"
             )
-            self.state = "ready"
-            log.info("speech recognition ready in %.1f s", time.perf_counter() - t0)
-        except Exception as err:  # surfaced through /health
-            log.exception("speech recognition failed to load")
-            self.error = f"{type(err).__name__}: {err}"
-            self.state = "error"
+            log.info("speech recognition loaded in %.1f s", time.perf_counter() - t0)
+        return self._rec
+
+    def warm(self) -> None:
+        """Someone is about to talk: load the model now, in the background."""
+        if self.state != "ready" or self._rec is not None:
+            return
+
+        def load():
+            try:
+                with self._lock:
+                    self._recogniser()
+            except Exception as err:
+                log.exception("speech recognition failed to load")
+                self.error = f"{type(err).__name__}: {err}"
+                self.state = "error"
+
+        threading.Thread(target=load, name="stt-warm", daemon=True).start()
 
     def transcribe(self, pcm: bytes, sample_rate: int = STT_RATE) -> Heard:
-        if self.state != "ready" or self._rec is None:
+        if self.state != "ready":
             raise RuntimeError(f"speech recognition is {self.state}")
         audio = pcm16_to_float(pcm)
         t0 = time.perf_counter()
         with self._lock:
-            stream = self._rec.create_stream()
+            rec = self._recogniser()
+            stream = rec.create_stream()
             stream.accept_waveform(sample_rate, audio)
-            self._rec.decode_stream(stream)
+            rec.decode_stream(stream)
             r = stream.result
         return Heard(
             text=str(r.text).strip(),
@@ -129,6 +156,10 @@ class FakeStt:
         self.state = "ready"
         self.error: str | None = None
         self.calls: list[float] = []
+        self.warmed = 0
+
+    def warm(self) -> None:
+        self.warmed += 1
 
     def transcribe(self, pcm: bytes, sample_rate: int = STT_RATE) -> Heard:
         audio = pcm16_to_float(pcm)

@@ -1,7 +1,7 @@
 // Talking to her out loud, in the pet and in her home: the mic button in the input bar and the
 // listening shortcut. A tap (or the shortcut) listens until you pause; holding the button listens
 // until you let go. Starting to talk stops her mid-sentence. What was heard is sent like typed text.
-import { cleanHeard, userEmotionFrom } from "../../../shared/listen";
+import { cleanHeard, inSpokenLanguage, userEmotionFrom } from "../../../shared/listen";
 import type { VoiceStatus } from "../../../shared/voice";
 import type { ChatUi } from "../chatUi";
 import { prettyHotkey } from "../hotkey";
@@ -128,7 +128,7 @@ export function setupEars(o: EarsOptions): Ears {
         switch (outcome.kind) {
             case "heard": {
                 const text = cleanHeard(outcome.heard.text);
-                if (!text) return note("没听清，再说一次？");
+                if (!text || !inSpokenLanguage(outcome.heard.lang)) return note("没听清，再说一次？");
                 o.input.value = "";
                 const userEmotion = userEmotionFrom(outcome.heard.emotion);
                 o.chatUi.input.submit(text, "voice", userEmotion ? { userEmotion } : undefined);

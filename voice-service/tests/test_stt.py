@@ -105,6 +105,35 @@ def test_fetch_stt_model_rejects_a_damaged_download(tmp_path):
     assert list(layout.stt_models.iterdir()) == []
 
 
+def test_warm_reaches_the_recogniser():
+    stt = FakeStt()
+    c = TestClient(create_app(FakeEngine(), TOKEN, stt))
+    assert c.post("/stt/warm", headers=AUTH).status_code == 204
+    assert stt.warmed == 1
+    assert TestClient(create_app(FakeEngine(), TOKEN, None)).post("/stt/warm", headers=AUTH).status_code == 204
+
+
+def test_stt_engine_is_ready_once_the_model_is_on_disk_and_loads_on_first_use(tmp_path):
+    for name in ("model.int8.onnx", "tokens.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    stt = SttEngine(tmp_path)
+    stt.start_loading().join(5)
+    assert stt.state == "ready" and stt._rec is None  # nothing loaded (600 MB) until someone talks
+
+
+def test_stt_engine_fetches_a_missing_model(tmp_path):
+    fetched = []
+
+    def fetch():
+        fetched.append(1)
+        for name in ("model.int8.onnx", "tokens.txt"):
+            (tmp_path / name).write_bytes(b"x")
+
+    stt = SttEngine(tmp_path, fetch=fetch)
+    stt.start_loading().join(5)
+    assert fetched == [1] and stt.state == "ready"
+
+
 def test_stt_engine_without_a_model_or_a_way_to_fetch_it_stays_missing(tmp_path):
     stt = SttEngine(tmp_path)
     stt.start_loading().join(5)
@@ -121,6 +150,7 @@ def test_real_model_hears_the_sample():
     stt = SttEngine(model_dir)
     stt.start_loading().join(60)
     assert stt.state == "ready", stt.error
+    stt.warm()
     audio, rate = sf.read(model_dir / "test_wavs" / "zh.wav", dtype="int16")
     heard = stt.transcribe(audio.tobytes(), rate)
     assert "下午5点" in heard.text and heard.lang == "zh" and heard.emotion

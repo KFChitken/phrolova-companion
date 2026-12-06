@@ -51,7 +51,10 @@ export class Listener {
     /** Listen for one sentence. `hold`: until finish() (button released), not until a pause */
     async listen(hold = false): Promise<ListenOutcome> {
         if (this.active) this.cancel();
-        if (!this.opts.endpoint()) return { kind: "error", message: "voice service not ready" };
+        const ep = this.opts.endpoint();
+        if (!ep) return { kind: "error", message: "voice service not ready" };
+        // the recognizer is loaded on first use: start loading it while you speak
+        fetch(`${ep.url}/stt/warm`, { method: "POST", headers: { "X-Voice-Token": ep.token } }).catch(() => undefined);
         const gen = ++this.gen;
         this.setPhase("opening");
         const done = new Promise<ListenOutcome>((resolve) => (this.settle = resolve));

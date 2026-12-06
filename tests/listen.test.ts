@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cleanHeard, rms, toPcm16, userEmotionFrom, Vad } from "../src/shared/listen.ts";
+import { cleanHeard, inSpokenLanguage, rms, toPcm16, userEmotionFrom, Vad } from "../src/shared/listen.ts";
 
 /** Feed a level for `ms` milliseconds (20 ms frames); returns the phase after */
 function feed(vad: Vad, level: number, ms: number): string {
@@ -76,6 +76,9 @@ test("pcm16 and levels", () => {
 test("what she is told about how it sounded", () => {
     assert.equal(userEmotionFrom("HAPPY"), "开心");
     assert.equal(userEmotionFrom("NEUTRAL"), undefined);
+    assert.equal(userEmotionFrom("SAD"), undefined); // too often said of calm speech
+    assert.ok(inSpokenLanguage("zh") && inSpokenLanguage("EN") && inSpokenLanguage(null));
+    assert.ok(!inSpokenLanguage("ja") && !inSpokenLanguage("ko"));
     assert.equal(userEmotionFrom(null), undefined);
     assert.equal(cleanHeard("<|zh|>你好 😊 呀 "), "你好 呀");
 });

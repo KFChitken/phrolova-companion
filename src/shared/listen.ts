@@ -163,17 +163,29 @@ export interface Heard {
     ms: number;
 }
 
-/** SenseVoice's emotion guess, in the words the chat prompt uses; nothing for neutral or unknown */
+/**
+ * SenseVoice's emotion guess, in the words the chat prompt uses; nothing for neutral or unknown.
+ * SAD is left out: SenseVoice calls most calm, quiet speech sad, and she would keep asking what is wrong.
+ */
 export function userEmotionFrom(tag: string | null | undefined): string | undefined {
     const words: Record<string, string> = {
         HAPPY: "开心",
-        SAD: "难过",
         ANGRY: "生气",
         FEARFUL: "害怕",
         DISGUSTED: "厌烦",
         SURPRISED: "惊讶"
     };
     return tag ? words[tag.toUpperCase()] : undefined;
+}
+
+/**
+ * Languages we talk to her in. When noise or a cough gets recognised, SenseVoice tends to call it
+ * Japanese or Korean, so a sentence in those is taken as not heard.
+ */
+const SPOKEN = new Set(["zh", "en", "yue"]);
+
+export function inSpokenLanguage(lang: string | null | undefined): boolean {
+    return !lang || SPOKEN.has(lang.toLowerCase());
 }
 
 /** SenseVoice writes a few marks of its own; keep what a person would type */

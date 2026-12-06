@@ -9,6 +9,7 @@ the app generated when it started this process.
                       ... then {"type": "end", "audioSeconds", "firstAudioMs", "totalMs"}
                       or {"type": "error", "message"}
     POST /stt?rate=16000  raw 16-bit mono PCM -> {"text", "emotion", "event", "lang", "seconds", "ms"}
+    POST /stt/warm        someone started talking: load the recogniser now (204)
 
 Closing the connection cancels synthesis; the app does that to interrupt her.
 """
@@ -79,6 +80,11 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None) -> FastAPI:
             "stt": stt.state if stt else "off",
             "sttError": stt.error if stt else None,
         }
+
+    @app.post("/stt/warm", status_code=204)
+    def warm() -> None:
+        if stt is not None:
+            stt.warm()
 
     @app.post("/stt")
     async def recognise(request: Request, rate: int = 16000):
