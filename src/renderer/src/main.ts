@@ -1,7 +1,9 @@
 import type { CompanionApi } from "../../preload/index";
-import { armPoseFor } from "../../shared/config";
+import { armPoseFor, partChoiceFor } from "../../shared/config";
 import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
+import { attachParts } from "./modelParts";
+import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
 
@@ -16,14 +18,14 @@ const canvas = document.getElementById("stage") as HTMLCanvasElement;
 const bubble = document.getElementById("bubble") as HTMLDivElement;
 const empty = document.getElementById("empty") as HTMLDivElement;
 
-let behavior: Behavior | null = null;
+let currentBehavior: Behavior | null = null;
 const chatUi = setupChatUi({
     bubble,
     form: document.getElementById("chat-input") as HTMLFormElement,
     input: document.getElementById("chat-text") as HTMLInputElement,
     accessories: document.getElementById("chat-accessories") as HTMLDivElement,
     hint: document.getElementById("chat-hint") as HTMLDivElement,
-    actor: () => behavior
+    actor: () => currentBehavior
 });
 
 // 点她时随机说一句（本地台词，不调用 Claude；她正在说话时不插嘴）
@@ -35,6 +37,14 @@ const POKE_LINES = [
     "你今天的节拍，有点乱呢。"
 ];
 
+// Carried, dropped, hidden and called back
+const DRAG_LINES = ["……要带我去哪？", "慢一点，曲谱会掉的。", "这样被提着，可不太优雅。"];
+const LAND_LINES = ["嗯，这里也不错。", "落拍了……下次轻一点。", "这个位置，视野还行。"];
+const HIDE_LINES = ["这一段先到这里。", "我去后台调一下音。"];
+const SHOW_LINES = ["……又想听下一乐章了吗。", "我在。"];
+const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
+
+/** A local line in the bubble (skipped while she is answering) */
 const say = (text: string): void => chatUi.say(text);
 
 /** The input bar and the empty-state hint take clicks; everywhere else only her own pixels do */
@@ -53,11 +63,15 @@ function isOverModel(stage: Stage, clientX: number, clientY: number): boolean {
     return pixel[3]! > 20;
 }
 
-function setupPointer(stage: Stage | null): void {
+function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Motion | null): void {
     let ignoring = true;
     let dragging = false;
+    let rotating = false;
     let downAt: { x: number; y: number } | null = null;
     let moved = false;
+    let lastX = 0;
+    let lastT = 0;
+    let spin = 0;
     // A single click waits a moment so a double-click (open the input bar) doesn't also count as a poke
     let clickTimer: number | undefined;
 
@@ -68,28 +82,58 @@ function setupPointer(stage: Stage | null): void {
     };
 
     window.addEventListener("mousemove", (e) => {
+        if (rotating && motion) {
+            // ⌥-drag: her front follows the mouse (right = face turns right)
+            const now = performance.now();
+            const d = (e.screenX - lastX) * 0.5;
+            motion.rotateBy(d);
+            if (now > lastT) spin = spin * 0.6 + (d / ((now - lastT) / 1000)) * 0.4;
+            lastX = e.screenX;
+            lastT = now;
+            return;
+        }
         if (dragging) {
-            if (downAt && Math.hypot(e.screenX - downAt.x, e.screenY - downAt.y) > 4) moved = true;
+            if (!moved && downAt && Math.hypot(e.screenX - downAt.x, e.screenY - downAt.y) > 4) {
+                moved = true;
+                motion?.lift();
+                if (!bubble.classList.contains("show") && Math.random() < 0.6) say(pick(DRAG_LINES));
+            }
             api.dragMove();
             return;
         }
         setIgnore(!(isUi(e.target) || (stage && isOverModel(stage, e.clientX, e.clientY))));
     });
     window.addEventListener("mouseleave", () => {
-        if (!dragging) setIgnore(true);
+        if (!dragging && !rotating) setIgnore(true);
     });
     window.addEventListener("mousedown", (e) => {
         if (e.button !== 0 || ignoring || isUi(e.target)) return;
+        if (e.altKey && motion) {
+            rotating = true;
+            lastX = e.screenX;
+            lastT = performance.now();
+            spin = 0;
+            return;
+        }
         dragging = true;
         moved = false;
         downAt = { x: e.screenX, y: e.screenY };
+        motion?.grab(e.clientX, e.clientY);
         api.dragStart();
     });
     window.addEventListener("mouseup", (e) => {
+        if (rotating) {
+            rotating = false;
+            // a flick keeps her turning for a moment; a slow release just stops
+            if (performance.now() - lastT < 80 && Math.abs(spin) > 60) motion?.spin(spin);
+            setIgnore(!(stage && isOverModel(stage, e.clientX, e.clientY)));
+            return;
+        }
         if (!dragging) return;
         dragging = false;
-        api.dragEnd();
-        if (!moved && stage) {
+        motion?.release();
+        api.dragEnd(moved);
+        if (!moved && behavior) {
             if (clickTimer !== undefined) {
                 window.clearTimeout(clickTimer);
                 clickTimer = undefined;
@@ -97,19 +141,57 @@ function setupPointer(stage: Stage | null): void {
             } else {
                 clickTimer = window.setTimeout(() => {
                     clickTimer = undefined;
-                    behavior?.poke();
+                    behavior.poke();
                     api.chat.notePoke();
-                    say(POKE_LINES[Math.floor(Math.random() * POKE_LINES.length)]!);
+                    say(pick(POKE_LINES));
                 }, 250);
             }
         }
         setIgnore(!(isUi(e.target) || (stage && isOverModel(stage, e.clientX, e.clientY))));
     });
+    // Trackpad: two fingers left/right over her turns her (like turning a figure on a turntable).
+    // With natural scrolling, fingers moving right give a negative deltaX: her front follows the fingers.
+    window.addEventListener(
+        "wheel",
+        (e) => {
+            if (!motion || ignoring) return;
+            const dx = e.deltaX !== 0 ? e.deltaX : e.shiftKey ? e.deltaY : 0;
+            if (dx === 0 || Math.abs(dx) < Math.abs(e.deltaY) * 0.5) return;
+            e.preventDefault();
+            motion.rotateBy(-dx * 0.35);
+        },
+        { passive: false }
+    );
     window.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         api.showMenu();
     });
     empty.addEventListener("click", () => api.pickModel());
+}
+
+/** Hide (fade out, then the main process hides the window) and come back */
+function setupHideShow(stage: Stage | null): void {
+    api.onHide(() => {
+        say(pick(HIDE_LINES));
+        window.setTimeout(() => {
+            document.body.classList.add("faded");
+            window.setTimeout(() => {
+                api.hideReady();
+                // nothing to draw while hidden: stop rendering and physics to save battery
+                stage?.engine.stopRenderLoop();
+            }, 450);
+        }, 900);
+    });
+    api.onShow(() => {
+        if (stage) {
+            stage.engine.stopRenderLoop();
+            stage.engine.runRenderLoop(() => stage.scene.render());
+            // the physics clock jumped while hidden: start hair and clothes from her current pose
+            stage.model?.initializePhysics();
+        }
+        document.body.classList.remove("faded");
+        window.setTimeout(() => say(pick(SHOW_LINES)), 300);
+    });
 }
 
 // ---------- 启动 ----------
@@ -118,7 +200,8 @@ async function boot(): Promise<void> {
     const config = await api.getConfig();
     if (!config.currentModel) {
         empty.style.display = "block";
-        setupPointer(null);
+        setupPointer(null, null, null);
+        setupHideShow(null);
         return;
     }
 
@@ -129,9 +212,17 @@ async function boot(): Promise<void> {
         console.error(err);
         empty.innerHTML = "模型加载失败：<br />" + String(err) + "<br />右键 →「添加模型」换一个文件";
         empty.style.display = "block";
-        setupPointer(null);
+        api.reportParts({ parts: [], kinds: [], switches: [], unseen: [] });
+        setupPointer(null, null, null);
+        setupHideShow(stage);
         return;
     }
+    // Parts hidden from the "隐藏部件" window, applied before the first frame so they never flash
+    const parts = attachParts(stage, partChoiceFor(config, config.currentModel));
+    api.reportParts(stage.parts);
+    api.onParts((choice) => parts.apply(choice));
+    api.onPartsBlink((target) => parts.blink(target));
+
     if (config.renderStyle === "snowbreak") {
         try {
             applySnowbreakStyle(stage);
@@ -146,27 +237,41 @@ async function boot(): Promise<void> {
             console.error("待机动作加载失败", err);
         }
     }
-    const b = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel) });
-    behavior = b;
-    setupPointer(stage);
+    const motion = attachMotion(stage, config.rotation);
+    const behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel), motion });
+    currentBehavior = behavior;
+    setupPointer(stage, behavior, motion);
+    setupHideShow(stage);
     // She greets on her own when talking is set up; otherwise the local line
     const greeted = await api.chat.petReady().catch(() => false);
     if (!greeted) say("……你来了。");
 
+    // Turning, falling and landing (driven by the main process)
+    motion.onRotationSettled((degrees) => api.reportRotation(degrees));
+    api.onRotateTo((degrees) => motion.rotateTo(degrees));
+    api.onAir((on) => motion.setAir(on));
+    api.onLand((speed) => {
+        motion.land(speed);
+        if (speed > 900 && !bubble.classList.contains("show")) say(pick(LAND_LINES));
+    });
+    const sendMetrics = (): void => api.reportMetrics(motion.metrics());
+    sendMetrics();
+    window.addEventListener("resize", () => window.setTimeout(sendMetrics, 50));
+
     // Tuning panel: apply slider changes live, and report status once a second
-    api.onArmPose((pose) => b.setArmPose(pose));
+    api.onArmPose((pose) => behavior.setArmPose(pose));
     const report = (): void =>
         api.reportStatus({
             fps: Math.round(stage.engine.getFps()),
-            armBones: b.armBones,
+            armBones: behavior.armBones,
             hasIdleMotion: stage.hasIdleMotion,
-            missing: b.missing
+            missing: behavior.missing
         });
     report();
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior: b, chatUi };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi };
 
     if (api.debug && stage.hasIdleMotion) {
         // 调试：确认待机动作在循环（时间一直增加，头的转动来回变化）

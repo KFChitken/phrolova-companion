@@ -1,5 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, screen, shell } from "electron";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, shell, Tray } from "electron";
+import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -16,11 +16,18 @@ import {
     type ModelSettings,
     normalizeChatSettings,
     type PanelState,
+    partChoiceFor,
     type PetStatus,
+    removeModel,
     RENDER_STYLES,
     SIZE_PRESETS,
-    type SizePreset
+    type SizePreset,
+    wrapDegrees
 } from "../shared/config";
+import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type ScreenWindow, updatePerch } from "../shared/geometry";
+import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
+import { createTrayIcon } from "./trayIcon";
+import { WindowWatcher } from "./windowWatcher";
 
 // Tests: keep the config in a throwaway folder instead of the real one
 if (process.env["PHROLOVA_USER_DATA"]) app.setPath("userData", process.env["PHROLOVA_USER_DATA"]);
@@ -43,9 +50,16 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     const modelSettings: Record<string, ModelSettings> = {};
     for (const [path, settings] of Object.entries(raw.modelSettings ?? {})) {
         if (!settings || typeof settings !== "object") continue;
-        modelSettings[path] = settings.armPose
+        const clean: ModelSettings = settings.armPose
             ? { ...settings, armPose: { ...DEFAULT_CONFIG.armPose, ...settings.armPose } }
             : { ...settings };
+        for (const key of ["hiddenParts", "switchesOn"] as const) {
+            if (clean[key] === undefined) continue;
+            const list = Array.isArray(clean[key]) ? clean[key].filter((v) => typeof v === "string") : [];
+            if (list.length > 0) clean[key] = list;
+            else delete clean[key];
+        }
+        modelSettings[path] = clean;
     }
     const merged = {
         ...DEFAULT_CONFIG,
@@ -55,6 +69,9 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
         chat: normalizeChatSettings(raw.chat)
     } as AppConfig;
     if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
+    merged.rotation = Number.isFinite(Number(merged.rotation)) ? wrapDegrees(Number(merged.rotation)) : 0;
+    merged.dropToSurface = merged.dropToSurface !== false;
+    if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
     return merged;
 }
 
@@ -100,6 +117,7 @@ function watchConfig(): void {
             config = normalizeConfig(JSON.parse(raw));
             lastWritten = raw;
             console.log("[配置] 检测到 config.json 被修改，已重新加载");
+            registerShortcut();
             reloadPet();
         } catch (err) {
             console.warn("[配置] config.json 格式有误，先不应用：", (err as Error).message);
@@ -143,9 +161,15 @@ let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
 
 function createPetWindow(): void {
     const size = SIZE_PRESETS[config.size];
-    const area = screen.getPrimaryDisplay().workArea;
-    const x = config.windowPos?.x ?? area.x + area.width - size.width - 40;
-    const y = config.windowPos?.y ?? area.y + area.height - size.height;
+    let { x, y } = defaultPetPosition(size, screen.getPrimaryDisplay().workArea);
+    // the saved spot, unless it was on a screen that is no longer connected
+    const saved = config.windowPos;
+    if (saved && isOnSomeDisplay({ ...saved, ...size }, screen.getAllDisplays().map((d) => d.bounds))) {
+        ({ x, y } = saved);
+    }
+    hidden = false;
+    perch = null;
+    settledOnce = false;
 
     pet = new BrowserWindow({
         width: size.width,
@@ -173,6 +197,12 @@ function createPetWindow(): void {
     // 默认鼠标穿透；渲染进程发现鼠标在她身上时再关掉穿透
     pet.setIgnoreMouseEvents(true, { forward: true });
 
+    // moves made by the system (e.g. Mission Control) reach the pet too
+    pet.on("move", () => {
+        if (!pet) return;
+        const [mx, my] = pet.getPosition() as [number, number];
+        pet.webContents.send("pet:pos", { x: mx, y: my });
+    });
     let moveTimer: NodeJS.Timeout | null = null;
     pet.on("moved", () => {
         if (moveTimer) clearTimeout(moveTimer);
@@ -187,16 +217,23 @@ function createPetWindow(): void {
     pet.on("closed", () => {
         pet = null;
         if (cursorTimer) clearInterval(cursorTimer);
+        stopFall();
+        watcher.stop();
         panel?.close();
+        partsWin?.close();
     });
     // Refresh the tuning panel whenever the pet reloads (model / style / physics changed)
-    pet.webContents.on("did-finish-load", () => panel?.webContents.send("panel:refresh"));
+    pet.webContents.on("did-finish-load", () => {
+        panel?.webContents.send("panel:refresh");
+        // reloaded while hidden (e.g. changed clothes from the menu bar): stay hidden and do not render
+        if (hidden) pet?.webContents.send("pet:hide");
+    });
 
     // 把全局鼠标位置（相对窗口）推给渲染进程，用于视线跟随
     // 调试：PHROLOVA_DEBUG_CURSOR=x,y 把鼠标固定在窗口里的某一点（测试低头、转头）
     const fixedCursor = process.env["PHROLOVA_DEBUG_CURSOR"]?.split(",").map(Number);
     cursorTimer = setInterval(() => {
-        if (!pet) return;
+        if (!pet || hidden) return;
         if (fixedCursor && fixedCursor.length === 2) {
             pet.webContents.send("cursor", { x: fixedCursor[0], y: fixedCursor[1] });
             return;
@@ -228,8 +265,269 @@ function createPetWindow(): void {
 
 function reloadPet(): void {
     lastStatus = null;
+    settledOnce = false;
+    lastParts = null;
     panel?.webContents.send("status", null);
+    partsWin?.webContents.send("parts:refresh");
     pet?.webContents.reload();
+}
+
+
+// ---------- falling, landing, standing on windows ----------
+
+/** Other apps' windows (macOS), for landing on them */
+const watcher = new WindowWatcher(process.pid);
+/** What she stands on; null while in the air or not known yet */
+let perch: Perch | null = null;
+let dragging = false;
+let dragSamples: { t: number; x: number; y: number }[] = [];
+let fall: { x: number; y: number; vx: number; vy: number; last: number; timer: NodeJS.Timeout } | null = null;
+let glide: { x: number; y: number; tx: number; ty: number; timer: NodeJS.Timeout } | null = null;
+/** Reported by the pet: feet position as a fraction of the window height, and scene units per screen pixel */
+let metrics = { footRatio: 0.972, worldPerPx: 0.038 };
+let settledOnce = false;
+
+const MAX_FALL_SPEED = 3200; // px/s
+
+/** Move the pet window and tell it where it is now (it replays the movement in the scene for the physics) */
+function movePet(x: number, y: number): void {
+    if (!pet) return;
+    pet.setPosition(Math.round(x), Math.round(y));
+    pet.webContents.send("pet:pos", { x: Math.round(x), y: Math.round(y) });
+}
+/** Same gravity as the physics in the scene (98 units/s²), converted to screen pixels */
+const gravityPx = (): number => 98 / Math.max(0.005, metrics.worldPerPx);
+const footOffset = (): number => (pet ? pet.getBounds().height * metrics.footRatio : 0);
+
+function displayUnderPet(): Electron.Display {
+    const b = pet!.getBounds();
+    return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) });
+}
+
+/** Poll the window list only while it matters: carried, falling, or standing on a window */
+function updateWatcher(): void {
+    const want = config.dropToSurface && !!pet && !hidden && (dragging || !!fall || perch?.kind === "window");
+    if (!want) watcher.stop();
+    // falling needs fresh data; standing on a window only needs to notice it moving (the glide smooths the steps)
+    else watcher.start(dragging ? 500 : fall ? 150 : 400);
+}
+
+function stopFall(): void {
+    if (fall) clearInterval(fall.timer);
+    fall = null;
+    if (glide) clearInterval(glide.timer);
+    glide = null;
+}
+
+/** Let her fall from where she is, with an initial velocity (a throw) */
+function startFall(vx = 0, vy = 0): void {
+    if (!pet || hidden || dragging) return;
+    stopFall();
+    perch = null;
+    const [x, y] = pet.getPosition() as [number, number];
+    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFall, 16) };
+    pet.webContents.send("pet:air", true);
+    updateWatcher();
+}
+
+function stepFall(): void {
+    if (!pet || !fall) return;
+    const now = Date.now();
+    const dt = Math.min(0.05, (now - fall.last) / 1000);
+    fall.last = now;
+    const b = pet.getBounds();
+    const fo = footOffset();
+    const display = displayUnderPet();
+    fall.vy = Math.min(fall.vy + gravityPx() * dt, MAX_FALL_SPEED);
+    fall.vx *= Math.exp(-1.5 * dt);
+    let nx = fall.x + fall.vx * dt;
+    let ny = fall.y + fall.vy * dt;
+    // stay on this display: bounce softly off its sides, and do not fly above its top
+    const minX = display.bounds.x - b.width / 2;
+    const maxX = display.bounds.x + display.bounds.width - b.width / 2;
+    if (nx < minX || nx > maxX) {
+        nx = Math.min(maxX, Math.max(minX, nx));
+        fall.vx = -fall.vx * 0.3;
+    }
+    const minY = display.workArea.y - fo * 0.3;
+    if (ny < minY) {
+        ny = minY;
+        fall.vy = Math.max(0, fall.vy);
+    }
+    const landing = findLanding({
+        centerX: nx + b.width / 2,
+        fromFootY: fall.y + fo,
+        toFootY: ny + fo,
+        footOffset: fo,
+        windows: watcher.latest ?? [],
+        workArea: display.workArea,
+        screenTop: display.bounds.y
+    });
+    if (landing) {
+        const speed = fall.vy;
+        stopFall();
+        perch = landing.perch;
+        movePet(nx, landing.footY - fo);
+        pet.webContents.send("pet:land", speed);
+        updateWatcher();
+        return;
+    }
+    fall.x = nx;
+    fall.y = ny;
+    movePet(nx, ny);
+}
+
+/** Move smoothly to follow the window she stands on (the window list only arrives a few times a second) */
+function glideTo(tx: number, ty: number): void {
+    if (!pet) return;
+    if (glide) {
+        glide.tx = tx;
+        glide.ty = ty;
+        return;
+    }
+    const [x, y] = pet.getPosition() as [number, number];
+    glide = {
+        x,
+        y,
+        tx,
+        ty,
+        timer: setInterval(() => {
+            if (!pet || !glide) return;
+            glide.x += (glide.tx - glide.x) * 0.35;
+            glide.y += (glide.ty - glide.y) * 0.35;
+            const done = Math.abs(glide.tx - glide.x) < 0.5 && Math.abs(glide.ty - glide.y) < 0.5;
+            movePet(done ? glide.tx : glide.x, done ? glide.ty : glide.y);
+            if (done) {
+                clearInterval(glide.timer);
+                glide = null;
+            }
+        }, 16)
+    };
+}
+
+watcher.onUpdate = (windows: ScreenWindow[]): void => {
+    if (!pet || hidden || dragging || fall || perch?.kind !== "window") return;
+    const b = pet.getBounds();
+    const update = updatePerch(perch, windows, b.x + b.width / 2);
+    if (update.kind === "fall") {
+        startFall();
+        return;
+    }
+    perch = update.perch;
+    if (update.dx || update.dy) {
+        const base = glide ? { x: glide.tx, y: glide.ty } : { x: b.x, y: b.y };
+        glideTo(base.x + update.dx, base.y + update.dy);
+    }
+};
+
+/** Drop onto whatever is below her now (start-up, after showing her again, after the option is switched on) */
+async function settle(): Promise<void> {
+    if (!config.dropToSurface || !pet || hidden || dragging || fall) return;
+    watcher.start(200);
+    await watcher.fresh(800);
+    startFall();
+}
+
+/** Speed of the last 100 ms of a drag, for throwing her */
+function releaseVelocity(): { vx: number; vy: number } {
+    const now = Date.now();
+    const recent = dragSamples.filter((s) => now - s.t <= 100);
+    if (recent.length < 2) return { vx: 0, vy: 0 };
+    const a = recent[0]!;
+    const z = recent[recent.length - 1]!;
+    const dt = Math.max(0.016, (z.t - a.t) / 1000);
+    const clamp = (v: number, m: number): number => Math.max(-m, Math.min(m, v));
+    return { vx: clamp((z.x - a.x) / dt, 1200), vy: clamp((z.y - a.y) / dt, 1500) };
+}
+
+/** Back to the bottom-right corner of the main screen (when she got lost) */
+function resetPosition(): void {
+    if (!pet) return;
+    stopFall();
+    const b = pet.getBounds();
+    const { x, y } = defaultPetPosition(b, screen.getPrimaryDisplay().workArea);
+    movePet(x, y);
+    perch = null;
+    if (hidden) showPet();
+    else void settle();
+}
+
+/** A screen was unplugged or rearranged: bring her back if she ended up off screen */
+function ensureOnScreen(): void {
+    if (!pet) return;
+    if (!isOnSomeDisplay(pet.getBounds(), screen.getAllDisplays().map((d) => d.bounds))) resetPosition();
+    else if (perch?.kind === "ground") void settle(); // the Dock or the work area may have changed
+}
+
+// ---------- hiding ----------
+
+let hidden = false;
+let hideTimer: NodeJS.Timeout | null = null;
+
+function hidePet(): void {
+    if (!pet || hidden) return;
+    hidden = true;
+    stopFall();
+    updateWatcher();
+    pet.setIgnoreMouseEvents(true, { forward: true });
+    pet.webContents.send("pet:hide");
+    // the pet says goodbye and fades out, then answers "pet:hidden-ready"; hide anyway if it does not
+    hideTimer = setTimeout(() => pet?.hide(), 2500);
+}
+
+function showPet(): void {
+    if (!pet) {
+        createPetWindow();
+        return;
+    }
+    if (!hidden) return;
+    hidden = false;
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = null;
+    pet.showInactive();
+    pet.webContents.send("pet:show");
+    // the window she stood on may have moved or closed meanwhile
+    void settle();
+}
+
+function togglePet(): void {
+    if (hidden || !pet) showPet();
+    else hidePet();
+}
+
+// ---------- menu bar icon and shortcut ----------
+
+let tray: Tray | null = null;
+
+function createTray(): void {
+    try {
+        tray = new Tray(createTrayIcon());
+        tray.setToolTip("弗洛洛");
+        // click: hide / bring back; right-click (or ⌃-click): the full menu
+        tray.on("click", (e) => (e.ctrlKey ? popTrayMenu() : togglePet()));
+        tray.on("right-click", () => popTrayMenu());
+    } catch (err) {
+        console.warn("[菜单栏] 没能创建菜单栏图标：", (err as Error).message);
+    }
+}
+
+function popTrayMenu(): void {
+    tray?.popUpContextMenu(Menu.buildFromTemplate(menuTemplate(true)));
+}
+
+let registeredShortcut: string | null = null;
+
+function registerShortcut(): void {
+    if (registeredShortcut) globalShortcut.unregister(registeredShortcut);
+    registeredShortcut = null;
+    const accelerator = config.hideShortcut.trim();
+    if (!accelerator) return;
+    try {
+        if (globalShortcut.register(accelerator, togglePet)) registeredShortcut = accelerator;
+        else console.warn(`[快捷键] ${accelerator} 被别的软件占用了，可以在 config.json 的 hideShortcut 里换一个`);
+    } catch (err) {
+        console.warn(`[快捷键] ${accelerator} 写法不对：`, (err as Error).message);
+    }
 }
 
 // ---------- tuning panel ----------
@@ -323,6 +621,93 @@ function sendPoseToPet(): void {
     pet?.webContents.send("arm-pose", armPoseFor(config, config.currentModel));
 }
 
+// ---------- hide-parts window ----------
+
+let partsWin: BrowserWindow | null = null;
+/** The parts the pet found in the model it wears; null while it is loading */
+let lastParts: ModelParts | null = null;
+
+function openParts(): void {
+    if (partsWin) {
+        partsWin.show();
+        partsWin.focus();
+        return;
+    }
+    const width = 340;
+    const height = 600;
+    let x: number | undefined;
+    let y: number | undefined;
+    if (pet) {
+        // Next to the pet, like the tuning panel: on its left if there is room, otherwise on its right
+        const b = pet.getBounds();
+        const area = screen.getDisplayMatching(b).workArea;
+        x = b.x - width - 12 >= area.x ? b.x - width - 12 : Math.min(b.x + b.width + 12, area.x + area.width - width);
+        y = Math.max(area.y, Math.min(b.y + b.height - height, area.y + area.height - height));
+    }
+    partsWin = new BrowserWindow({
+        width,
+        height,
+        x,
+        y,
+        minWidth: 300,
+        minHeight: 320,
+        title: "隐藏部件 · 弗洛洛",
+        useContentSize: true,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        alwaysOnTop: true,
+        backgroundColor: "#1b1424",
+        autoHideMenuBar: true,
+        webPreferences: {
+            preload: join(here, "../preload/index.cjs"),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: false
+        }
+    });
+    partsWin.setAlwaysOnTop(true, "floating");
+    partsWin.on("closed", () => {
+        partsWin = null;
+        pet?.webContents.send("pet:parts-blink", null);
+    });
+    if (process.env["PHROLOVA_DEBUG"]) {
+        partsWin.webContents.on("console-message", (e) => console.log(`[parts:${e.level}] ${e.message}`));
+    }
+    if (process.env["ELECTRON_RENDERER_URL"]) {
+        void partsWin.loadURL(process.env["ELECTRON_RENDERER_URL"] + "/parts.html");
+    } else {
+        void partsWin.loadFile(join(here, "../renderer/parts.html"));
+    }
+}
+
+function partsState(): PartsWindowState {
+    const path = config.currentModel;
+    const entry = config.models.find((m) => m.path === path);
+    const saved = partChoiceFor(config, path);
+    return {
+        modelName: path ? (entry?.name ?? basename(path)) : null,
+        model: path ? lastParts : null,
+        choice: lastParts ? cleanPartChoice(lastParts, saved) : saved
+    };
+}
+
+/** Save which parts the current model hides and which of its switches are on, and apply them right away */
+function setParts(raw: unknown): void {
+    const path = config.currentModel;
+    if (!path || !lastParts) return;
+    const choice = cleanPartChoice(lastParts, raw && typeof raw === "object" ? raw : {});
+    const own: ModelSettings = { ...(config.modelSettings[path] ?? {}) };
+    if (choice.hidden.length > 0) own.hiddenParts = choice.hidden;
+    else delete own.hiddenParts;
+    if (choice.switchesOn.length > 0) own.switchesOn = choice.switchesOn;
+    else delete own.switchesOn;
+    config.modelSettings[path] = own;
+    pruneModelSettings();
+    saveConfig();
+    pet?.webContents.send("pet:parts", choice);
+}
+
 // ---------- 右键菜单 ----------
 
 async function pickModel(): Promise<void> {
@@ -363,25 +748,201 @@ function setSize(preset: SizePreset): void {
     saveConfig();
 }
 
-function showMenu(): void {
-    if (!pet) return;
-    const wardrobe: Electron.MenuItemConstructorOptions[] = config.models.length
-        ? config.models.map((m) => ({
-              label: m.name,
-              type: "radio",
-              checked: m.path === config.currentModel,
-              click: () => {
-                  config.currentModel = m.path;
-                  saveConfig();
-                  reloadPet();
-              }
-          }))
-        : [{ label: "（还没有模型）", enabled: false }];
+function wear(path: string): void {
+    config.currentModel = path;
+    saveConfig();
+    reloadPet();
+}
 
-    const menu = Menu.buildFromTemplate([
+/** Remove a model from the wardrobe; the files on disk are left alone */
+function applyRemoveModel(path: string): void {
+    const wasWearing = config.currentModel;
+    config = removeModel(config, path);
+    saveConfig();
+    if (config.currentModel !== wasWearing) reloadPet();
+    else panel?.webContents.send("panel:refresh");
+}
+
+/**
+ * Why the model's folder must not go to the Trash together with it (big folders, folders shared with other wardrobe
+ * models or the idle motion), or null if it may. `others` = every other file the app still uses.
+ */
+function trashBlock(modelPath: string): string | null {
+    const folder = dirname(modelPath);
+    if (!existsSync(folder)) return "文件夹已经不在了";
+    const others = config.models.filter((m) => m.path !== modelPath).map((m) => m.path);
+    if (config.idleMotion) others.push(config.idleMotion);
+    const files = modelFilesInside(folder);
+    if (!files) return "文件夹里东西太多，不像是单独一个模型的文件夹";
+    const key = (p: string): string => (process.platform === "linux" ? p : p.toLowerCase()).normalize("NFC");
+    others.push(...files.filter((p) => key(p) !== key(modelPath)));
+    return trashBlockReason(folder, { home: app.getPath("home"), otherFiles: others, ignoreCase: process.platform !== "linux" });
+}
+
+/**
+ * Model and motion files (PMX / PMD / VMD) in a folder and its subfolders, or null when the folder is too big or too
+ * deep to be one model's folder. Links are not followed.
+ */
+function modelFilesInside(folder: string): string[] | null {
+    const found: string[] = [];
+    let entries = 0;
+    const walk = (dir: string, depth: number): boolean => {
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+            if (++entries > 5000) return false;
+            const path = join(dir, e.name);
+            if (e.isDirectory()) {
+                if (depth >= 6 || !walk(path, depth + 1)) return false;
+            } else if (/\.(pmx|pmd|vmd)$/i.test(e.name)) found.push(path);
+        }
+        return true;
+    };
+    try {
+        return walk(folder, 0) ? found : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Remove a model from the wardrobe and, if asked, move its folder to the Trash (never deleted for good: it can be put
+ * back from the Trash). Returns why the folder was not moved, or null.
+ */
+async function removeModelAndTrash(path: string, trash: boolean): Promise<string | null> {
+    applyRemoveModel(path);
+    if (!trash) return null;
+    // checked again after removing, in case the wardrobe changed while the dialog was open
+    const block = trashBlock(path);
+    if (block) return block;
+    try {
+        await shell.trashItem(dirname(path));
+        return null;
+    } catch (err) {
+        return (err as Error).message || String(err);
+    }
+}
+
+/** The "remove from wardrobe" dialog; the Trash option is offered only when trashBlock allows it, and starts unticked */
+function removeDialogOptions(model: { name: string; path: string }): Electron.MessageBoxOptions & { block: string | null } {
+    const wearing = model.path === config.currentModel;
+    const folder = dirname(model.path);
+    const block = trashBlock(model.path);
+    return {
+        block,
+        type: "question",
+        buttons: ["移除", "在访达中显示", "取消"],
+        defaultId: 0,
+        cancelId: 2,
+        message: `从衣柜移除「${model.name}」？`,
+        detail:
+            "只从衣柜里拿掉，电脑上的模型文件不会被删除，想再穿可以重新「添加模型」。" +
+            (wearing ? "\n她现在穿的就是这套，移除后会换成衣柜里的下一套。" : "") +
+            (block
+                ? `\n\n不能顺便把文件夹移到废纸篓：${block}。`
+                : `\n\n勾选下面的选项，会把整个文件夹移到废纸篓：\n${folder}`),
+        ...(block ? {} : { checkboxLabel: `同时把模型文件夹「${basename(folder)}」移到废纸篓（废纸篓里还能找回）`, checkboxChecked: false })
+    };
+}
+
+async function confirmRemoveModel(model: { name: string; path: string }): Promise<void> {
+    const { block, ...options } = removeDialogOptions(model);
+    const r = await dialog.showMessageBox(options);
+    if (r.response === 1) shell.showItemInFolder(model.path);
+    if (r.response !== 0) return;
+    const trash = !block && r.checkboxChecked;
+    const failed = await removeModelAndTrash(model.path, trash);
+    if (trash && failed) {
+        await dialog.showMessageBox({
+            type: "warning",
+            buttons: ["好"],
+            message: "模型已经从衣柜移除，但文件夹没能移到废纸篓",
+            detail: `${dirname(model.path)}\n\n${failed}\n\n文件夹还在原地，需要的话可以自己在访达里删。`
+        });
+    }
+}
+
+async function confirmRemoveMissing(model: { name: string; path: string }): Promise<void> {
+    const r = await dialog.showMessageBox({
+        type: "warning",
+        buttons: ["从衣柜移除", "取消"],
+        defaultId: 0,
+        cancelId: 1,
+        message: `找不到「${model.name}」的模型文件`,
+        detail: `${model.path}\n\n可能被移动或删除了。要从衣柜移除这一项吗？`
+    });
+    if (r.response === 0) applyRemoveModel(model.path);
+}
+
+function wardrobeMenu(): Electron.MenuItemConstructorOptions[] {
+    if (!config.models.length) return [{ label: "（还没有模型）", enabled: false }];
+    return [
+        ...config.models.map((m): Electron.MenuItemConstructorOptions => {
+            const missing = !existsSync(m.path);
+            return {
+                label: missing ? `${m.name}（找不到文件）` : m.name,
+                type: "radio",
+                checked: m.path === config.currentModel,
+                click: () => (missing ? void confirmRemoveMissing(m) : wear(m.path))
+            };
+        }),
+        { type: "separator" },
+        { label: "移除模型", submenu: config.models.map((m) => ({ label: m.name, click: () => void confirmRemoveModel(m) })) }
+    ];
+}
+
+/** Preset turns: degrees, positive = her face turns toward the right of the screen */
+const TURNS: { label: string; degrees: number }[] = [
+    { label: "正面", degrees: 0 },
+    { label: "侧身（脸朝左）", degrees: -45 },
+    { label: "侧身（脸朝右）", degrees: 45 },
+    { label: "背面", degrees: 180 }
+];
+
+function turnTo(degrees: number): void {
+    pet?.webContents.send("pet:rotate-to", degrees);
+}
+
+/** The right-click menu; the menu bar icon gets the same items with show / hide on top */
+function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
+    const hideItem: Electron.MenuItemConstructorOptions = {
+        label: forTray && (hidden || !pet) ? "显示弗洛洛" : "藏起来",
+        accelerator: registeredShortcut ?? undefined,
+        registerAccelerator: false,
+        click: () => togglePet()
+    };
+    return [
+        ...(forTray ? [hideItem, { type: "separator" as const }] : []),
         ...(chat ? [...chat.menuItems(), { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
-        { label: "衣柜", submenu: wardrobe },
+        { label: "衣柜", submenu: wardrobeMenu() },
+        { label: "隐藏部件…", enabled: !!config.currentModel, click: () => openParts() },
+        { type: "separator" },
+        {
+            label: "转身",
+            enabled: !!pet,
+            submenu: TURNS.map((t) => ({
+                label: t.label,
+                type: "radio" as const,
+                checked: Math.abs(wrapDegrees(config.rotation - t.degrees)) < 1,
+                click: () => turnTo(t.degrees)
+            }))
+        },
+        ...(forTray ? [] : [hideItem]),
+        { label: "回到屏幕右下角", enabled: !!pet, click: () => resetPosition() },
+        {
+            label: "松手后落下",
+            type: "checkbox",
+            checked: config.dropToSurface,
+            click: (item) => {
+                config.dropToSurface = item.checked;
+                saveConfig();
+                if (item.checked) void settle();
+                else {
+                    stopFall();
+                    perch = null;
+                    updateWatcher();
+                }
+            }
+        },
         { type: "separator" },
         { label: "选择待机动作（VMD）…", click: () => void pickIdleMotion() },
         {
@@ -422,16 +983,20 @@ function showMenu(): void {
             label: "大小",
             submenu: (["S", "M", "L"] as SizePreset[]).map((p) => ({
                 label: { S: "小", M: "中", L: "大" }[p],
-                type: "radio",
+                type: "radio" as const,
                 checked: config.size === p,
                 click: () => setSize(p)
             }))
         },
         { type: "separator" },
-        { label: "开发者工具", click: () => pet?.webContents.openDevTools({ mode: "detach" }) },
+        { label: "开发者工具", enabled: !!pet, click: () => pet?.webContents.openDevTools({ mode: "detach" }) },
         { label: "退出", click: () => app.quit() }
-    ]);
-    menu.popup({ window: pet });
+    ];
+}
+
+function showMenu(): void {
+    if (!pet) return;
+    Menu.buildFromTemplate(menuTemplate(false)).popup({ window: pet });
 }
 
 // ---------- IPC ----------
@@ -445,15 +1010,50 @@ function registerIpc(): void {
     ipcMain.on("model:pick", () => void pickModel());
     ipcMain.on("drag:start", () => {
         if (!pet) return;
+        stopFall(); // caught in mid-air
+        dragging = true;
+        perch = null;
+        dragSamples = [];
         dragOrigin = { cursor: screen.getCursorScreenPoint(), win: pet.getPosition() };
+        updateWatcher();
     });
     ipcMain.on("drag:move", () => {
         if (!pet || !dragOrigin) return;
         const p = screen.getCursorScreenPoint();
-        pet.setPosition(dragOrigin.win[0]! + p.x - dragOrigin.cursor.x, dragOrigin.win[1]! + p.y - dragOrigin.cursor.y);
+        const x = dragOrigin.win[0]! + p.x - dragOrigin.cursor.x;
+        const y = dragOrigin.win[1]! + p.y - dragOrigin.cursor.y;
+        movePet(x, y);
+        const now = Date.now();
+        dragSamples.push({ t: now, x, y });
+        while (dragSamples.length > 2 && now - dragSamples[0]!.t > 150) dragSamples.shift();
     });
-    ipcMain.on("drag:end", () => {
+    ipcMain.on("drag:end", (_e, moved: boolean) => {
         dragOrigin = null;
+        dragging = false;
+        // carried somewhere (or caught mid-air and let go): fall from there, keeping the speed of the throw
+        if (config.dropToSurface && (moved || !perch)) {
+            const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
+            startFall(v.vx, v.vy);
+        } else updateWatcher();
+    });
+
+    // Falling, turning, hiding
+    ipcMain.on("pet:metrics", (_e, m: { footRatio: number; worldPerPx: number }) => {
+        if (!(m.footRatio > 0.5 && m.footRatio <= 1 && m.worldPerPx > 0)) return;
+        metrics = m;
+        // first report after (re)loading: she is ready, drop her onto what is below
+        if (!settledOnce) {
+            settledOnce = true;
+            void settle();
+        }
+    });
+    ipcMain.on("rotation:report", (_e, degrees: number) => {
+        if (!Number.isFinite(degrees)) return;
+        config.rotation = wrapDegrees(degrees);
+        saveConfigSoon();
+    });
+    ipcMain.on("pet:hidden-ready", () => {
+        if (hidden) pet?.hide();
     });
 
     // The pet reports its status once a second; forward it to the panel
@@ -491,6 +1091,15 @@ function registerIpc(): void {
         sendPoseToPet();
     });
     ipcMain.on("panel:show-config", () => shell.showItemInFolder(configPath()));
+
+    // Hide-parts window
+    ipcMain.on("parts:report", (_e, parts: ModelParts) => {
+        lastParts = Array.isArray(parts?.parts) && Array.isArray(parts?.switches) ? parts : null;
+        partsWin?.webContents.send("parts:refresh");
+    });
+    ipcMain.handle("parts:get", () => partsState());
+    ipcMain.on("parts:set", (_e, raw: unknown) => setParts(raw));
+    ipcMain.on("parts:blink", (_e, target: unknown) => pet?.webContents.send("pet:parts-blink", target ?? null));
 }
 
 // ---------- 对话 ----------
@@ -517,17 +1126,67 @@ app.whenReady().then(() => {
         getConfig: () => config,
         saveConfig,
         getPet: () => pet,
+        showPet,
+        isHidden: () => hidden,
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
     createPetWindow();
-    app.on("activate", () => {
-        if (!pet) createPetWindow();
-    });
+    createTray();
+    registerShortcut();
+    screen.on("display-removed", ensureOnScreen);
+    screen.on("display-metrics-changed", ensureOnScreen);
+    // clicking the Dock icon brings her back too
+    app.on("activate", () => showPet());
+    if (process.env["PHROLOVA_DEBUG"]) exposeForTests();
 });
+
+/** Debug / automated tests: hooks for things that normally go through native menus and dialogs */
+function exposeForTests(): void {
+    (globalThis as unknown as { __phrolovaMain: unknown }).__phrolovaMain = {
+        hide: hidePet,
+        show: showPet,
+        turnTo,
+        resetPosition,
+        removeModel: applyRemoveModel,
+        removeModelAndTrash,
+        trashBlock,
+        removeDialogOptions: (path: string) => removeDialogOptions({ name: basename(path), path }),
+        addModel: (path: string) => {
+            if (!config.models.some((m) => m.path === path)) config.models.push({ name: basename(path), path });
+            saveConfig();
+        },
+        openParts,
+        startFall,
+        setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
+        menuLabels: () => {
+            const labels = (items: Electron.MenuItemConstructorOptions[]): unknown[] =>
+                items.filter((i) => i.label).map((i) => (Array.isArray(i.submenu) ? { [i.label!]: labels(i.submenu) } : i.label));
+            return labels(menuTemplate(false));
+        },
+        state: () => ({
+            hidden,
+            visible: pet?.isVisible() ?? false,
+            perch,
+            falling: !!fall,
+            dragging,
+            bounds: pet?.getBounds(),
+            workArea: pet ? displayUnderPet().workArea : null,
+            footOffset: footOffset(),
+            metrics,
+            shortcut: registeredShortcut,
+            tray: !!tray
+        })
+    };
+}
 
 app.on("window-all-closed", () => {
     app.quit();
+});
+
+app.on("will-quit", () => {
+    globalShortcut.unregisterAll();
+    watcher.stop();
 });
 
 // Before quitting, let the chat log the reply in progress and fold the conversation into memory

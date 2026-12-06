@@ -26,6 +26,10 @@ export interface ChatHost {
     getConfig: () => AppConfig;
     saveConfig: () => void;
     getPet: () => BrowserWindow | null;
+    /** Brings her back if she was hidden (藏起来) */
+    showPet: () => void;
+    /** She is hidden: she doesn't speak first then */
+    isHidden: () => boolean;
     /** Absolute path of the preload script */
     preload: string;
     /** Loads a renderer page (e.g. "chat.html") with a hash into a window */
@@ -105,10 +109,10 @@ export function setupChat(host: ChatHost): ChatFeature {
     }
 
     function openInput(): void {
+        host.showPet();
         const pet = host.getPet();
         if (!pet) return;
         if (process.platform === "darwin") app.focus({ steal: true });
-        pet.show();
         pet.focus();
         pet.webContents.send("chat:open-input");
     }
@@ -230,7 +234,7 @@ export function setupChat(host: ChatHost): ChatFeature {
     const proactiveInput = (): Parameters<ProactiveScheduler["tick"]>[0] => ({
         now: new Date(),
         idleSec: powerMonitor.getSystemIdleTime(),
-        enabled: settings().proactive && status().hasKey,
+        enabled: settings().proactive && status().hasKey && !host.isHidden(),
         countToday: memory.proactiveCount(),
         busy: core.busy(),
         lastChatAt: core.lastChat()
@@ -288,7 +292,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         shutdown: async () => {
             clearInterval(timer);
             clearTimeout(startupConsolidation);
-            globalShortcut.unregisterAll();
+            if (registered) globalShortcut.unregister(registered);
             await core.shutdown();
         }
     };

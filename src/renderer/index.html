@@ -8,6 +8,8 @@
     <style>
       html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; user-select: none; }
       canvas { width: 100%; height: 100%; display: block; outline: none; }
+      body { transition: opacity .4s; }
+      body.faded { opacity: 0; }
       /* Chat-app style speech bubble and input bar; light or dark with the system appearance */
       :root {
         --glass: rgba(255, 255, 255, 0.9); --glass-line: rgba(16, 24, 40, 0.08); --ink: #1c1e22; --ink-dim: #8a9099;

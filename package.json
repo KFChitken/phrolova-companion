@@ -11,8 +11,8 @@
     "build": "electron-vite build",
     "start": "install-electron && electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "smoke": "electron-vite build && node scripts/smoke-test.mjs",
-    "test": "vitest run"
+    "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts && vitest run",
+    "smoke": "electron-vite build && node scripts/smoke-test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0"

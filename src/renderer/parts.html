@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:" />
+    <title>隐藏部件 · 弗洛洛</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #1b1424; --card: #251c30; --line: #3a2d49; --text: #efe6fa; --dim: #a898bb;
+        --accent: #d9476b; --ok: #84d6ad; --warn: #f0b86b;
+      }
+      html, body { margin: 0; background: var(--bg); color: var(--text); }
+      body { padding: 14px 16px 16px; font: 13px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; user-select: none; }
+      h1 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+      h2 { font-size: 13px; font-weight: 600; margin: 0; }
+      .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+      .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+      .dim { color: var(--dim); }
+      .small { font-size: 12px; }
+      .hint { font-size: 11px; color: var(--dim); margin: 2px 0 6px; }
+      .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+      .list { display: flex; flex-direction: column; }
+      .item {
+        display: flex; align-items: center; gap: 8px; padding: 4px 6px; margin: 0 -6px; border-radius: 6px; cursor: pointer;
+      }
+      .item:hover { background: #33263f; }
+      .item input { accent-color: var(--accent); margin: 0; cursor: pointer; }
+      .item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .item.off .name { color: var(--dim); text-decoration: line-through; }
+      .tag { font-size: 11px; color: var(--dim); white-space: nowrap; }
+      .tag.unseen { color: var(--warn); }
+      button {
+        background: #33263f; color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+        padding: 5px 10px; font: inherit; cursor: pointer;
+      }
+      button:hover:not(:disabled) { border-color: var(--accent); }
+      button:disabled { opacity: 0.45; cursor: default; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .actions { display: flex; gap: 8px; }
+      .actions button { flex: 1; }
+      .help { margin: 10px 0 0; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <h1>隐藏部件 · 弗洛洛</h1>
+    <p class="dim small" id="model" style="margin: 0 0 10px"></p>
+
+    <div class="card" id="message" hidden></div>
+
+    <div class="card" id="switches-card" hidden>
+      <div class="row">
+        <h2>模型自带的开关</h2>
+        <span class="badge">作者做好的</span>
+      </div>
+      <div class="hint">作者在模型里做好的，比如「隐藏鞋子」。打开就按名字说的那样生效。</div>
+      <div class="list" id="switches"></div>
+    </div>
+
+    <div class="card" id="parts-card" hidden>
+      <div class="row">
+        <h2>所有部件</h2>
+        <span class="badge" id="count"></span>
+      </div>
+      <div class="hint">按模型的材质自动列出来。取消勾选就藏起来；鼠标放在一行上，她身上对应的地方会一闪一闪。</div>
+      <div class="list" id="parts"></div>
+    </div>
+
+    <div class="actions">
+      <button id="show-all" title="所有部件都显示，自带的开关全部关掉">恢复原样</button>
+      <button class="primary" id="done">完成</button>
+    </div>
+
+    <p class="help dim small">
+      每个模型分开保存，换衣服再换回来还是你设好的样子。藏起来的地方点不到，鼠标会直接穿过去。
+    </p>
+
+    <script type="module" src="./src/partsWindow.ts"></script>
+  </body>
+</html>

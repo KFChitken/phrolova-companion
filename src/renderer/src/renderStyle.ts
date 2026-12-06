@@ -19,7 +19,7 @@ import type { Stage } from "./stage";
 
 export type Part = "face" | "eye" | "hair" | "skin" | "cloth";
 
-const PART_LABEL: Record<Part, string> = { face: "脸", eye: "五官", hair: "头发", skin: "皮肤", cloth: "衣服/饰品" };
+export const PART_LABEL: Record<Part, string> = { face: "脸", eye: "五官", hair: "头发", skin: "皮肤", cloth: "衣服/饰品" };
 
 /** 按材质名分部位（日文、中文、英文常见写法）。先排除几个会误中的英文词 */
 const PART_RULES: [Part, RegExp][] = [
