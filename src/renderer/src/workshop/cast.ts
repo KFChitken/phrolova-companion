@@ -12,6 +12,7 @@ import type { ArmPose } from "../../../shared/config";
 import { clonePose, emptyPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
+import { displayName, groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
 import { type CastMember, newCastMember, type WorkshopSettings, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
 import type { EditorState, PoseEditor } from "./editor";
@@ -318,7 +319,7 @@ export class Cast {
                     const parts: string[] = [];
                     if (c.bones.length) parts.push(`骨骼 ${nameList(c.bones, 4)}`);
                     if (c.morphs.length) parts.push(`表情 ${nameList(c.morphs, 4)}`);
-                    toast(`姿势和表情已经套到「${this.deps.models().find((m) => m.path === path)?.name ?? loaded.info.name}」上；这个模型没有：${parts.join("；")}（「模型」页有完整列表）`, 5200);
+                    toast(`姿势和表情已经套到「${displayName(path)}」上；这个模型没有：${parts.join("；")}（「模型」页有完整列表）`, 5200);
                 }
             } else {
                 // first time: start from the pet's arms (her arms hang down instead of the T / A pose)
@@ -462,15 +463,25 @@ export class Cast {
             });
             return b;
         };
-        const models = this.deps.models();
+        // grouped like the wardrobe menu: Phrolova first, then each Snowbreak character, then the rest
+        const groups = groupWardrobe(this.deps.models());
+        const items: HTMLElement[] = [];
+        const section = (title: string, list: (typeof groups)["others"]): void => {
+            if (!list.length) return;
+            items.push(el("div", { cls: "ctx-head", textContent: title }));
+            for (const { item: m, label } of list) {
+                const b = entry(label + (m.missing ? "（文件找不到）" : ""), () => void this.add(m.path), m.missing);
+                b.dataset["path"] = m.path;
+                items.push(b);
+            }
+        };
+        section(PHROLOVA, groups.phrolova);
+        for (const g of groups.snowbreak) section(g.character, g.items);
+        section("其他", groups.others);
         const menu = el(
             "div",
             { cls: "ctx-menu", id: "cast-menu" },
-            ...models.map((m) => {
-                const b = entry(m.name + (m.missing ? "（文件找不到）" : ""), () => void this.add(m.path), m.missing);
-                b.dataset["path"] = m.path;
-                return b;
-            }),
+            ...items,
             entry("打开其他 PMX…", async () => {
                 const path = await this.deps.pickModel();
                 if (path) await this.add(path);

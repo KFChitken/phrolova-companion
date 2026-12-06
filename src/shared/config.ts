@@ -1,5 +1,6 @@
 // .ts extensions: the Node test runner loads these files directly
-import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS } from "./chat.ts";
+import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, MEMORY_MODELS } from "./chat.ts";
+import { type ChestMode, type ChestStrength, isChestMode, isChestStrength } from "./chest.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
@@ -47,6 +48,19 @@ export interface ModelSettings {
     hiddenParts?: string[];
     /** The model's own switches (material morphs such as "隐藏鞋子") that are turned on */
     switchesOn?: string[];
+    /** What moves her chest (right-click → 胸部晃动); missing = auto */
+    chest?: ChestMode;
+    /** How far the simulated chest spring moves; missing = mid */
+    chestStrength?: ChestStrength;
+}
+
+/** How one model's chest moves */
+export function chestFor(config: AppConfig, modelPath: string | null): { mode: ChestMode; strength: ChestStrength } {
+    const own = modelPath ? config.modelSettings[modelPath] : undefined;
+    return {
+        mode: isChestMode(own?.chest) ? own.chest : "auto",
+        strength: isChestStrength(own?.chestStrength) ? own.chestStrength : "mid"
+    };
 }
 
 /** The arm pose a model actually uses: its own if it has one, otherwise the shared one */
@@ -137,7 +151,7 @@ export function normalizeChatSettings(raw: unknown): ChatSettings {
     const r = (raw && typeof raw === "object" ? raw : {}) as Partial<ChatSettings>;
     const out: ChatSettings = { ...DEFAULT_CHAT_SETTINGS };
     if (CHAT_MODELS.some((m) => m.id === r.model)) out.model = r.model!;
-    if (CHAT_MODELS.some((m) => m.id === r.memoryModel)) out.memoryModel = r.memoryModel!;
+    if (MEMORY_MODELS.some((m) => m.id === r.memoryModel)) out.memoryModel = r.memoryModel!;
     if (typeof r.proactive === "boolean") out.proactive = r.proactive;
     if (typeof r.hotkey === "string") out.hotkey = r.hotkey.trim();
     const budget = Number(r.dailyBudgetUsd);
@@ -170,4 +184,6 @@ export interface PetStatus {
     hasIdleMotion: boolean;
     /** Bones and morphs that were not found */
     missing: string[];
+    /** What moves her chest, in words (see shared/chest.ts) */
+    chest?: string;
 }

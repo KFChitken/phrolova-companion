@@ -8,6 +8,7 @@ import type { Side } from "../../../shared/bones";
 import { cleanPose, mirrorPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import { emptyTimeline } from "../../../shared/timeline";
+import { groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
 import { newCastMember, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
 import { type Actor, Cast } from "./cast";
@@ -79,13 +80,25 @@ async function start(): Promise<void> {
     let timeline: TimelineUi | null = null;
 
     const fillModels = (): void => {
-        const opts = models.map((m) => {
+        const option = ({ item: m, label }: { item: (typeof models)[number]; label: string }): HTMLOptionElement => {
             const o = document.createElement("option");
             o.value = m.path;
-            o.textContent = m.name + (m.missing ? "（文件找不到）" : m.inWardrobe ? "" : "（只在工坊）");
+            o.textContent = label + (m.missing ? "（文件找不到）" : m.inWardrobe ? "" : "（只在工坊）");
             o.disabled = m.missing;
             return o;
-        });
+        };
+        const group = (label: string, list: { item: (typeof models)[number]; label: string }[]): HTMLOptGroupElement => {
+            const g = document.createElement("optgroup");
+            g.label = label;
+            g.append(...list.map(option));
+            return g;
+        };
+        // same grouping as the wardrobe menu: Phrolova first, then each Snowbreak character, then the rest
+        const groups = groupWardrobe(models);
+        const opts: HTMLElement[] = [];
+        if (groups.phrolova.length) opts.push(group(PHROLOVA, groups.phrolova));
+        for (const g of groups.snowbreak) opts.push(group(g.character, g.items));
+        if (groups.others.length) opts.push(group("其他", groups.others));
         modelSelect.replaceChildren(...opts);
         const current = cast.selected?.member.path ?? null;
         if (!models.some((m) => m.path === current)) {
