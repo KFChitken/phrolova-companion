@@ -16,6 +16,7 @@ import { MmdStandardMaterialBuilder } from "babylon-mmd/esm/Loader/mmdStandardMa
 import { RegisterPmxLoader } from "babylon-mmd/esm/Loader/pmxLoader";
 import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeModelAnimation";
 import { VmdLoader } from "babylon-mmd/esm/Loader/vmdLoader";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
 import type { MmdModel } from "babylon-mmd/esm/Runtime/mmdModel";
 import { MmdRuntime } from "babylon-mmd/esm/Runtime/mmdRuntime";
@@ -24,6 +25,9 @@ import { MmdWasmInstanceTypeSPR } from "babylon-mmd/esm/Runtime/Optimized/Instan
 import { GetMmdWasmInstance } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmInstance";
 import { MultiPhysicsRuntime } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/Impl/multiPhysicsRuntime";
 import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdBulletPhysics";
+
+import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
+import { classifyMaterial, PART_LABEL } from "./renderStyle";
 
 RegisterPmxLoader();
 RegisterMmdOutlineRenderer();
@@ -48,6 +52,14 @@ export interface Stage {
     hasIdleMotion: boolean;
     /** 模型里所有表情名（createMmdModel 会裁掉元数据，所以先记下来） */
     morphNames: string[];
+    /** Bones moved by physics (hair, skirt, chest...), recorded before createMmdModel strips the metadata */
+    physicsBones: Set<string>;
+    /** How the camera frames her: visible scene height at her depth, its centre, and the camera target */
+    view: { height: number; centerY: number; target: Vector3 } | null;
+    /** Parts that can be hidden (one per material) and the model's own hide/show switches */
+    parts: ModelParts;
+    /** The meshes that draw each part */
+    partMeshes: Map<string, AbstractMesh[]>;
 }
 
 export async function createStage(canvas: HTMLCanvasElement, opts: { physics: boolean }): Promise<Stage> {
@@ -95,7 +107,22 @@ export async function createStage(canvas: HTMLCanvasElement, opts: { physics: bo
     window.addEventListener("resize", () => engine.resize());
     engine.runRenderLoop(() => scene.render());
 
-    return { engine, scene, camera, sun, hemi, runtime, model: null, mesh: null, hasIdleMotion: false, morphNames: [] };
+    return {
+        engine,
+        scene,
+        camera,
+        sun,
+        hemi,
+        runtime,
+        model: null,
+        mesh: null,
+        hasIdleMotion: false,
+        morphNames: [],
+        physicsBones: new Set(),
+        view: null,
+        parts: { parts: [], kinds: [], switches: [], unseen: [] },
+        partMeshes: new Map()
+    };
 }
 
 export async function loadModel(stage: Stage, pmxPath: string, physics: boolean): Promise<void> {
@@ -106,6 +133,15 @@ export async function loadModel(stage: Stage, pmxPath: string, physics: boolean)
     container.addAllToScene();
     const mesh = container.meshes[0] as MmdMesh;
     stage.morphNames = mesh.metadata.morphs.map((m) => m.name);
+    if (physics) {
+        // physicsMode 0 = follows its bone; 1 and 2 = simulated
+        const bones = mesh.metadata.bones;
+        for (const body of mesh.metadata.rigidBodies) {
+            const bone = bones[body.boneIndex];
+            if (body.physicsMode !== 0 && bone) stage.physicsBones.add(bone.name);
+        }
+    }
+    recordParts(stage, mesh);
     const model = stage.runtime.createMmdModel(mesh, {
         materialProxyConstructor: MmdStandardMaterialProxy,
         buildPhysics: physics
@@ -117,6 +153,33 @@ export async function loadModel(stage: Stage, pmxPath: string, physics: boolean)
     // 方便在开发者工具里查看这个模型实际用的骨骼和表情名
     console.info("[弗洛洛] 骨骼:", model.runtimeBones.map((b) => b.name).join(", "));
     console.info("[弗洛洛] 表情:", stage.morphNames.join(", "));
+}
+
+/**
+ * Every material is a part that can be hidden: the loader gives each material its own mesh. Recorded before
+ * createMmdModel, which strips the metadata. A model with a single material has nothing to hide separately.
+ */
+function recordParts(stage: Stage, mesh: MmdMesh): void {
+    const { materials, meshes, morphs } = mesh.metadata;
+    const keys = partKeys(materials.map((m) => m.name));
+    const partMeshes = new Map<string, AbstractMesh[]>();
+    if (materials.length > 1) {
+        for (const m of meshes) {
+            const index = m.material ? materials.indexOf(m.material) : -1;
+            if (index < 0) continue;
+            const list = partMeshes.get(keys[index]!) ?? [];
+            list.push(m);
+            partMeshes.set(keys[index]!, list);
+        }
+    }
+    const parts = keys.filter((k) => partMeshes.has(k));
+    stage.partMeshes = partMeshes;
+    stage.parts = {
+        parts,
+        kinds: parts.map((k) => PART_LABEL[classifyMaterial(k)]),
+        switches: findPartSwitches(morphs, keys),
+        unseen: keys.filter((k, i) => partMeshes.has(k) && materials[i]!.alpha === 0)
+    };
 }
 
 export async function loadIdleMotion(stage: Stage, vmdPath: string): Promise<void> {
@@ -171,5 +234,7 @@ function frameCamera(stage: Stage): void {
     const tan = Math.tan(stage.camera.fov / 2);
     const dist = Math.max((height * 1.06) / 2 / tan, (halfWidth * 1.1) / (tan * aspect));
     stage.camera.position.set(0, centerY, -dist);
-    stage.camera.setTarget(new Vector3(0, centerY, 0));
+    const target = new Vector3(0, centerY, 0);
+    stage.camera.setTarget(target);
+    stage.view = { height: 2 * dist * tan, centerY, target };
 }
