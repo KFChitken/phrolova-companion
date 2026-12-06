@@ -55,9 +55,10 @@ REFERENCE_CLIPS: tuple[RefClip, ...] = (
     # 入队 2
     RefClip("微笑", "smile.wav", _WIKI + "1753325550808933635.wav",
             "喏，没忘记指挥棒的手感吧？"),
-    # 心声 4, its last sentence (she laughs first)
-    RefClip("轻笑", "chuckle.wav", _WIKI + "1753324765479616326.wav",
-            "哈哈，那个音乐厅老板的话或许没错，我大概是有些疯了吧。", start=30.44, end=40.01),
+    # 关于会长, its second half. (心声 4's last sentence opens with a laugh; lines starting
+    # with 哈 then often came out garbled.)
+    RefClip("轻笑", "chuckle-2.wav", _WIKI + "1753325292762204984.wav",
+            "呵，在此基础上，心知肚明的互相利用，反而会让人心安，不是吗？", start=7.51, end=16.31),
     # 心声 5, its first two sentences
     RefClip("害羞", "shy.wav", _WIKI + "1753324765759507165.wav",
             "好了，全部说出来了……别想太多，这些话已经存在很久了。", start=1.54, end=10.59),
