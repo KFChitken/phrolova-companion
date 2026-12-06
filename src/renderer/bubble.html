@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:" />
+    <title>弗洛洛的气泡</title>
+    <style>
+      /*
+       * A speech bubble beside her head. The window is 260×220 (BUBBLE_WINDOW in src/shared/bubble.ts); the
+       * tail's tip is 12px in from its bottom corner on her side, the box starts 8px to the side of the tip and
+       * its bottom edge is 13px above it (TAIL), with 14px kept free at the other edges for the shadow (BOX_MARGIN).
+       */
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; user-select: none; cursor: default; }
+      :root {
+        --bg: #ffffff; --line: rgba(16, 24, 40, 0.13); --ink: #1c1e22; --ink-dim: #8a9099;
+        --accent: #2f6bff; --accent-2: #19b5ff; --shadow: rgba(15, 20, 30, 0.16);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root { --bg: #25272c; --line: rgba(255, 255, 255, 0.14); --ink: #eceef2; --ink-dim: #8b919c; --accent: #4d86ff; --accent-2: #2cc2ff; --shadow: rgba(0, 0, 0, 0.5); }
+      }
+      #bubble {
+        position: absolute; inset: 0;
+        filter: drop-shadow(0 3px 7px var(--shadow));
+        opacity: 0; transform: scale(0.88); transform-origin: 0 100%;
+        transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.25);
+      }
+      #bubble.left { transform-origin: 100% 100%; }
+      #bubble.show { opacity: 1; transform: none; }
+      #bubble.faded { opacity: 0; transition-duration: 0.4s; }
+      #box {
+        position: absolute; left: 20px; bottom: 25px; box-sizing: border-box;
+        max-width: 226px; max-height: 181px; overflow: hidden;
+        padding: 8px 13px 9px; border-radius: 16px;
+        background: var(--bg); border: 1px solid var(--line); color: var(--ink);
+        font: 13px/1.55 -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+        white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty;
+      }
+      #bubble.left #box { left: auto; right: 20px; }
+      #box::before {
+        /* the thin blue-cyan line along the top edge, as in the chat windows */
+        content: ""; position: absolute; left: 14px; right: 14px; top: -1px; height: 2px; border-radius: 2px;
+        background: linear-gradient(90deg, var(--accent), var(--accent-2)); opacity: 0.8;
+      }
+      #tail { position: absolute; left: 10px; bottom: 11px; width: 46px; height: 20px; overflow: visible; }
+      #bubble.left #tail { left: auto; right: 10px; transform: scaleX(-1); }
+      #tail .fill { fill: var(--bg); }
+      #tail .edge { fill: none; stroke: var(--line); stroke-width: 1; stroke-linejoin: round; }
+      #bubble.thinking #text { color: var(--ink-dim); letter-spacing: 2px; animation: breathe 1.2s ease-in-out infinite; }
+      @keyframes breathe { 50% { opacity: 0.5; } }
+    </style>
+  </head>
+  <body>
+    <div id="bubble">
+      <div id="box"><span id="text"></span></div>
+      <!-- the tail: from the box's bottom edge down to its tip near the window's corner (drawn for the right side,
+           mirrored for the left); drawn after the box so its fill covers the box's border where the two meet -->
+      <svg id="tail" viewBox="0 0 46 20" aria-hidden="true">
+        <path class="fill" d="M26 2 L42 2 L42 6 Q22 15 2 19 Q15 13 26 6 Z" />
+        <path class="edge" d="M26 6 Q15 13 2 19 Q22 15 42 6" />
+      </svg>
+    </div>
+    <script type="module" src="./src/bubble.ts"></script>
+  </body>
+</html>

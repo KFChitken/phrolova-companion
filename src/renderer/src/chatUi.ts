@@ -1,12 +1,16 @@
-// The pet's side of talking: the input bar at her feet and the speech bubble above her head.
+// The pet's side of talking: the input bar at her feet and what goes in the speech bubble beside her head.
 // Replies arrive sentence by sentence; each one is shown on its own, with her expression and action.
+// The #bubble element here holds what she is saying; the bubble itself is its own window next to her head
+// (so it never covers her face), kept in step with #bubble and with where her mouth is on screen.
 // When the voice feature reports playback, the bubble follows the voice instead of its own timer.
-import type { Action, ChatEvent, ChatSource, Emotion, SendMeta } from "../../shared/chat";
+import type { Action, BubbleState, ChatEvent, ChatSource, Emotion, HeadAnchor, SendMeta } from "../../shared/chat";
 
 /** What the bubble asks the model on screen to do (null when no model is loaded) */
 export interface Actor {
     setEmotion(e: Emotion): void;
     doAction(a: Action): void;
+    /** Where her mouth is in the window, for the bubble's tail (null when the model has no head bone) */
+    speechAnchor(): HeadAnchor | null;
 }
 
 /** Handle for the input bar; the voice feature uses addAccessory / submit for its microphone button */
@@ -165,6 +169,46 @@ export function setupChatUi(els: {
                 break;
         }
     });
+
+    // ---------- the bubble window ----------
+
+    let sentState = "";
+    let sentAnchor: HeadAnchor | null = null;
+
+    function sendAnchor(force: boolean): void {
+        const a = els.actor()?.speechAnchor() ?? null;
+        if (!a) return;
+        const moved = !sentAnchor || Math.abs(a.x - sentAnchor.x) + Math.abs(a.y - sentAnchor.y) + Math.abs(a.r - sentAnchor.r) >= 1;
+        if (!force && !moved) return;
+        sentAnchor = { x: Math.round(a.x), y: Math.round(a.y), r: Math.round(a.r) };
+        api.bubbleAnchor(sentAnchor);
+    }
+
+    /** Pass on whatever changed #bubble (or the fade-out when she hides), whoever changed it */
+    function syncBubble(): void {
+        const s: BubbleState = {
+            text: bubble.textContent ?? "",
+            show: bubble.classList.contains("show"),
+            thinking: bubble.classList.contains("thinking"),
+            faded: document.body.classList.contains("faded")
+        };
+        const key = JSON.stringify(s);
+        if (key === sentState) return;
+        // the position first, so the bubble appears in the right place
+        if (s.show) sendAnchor(true);
+        sentState = key;
+        api.bubbleState(s);
+    }
+    new MutationObserver(syncBubble).observe(bubble, { attributes: true, attributeFilter: ["class"], childList: true, characterData: true, subtree: true });
+    new MutationObserver(syncBubble).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    syncBubble();
+
+    // while it is up, the tail follows her head (idle sway, turning, nodding, being carried)
+    const follow = (): void => {
+        if (bubble.classList.contains("show")) sendAnchor(false);
+        window.requestAnimationFrame(follow);
+    };
+    window.requestAnimationFrame(follow);
 
     // ---------- input bar ----------
 

@@ -10,7 +10,7 @@
       canvas { width: 100%; height: 100%; display: block; outline: none; }
       body { transition: opacity .4s; }
       body.faded { opacity: 0; }
-      /* Chat-app style speech bubble and input bar; light or dark with the system appearance */
+      /* Chat-app style input bar; light or dark with the system appearance */
       :root {
         --glass: rgba(255, 255, 255, 0.9); --glass-line: rgba(16, 24, 40, 0.08); --ink: #1c1e22; --ink-dim: #8a9099;
         --accent: #2f6bff; --accent-2: #19b5ff;
@@ -18,22 +18,8 @@
       @media (prefers-color-scheme: dark) {
         :root { --glass: rgba(32, 34, 39, 0.9); --glass-line: rgba(255, 255, 255, 0.1); --ink: #eceef2; --ink-dim: #8b919c; --accent: #4d86ff; --accent-2: #2cc2ff; }
       }
-      #bubble {
-        position: absolute; left: 50%; top: 6%; transform: translateX(-50%) translateY(4px);
-        max-width: 78%; padding: 8px 13px; border-radius: 16px;
-        background: var(--glass); color: var(--ink); font: 13px/1.55 -apple-system, "PingFang SC", sans-serif;
-        border: 1px solid var(--glass-line); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
-        backdrop-filter: blur(14px) saturate(1.5);
-        opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; white-space: pre-wrap; text-align: center;
-      }
-      #bubble::before {
-        /* a thin blue-cyan line along the top edge */
-        content: ""; position: absolute; left: 14px; right: 14px; top: -1px; height: 2px; border-radius: 2px;
-        background: linear-gradient(90deg, var(--accent), var(--accent-2)); opacity: 0.8;
-      }
-      #bubble.show { opacity: 1; transform: translateX(-50%); }
-      #bubble.thinking { color: var(--ink-dim); letter-spacing: 2px; animation: breathe 1.2s ease-in-out infinite; }
-      @keyframes breathe { 50% { opacity: 0.55; } }
+      /* What she is saying; shown by the speech bubble window beside her head (bubble.html), not here */
+      #bubble { display: none; }
       #chat-input {
         position: absolute; left: 12px; right: 12px; bottom: 10px; margin: 0;
         display: none; flex-direction: column; gap: 6px;
