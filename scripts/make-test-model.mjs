@@ -11,7 +11,9 @@
 // round = a smooth, rounded mannequin (tubes, balls and ellipsoids with smooth normals, skin-coloured, with a chest
 // and a nose) instead of flat quads, so render presets with soft shading, self-shadow and ambient occlusion have curved
 // surfaces to show on. Same bones as the other options; best with legs.
-// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round]
+// wings = a last material 翼 with wings far wider than her and a crown standing tall above her head (the pet window
+// must grow around them, see shared/fit.ts); not with round.
+// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--wings]
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -144,6 +146,13 @@ export function makeTestModel(outPath, opts = {}) {
 
     const verts = []; // { pos, bone, normal? }
     const indicesByMat = opts.face ? [[], [], [], []] : [[], [], []];
+    if (opts.wings && !opts.round) {
+        const mat = indicesByMat.push([]) - 1;
+        // spread wide and a little upward from her back, and a crown twice as tall as her head
+        segs.push({ bone: upper, a: [1.2, 13.5, 0.6], b: [11, 16, 0.6], width: 3.2, mat, z: 0.6 });
+        segs.push({ bone: upper, a: [-1.2, 13.5, 0.6], b: [-11, 16, 0.6], width: 3.2, mat, z: 0.6 });
+        segs.push({ bone: head, a: [0, 18.2, 0], b: [0, 23.5, 0], width: 0.9, mat, z: 0 });
+    }
     const quadOf = {}; // key → first vertex index (corners: 0 top-left, 1 bottom-left, 2 bottom-right, 3 top-right)
     // round: the eye / brow / mouth quads sit just in front of the curved face
     const faceZ = (x, y) => {
@@ -244,6 +253,7 @@ export function makeTestModel(outPath, opts = {}) {
               { name: "髪", diffuse: [0.75, 0.8, 0.78, 1] },
               ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1] }] : [])
           ];
+    if (opts.wings && !opts.round) materials.push({ name: "翼", diffuse: [0.2, 0.2, 0.35, 1] });
     w.i32(materials.length);
     materials.forEach((m, i) => {
         w.text(m.name);
@@ -568,5 +578,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
         process.exit(1);
     }
     const flag = (f) => process.argv.includes(`--${f}`);
-    console.log(makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round") }));
+    console.log(
+        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), wings: flag("wings") })
+    );
 }

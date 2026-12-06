@@ -10,6 +10,9 @@
 //       press-and-drag moves her window, lifts her, and she falls back down when let go
 //   8. carried: arms lift; hiding fades out, hides the window and stops rendering; showing brings her back
 //   9. falling onto a window below, following it when it moves, falling again when it closes; chest spring and squat
+//   9b. a model with wide wings and a tall crown: the window grows around them at the same scale (nothing at its
+//       edges is cut off), keeps her feet on the ground, still fits when she turns, remembers the size for next time,
+//       and shrinks back when the wings are hidden
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -170,6 +173,24 @@ const opaquePixels = (app) =>
         return n;
     });
 
+/** Pixels of her drawn on the outermost 2 px of the pet window: anything there is probably cut off */
+const edgePixels = (app) =>
+    app.evaluate(async ({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛");
+        if (!win) return -1;
+        const image = await win.webContents.capturePage();
+        const { width, height } = image.getSize();
+        const bitmap = image.toBitmap(); // BGRA
+        let n = 0;
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                if (x >= 2 && y >= 2 && x < width - 2 && y < height - 2) continue;
+                if (bitmap[(y * width + x) * 4 + 3] > 20) n++;
+            }
+        }
+        return n;
+    });
+
 async function setSlider(panel, index, value) {
     await panel.evaluate(
         ([i, v]) => {
@@ -307,6 +328,62 @@ try {
     const restored = await opaquePixels(run.app);
     // the face sits in front of the body, so showing it adds few pixels; breathing and sway move her a little
     check(near(restored, before, before * 0.05), `she is drawn whole again, hair included (${before} → ${restored} pixels)`);
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
+    // ---------- the window fits the whole model ----------
+    console.log("Fitting the window to the model");
+    const wingsPath = join(modelDir, "翼模型.pmx");
+    makeTestModel(wingsPath, { wings: true, legs: true });
+    const wingsConfig = { models: [{ name: "翼模型", path: wingsPath }], currentModel: wingsPath, renderStyle: "mmd" };
+    writeFileSync(configPath, JSON.stringify(wingsConfig, null, 2));
+    run = await launch();
+    let fitHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+    const waitForWidth = async (test) => {
+        let st = await fitHooks("return h.state()");
+        for (let i = 0; i < 50 && !test(st.bounds.width); i++) {
+            await sleep(200);
+            st = await fitHooks("return h.state()");
+        }
+        await sleep(600); // reframed, metrics reported
+        return fitHooks("return h.state()");
+    };
+    let fitted = await waitForWidth((w) => w > 340);
+    check(fitted.bounds.width > 600 && fitted.bounds.height > 700, `the window grows around the wings and the crown (340x600 → ${fitted.bounds.width}x${fitted.bounds.height})`);
+    check((await edgePixels(run.app)) === 0, "nothing is cut off at the window edges");
+    // the M preset shows her height (head bone 16 × 1.13) plus 6% in 600 pixels, wings or not
+    const presetScale = (16 * 1.13 * 1.06) / 600;
+    check(
+        near(fitted.metrics.worldPerPx, presetScale, presetScale * 0.01),
+        `she is drawn at the preset's scale (${presetScale.toFixed(4)} → ${fitted.metrics.worldPerPx.toFixed(4)} units per pixel)`
+    );
+    const feetY = (st) => st.bounds.y + st.bounds.height * st.metrics.footRatio;
+    const ground = (st) => st.workArea.y + st.workArea.height;
+    check(fitted.perch?.kind === "ground" && near(feetY(fitted), ground(fitted), 2), `her feet stay on the ground (gap ${(ground(fitted) - feetY(fitted)).toFixed(1)})`);
+    check(fitted.bounds.x >= fitted.workArea.x && fitted.bounds.x + fitted.bounds.width <= fitted.workArea.x + fitted.workArea.width, "the wider window stays on the screen");
+    const savedExtent = readConfig().modelExtents?.[wingsPath];
+    check(savedExtent?.radius > 10 && savedExtent?.top > 23, `the measured size is remembered for this model (reach ${savedExtent?.radius?.toFixed(1)}, top ${savedExtent?.top?.toFixed(1)})`);
+    await fitHooks("h.turnTo(a)", 90);
+    await sleep(1500);
+    check((await edgePixels(run.app)) === 0, "turned sideways, she still fits");
+    await fitHooks("h.turnTo(a)", 0);
+    await sleep(1200);
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
+    run = await launch();
+    fitHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+    const restarted = await fitHooks("return h.state()");
+    check(
+        restarted.bounds.width === fitted.bounds.width && restarted.bounds.height === fitted.bounds.height && (await edgePixels(run.app)) === 0,
+        `next time she starts at that size, nothing cut off (${restarted.bounds.width}x${restarted.bounds.height})`
+    );
+    await fitHooks("h.setParts(a)", { hidden: ["翼"], switchesOn: [] });
+    const shrunk = await waitForWidth((w) => w === 340);
+    check(shrunk.bounds.width === 340 && shrunk.bounds.height === 600, `with the wings hidden the window shrinks back (${shrunk.bounds.width}x${shrunk.bounds.height})`);
+    check(near(feetY(shrunk), ground(shrunk), 2), "and her feet stay on the ground");
+    await fitHooks("h.setParts(a)", { hidden: [], switchesOn: [] });
+    await waitForWidth((w) => w > 340);
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 
@@ -1336,11 +1413,13 @@ try {
     );
     const workshopDir = join(work, "workshop");
     run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir });
-    const petConfig = JSON.stringify({ ...readConfig(), windowPos: undefined });
+    // where the pet stands and how big its models measure are the pet's own doing
+    const petState = (c) => JSON.stringify({ ...c, windowPos: undefined, modelExtents: undefined });
+    const petConfig = petState(readConfig());
     await workshopSmoke({ run, check, sleep, workshopDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
-    check(JSON.stringify({ ...readConfig(), windowPos: undefined }) === petConfig, "the pet's config.json is not touched by the workshop");
+    check(petState(readConfig()) === petConfig, "the pet's config.json is not touched by the workshop");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 } catch (err) {

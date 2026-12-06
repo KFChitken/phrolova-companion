@@ -3,6 +3,7 @@ import { armPoseFor, chestFor, partChoiceFor } from "../../shared/config";
 import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
 import { attachParts } from "./modelParts";
+import { attachFit, startFrame } from "./fit";
 import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
@@ -337,7 +338,12 @@ async function boot(): Promise<void> {
     // Parts hidden from the "隐藏部件" window, applied before the first frame so they never flash
     const parts = attachParts(stage, partChoiceFor(config, config.currentModel));
     api.reportParts(stage.parts);
-    api.onParts((choice) => parts.apply(choice));
+    // the window is sized to what shows: hiding wings makes it smaller again
+    let fit: { remeasure(): void } | null = null;
+    api.onParts((choice) => {
+        parts.apply(choice);
+        fit?.remeasure();
+    });
     api.onPartsBlink((target) => parts.blink(target));
 
     if (config.renderStyle === "snowbreak") {
@@ -354,7 +360,10 @@ async function boot(): Promise<void> {
             console.error("待机动作加载失败", err);
         }
     }
+    // the size the window had for this model last time (wings, crowns, long hair), so she starts at the right size
+    await startFrame(stage);
     const motion = attachMotion(stage, config.rotation);
+    fit = attachFit(stage, motion);
     const behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel), motion });
     currentBehavior = behavior;
     const mouth = attachMouth(stage, behavior, voice);
@@ -375,6 +384,7 @@ async function boot(): Promise<void> {
     const sendMetrics = (): void => api.reportMetrics(motion.metrics());
     sendMetrics();
     window.addEventListener("resize", () => window.setTimeout(sendMetrics, 50));
+    api.onPetFrame(() => window.setTimeout(sendMetrics, 50));
 
     // Tuning panel: apply slider changes live, and report status once a second
     api.onArmPose((pose) => behavior.setArmPose(pose));

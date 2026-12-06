@@ -57,6 +57,8 @@ export interface Motion {
     onRotationSettled(cb: (degrees: number) => void): void;
     /** Window layout the main process needs: where her feet are and how big a scene unit is on screen */
     metrics(): { footRatio: number; worldPerPx: number };
+    /** The camera framing changed (stage.view, see stage.ts framePet): follow the window from the new one */
+    reframe(): void;
 }
 
 export function attachMotion(stage: Stage, initialDegrees: number): Motion {
@@ -72,9 +74,9 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
     mesh.parent = pivot;
     mesh.rotationQuaternion = null;
 
-    const view = stage.view!;
-    const camBase = stage.camera.position.clone();
-    const targetBase = view.target.clone();
+    let view = stage.view!;
+    let camBase = view.position.clone();
+    let targetBase = view.target.clone();
 
     // ---- turning ----
     let degrees = wrapDegrees(initialDegrees);
@@ -89,8 +91,9 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
     const pos = { x: window.screenX, y: window.screenY };
     let origin = { ...pos };
     window.companion.onPos((p) => {
-        // a jump (back to the corner, onto another screen) is a teleport, not a movement the physics should feel
-        if (Math.hypot(p.x - pos.x, p.y - pos.y) > 200) {
+        // a jump (back to the corner, onto another screen, or the window resized around her) is a teleport, not a
+        // movement the physics should feel
+        if (p.jump || Math.hypot(p.x - pos.x, p.y - pos.y) > 200) {
             origin.x += p.x - pos.x;
             origin.y += p.y - pos.y;
         }
@@ -103,11 +106,15 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
     /** What the scene follows: the same, smoothed (see FOLLOW_SMOOTHING) */
     const felt = new Vector3(0, 0, 0);
     const feltVelocity = { x: 0, y: 0 };
-    window.addEventListener("resize", () => {
-        // keep the current offset when the window changes size (the scale of a pixel changes)
+    /** Keep the current offset when the window changes size or the framing changes (the scale of a pixel changes) */
+    function rescale(): void {
+        view = stage.view!;
+        camBase = view.position.clone();
+        targetBase = view.target.clone();
         worldPerPx = view.height / window.innerHeight;
         origin = { x: pos.x - offset.x / worldPerPx, y: pos.y + offset.y / worldPerPx };
-    });
+    }
+    window.addEventListener("resize", rescale);
 
     // ---- carried / falling / landing ----
     let isHeld = false;
@@ -282,6 +289,7 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
             // feet are at scene y = 0
             const topY = view.centerY + view.height / 2;
             return { footRatio: topY / view.height, worldPerPx };
-        }
+        },
+        reframe: rescale
     };
 }
