@@ -47,6 +47,23 @@ export function rampColor(v: number, softness: number, depth: number, shade: RGB
     }) as RGB;
 }
 
+/** PMX material flags that concern shadows: casts on the floor, casts on the model, receives from the model */
+export const PMX_GROUND_SHADOW = 0x02;
+export const PMX_CAST_SELF_SHADOW = 0x04;
+export const PMX_RECEIVE_SELF_SHADOW = 0x08;
+
+/**
+ * Whether a material should keep its own toon texture even under soft shading: the model's author made it look the
+ * same in any light. Two signs of that: a toon texture with no shade at all (one colour top to bottom, like the
+ * eyes' toon_no.png on Phrolova), or a material kept out of every shadow (no floor shadow, not casting, not receiving:
+ * eye whites, eye highlights, blush, effects). `ends` is unknown (null) until the toon texture has been read.
+ */
+export function keepsOwnShading(flag: number, ends: { shade: RGB; lit: RGB } | null): boolean {
+    if ((flag & (PMX_GROUND_SHADOW | PMX_CAST_SELF_SHADOW | PMX_RECEIVE_SELF_SHADOW)) === 0) return true;
+    if (!ends) return false;
+    return [0, 1, 2].every((i) => Math.abs(ends.shade[i]! - ends.lit[i]!) <= 2 / 255);
+}
+
 /** A 1 × RAMP_SIZE RGBA texture of the gradient, bottom row first (v = 0) */
 export function rampPixels(softness: number, depth: number, shade: RGB, lit: RGB = [1, 1, 1]): Uint8Array {
     const out = new Uint8Array(RAMP_SIZE * 4);

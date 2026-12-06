@@ -50,6 +50,7 @@ import type { ModelParts } from "../../../shared/parts";
 import type { LightSettings, RenderSettings } from "../../../shared/workshop";
 import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
 import { partsOf, toLocalUrl } from "../stage";
+import { PMX_CAST_SELF_SHADOW, PMX_GROUND_SHADOW, PMX_RECEIVE_SELF_SHADOW } from "../../../shared/shading";
 import { SoftShading } from "./shading";
 
 RegisterPmxLoader();
@@ -97,7 +98,7 @@ export interface LoadedModel {
     partMeshes: Map<string, AbstractMesh[]>;
     info: ModelInfo;
     /** Every material, with the outline it came with */
-    materials: { material: MmdStandardMaterial; color: Color3; width: number; outline: boolean }[];
+    materials: { material: MmdStandardMaterial; color: Color3; width: number; outline: boolean; flag: number }[];
     container: AssetContainer;
     /** Her height at rest (from the vertices: bounding boxes of skinned meshes can be far too big) */
     height: number;
@@ -253,8 +254,12 @@ export class WorkshopScene {
 
     /** One more model on the stage (the others stay) */
     async addModel(path: string): Promise<LoadedModel> {
+        // the PMX material flags say which shadows each part takes part in (eyes and faces are often kept out)
+        const builder = new MmdStandardMaterialBuilder();
+        const flags = new Map<unknown, number>();
+        builder.afterBuildSingleMaterial = (material, _index, info) => flags.set(material, info.flag);
         const container = await LoadAssetContainerAsync(toLocalUrl(path), this.scene, {
-            pluginOptions: { mmdmodel: { materialBuilder: new MmdStandardMaterialBuilder(), loggingEnabled: true } }
+            pluginOptions: { mmdmodel: { materialBuilder: builder, loggingEnabled: true } }
         });
         container.addAllToScene();
         const mesh = container.meshes[0] as MmdMesh;
@@ -292,10 +297,13 @@ export class WorkshopScene {
                 seen.add(mat);
                 for (const t of mat.getActiveTextures()) if (t.name) textures.add(t.name.split(/[\\/]/).pop()!.split("?")[0]!);
                 if ("outlineColor" in mat) {
-                    materials.push({ material: mat, color: mat.outlineColor.clone(), width: mat.outlineWidth, outline: mat.renderOutline });
+                    const flag = flags.get(mat) ?? PMX_GROUND_SHADOW | PMX_CAST_SELF_SHADOW | PMX_RECEIVE_SELF_SHADOW;
+                    materials.push({ material: mat, color: mat.outlineColor.clone(), width: mat.outlineWidth, outline: mat.renderOutline, flag });
                 }
             }
-            this.shadows.addShadowCaster(m, false);
+            // a part casts a shadow if its author let it cast one, on the floor or on the model
+            const flag = mat ? flags.get(mat) : undefined;
+            if (flag === undefined || (flag & (PMX_GROUND_SHADOW | PMX_CAST_SELF_SHADOW)) !== 0) this.shadows.addShadowCaster(m, false);
         }
         const info: ModelInfo = {
             name: meta.header.modelName || path.split(/[\\/]/).pop()!,
@@ -405,7 +413,7 @@ export class WorkshopScene {
     /**
      * The main light casts shadows when the floor shows them (灯光 → 影子) or her body does (渲染 → 明暗 → 身上的影子).
      * A shadow on her own curved body needs its own bias (and a depth range fitted to her), or it speckles where the
-     * light grazes the skin.
+     * light grazes the skin. Each part follows its PMX flags, as in MMD.
      */
     private syncShadows(): void {
         const l = this.lightSettings;
@@ -426,7 +434,14 @@ export class WorkshopScene {
         }
         this.shadows.bias = self ? 0.006 : 0.002;
         this.shadows.normalBias = self ? 0.05 : 0.02;
-        for (const cur of this.models) for (const m of [cur.mesh, ...cur.mesh.getChildMeshes(false)]) m.receiveShadows = self;
+        // only the parts the model's author lets receive them (faces and eyes usually do not)
+        for (const cur of this.models) {
+            const flags = new Map<unknown, number>(cur.materials.map((m) => [m.material, m.flag]));
+            for (const m of [cur.mesh, ...cur.mesh.getChildMeshes(false)]) {
+                const flag = flags.get(m.material) ?? PMX_RECEIVE_SELF_SHADOW;
+                m.receiveShadows = self && (flag & PMX_RECEIVE_SELF_SHADOW) !== 0;
+            }
+        }
     }
 
     // ---------- rendering ----------
@@ -468,7 +483,7 @@ export class WorkshopScene {
                 shading = new SoftShading(this.scene);
                 this.shadings.set(model, shading);
             }
-            shading.apply(model.materials.map((m) => m.material), r.shading === "soft", r.softness, r.shadowDepth);
+            shading.apply(model.materials, r.shading === "soft", r.softness, r.shadowDepth);
         }
         this.syncShadows();
         this.applyAo(r);
