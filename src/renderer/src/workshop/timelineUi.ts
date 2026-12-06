@@ -2,6 +2,9 @@
 // and playing motions opened from files (those only play, pause, scrub and hand a frame over to be edited).
 // With several people on the stage each gets a row: her own keyframes or the motion opened on her. One playhead and
 // one ▶ play them all together; the buttons (打关键帧, 过渡, 循环...) work on the selected one's row.
+// A dance's camera and music get a row each (镜头 / 音乐): they go by the same playhead, can be switched off or taken
+// away, and the music can be moved earlier or later. With either one there, everything loops together at the
+// length of the longest part, so the dance and its song start again together.
 // While a motion plays the MMD runtime moves them (physics included); when it stops, the pose at the playhead goes
 // back to the editor, so what you see is what you edit.
 import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
@@ -12,6 +15,7 @@ import { emptyTimeline, endFrame, FPS, poseAt, SPEEDS, sortKeys, type TimelineDa
 import type { Actor, FileMotion } from "./cast";
 import type { PoseEditor } from "./editor";
 import { timelineAnimation } from "./files";
+import type { StageMedia } from "./media";
 import type { WorkshopScene } from "./scene";
 import { el, toast } from "./ui";
 
@@ -26,6 +30,15 @@ export interface TimelineDeps {
     setTimeline: (a: Actor, t: TimelineData) => void;
     /** Show a pose on someone (the selected one: in the editor) */
     showPose: (a: Actor, pose: PoseData) => void;
+    /** The dance's camera and music */
+    media: StageMedia;
+    /** 「音乐…」 */
+    pickMusic: () => void;
+}
+
+/** An opened motion's name, with the face files played on top of it */
+function motionTitle(m: FileMotion): string {
+    return m.faces?.length ? `${m.name} + ${m.faces.join(" + ")}` : m.name;
 }
 
 export class TimelineUi {
@@ -47,6 +60,7 @@ export class TimelineUi {
     private frameLabel = document.getElementById("tl-frame")!;
     private takeBtn = document.getElementById("tl-take") as HTMLButtonElement;
     private clearBtn = document.getElementById("tl-clear") as HTMLButtonElement;
+    private musicBtn = document.getElementById("tl-music") as HTMLButtonElement;
     private clearArmed = 0;
 
     constructor(private deps: TimelineDeps) {
@@ -63,9 +77,15 @@ export class TimelineUi {
         });
         this.takeBtn.addEventListener("click", () => this.takeFrame());
         this.clearBtn.addEventListener("click", () => this.clear());
+        this.musicBtn.addEventListener("click", () => deps.pickMusic());
         this.track.addEventListener("pointerdown", (e) => this.scrubStart(e));
         window.addEventListener("resize", () => this.render());
         deps.scene.scene.onAfterRenderObservable.add(() => this.tick());
+        // the dance's camera and music go by the playhead (the runtime has already moved on this frame)
+        deps.scene.scene.onBeforeRenderObservable.add(() => {
+            const frame = this.playingNow ? this.currentFrame() : this.frame;
+            deps.media.update(frame, this.playingNow, deps.scene.runtime.timeScale);
+        });
         this.render();
     }
 
@@ -98,10 +118,33 @@ export class TimelineUi {
         return a.member.timeline.keys.length ? endFrame(a.member.timeline) : 0;
     }
 
+    /** The camera and music are there: everything loops together at the longest part */
+    private song(): boolean {
+        const m = this.deps.media;
+        return !!m.camera || !!m.music;
+    }
+
+    /** The camera's and the music's lengths */
+    private mediaLengths(): number[] {
+        const m = this.deps.media;
+        return [m.camera?.frames ?? 0, m.musicEnd()];
+    }
+
+    /** The longest part on the stage, in frames */
+    private total(): number {
+        return Math.max(0, ...this.deps.actors().map((a) => this.lengthOf(a)), ...this.mediaLengths());
+    }
+
     /** Frames shown across the track */
     span(): number {
-        const end = Math.max(0, ...this.deps.actors().map((a) => this.lengthOf(a)));
-        return Math.max(FPS * 5, Math.ceil((end + FPS) / FPS) * FPS);
+        return Math.max(FPS * 5, Math.ceil((this.total() + FPS) / FPS) * FPS);
+    }
+
+    /** How many rows the timeline has (people, then the camera and the music) */
+    rowCount(): number {
+        const n = this.deps.actors().length;
+        const m = this.deps.media;
+        return Math.max(1, n) + (m.camera ? 1 : 0) + (m.music ? 1 : 0);
     }
 
     private x(frame: number): number {
@@ -125,16 +168,21 @@ export class TimelineUi {
         const actors = this.deps.actors();
         const sel = this.deps.selected();
         const many = actors.length > 1;
+        const media = this.deps.media;
         this.keysBox.replaceChildren();
         this.labels.replaceChildren();
-        this.labels.hidden = !many;
         const rows = many ? actors : sel ? [sel] : [];
+        const extra = (media.camera ? 1 : 0) + (media.music ? 1 : 0);
+        const count = rows.length + extra;
+        const labelled = many || extra > 0;
+        this.labels.hidden = !labelled;
+        const place = (i: number): string => `top:${(i * 100) / count}%;height:${100 / count}%`;
         rows.forEach((a, i) => {
-            const row = el("div", { cls: `tl-row${many && a === sel ? " sel" : ""}`, style: `top:${(i * 100) / rows.length}%;height:${100 / rows.length}%`, data: { actor: String(a.id) } });
+            const row = el("div", { cls: `tl-row${many && a === sel ? " sel" : ""}`, style: place(i), data: { actor: String(a.id) } });
             this.keysBox.append(row);
             this.row(row, a, a === sel);
-            if (many) {
-                const what = a.fileMotion ? a.fileMotion.name : a.member.timeline.keys.length ? `关键帧 ${a.member.timeline.keys.length} 个` : "没有动作";
+            if (labelled) {
+                const what = a.fileMotion ? motionTitle(a.fileMotion) : a.member.timeline.keys.length ? `关键帧 ${a.member.timeline.keys.length} 个` : "没有动作";
                 const label = el(
                     "div",
                     { cls: `tl-label${a === sel ? " sel" : ""}`, title: "点这里选她", data: { actor: String(a.id) } },
@@ -146,6 +194,9 @@ export class TimelineUi {
                 this.labels.append(label);
             }
         });
+        let next = rows.length;
+        if (media.camera) this.cameraRow(place(next++));
+        if (media.music) this.musicRow(place(next++));
         const file = sel?.fileMotion ?? null;
         const keys = sortKeys(this.t.keys);
         const selKey = keys.find((k) => k.frame === this.selected);
@@ -160,15 +211,107 @@ export class TimelineUi {
         this.takeBtn.disabled = !file && !this.playingNow;
         this.playBtn.textContent = this.playingNow ? "❚❚" : "▶";
         this.playBtn.title = many ? "大家一起播放 / 暂停（空格）" : "播放 / 暂停（空格）";
-        this.playBtn.disabled = !actors.some((a) => a.rig && (a.fileMotion || a.member.timeline.keys.length >= 2));
+        this.playBtn.disabled = !this.song() && !actors.some((a) => a.rig && (a.fileMotion || a.member.timeline.keys.length >= 2));
+        this.musicBtn.textContent = media.music ? "换音乐…" : "音乐…";
         this.drawHead();
+    }
+
+    // ---------- the camera and music rows ----------
+
+    private cameraRow(style: string): void {
+        const media = this.deps.media;
+        const cam = media.camera!;
+        const row = el("div", { cls: "tl-row media", style, data: { media: "camera" } });
+        row.append(
+            el("div", {
+                cls: `tl-file cam${media.follow ? "" : " off"}`,
+                style: `width:${this.x(cam.frames)}px`,
+                textContent: media.follow ? `镜头「${cam.name}」` : `镜头「${cam.name}」（没在跟：勾上左边的「跟镜头」）`
+            })
+        );
+        this.keysBox.append(row);
+        const follow = el("input", { type: "checkbox", checked: media.follow, data: { act: "follow" } });
+        follow.addEventListener("change", () => media.setFollow(follow.checked));
+        const remove = el("button", { cls: "x", textContent: "×", title: "不要这个镜头（画面停在现在的地方）", data: { act: "remove" } });
+        remove.addEventListener("click", () => media.clearCamera());
+        this.labels.append(
+            el(
+                "div",
+                { cls: "tl-label media", data: { media: "camera" }, title: cam.name },
+                el("span", { cls: "who", textContent: "🎥 镜头" }),
+                el("span", { cls: "what", textContent: ` · ${cam.name}` }),
+                el("label", { cls: "mini", title: "画面跟着这个镜头走（拖一下画面就会退出）" }, follow, "跟镜头"),
+                remove
+            )
+        );
+    }
+
+    private musicRow(style: string): void {
+        const media = this.deps.media;
+        const music = media.music!;
+        const row = el("div", { cls: "tl-row media", style, data: { media: "music" } });
+        const start = media.offset;
+        const left = this.x(Math.max(0, start));
+        const width = Math.max(4, this.x(start + music.frames) - left);
+        const shift = start === 0 ? "" : ` · ${start > 0 ? "推后" : "提前"} ${(Math.abs(start) / FPS).toFixed(2)} 秒`;
+        const bar = el("div", {
+            cls: `tl-file music${media.musicOn ? "" : " off"}`,
+            style: `left:${left}px;width:${width}px`,
+            textContent: `音乐「${music.name}」${shift}${media.musicOn ? "" : "（关着）"}`,
+            title: "左右拖动：音乐提前或推后（按住 Shift 拖得更细）"
+        });
+        bar.addEventListener("pointerdown", (e) => this.dragMusic(e, bar));
+        row.append(bar);
+        this.keysBox.append(row);
+        const on = el("input", { type: "checkbox", checked: media.musicOn, data: { act: "on" } });
+        on.addEventListener("change", () => media.setMusicOn(on.checked));
+        const nudge = (label: string, frames: number, title: string): HTMLElement => {
+            const b = el("button", { cls: "nudge", textContent: label, title, data: { act: frames < 0 ? "earlier" : "later" } });
+            b.addEventListener("click", () => media.shift(frames));
+            return b;
+        };
+        const remove = el("button", { cls: "x", textContent: "×", title: "不要这首音乐", data: { act: "remove" } });
+        remove.addEventListener("click", () => media.clearMusic());
+        this.labels.append(
+            el(
+                "div",
+                { cls: "tl-label media", data: { media: "music" }, title: music.name },
+                el("span", { cls: "who", textContent: "🎵 音乐" }),
+                el("span", { cls: "what", textContent: ` · ${music.name}` }),
+                el("label", { cls: "mini", title: "放 / 不放音乐" }, on, "放"),
+                nudge("◀", -1, "音乐提前一帧（1/30 秒）"),
+                nudge("▶", 1, "音乐推后一帧（1/30 秒）"),
+                remove
+            )
+        );
+    }
+
+    /** Drag the music's bar: it starts earlier or later */
+    private dragMusic(e: PointerEvent, bar: HTMLElement): void {
+        e.stopPropagation();
+        e.preventDefault();
+        const media = this.deps.media;
+        const from = media.offset;
+        const x0 = e.clientX;
+        const perPx = this.span() / Math.max(1, this.track.clientWidth);
+        bar.setPointerCapture(e.pointerId);
+        const move = (ev: PointerEvent): void => {
+            const scale = ev.shiftKey ? 0.2 : 1;
+            media.setOffset(from + (ev.clientX - x0) * perPx * scale);
+        };
+        const up = (): void => {
+            bar.removeEventListener("pointermove", move);
+            bar.removeEventListener("pointerup", up);
+        };
+        bar.addEventListener("pointermove", move);
+        bar.addEventListener("pointerup", up);
     }
 
     /** One person's row: the selected one's keyframes can be dragged; the others' are shown */
     private row(row: HTMLElement, a: Actor, editable: boolean): void {
         const file = a.fileMotion;
         if (file) {
-            row.append(el("div", { cls: "tl-file", style: `width:${this.x(file.animation.endFrame)}px`, textContent: `打开的动作「${file.name}」（只能播放）` }));
+            row.append(el("div", { cls: "tl-file", style: `width:${this.x(file.animation.endFrame)}px`, textContent: `打开的动作「${motionTitle(file)}」（只能播放）` }));
             if (editable && this.deps.actors().length === 1) {
                 row.append(el("div", { cls: "tl-hint", textContent: `正在播放打开的动作「${file.name}」：可以播放、暂停、拖进度，「取出这一帧」后接着改。` }));
             }
@@ -211,7 +354,7 @@ export class TimelineUi {
 
     private drawHead(): void {
         this.head.style.left = `${this.x(this.frame)}px`;
-        const total = Math.max(0, ...this.deps.actors().map((a) => this.lengthOf(a)));
+        const total = this.total();
         this.frameLabel.textContent = `第 ${Math.round(this.frame)} 帧 · ${(this.frame / FPS).toFixed(2)} 秒 / 共 ${(total / FPS).toFixed(1)} 秒`;
     }
 
@@ -357,10 +500,9 @@ export class TimelineUi {
         a.loop = loop;
         // loop by taking the time modulo the length (no jump back to 0: the physics would reset every round)
         const runtimeAnimation = model.runtimeAnimations.get(handle);
-        const duration = a.duration;
-        if (runtimeAnimation && duration > 0) {
+        if (runtimeAnimation && a.duration > 0) {
             const animate = runtimeAnimation.animate.bind(runtimeAnimation);
-            runtimeAnimation.animate = (t: number): void => animate(loop ? t % duration : Math.min(t, duration));
+            runtimeAnimation.animate = (t: number): void => animate(this.localFrame(a, t));
         }
         this.deps.scene.runtime.setManualAnimationDuration(Number.MAX_SAFE_INTEGER);
     }
@@ -375,9 +517,30 @@ export class TimelineUi {
         rig.playing = false;
     }
 
+    /**
+     * Where someone's part is at runtime time `t`: on her own she loops at her length; with a camera or music
+     * everyone goes by the whole's loop (a short keyframe loop still loops on its own), waiting at her last frame
+     * for the rest to finish.
+     */
+    private localFrame(a: Actor, t: number): number {
+        const d = a.duration;
+        if (this.song()) {
+            const g = this.wrap(t);
+            return a.loop && !a.fileMotion ? g % d : Math.min(g, d);
+        }
+        return a.loop ? t % d : Math.min(t, d);
+    }
+
+    /** Runtime time to the timeline's frame */
+    private wrap(t: number): number {
+        const d = this.length();
+        if (!d) return t;
+        return this.loops() ? t % d : Math.min(t, d);
+    }
+
     async play(): Promise<void> {
         const runtime = this.deps.scene.runtime;
-        let any = false;
+        let any = this.song();
         for (const a of this.deps.actors()) {
             if (!a.rig) continue;
             if (a.fileMotion) {
@@ -393,6 +556,7 @@ export class TimelineUi {
             return;
         }
         if (!this.loops() && this.frame >= this.length()) this.frame = 0;
+        runtime.setManualAnimationDuration(Number.MAX_SAFE_INTEGER);
         runtime.timeScale = this.t.speed;
         await runtime.seekAnimation(this.frame, true);
         await runtime.playAnimation();
@@ -406,6 +570,7 @@ export class TimelineUi {
         runtime.pauseAnimation();
         this.playingNow = false;
         this.frame = this.currentFrame();
+        this.deps.media.update(this.frame, false, runtime.timeScale);
         // back to editing, showing the pose where it stopped (opened motions stay where they are)
         for (const a of this.deps.actors()) {
             if (a.fileMotion || !a.handle) continue;
@@ -415,22 +580,19 @@ export class TimelineUi {
         this.render();
     }
 
-    /** Everyone attached: the longest part, and whether anything loops */
+    /** Everyone attached (and the camera and music): the longest part, and whether it loops */
     private attached(): Actor[] {
         return this.deps.actors().filter((a) => a.handle && a.rig);
     }
     private length(): number {
-        return Math.max(0, ...this.attached().map((a) => a.duration));
+        return Math.max(0, ...this.attached().map((a) => a.duration), ...this.mediaLengths());
     }
     private loops(): boolean {
-        return this.attached().some((a) => a.loop);
+        return this.song() || this.attached().some((a) => a.loop);
     }
 
     private currentFrame(): number {
-        const t = this.deps.scene.runtime.currentFrameTime;
-        const d = this.length();
-        if (!d) return t;
-        return this.loops() ? t % d : Math.min(t, d);
+        return this.wrap(this.deps.scene.runtime.currentFrameTime);
     }
 
     private tick(): void {
@@ -441,12 +603,12 @@ export class TimelineUi {
     }
 
     /** Open a motion from a file on the selected person: everyone plays from the start; nothing goes into her keyframes */
-    async openFileMotion(name: string, animation: MmdAnimation): Promise<void> {
+    async openFileMotion(name: string, animation: MmdAnimation, faces: string[] = []): Promise<void> {
         const a = this.deps.selected();
         if (!a?.rig) return;
         this.pause();
         this.stopFileMotion(a);
-        a.fileMotion = { name, animation };
+        a.fileMotion = { name, animation, ...(faces.length ? { faces } : {}) };
         this.frame = 0;
         this.selected = null;
         this.attach(a, animation, true);

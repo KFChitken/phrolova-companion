@@ -11,7 +11,19 @@ import { FACE_PRESETS, resolvePreset } from "../src/shared/faces.ts";
 import { curlAngles, fingerBones } from "../src/shared/hands.ts";
 import { poseAt, slerp, type TimelineData } from "../src/shared/timeline.ts";
 import { sortLibrary } from "../src/shared/workshop.ts";
-import { besideFile, ensureLibrary, libraryEntry, libraryFile, listKind, newFileName, readSidecar, shotName } from "../src/main/workshopFiles.ts";
+import {
+    besideFile,
+    COMPANION_MAX_VMD,
+    ensureLibrary,
+    findCompanions,
+    libraryEntry,
+    libraryFile,
+    listKind,
+    newFileName,
+    readSidecar,
+    shotName,
+    vmdCounts
+} from "../src/main/workshopFiles.ts";
 
 test("bones get Chinese labels, sides and fingers included", () => {
     assert.equal(boneLabel("左ひじ"), "左手肘");
@@ -179,4 +191,99 @@ test("only the workshop's own .json counts as a sidecar, and an older one is mar
     assert.equal(readSidecar(vpd, "motion"), null, "a pose sidecar is not a motion's");
     utimesSync(libraryFile(root, "pose", "a", ".json")!, new Date(2020, 1, 1), new Date(2020, 1, 1));
     assert.equal(readSidecar(vpd, "pose")?.["stale"], true);
+});
+
+/** A .vmd with this many bone, expression and camera keyframes (all zero bytes: only the counts matter here) */
+function vmdBytes(bones: number, morphs: number, cameras: number, version2 = true): Buffer {
+    const head = Buffer.alloc(30);
+    head.write(version2 ? "Vocaloid Motion Data 0002" : "Vocaloid Motion Data file", "latin1");
+    const count = (n: number): Buffer => {
+        const b = Buffer.alloc(4);
+        b.writeUInt32LE(n);
+        return b;
+    };
+    return Buffer.concat([
+        head,
+        Buffer.alloc(version2 ? 20 : 10),
+        count(bones),
+        Buffer.alloc(bones * 111),
+        count(morphs),
+        Buffer.alloc(morphs * 23),
+        count(cameras),
+        Buffer.alloc(cameras * 61),
+        count(0),
+        count(0)
+    ]);
+}
+
+test("a .vmd's counts tell a camera file and a face file from a motion", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vmd-"));
+    const at = (n: string): string => join(dir, n);
+    writeFileSync(at("dance.vmd"), vmdBytes(5, 2, 0));
+    writeFileSync(at("camera.vmd"), vmdBytes(0, 0, 7));
+    writeFileSync(at("old.vmd"), vmdBytes(3, 0, 0, false));
+    writeFileSync(at("short.vmd"), vmdBytes(2, 0, 0).subarray(0, 50 + 4 + 2 * 111)); // old files end after the bones
+    writeFileSync(at("not.vmd"), "hello");
+    assert.deepEqual(vmdCounts(at("dance.vmd")), { bones: 5, morphs: 2, cameras: 0 });
+    assert.deepEqual(vmdCounts(at("camera.vmd")), { bones: 0, morphs: 0, cameras: 7 });
+    assert.deepEqual(vmdCounts(at("old.vmd")), { bones: 3, morphs: 0, cameras: 0 });
+    assert.deepEqual(vmdCounts(at("short.vmd")), { bones: 2, morphs: 0, cameras: 0 });
+    assert.equal(vmdCounts(at("not.vmd")), null);
+    assert.equal(vmdCounts(at("missing.vmd")), null);
+});
+
+test("a dance's camera, face file and music are found in its folder", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dance-"));
+    const at = (n: string): string => join(dir, n);
+    const found = (n: string): string[] => findCompanions(at(n)).map((c) => `${c.kind}:${c.name}${c.ext}`);
+    writeFileSync(at("motion.vmd"), vmdBytes(10, 0, 0));
+    writeFileSync(at("lip.vmd"), vmdBytes(0, 4, 0));
+    writeFileSync(at("Camera v2.vmd"), vmdBytes(0, 0, 9));
+    writeFileSync(at("song.WAV"), "RIFF");
+    writeFileSync(at("readme.txt"), "x");
+    assert.deepEqual(found("motion.vmd"), ["camera:Camera v2.vmd", "face:lip.vmd", "audio:song.wav"]);
+    assert.equal(findCompanions(at("motion.vmd"))[0]!.file, at("Camera v2.vmd"));
+    // opening the camera itself: its music comes along
+    assert.deepEqual(found("Camera v2.vmd"), ["audio:song.wav"]);
+    // two cameras: the one called camera
+    writeFileSync(at("extra.vmd"), vmdBytes(0, 0, 3));
+    assert.deepEqual(found("motion.vmd").filter((c) => c.startsWith("camera")), ["camera:Camera v2.vmd"]);
+    // two people's motions: the face file could be either one's, so it is left alone
+    writeFileSync(at("motion B.vmd"), vmdBytes(8, 0, 0));
+    assert.deepEqual(found("motion.vmd"), ["camera:Camera v2.vmd", "audio:song.wav"]);
+    // several songs: the one named like the motion
+    writeFileSync(at("other.mp3"), "x");
+    writeFileSync(at("motion B (instrumental).mp3"), "x");
+    assert.deepEqual(found("motion B.vmd").filter((c) => c.startsWith("audio")), ["audio:motion B (instrumental).mp3"]);
+
+    // a motion with its own camera keeps it
+    const own = mkdtempSync(join(tmpdir(), "dance-"));
+    writeFileSync(join(own, "all.vmd"), vmdBytes(4, 1, 5));
+    writeFileSync(join(own, "cam.vmd"), vmdBytes(0, 0, 5));
+    assert.deepEqual(findCompanions(join(own, "all.vmd")), []);
+
+    // a whole collection in one folder: nothing is paired
+    const many = mkdtempSync(join(tmpdir(), "motions-"));
+    for (let i = 0; i < COMPANION_MAX_VMD; i++) writeFileSync(join(many, `m${i}.vmd`), vmdBytes(1, 0, 0));
+    writeFileSync(join(many, "camera.vmd"), vmdBytes(0, 0, 1));
+    writeFileSync(join(many, "song.mp3"), "x");
+    assert.deepEqual(findCompanions(join(many, "m0.vmd")), []);
+});
+
+test("a pack that keeps the motion, camera and music in folders of their own is found too", () => {
+    const pack = mkdtempSync(join(tmpdir(), "pack-"));
+    const at = (...p: string[]): string => join(pack, ...p);
+    mkdirSync(at("モーション"));
+    mkdirSync(at("カメラ"));
+    writeFileSync(at("モーション", "dance.vmd"), vmdBytes(10, 0, 0));
+    writeFileSync(at("モーション", "lip.vmd"), vmdBytes(0, 3, 0));
+    writeFileSync(at("カメラ", "cam.vmd"), vmdBytes(0, 0, 4));
+    writeFileSync(at("song.mp3"), "x");
+    const found = (): string[] => findCompanions(at("モーション", "dance.vmd")).map((c) => `${c.kind}:${c.file.slice(pack.length + 1)}`);
+    assert.deepEqual(found(), ["camera:カメラ/cam.vmd", "face:モーション/lip.vmd", "audio:song.mp3"]);
+    // not above the library's own folder (that is where all the user's motions are)
+    assert.deepEqual(findCompanions(at("モーション", "dance.vmd"), pack).map((c) => c.kind), ["face"]);
+    // a folder with many folders beside it is not a pack
+    for (let i = 0; i < 9; i++) mkdirSync(at(`other ${i}`));
+    assert.deepEqual(found(), ["face:モーション/lip.vmd"]);
 });

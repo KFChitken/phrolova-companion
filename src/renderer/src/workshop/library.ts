@@ -1,7 +1,10 @@
 // The left sidebar: what is saved in ~/Documents/弗洛洛工坊/ (poses, motions, light + render presets, screenshots).
 // Click to open, right-click to show in Finder or move to the Trash; the box at the bottom saves the current one
 // under a name. Poses and motions are MMD files, so .vpd / .vmd made elsewhere open too (「打开 .vpd / .vmd…」), and
-// a downloaded folder dropped into 姿势 / 动作 shows up as it is, under its folder's name.
+// a downloaded folder dropped into 姿势 / 动作 shows up as it is, under its folder's name. A dance opens with what came
+// with it in its folder: the camera, a face / lip-sync file (played on top) and the music.
+import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
+
 import type { CompanionApi } from "../../../preload/index";
 import { clonePose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
@@ -12,17 +15,19 @@ import {
     normalizeLight,
     normalizeRender,
     type PresetFile,
+    type StageCompanion,
     type WorkshopSettings
 } from "../../../shared/workshop";
 import type { PoseEditor } from "./editor";
-import { animationPose, motionContent, motionFile, poseFile, readMotion, readPose, sidecarTimeline } from "./files";
+import { animationPose, faceOnly, motionContent, motionFile, poseFile, readMotion, readPose, sidecarTimeline, withFaces } from "./files";
+import type { StageMedia } from "./media";
 import type { Rig } from "./rig";
 import type { WorkshopScene } from "./scene";
 import type { TimelineUi } from "./timelineUi";
 import { el, toast } from "./ui";
 
 type WorkshopApi = CompanionApi["workshop"];
-type FileData = { kind: "pose" | "motion"; name: string; data: Uint8Array; sidecar: Record<string, unknown> | null };
+type FileData = { kind: "pose" | "motion"; name: string; data: Uint8Array; sidecar: Record<string, unknown> | null; companions?: StageCompanion[] };
 
 export interface LibraryDeps {
     api: WorkshopApi;
@@ -40,6 +45,8 @@ export interface LibraryDeps {
     setMotionName: (name: string) => void;
     /** Lights / render settings were replaced (a preset): apply them and refresh the panel */
     lookChanged: () => void;
+    /** The dance's camera and music */
+    media: StageMedia;
     showTimeline: () => void;
     screenshot: () => Promise<void>;
 }
@@ -208,8 +215,8 @@ export class Library {
             return;
         }
         const opened = await this.openFile(r as FileData);
-        // a file from elsewhere has no picture: take one of how it looks on her, the first time
-        if (opened && !item.thumb && (item.kind === "pose" || item.kind === "motion")) this.thumbLater(item);
+        // a file from elsewhere has no picture: take one of how it looks on her, the first time (a camera moves no one)
+        if (opened === true && !item.thumb && (item.kind === "pose" || item.kind === "motion")) this.thumbLater(item);
     }
 
     private thumbLater(item: LibraryItem): void {
@@ -244,8 +251,8 @@ export class Library {
         toast(`打开了姿势「${name}」${note}${this.missingNote(fitted.missingBones, fitted.missingMorphs)}`, 4200);
     }
 
-    /** A pose or motion file, from the library or from anywhere (import). True when it was opened. */
-    async openFile(f: FileData): Promise<boolean> {
+    /** A pose or motion file, from the library or from anywhere (import). True when it was opened ("camera": a dance's camera). */
+    async openFile(f: FileData): Promise<boolean | "camera"> {
         const rig = this.deps.rig();
         if (!rig) {
             toast("先打开一个模型");
@@ -283,30 +290,39 @@ export class Library {
             // made elsewhere (or edited elsewhere since): play it, scrub it, take a frame out of it
             const animation = await readMotion(this.deps.scene.scene, f.name, f.data);
             const content = motionContent(animation);
-            if (content === "camera" || content === "empty") {
-                toast(
-                    content === "camera"
-                        ? `「${f.name}」是镜头动作：只动摄像机、不动人，工坊还不会播镜头。舞蹈一般把人物动作和镜头分成两个文件，打开人物的那个就行。`
-                        : `「${f.name}」里没有能让人动的内容（没有骨骼和表情）。`,
-                    6000
-                );
+            if (content === "empty") {
+                toast(`「${f.name}」里没有能让人动的内容（没有骨骼、表情和镜头）。`, 6000);
                 return false;
             }
+            if (content === "camera") return await this.openCamera(f, animation);
             if (content === "pose") {
                 // poses are often shared as a .vmd of one frame: it goes to the editor like a .vpd
                 this.openPose(f.name, animationPose(animation), "（这个 .vmd 只有一帧，是个姿势，可以直接改）");
                 return true;
             }
-            const names = new Set(rig.bones.map((b) => b.name));
-            const morphs = new Set(rig.morphNames);
-            const missingBones = [...animation.boneTracks, ...animation.movableBoneTracks].map((t) => t.name).filter((n) => !names.has(n));
-            const missingMorphs = animation.morphTracks.map((t) => t.name).filter((n) => !morphs.has(n));
+            // only expressions while a body motion plays on her: they go on top of it
+            const body = this.deps.timeline.fileMotion;
+            if (faceOnly(animation) && body && !faceOnly(body.animation)) {
+                const faces = [...(body.faces ?? []).filter((n) => n !== f.name), f.name];
+                const merged = withFaces(body.name, body.animation, [animation]);
+                await this.deps.timeline.openFileMotion(body.name, merged, faces);
+                toast(`「${f.name}」只有表情：叠在「${body.name}」上一起播${this.missingNote([], this.lacking(animation).morphs)}`, 4200);
+                return true;
+            }
+            const set = await this.openSet(f, animation);
+            const played = set.faces.length ? withFaces(f.name, animation, set.faces.map((x) => x.animation)) : animation;
             this.deps.showTimeline();
-            await this.deps.timeline.openFileMotion(f.name, animation);
-            const camera = animation.cameraTrack.frameNumbers.length ? "（里面带的镜头动作不播）" : "";
+            await this.deps.timeline.openFileMotion(
+                f.name,
+                played,
+                set.faces.map((x) => x.name)
+            );
+            const lack = this.lacking(played);
+            const came = set.opened.length ? `，一起打开了同一文件夹里的${set.opened.join("、")}（时间轴上可以关掉）` : "";
+            const failed = set.failed.length ? `；${set.failed.join("、")}打不开，没放` : "";
             toast(
-                `正在播放「${f.name}」：这是别处做的动作，可以播放、拖动进度、「取出这一帧」来改${camera}${this.missingNote([...new Set(missingBones)], [...new Set(missingMorphs)])}`,
-                5200
+                `正在播放「${f.name}」${came}${failed}${set.stale}：这是别处做的动作，可以播放、拖动进度、「取出这一帧」来改${this.missingNote(lack.bones, lack.morphs)}`,
+                set.opened.length || set.stale ? 7000 : 5200
             );
             return true;
         } catch (e) {
@@ -316,6 +332,85 @@ export class Library {
         } finally {
             this.busy = false;
         }
+    }
+
+    /** The bones and expressions a motion moves that this model does not have */
+    private lacking(a: MmdAnimation): { bones: string[]; morphs: string[] } {
+        const rig = this.deps.rig();
+        if (!rig) return { bones: [], morphs: [] };
+        const names = new Set(rig.bones.map((b) => b.name));
+        const morphs = new Set(rig.morphNames);
+        return {
+            bones: [...new Set([...a.boneTracks, ...a.movableBoneTracks].map((t) => t.name).filter((n) => !names.has(n)))],
+            morphs: [...new Set(a.morphTracks.map((t) => t.name).filter((n) => !morphs.has(n)))]
+        };
+    }
+
+    /** A camera file (only moves the camera): it becomes the stage's camera, the music in its folder comes too */
+    private async openCamera(f: FileData, animation: MmdAnimation): Promise<"camera"> {
+        const set = await this.openSet(f, null);
+        this.deps.media.setCamera(f.name, animation, null);
+        this.deps.showTimeline();
+        const music = set.opened.length ? `，还有同一文件夹里的${set.opened.join("、")}` : "";
+        const someone = this.deps.timeline.fileMotion ? "" : "。人物的舞蹈动作是另一个 .vmd，打开它就会一起播";
+        toast(`换上了镜头「${f.name}」${music}：画面跟着镜头走，拖一下画面就退出${someone}`, 6000);
+        return "camera";
+    }
+
+    /**
+     * What came with a dance in its folder: face files (returned, to play on top), the camera and the music (onto the
+     * stage; ones already there from the same file stay as they are, with their settings). `motion`: the dance, whose
+     * own camera is used when the folder has none.
+     */
+    private async openSet(
+        f: FileData,
+        motion: MmdAnimation | null
+    ): Promise<{ faces: { name: string; animation: MmdAnimation }[]; opened: string[]; failed: string[]; stale: string }> {
+        const media = this.deps.media;
+        const api = this.deps.api;
+        const list = f.companions ?? [];
+        const faces: { name: string; animation: MmdAnimation }[] = [];
+        const opened: string[] = [];
+        const failed: string[] = [];
+        const read = async (c: StageCompanion): Promise<MmdAnimation | null> => {
+            const data = await api.companion(c.ref);
+            if (!data) return null;
+            try {
+                return await readMotion(this.deps.scene.scene, c.name, data);
+            } catch {
+                return null;
+            }
+        };
+        for (const c of list.filter((x) => x.kind === "face")) {
+            const a = await read(c);
+            if (a && faceOnly(a)) {
+                faces.push({ name: c.name, animation: a });
+                opened.push(`表情「${c.name}」`);
+            } else failed.push(`表情「${c.name}」`);
+        }
+        const camera = list.find((x) => x.kind === "camera");
+        if (camera && media.camera?.ref !== camera.ref) {
+            const a = await read(camera);
+            if (a && motionContent(a) === "camera") {
+                media.setCamera(camera.name, a, camera.ref);
+                opened.push(`镜头「${camera.name}」`);
+            } else failed.push(`镜头「${camera.name}」`);
+        } else if (!camera && motion && motion.cameraTrack.frameNumbers.length > 0) {
+            media.setCamera(`${f.name} 自带的镜头`, motion, null);
+            opened.push("它自带的镜头");
+        }
+        const music = list.find((x) => x.kind === "audio");
+        if (music && media.music?.ref !== music.ref) {
+            const data = await api.companion(music.ref);
+            if (data && (await media.setMusic(music.name, music.ref, data, music.ext))) opened.push(`音乐「${music.name}」`);
+            else failed.push(`音乐「${music.name}」`);
+        }
+        // what is on the stage from before and did not come with this one
+        const kept: string[] = [];
+        if (motion && media.camera && !camera && !motion.cameraTrack.frameNumbers.length) kept.push(`镜头「${media.camera.name}」`);
+        if (motion && media.music && !music) kept.push(`音乐「${media.music.name}」`);
+        const stale = kept.length ? `（${kept.join("和")}是之前打开的，不要的话在时间轴上点 ×）` : "";
+        return { faces, opened, failed, stale };
     }
 
     async importFile(): Promise<void> {

@@ -5,7 +5,7 @@
 //   timeline: two keyframes, scrub to the middle (in-between pose), play, pause; save the motion (.vmd + .json)
 //   a .vmd made elsewhere plays as it is, and 「取出这一帧」 hands its pose over to be edited
 //   a download dropped into 姿势 as a folder shows under its name; a one-frame .vmd in it opens as a pose and gets a
-//   picture; a camera-only .vmd says it moves no one instead of "playing"
+//   picture; a camera-only .vmd becomes the stage's camera (the view follows it), 「全身」 takes the view back, × drops it
 //   zoom 50 wheel steps toward her: no limit, the near plane keeps up, the camera never goes through her
 //   transparent background: the screenshot is a PNG with see-through pixels, at 2× the view
 //   looks (一键效果): 柔光写实 swaps every toon texture for the soft gradient, turns on self-shadow and ambient
@@ -15,6 +15,10 @@
 //   the ring moves her, the arrow turns her; 并排站 / 面对面; 看对方 turns her head to the other; copying the other's
 //   pose (and mirrored); ▶ plays her opened motion and the other's keyframes together; the line-up is saved; hiding
 //   and taking someone off the stage
+//   a dance's folder (motion + camera + face file + music): opening the motion brings the rest; the view follows the
+//   camera and the music plays with the playhead; dragging the view lets go of the camera, 跟镜头 takes it again;
+//   the music moves earlier / later (◀ ▶, dragging its bar) and switches off; a face file opened on its own goes on
+//   top of the motion playing; × takes the camera and the music away
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -42,20 +46,58 @@ function oneFrameVmd() {
     return out; // the counts after it (morphs, camera, light, shadow, IK) are all 0
 }
 
-/** A camera-only .vmd (dances ship one beside the dance): no bones, no expressions, two camera keys */
-function cameraVmd() {
-    const out = Buffer.alloc(30 + 20 + 4 * 3 + 2 * 61 + 4 * 3);
+/** A camera-only .vmd (dances ship one beside the dance): no bones, no expressions, camera keys [frame, distance] */
+function cameraVmd(keys = [[0, -45], [90, -45]]) {
+    const out = Buffer.alloc(30 + 20 + 4 * 3 + keys.length * 61 + 4 * 3);
     out.write("Vocaloid Motion Data 0002", 0, "latin1");
     let at = 58;
-    out.writeUInt32LE(2, at);
+    out.writeUInt32LE(keys.length, at);
     at += 4;
-    for (const frame of [0, 90]) {
+    for (const [frame, distance] of keys) {
         out.writeUInt32LE(frame, at);
-        out.writeFloatLE(-45, at + 4);
+        out.writeFloatLE(distance, at + 4);
         out.writeFloatLE(10, at + 12);
+        for (let i = 0; i < 24; i++) out[at + 32 + i] = i % 4 < 2 ? 20 : 107;
         out.writeUInt32LE(30, at + 56);
         at += 61;
     }
+    return out;
+}
+
+/** A face (lip-sync) .vmd: only the expression あ, opening over the first second */
+function faceVmd() {
+    const out = Buffer.alloc(30 + 20 + 4 + 4 + 2 * 23 + 4 * 4);
+    out.write("Vocaloid Motion Data 0002", 0, "latin1");
+    let at = 54;
+    out.writeUInt32LE(2, at);
+    at += 4;
+    for (const [frame, weight] of [[0, 0], [30, 1]]) {
+        Buffer.from([0x82, 0xa0]).copy(out, at); // あ in Shift_JIS
+        out.writeUInt32LE(frame, at + 15);
+        out.writeFloatLE(weight, at + 19);
+        at += 23;
+    }
+    return out;
+}
+
+/** A few seconds of a quiet tone, as a WAV */
+function wav(seconds) {
+    const rate = 8000;
+    const n = Math.round(seconds * rate);
+    const out = Buffer.alloc(44 + n * 2);
+    out.write("RIFF", 0, "latin1");
+    out.writeUInt32LE(36 + n * 2, 4);
+    out.write("WAVEfmt ", 8, "latin1");
+    out.writeUInt32LE(16, 16);
+    out.writeUInt16LE(1, 20);
+    out.writeUInt16LE(1, 22);
+    out.writeUInt32LE(rate, 24);
+    out.writeUInt32LE(rate * 2, 28);
+    out.writeUInt16LE(2, 32);
+    out.writeUInt16LE(16, 34);
+    out.write("data", 36, "latin1");
+    out.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i++) out.writeInt16LE(Math.round(Math.sin((i / rate) * 2 * Math.PI * 440) * 600), 44 + i * 2);
     return out;
 }
 
@@ -260,14 +302,20 @@ export async function workshopSmoke(t) {
     await sleep(1000);
     await click(ws.locator('.lib-item[data-name="镜头"]'));
     await sleep(1500);
-    const cam = await ws.evaluate(() => [window.__workshop.timeline.fileMotion, window.__workshop.rig.playing, document.getElementById("toast").textContent]);
-    check(cam[0] === null && !cam[1] && cam[2].includes("镜头动作"), "a camera-only .vmd says it moves no one instead of playing");
+    const cam = await ws.evaluate(() => {
+        const w = window.__workshop;
+        return { file: w.timeline.fileMotion, playing: w.rig.playing, camera: w.media.camera?.name ?? null, following: w.media.following, active: w.scene.scene.activeCamera?.name };
+    });
+    check(cam.file === null && !cam.playing && cam.camera === "镜头" && cam.following && cam.active === "dance-camera", "a camera-only .vmd becomes the stage's camera: the view follows it, no one moves");
+    check(await ws.locator('#tl-labels .tl-label[data-media="camera"] input[data-act="follow"]').isChecked(), "the timeline gets a 镜头 row with 跟镜头 on");
     check(qAngle(await boneR("左腕"), ARM_TURN) < 0.5, "…and the pose being edited is left as it was");
 
     // ---- zoom without limit ----
     const view = await ws.locator("#scene").boundingBox();
     await click(ws.locator('#toolbar [data-frame="full"]'));
     await sleep(800);
+    const handed = await ws.evaluate(() => [window.__workshop.media.following, window.__workshop.scene.scene.activeCamera?.name]);
+    check(!handed[0] && handed[1] === "camera" && !(await ws.locator('#tl-labels .tl-label[data-media="camera"] input[data-act="follow"]').isChecked()), "「全身」 takes the view back from the dance's camera");
     await ws.mouse.move(view.x + view.width / 2, view.y + view.height * 0.3);
     for (let i = 0; i < 50; i++) await ws.mouse.wheel(0, -100);
     await sleep(800);
@@ -277,6 +325,9 @@ export async function workshopSmoke(t) {
     await click(ws.locator('#toolbar [data-frame="full"]'));
     await sleep(800);
     check((await camera()).radius > 10, "「全身」 frames her again");
+    await click(ws.locator('#tl-labels .tl-label[data-media="camera"] button[data-act="remove"]'));
+    await sleep(500);
+    check((await ws.evaluate(() => !window.__workshop.media.camera)) && (await ws.locator("#tl-labels .tl-label[data-media]").count()) === 0, "× takes the camera away (its row goes)");
 
     // ---- transparent screenshot ----
     await click(ws.locator('#panel-tabs button[data-tab="light"]'));
@@ -383,6 +434,7 @@ export async function workshopSmoke(t) {
     check(Math.abs(petNow - petArm) < 4, `the pet's pose is untouched (${petArm.toFixed(1)}° → ${petNow.toFixed(1)}°)`);
 
     await castSmoke(t, ws, { click, clickAt, drag, sleep });
+    await danceSmoke(t, ws, { click, drag, sleep });
     return ws;
 }
 
@@ -542,4 +594,107 @@ async function castSmoke(t, ws, { click, clickAt, drag, sleep }) {
     await sleep(800);
     const left = await ws.evaluate(() => [window.__workshop.cast.actors.length, window.__workshop.scene.models.length, window.__workshop.settings.cast.length, !!window.__workshop.cast.selected?.rig]);
     check(left.join() === "1,1,1,true", "clicking × again takes her off the stage (her model is unloaded)");
+}
+
+async function danceSmoke(t, ws, { click, drag, sleep }) {
+    const { check, workshopDir, shots } = t;
+    // a dance as it comes from the internet: the motion, its camera, a lip-sync file and the song, in one folder
+    const dir = join(workshopDir, "动作", "舞蹈包");
+    mkdirSync(dir, { recursive: true });
+    copyFileSync(join(workshopDir, "动作", "别处的动作.vmd"), join(dir, "dance.vmd"));
+    writeFileSync(join(dir, "camera.vmd"), cameraVmd([[0, -60], [120, -15]]));
+    writeFileSync(join(dir, "face.vmd"), faceVmd());
+    writeFileSync(join(dir, "music.wav"), wav(3));
+    const media = () =>
+        ws.evaluate(() => {
+            const w = window.__workshop;
+            const m = w.media;
+            const a = m.music?.audio;
+            return {
+                camera: m.camera?.name ?? null,
+                music: m.music?.name ?? null,
+                following: m.following,
+                active: w.scene.scene.activeCamera?.name,
+                distance: m.mmdCamera.distance,
+                offset: m.offset,
+                musicOn: m.musicOn,
+                paused: a ? a.paused : null,
+                audioTime: a ? a.currentTime : null,
+                frame: w.timeline.frame,
+                playing: w.timeline.playing,
+                file: w.timeline.fileMotion?.name ?? null,
+                faces: w.timeline.fileMotion?.faces ?? [],
+                toast: document.getElementById("toast").textContent
+            };
+        });
+    const label = (kind) => ws.locator(`#tl-labels .tl-label[data-media="${kind}"]`);
+
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await sleep(1000);
+    await click(ws.locator('.lib-item[data-file="舞蹈包/dance.vmd"]'));
+    await sleep(2500);
+    let m = await media();
+    check(m.file === "dance" && m.camera === "camera" && m.music === "music" && m.faces.join() === "face", `opening a dance brings its camera, lip-sync file and music from its folder (${m.camera}, ${m.faces.join()}, ${m.music})`);
+    check(m.toast.includes("一起打开了") && m.toast.includes("音乐「music」"), "…and says what came along");
+    check((await label("camera").count()) === 1 && (await label("music").count()) === 1, "the timeline gets 镜头 and 音乐 rows");
+    check(m.playing && m.following && m.active === "dance-camera", "it plays with the view following the dance's camera");
+    const d0 = m.distance;
+    await sleep(1500);
+    m = await media();
+    check(Math.abs(m.distance - d0) > 0.5, `the camera moves with the playhead (distance ${d0.toFixed(1)} → ${m.distance.toFixed(1)})`);
+    check(m.paused === false && Math.abs(m.audioTime - (m.frame - m.offset) / 30) < 0.4, `the music plays with the playhead (music ${m.audioTime?.toFixed(2)} s, playhead ${(m.frame / 30).toFixed(2)} s)`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-dance.png") });
+
+    // dragging the view lets go of the camera; 跟镜头 takes it again
+    const view = await ws.locator("#scene").boundingBox();
+    const mid = { x: view.x + view.width * 0.5, y: view.y + view.height * 0.5 };
+    await drag(mid, [{ x: mid.x + 40, y: mid.y }, { x: mid.x + 80, y: mid.y + 10 }]);
+    await sleep(500);
+    m = await media();
+    check(!m.following && m.active === "camera" && m.playing && !(await label("camera").locator('input[data-act="follow"]').isChecked()), "dragging the view while it plays lets go of the dance's camera (still playing)");
+    await label("camera").locator('input[data-act="follow"]').check();
+    await sleep(400);
+    check((await media()).following, "「跟镜头」 follows it again");
+
+    // moving the music: a frame at a time, or dragging its bar
+    // (the rows are drawn again after each change: wait for that before the next click)
+    await click(label("music").locator('button[data-act="later"]'));
+    await sleep(800);
+    await click(label("music").locator('button[data-act="later"]'));
+    await sleep(800);
+    check((await media()).offset === 2, "▶ moves the music one frame later each time");
+    const bar = await ws.locator('#tl-keys .tl-row[data-media="music"] .tl-file').boundingBox();
+    await drag({ x: bar.x + 20, y: bar.y + bar.height / 2 }, [{ x: bar.x + 90, y: bar.y + bar.height / 2 }, { x: bar.x + 170, y: bar.y + bar.height / 2 }]);
+    await sleep(400);
+    m = await media();
+    check(m.offset > 12 && m.playing, `dragging the music's bar moves it later (${m.offset} frames), without stopping`);
+    await label("music").locator('input[data-act="on"]').uncheck();
+    await sleep(600);
+    m = await media();
+    check(m.playing && !m.musicOn && m.paused, "switching the music off silences it while the dance goes on");
+    await label("music").locator('input[data-act="on"]').check();
+    await sleep(800);
+    await click(ws.locator("#tl-play"));
+    await sleep(500);
+    m = await media();
+    check(!m.playing && m.paused, "pausing pauses the music too");
+
+    // a lip-sync file opened on its own goes on top of what plays (the camera and music from before stay, and it says so)
+    await click(ws.locator('.lib-item[data-name="别处的动作"]'));
+    await sleep(2000);
+    m = await media();
+    check(m.file === "别处的动作" && m.camera === "camera" && m.toast.includes("之前打开的"), "a motion from elsewhere keeps the stage's camera and music, and says they are from before");
+    await click(ws.locator('.lib-item[data-file="舞蹈包/face.vmd"]'));
+    await sleep(2000);
+    m = await media();
+    check(m.file === "别处的动作" && m.faces.join() === "face" && m.toast.includes("叠在"), "a face-only .vmd goes on top of the motion playing");
+
+    // × takes them away
+    await click(label("music").locator('button[data-act="remove"]'));
+    await sleep(800);
+    await click(label("camera").locator('button[data-act="remove"]'));
+    await sleep(500);
+    m = await media();
+    check(!m.camera && !m.music && m.active === "camera" && (await ws.locator("#tl-labels .tl-label[data-media]").count()) === 0, "× takes the camera and the music away (their rows go)");
+    if (m.playing) await click(ws.locator("#tl-play"));
 }

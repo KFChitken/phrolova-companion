@@ -142,7 +142,7 @@ export class PoseGizmo {
     }
 
     private project(p: Vector3): Screen {
-        const cam = this.deps.scene.camera;
+        const cam = this.deps.scene.view;
         const { w, h } = this.viewSize();
         const s = Vector3.Project(p, Matrix.IdentityReadOnly, cam.getTransformationMatrix(), cam.viewport.toGlobal(w, h));
         return { x: s.x, y: s.y, visible: s.z > 0 && s.z < 1 };
@@ -150,20 +150,20 @@ export class PoseGizmo {
 
     /** World units per screen pixel at a point's depth */
     private worldPerPx(p: Vector3): number {
-        const cam = this.deps.scene.camera;
+        const cam = this.deps.scene.view;
         const forward = cam.getForwardRay().direction;
-        const dist = Math.max(1e-4, Vector3.Dot(p.subtract(cam.position), forward));
+        const dist = Math.max(1e-4, Vector3.Dot(p.subtract(cam.globalPosition), forward));
         return (2 * dist * Math.tan(cam.fov / 2)) / Math.max(1, this.viewSize().h);
     }
 
     private ray(e: PointerEvent): { origin: Vector3; dir: Vector3 } {
         const rect = this.deps.scene.canvas.getBoundingClientRect();
-        const r = this.deps.scene.scene.createPickingRay(e.clientX - rect.left, e.clientY - rect.top, Matrix.Identity(), this.deps.scene.camera);
+        const r = this.deps.scene.scene.createPickingRay(e.clientX - rect.left, e.clientY - rect.top, Matrix.Identity(), this.deps.scene.view);
         return { origin: r.origin, dir: r.direction };
     }
 
     private viewDir(): Vector3 {
-        return this.deps.scene.camera.getForwardRay().direction.clone();
+        return this.deps.scene.view.getForwardRay().direction.clone();
     }
 
     private planeHit(e: PointerEvent, point: Vector3): Vector3 | null {
@@ -539,7 +539,7 @@ export class PoseGizmo {
             const dy = e.clientY - d.y;
             if (!d.moved && Math.hypot(dx, dy) < 2) return;
             d.moved = true;
-            const cam = this.deps.scene.camera;
+            const cam = this.deps.scene.view;
             const delta = trackball(dx, dy, cam.getDirection(Vector3.Up()), cam.getDirection(Vector3.Right()), 0.008);
             ed.setRotation(d.bone.name, toQuat(turnLocal(d.parentRot, d.local, delta)));
         } else if (d.kind === "ring") {

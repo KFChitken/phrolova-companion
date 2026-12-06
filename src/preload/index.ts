@@ -19,7 +19,7 @@ import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
-import type { LibraryItem, LibraryKind, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { LibraryItem, LibraryKind, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -81,6 +81,7 @@ interface WorkshopFile {
     name: string;
     data: Uint8Array;
     sidecar: Record<string, unknown> | null;
+    companions: StageCompanion[];
 }
 
 /** The workshop window (工坊). Its files live in ~/Documents/弗洛洛工坊/; the main process keeps them inside it. */
@@ -91,6 +92,10 @@ const workshop = {
     pickModel: (): Promise<{ path: string; models: WorkshopState["models"] } | null> => ipcRenderer.invoke("workshop:pick-model"),
     /** Open a .vpd / .vmd from anywhere */
     importFile: (): Promise<WorkshopFile | null> => ipcRenderer.invoke("workshop:import"),
+    /** The bytes of a file that came with a motion (its camera, face file or music), or of picked music */
+    companion: (ref: string): Promise<Uint8Array | null> => ipcRenderer.invoke("workshop:companion", ref),
+    /** 「音乐…」: pick a song from anywhere */
+    pickAudio: (): Promise<StageCompanion | null> => ipcRenderer.invoke("workshop:pick-audio"),
     list: (kind: LibraryKind): Promise<LibraryItem[]> => ipcRenderer.invoke("workshop:list", kind),
     /** `file`: a listed item's file (its path from the kind's folder) */
     read: (kind: LibraryKind, file: string): Promise<WorkshopFile | { preset: unknown } | null> => ipcRenderer.invoke("workshop:read", kind, file),

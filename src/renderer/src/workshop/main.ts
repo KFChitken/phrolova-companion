@@ -1,5 +1,5 @@
 // The workshop window: models from the wardrobe (or any PMX) on a stage of their own, to try lights, render looks,
-// expressions, poses and motions, alone or up to four together. Nothing here changes the pet: settings live in
+// expressions, poses and motions, alone or up to four together; a dance plays with its own camera and music. Nothing here changes the pet: settings live in
 // userData/workshop.json and files in ~/Documents/弗洛洛工坊/.
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 
@@ -15,6 +15,7 @@ import { type Actor, Cast } from "./cast";
 import { PoseEditor } from "./editor";
 import { PoseGizmo } from "./gizmo";
 import { Library, nameList } from "./library";
+import { StageMedia } from "./media";
 import { Panels } from "./panels";
 import { onViewPlane } from "./poseMath";
 import { toQuat } from "./rig";
@@ -64,6 +65,8 @@ async function start(): Promise<void> {
     busy.textContent = "正在准备…";
     const scene = await WorkshopScene.create(canvas);
     const cam = scene.camera;
+    // a dance's camera and music: rows of their own on the timeline
+    const media = new StageMedia(scene, () => layout());
 
     const editor = new PoseEditor(() => false);
     editor.symmetry = settings.symmetry;
@@ -114,9 +117,9 @@ async function start(): Promise<void> {
         undoBtn.disabled = !editor.canUndo;
         redoBtn.disabled = !editor.canRedo;
     };
-    /** The timeline grows a row per person */
+    /** The timeline grows a row per person (and for the camera and the music) */
     const layout = (): void => {
-        const n = cast.actors.length;
+        const n = timeline?.rowCount() ?? cast.actors.length;
         app.style.setProperty("--tl", n > 1 ? `${104 + 28 * n}px` : "132px");
         allBtn.hidden = cast.visible().length < 2;
         requestAnimationFrame(() => {
@@ -155,7 +158,7 @@ async function start(): Promise<void> {
             if (text !== null) busy.textContent = text;
         },
         settled: (_a, added) => {
-            if (!framedOnce && cast.actors.every((x) => x.rig)) {
+            if (!framedOnce && cast.actors.every((x) => x.rig) && !media.following) {
                 cam.alpha = -Math.PI / 2;
                 cam.beta = Math.PI / 2.1;
                 frame(cast.visible().length > 1 ? "all" : "full", false);
@@ -184,8 +187,22 @@ async function start(): Promise<void> {
             a.member.pose = p;
             if (a.rig) a.rig.pose = p;
             save();
-        }
+        },
+        media,
+        pickMusic: () => void pickMusic()
     });
+
+    /** 「音乐…」: a song from anywhere, played with the timeline */
+    const pickMusic = async (): Promise<void> => {
+        const c = await api.pickAudio();
+        if (!c) return;
+        const data = await api.companion(c.ref);
+        if (!data || !(await media.setMusic(c.name, c.ref, data, c.ext))) {
+            toast(`「${c.name}」放不了（文件太大，或者不是能放的音乐格式）`, 4200);
+            return;
+        }
+        toast(`换上了音乐「${c.name}」：播放时跟着一起放。对不上的话，在时间轴「音乐」那一行左右拖，或点 ◀ ▶ 一帧一帧挪`, 5200);
+    };
 
     gizmo = new PoseGizmo({
         scene,
@@ -345,6 +362,7 @@ async function start(): Promise<void> {
             applyRender();
             panels?.rebuild();
         },
+        media,
         showTimeline: () => showTimeline(true),
         screenshot
     });
@@ -409,7 +427,7 @@ async function start(): Promise<void> {
     const screenOf = (p: Vector3): { x: number; y: number } => {
         const w = canvas.clientWidth;
         const h = canvas.clientHeight;
-        const s = Vector3.Project(p, Matrix.Identity(), scene.scene.getTransformMatrix(), cam.viewport.toGlobal(w, h));
+        const s = Vector3.Project(p, Matrix.Identity(), scene.scene.getTransformMatrix(), scene.view.viewport.toGlobal(w, h));
         return { x: s.x, y: s.y };
     };
 
@@ -432,7 +450,20 @@ async function start(): Promise<void> {
         tween = { from: cam.target.clone(), to: target, r0: cam.radius, r1: radius, t0: performance.now() };
     };
 
+    /** The user moves the view while the dance's camera has it: it is handed over, from where it is */
+    const letGo = (): void => {
+        if (!media.following) return;
+        media.leave();
+        toast("不跟镜头了：画面交给你转。想再跟，在时间轴「镜头」那一行勾上「跟镜头」", 3600);
+    };
+    /** Framing someone (the buttons, F): the dance's camera lets go of the view first */
+    const frameByUser = (kind: FrameKind): void => {
+        letGo();
+        frame(kind);
+    };
+    /** While the dance's camera is followed, the view is its; framing by itself (someone came on stage) waits */
     const frame = (kind: FrameKind, animate = true): void => {
+        if (media.following) return;
         const aspect = Math.max(0.2, canvas.clientWidth / Math.max(1, canvas.clientHeight));
         const fit = (center: Vector3, size: number): void => {
             const radius = (size / 2 / Math.tan(cam.fov / 2)) * Math.max(1, 0.75 / aspect);
@@ -508,7 +539,7 @@ async function start(): Promise<void> {
         fit(center, size);
     };
     for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>("#toolbar [data-frame]"))) {
-        b.addEventListener("click", () => frame(b.dataset["frame"] as FrameKind));
+        b.addEventListener("click", () => frameByUser(b.dataset["frame"] as FrameKind));
     }
 
     // focal length: the slider goes from wide (left) to long (right); what is framed stays the same size
@@ -544,6 +575,7 @@ async function start(): Promise<void> {
         "wheel",
         (e: WheelEvent) => {
             e.preventDefault();
+            letGo();
             tween = null;
             const legacy = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
             const trackpad = !e.ctrlKey && !e.altKey && e.deltaMode === 0 && (e.deltaX !== 0 || (legacy !== undefined && legacy !== 0 && legacy === -3 * e.deltaY));
@@ -582,6 +614,7 @@ async function start(): Promise<void> {
     canvas.addEventListener("dblclick", (e) => {
         const r = cast.rig;
         if (!r) return;
+        letGo();
         const surface = scene.surfaceAt(e.offsetX, e.offsetY);
         if (surface) {
             centreOn(surface);
@@ -605,9 +638,20 @@ async function start(): Promise<void> {
 
     // a click (not a drag of the camera) on someone's body: she becomes the one being edited
     let press: { x: number; y: number; at: number } | null = null;
+    // dragging the view while the dance's camera is followed: the view is handed back to the mouse, from where it is
+    let dragFrom: { x: number; y: number } | null = null;
     canvas.addEventListener("pointerdown", (e) => {
         press = e.button === 0 ? { x: e.offsetX, y: e.offsetY, at: performance.now() } : null;
+        dragFrom = { x: e.offsetX, y: e.offsetY };
     });
+    canvas.addEventListener("pointermove", (e) => {
+        if (!dragFrom || !e.buttons) return;
+        if (media.following && Math.hypot(e.offsetX - dragFrom.x, e.offsetY - dragFrom.y) > 3) {
+            letGo();
+            dragFrom = null;
+        }
+    });
+    window.addEventListener("pointerup", () => (dragFrom = null));
     canvas.addEventListener("pointerup", (e) => {
         const p = press;
         press = null;
@@ -631,12 +675,12 @@ async function start(): Promise<void> {
             if (!r) continue;
             const gaze = a.member.gaze;
             r.gaze = gaze;
-            if (gaze === "camera") r.gazeTarget = cam.position.clone();
+            if (gaze === "camera") r.gazeTarget = scene.view.globalPosition.clone();
             else if (gaze === "mouse" && mouse) {
                 const head = r.bone(r.handles.head);
                 if (!head) continue;
-                const ray = scene.scene.createPickingRay(mouse.x, mouse.y, Matrix.Identity(), cam);
-                const dir = viewDir();
+                const ray = scene.scene.createPickingRay(mouse.x, mouse.y, Matrix.Identity(), scene.view);
+                const dir = scene.view.getDirection(Vector3.Forward());
                 const p = onViewPlane(ray.origin, ray.direction, r.worldPosition(head), dir);
                 if (p) r.gazeTarget = p.add(dir.scale(-r.height * 0.6));
             } else if (gaze === "other") {
@@ -646,7 +690,7 @@ async function start(): Promise<void> {
             }
         }
     });
-    scene.scene.onAfterRenderObservable.add(() => scene.updateFocus());
+    scene.scene.onAfterRenderObservable.add(() => scene.updateFocus(media.following ? Math.max(1, Math.abs(media.mmdCamera.distance)) : cam.radius));
 
     // ---------- toolbar ----------
 
@@ -680,7 +724,7 @@ async function start(): Promise<void> {
         } else if (e.key === "Escape") {
             gizmo?.select(null);
         } else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey) {
-            frame(e.shiftKey ? "all" : "full");
+            frameByUser(e.shiftKey ? "all" : "full");
         }
     });
 
@@ -719,6 +763,7 @@ async function start(): Promise<void> {
         panels,
         timeline,
         library,
+        media,
         settings,
         openModel,
         frame,
