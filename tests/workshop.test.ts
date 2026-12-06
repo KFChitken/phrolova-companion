@@ -10,7 +10,8 @@ import { boneLabel, findBoneName, handleNames, isMainBone, sideOf } from "../src
 import { FACE_PRESETS, resolvePreset } from "../src/shared/faces.ts";
 import { curlAngles, fingerBones } from "../src/shared/hands.ts";
 import { poseAt, slerp, type TimelineData } from "../src/shared/timeline.ts";
-import { ensureLibrary, libraryFile, listKind, newFileName, readSidecar, shotName } from "../src/main/workshopFiles.ts";
+import { sortLibrary } from "../src/shared/workshop.ts";
+import { besideFile, ensureLibrary, libraryEntry, libraryFile, listKind, newFileName, readSidecar, shotName } from "../src/main/workshopFiles.ts";
 
 test("bones get Chinese labels, sides and fingers included", () => {
     assert.equal(boneLabel("左ひじ"), "左手肘");
@@ -116,8 +117,53 @@ test("library files stay inside their folder", () => {
     writeFileSync(join(root, "姿势", "站姿.json"), "{}");
     mkdirSync(join(root, "姿势", "folder.vpd"));
     utimesSync(libraryFile(root, "pose", "站姿")!, new Date(2020, 1, 1), new Date(2020, 1, 1));
-    assert.deepEqual(listKind(root, "pose").map((f) => f.name), ["坐姿", "站姿"]);
+    assert.deepEqual(sortLibrary(listKind(root, "pose")).map((f) => f.name), ["坐姿", "站姿"]);
     assert.match(shotName(new Date(2026, 11, 6, 9, 5, 3)), /^截图 2026-12-06 09\.05\.03$/);
+});
+
+test("downloads dropped into 姿势 / 动作 as folders show up, and stay inside the library", () => {
+    const root = mkdtempSync(join(tmpdir(), "workshop-"));
+    ensureLibrary(root);
+    const pose = (...p: string[]): string => join(root, "姿势", ...p);
+    mkdirSync(pose("撮影ポーズ", "vmd版"), { recursive: true });
+    mkdirSync(pose("__MACOSX", "撮影ポーズ"), { recursive: true });
+    mkdirSync(pose(".hidden"), { recursive: true });
+    mkdirSync(pose("a", "b", "c", "d"), { recursive: true });
+    for (const f of ["站姿.vpd", "撮影ポーズ/02.vpd", "撮影ポーズ/10.vpd", "撮影ポーズ/readme.txt", "撮影ポーズ/vmd版/01.vmd", "__MACOSX/撮影ポーズ/._02.vpd", ".hidden/x.vpd", "a/b/c/deep.vpd", "a/b/c/d/too-deep.vpd"]) {
+        writeFileSync(pose(...f.split("/")), "x");
+    }
+    utimesSync(pose("站姿.vpd"), new Date(2020, 1, 1), new Date(2020, 1, 1));
+    const listed = sortLibrary(listKind(root, "pose"));
+    assert.deepEqual(
+        listed.map((f) => f.rel).sort(),
+        ["a/b/c/deep.vpd", "站姿.vpd", "撮影ポーズ/02.vpd", "撮影ポーズ/10.vpd", "撮影ポーズ/vmd版/01.vmd"].sort(),
+        "hidden files, __MACOSX and anything too deep are left out"
+    );
+    assert.equal(listed[0]!.rel, "站姿.vpd", "loose files come first");
+    const rels = listed.map((f) => f.rel);
+    assert.ok(rels.indexOf("撮影ポーズ/02.vpd") + 1 === rels.indexOf("撮影ポーズ/10.vpd"), "a folder's files stay together, numbers in number order");
+    assert.equal(listed.find((f) => f.rel.endsWith("01.vmd"))!.folder, "撮影ポーズ/vmd版");
+    assert.equal(listed.find((f) => f.rel.endsWith("01.vmd"))!.name, "01");
+    // motions: .vmd only
+    mkdirSync(join(root, "动作", "WAVEFILE"));
+    writeFileSync(join(root, "动作", "WAVEFILE", "dance.vmd"), "x");
+    writeFileSync(join(root, "动作", "WAVEFILE", "pose.vpd"), "x");
+    assert.deepEqual(listKind(root, "motion").map((f) => f.rel), ["WAVEFILE/dance.vmd"]);
+    // presets and screenshots: only right in their folder
+    mkdirSync(join(root, "预设", "sub"));
+    writeFileSync(join(root, "预设", "sub", "p.json"), "{}");
+    assert.deepEqual(listKind(root, "preset"), []);
+
+    assert.equal(libraryEntry(root, "pose", "撮影ポーズ/vmd版/01.vmd"), pose("撮影ポーズ", "vmd版", "01.vmd"));
+    assert.equal(libraryEntry(root, "motion", "WAVEFILE/dance.vmd"), join(root, "动作", "WAVEFILE", "dance.vmd"));
+    assert.equal(libraryEntry(root, "preset", "a.json"), join(root, "预设", "a.json"));
+    for (const bad of ["../config.json", "撮影ポーズ/../../x.vpd", "/etc/x.vpd", "a//b.vpd", ".hidden/x.vpd", "a\\b.vpd", "x.json", "x", "", "a/b/c/d/too-deep.vpd", "x\u0000.vpd"]) {
+        assert.equal(libraryEntry(root, "pose", bad), null, `refuses ${JSON.stringify(bad)}`);
+    }
+    assert.equal(libraryEntry(root, "motion", "x.vpd"), null, "a motion is a .vmd");
+    assert.equal(libraryEntry(root, "preset", "sub/p.json"), null, "presets are not looked for in folders");
+    assert.equal(besideFile(pose("撮影ポーズ", "02.vpd"), ".png"), pose("撮影ポーズ", "02.png"));
+    assert.equal(besideFile(pose("a.b", "x.VMD"), ".json"), pose("a.b", "x.json"));
 });
 
 test("only the workshop's own .json counts as a sidecar, and an older one is marked stale", () => {

@@ -42,6 +42,8 @@ export interface LightSettings {
     sunIntensity: number;
     ambientColor: string;
     ambientIntensity: number;
+    /** How much darker the ambient light is from below than from above (0 = the same all round, 1 = none from below) */
+    ambientFalloff: number;
     /** Light from behind her that draws a bright edge */
     rim: boolean;
     rimColor: string;
@@ -56,6 +58,8 @@ export interface LightSettings {
 
 export type RenderStyleId = "mmd" | "snowbreak";
 export type Antialias = "off" | "fxaa" | "msaa";
+/** toon = the model's own light-to-shade steps (MMD's toon textures); soft = a smooth gradient worked out here */
+export type Shading = "toon" | "soft";
 
 export interface RenderSettings {
     style: RenderStyleId;
@@ -65,6 +69,17 @@ export interface RenderSettings {
     outlineScale: number;
     /** One colour for every outline; null = the model's own (or the style's matching colours) */
     outlineColor: string | null;
+    shading: Shading;
+    /** soft shading: how gradual the turn from light to shade is (0 = a sharp line, 1 = as gradual as real light) */
+    softness: number;
+    /** soft shading: how dark the side away from the light gets (0 = no shade, 1 = nearly black) */
+    shadowDepth: number;
+    /** Shadows fall on her own body too (hair on the face, arms on the body...), not only on the floor */
+    selfShadow: boolean;
+    /** Ambient occlusion: darkening in creases and where parts meet; 0 = off */
+    ao: number;
+    /** Film-like tone mapping: bright parts roll off softly instead of clipping to white */
+    filmic: boolean;
     /** 0 = off */
     bloom: number;
     exposure: number;
@@ -130,6 +145,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 0.75,
             ambientColor: "#ffffff",
             ambientIntensity: 0.35,
+            ambientFalloff: 0,
             rim: false,
             rimColor: "#dbe6ff",
             rimIntensity: 0.5,
@@ -148,6 +164,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 1,
             ambientColor: "#ffffff",
             ambientIntensity: 0,
+            ambientFalloff: 0,
             rim: false,
             rimColor: "#dbe6ff",
             rimIntensity: 0.5,
@@ -165,6 +182,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 0.9,
             ambientColor: "#e8ecff",
             ambientIntensity: 0.3,
+            ambientFalloff: 0,
             rim: true,
             rimColor: "#ffffff",
             rimIntensity: 0.6,
@@ -182,6 +200,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 0.95,
             ambientColor: "#8a7fb0",
             ambientIntensity: 0.35,
+            ambientFalloff: 0,
             rim: true,
             rimColor: "#ffd2a0",
             rimIntensity: 0.45,
@@ -199,6 +218,7 @@ export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettin
             sunIntensity: 0.55,
             ambientColor: "#2a3150",
             ambientIntensity: 0.45,
+            ambientFalloff: 0,
             rim: true,
             rimColor: "#c9d6ff",
             rimIntensity: 0.5,
@@ -221,6 +241,12 @@ export const DEFAULT_RENDER: RenderSettings = {
     outline: true,
     outlineScale: 1,
     outlineColor: null,
+    shading: "toon",
+    softness: 0.6,
+    shadowDepth: 0.6,
+    selfShadow: false,
+    ao: 0,
+    filmic: false,
     bloom: 0,
     exposure: 1,
     contrast: 1,
@@ -234,6 +260,166 @@ export const DEFAULT_RENDER: RenderSettings = {
     wireframe: false,
     bones: false
 };
+
+// ---------- looks (一键效果): lights and rendering together ----------
+
+/** The render settings a look sets; the rest (resolution, anti-aliasing, depth of field, physics, debug) stay as they are */
+export const LOOK_RENDER_KEYS = [
+    "style",
+    "outline",
+    "outlineScale",
+    "outlineColor",
+    "shading",
+    "softness",
+    "shadowDepth",
+    "selfShadow",
+    "ao",
+    "filmic",
+    "bloom",
+    "exposure",
+    "contrast",
+    "saturation",
+    "vignette"
+] as const;
+export type LookRender = Pick<RenderSettings, (typeof LOOK_RENDER_KEYS)[number]>;
+
+export interface Look {
+    id: string;
+    label: string;
+    /** One line on what it is for, shown under the buttons */
+    hint: string;
+    light: LightSettings;
+    render: LookRender;
+}
+
+const lookRender = (r: Partial<LookRender>): LookRender => {
+    const out = {} as Record<string, unknown>;
+    for (const k of LOOK_RENDER_KEYS) out[k] = k in r ? r[k] : DEFAULT_RENDER[k];
+    return out as unknown as LookRender;
+};
+
+export const LOOKS: Look[] = [
+    {
+        id: "mmd",
+        label: "MMD 原样",
+        hint: "模型自带的卡通明暗和描边，和桌宠一样的灯光。",
+        light: { ...DEFAULT_LIGHT },
+        render: lookRender({})
+    },
+    {
+        // like a Blender render: plain mid-grey backdrop, light from the upper front, soft gradual shading,
+        // shadows and darker creases on the body, no outlines
+        id: "soft-real",
+        label: "柔光写实",
+        hint: "像 Blender 渲染图：中灰背景、柔和的明暗过渡、缝隙和身上的影子，没有描边。",
+        light: {
+            sunAzimuth: -40,
+            sunElevation: 40,
+            sunColor: "#fff4e8",
+            sunIntensity: 1,
+            ambientColor: "#c9ced8",
+            ambientIntensity: 0.38,
+            ambientFalloff: 0.6,
+            rim: false,
+            rimColor: "#ffffff",
+            rimIntensity: 0.4,
+            shadow: false,
+            shadowSoftness: 0.5,
+            background: "color",
+            backgroundColor: "#404040",
+            floor: false
+        },
+        render: lookRender({ outline: false, shading: "soft", softness: 1, shadowDepth: 0.92, selfShadow: true, ao: 1.2, contrast: 1.05 })
+    },
+    {
+        // still the anime look (outlines, a clear light / shade line) but with the body's volume showing
+        id: "sculpt",
+        label: "立体光影",
+        hint: "还是动漫的样子（有描边），但明暗交界柔一些、加了身上的影子，身体更有体积感。",
+        light: {
+            sunAzimuth: -50,
+            sunElevation: 35,
+            sunColor: "#ffffff",
+            sunIntensity: 0.75,
+            ambientColor: "#dde3ff",
+            ambientIntensity: 0.3,
+            ambientFalloff: 0.4,
+            rim: false,
+            rimColor: "#dbe6ff",
+            rimIntensity: 0.5,
+            shadow: true,
+            shadowSoftness: 0.4,
+            background: "color",
+            backgroundColor: "#2b2d34",
+            floor: true
+        },
+        render: lookRender({ outline: true, outlineScale: 0.7, shading: "soft", softness: 0.4, shadowDepth: 0.7, selfShadow: true, ao: 0.8, contrast: 1.05 })
+    },
+    {
+        // one strong light from the side, little fill: half of her in deep shade, every curve drawn by the light line
+        id: "side",
+        label: "戏剧侧光",
+        hint: "一盏强光从侧面打过来，另一半落在深影里，身体的曲线最明显。",
+        light: {
+            sunAzimuth: 75,
+            sunElevation: 20,
+            sunColor: "#ffe6cc",
+            sunIntensity: 1.4,
+            ambientColor: "#7d8aa8",
+            ambientIntensity: 0.18,
+            ambientFalloff: 0.6,
+            rim: true,
+            rimColor: "#9fc3ff",
+            rimIntensity: 0.7,
+            shadow: false,
+            shadowSoftness: 0.4,
+            background: "color",
+            backgroundColor: "#17181c",
+            floor: false
+        },
+        render: lookRender({ outline: false, shading: "soft", softness: 0.75, shadowDepth: 1, selfShadow: true, ao: 1.2, contrast: 1.15, vignette: 0.3 })
+    },
+    {
+        // light from high above, like a sculpture in a gallery: the undersides (chin, chest, hips, knees) fall into
+        // shade, so every rounded form shows
+        id: "top",
+        label: "顶光雕塑",
+        hint: "光从头顶斜上方照下来，下巴、胸下、臀下、膝盖下面都落进影子里，像美术馆里的雕塑。",
+        light: {
+            sunAzimuth: -15,
+            sunElevation: 68,
+            sunColor: "#fffaf2",
+            sunIntensity: 1.3,
+            ambientColor: "#b9c0cc",
+            ambientIntensity: 0.28,
+            ambientFalloff: 0.8,
+            rim: false,
+            rimColor: "#ffffff",
+            rimIntensity: 0.5,
+            shadow: false,
+            shadowSoftness: 0.4,
+            background: "color",
+            backgroundColor: "#2a2a2a",
+            floor: false
+        },
+        render: lookRender({ outline: false, shading: "soft", softness: 0.8, shadowDepth: 1, selfShadow: true, ao: 1.3, contrast: 1.1 })
+    }
+];
+
+/** The settings after choosing a look: its lights, and its part of the render settings */
+export function withLook(render: RenderSettings, look: Look): { light: LightSettings; render: RenderSettings } {
+    return { light: { ...look.light }, render: { ...render, snowbreak: { ...render.snowbreak }, ...look.render } };
+}
+
+/** Which look the settings match exactly, if any (to mark its button) */
+export function currentLook(light: LightSettings, render: RenderSettings): string | null {
+    for (const look of LOOKS) {
+        const sameLight = (Object.keys(look.light) as (keyof LightSettings)[]).every((k) => look.light[k] === light[k]);
+        const sameRender = LOOK_RENDER_KEYS.every((k) => look.render[k] === render[k]);
+        if (sameLight && sameRender) return look.id;
+    }
+    return null;
+}
 
 export const DEFAULT_WORKSHOP: WorkshopSettings = {
     modelPath: null,
@@ -280,6 +466,7 @@ export function normalizeLight(raw: unknown): LightSettings {
         sunIntensity: num(r.sunIntensity, 0, 3, d.sunIntensity),
         ambientColor: color(r.ambientColor, d.ambientColor),
         ambientIntensity: num(r.ambientIntensity, 0, 2, d.ambientIntensity),
+        ambientFalloff: num(r.ambientFalloff, 0, 1, d.ambientFalloff),
         rim: bool(r.rim, d.rim),
         rimColor: color(r.rimColor, d.rimColor),
         rimIntensity: num(r.rimIntensity, 0, 3, d.rimIntensity),
@@ -313,6 +500,12 @@ export function normalizeRender(raw: unknown): RenderSettings {
         outline: bool(r.outline, d.outline),
         outlineScale: num(r.outlineScale, 0, 4, d.outlineScale),
         outlineColor: r.outlineColor === null || r.outlineColor === undefined ? null : color(r.outlineColor, "#000000"),
+        shading: oneOf(r.shading, ["toon", "soft"] as const, d.shading),
+        softness: num(r.softness, 0, 1, d.softness),
+        shadowDepth: num(r.shadowDepth, 0, 1, d.shadowDepth),
+        selfShadow: bool(r.selfShadow, d.selfShadow),
+        ao: num(r.ao, 0, 2, d.ao),
+        filmic: bool(r.filmic, d.filmic),
         bloom: num(r.bloom, 0, 1, d.bloom),
         exposure: num(r.exposure, 0.2, 3, d.exposure),
         contrast: num(r.contrast, 0.2, 3, d.contrast),
@@ -372,13 +565,41 @@ export const LIBRARY_EXT: Record<LibraryKind, string> = { pose: ".vpd", motion: 
 export const LIBRARY_KINDS = Object.keys(LIBRARY_FOLDERS) as LibraryKind[];
 export const isLibraryKind = (v: unknown): v is LibraryKind => typeof v === "string" && v in LIBRARY_FOLDERS;
 
+/**
+ * What each tab lists. Poses are also shared as one-frame .vmd files, so the 姿势 tab shows .vmd too (one that turns
+ * out to be a whole motion just plays).
+ */
+export const LIBRARY_LIST_EXT: Record<LibraryKind, readonly string[]> = { pose: [".vpd", ".vmd"], motion: [".vmd"], preset: [".json"], shot: [".png"] };
+/**
+ * How deep poses and motions are looked for: a download unzips into a folder (often with a folder inside), and it
+ * should show up as it is, dropped into 姿势 / 动作.
+ */
+export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 3, motion: 3, preset: 0, shot: 0 };
+
 export interface LibraryItem {
     kind: LibraryKind;
-    /** File name without extension */
+    /** File name without extension (what is shown) */
     name: string;
+    /** Where it is, from the kind's folder, with "/" between folders and the extension: 「WAVEFILE/wavefile_v2.vmd」 */
+    file: string;
+    /** The folder it is in, from the kind's folder ("" when it is right in it) */
+    folder: string;
     /** Small PNG preview as a data: URL, when there is one */
     thumb: string | null;
     mtime: number;
+}
+
+/**
+ * The order the library shows: what sits right in the folder first, newest first (what was just saved is on top);
+ * then each downloaded folder in name order, its files in name order (packs number them: 01, 02… 10).
+ */
+export function sortLibrary<T extends { name: string; folder: string; mtime: number }>(items: T[]): T[] {
+    const byName = (a: string, b: string): number => a.localeCompare(b, "zh", { numeric: true });
+    return [...items].sort((a, b) => {
+        if (!a.folder !== !b.folder) return a.folder ? 1 : -1;
+        if (!a.folder) return b.mtime - a.mtime;
+        return byName(a.folder, b.folder) || byName(a.name, b.name);
+    });
 }
 
 /** A file name the user typed, made safe: no folders, no characters Finder / Windows refuse, not empty, not too long */

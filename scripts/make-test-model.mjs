@@ -8,7 +8,10 @@
 // usual face morphs (まばたき, ウィンク, あ, 笑い, ...), one of them named 惊 (a simplified character Shift_JIS cannot
 // encode, like the real Phrolova model has); toes = つま先 bones and つま先ＩＫ (with legs); lite = a second character:
 // no つま先ＩＫ, no 惊, and its right wink spelled in half-width kana.
-// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite]
+// round = a smooth, rounded mannequin (tubes, balls and ellipsoids with smooth normals, skin-coloured, with a chest
+// and a nose) instead of flat quads, so render presets with soft shading, self-shadow and ambient occlusion have curved
+// surfaces to show on. Same bones as the other options; best with legs.
+// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round]
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -142,6 +145,13 @@ export function makeTestModel(outPath, opts = {}) {
     const verts = []; // { pos, bone, normal? }
     const indicesByMat = opts.face ? [[], [], [], []] : [[], [], []];
     const quadOf = {}; // key → first vertex index (corners: 0 top-left, 1 bottom-left, 2 bottom-right, 3 top-right)
+    // round: the eye / brow / mouth quads sit just in front of the curved face
+    const faceZ = (x, y) => {
+        const [cx, cy, cz] = HEAD.c;
+        const [rx, ry, rz] = HEAD.r;
+        const k = 1 - ((x - cx) / rx) ** 2 - ((y - cy) / ry) ** 2;
+        return cz - rz * Math.sqrt(Math.max(0, k)) - 0.025;
+    };
     for (const s of segs) {
         const dx = s.b[0] - s.a[0];
         const dy = s.b[1] - s.a[1];
@@ -154,10 +164,11 @@ export function makeTestModel(outPath, opts = {}) {
             [s.b[0] - nx, s.b[1] - ny],
             [s.b[0] + nx, s.b[1] + ny]
         ];
+        if (opts.round && !s.key) continue; // replaced by the rounded parts below
         if (!opts.solid || s.key) {
             const base = verts.length;
             if (s.key) quadOf[s.key] = base;
-            for (const [x, y] of corners) verts.push({ pos: [x, y, s.z], bone: s.bone });
+            for (const [x, y] of corners) verts.push({ pos: [x, y, opts.round ? faceZ(x, y) : s.z], bone: s.bone });
             indicesByMat[s.mat].push(base, base + 1, base + 2, base, base + 2, base + 3);
             continue;
         }
@@ -195,6 +206,8 @@ export function makeTestModel(outPath, opts = {}) {
         }
     }
 
+    if (opts.round) roundParts(bones, segs, opts, verts, indicesByMat);
+
     const w = new Writer();
     w.bytes([0x50, 0x4d, 0x58, 0x20]); // "PMX "
     w.f32(2.0);
@@ -217,18 +230,26 @@ export function makeTestModel(outPath, opts = {}) {
 
     w.i32(0); // textures
 
-    const materials = [
-        { name: "服", diffuse: [0.25, 0.22, 0.3, 1] },
-        { name: "顔", diffuse: [1.0, 0.86, 0.8, 1] },
-        { name: "髪", diffuse: [0.75, 0.8, 0.78, 1] },
-        ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1] }] : [])
-    ];
+    // round: skin-coloured body and dark auburn hair, with a little shine, so light and shade read like on a figure
+    const materials = opts.round
+        ? [
+              { name: "服", diffuse: [0.9, 0.78, 0.72, 1], specular: [0.12, 0.12, 0.12, 12] },
+              { name: "顔", diffuse: [0.97, 0.84, 0.78, 1], specular: [0.1, 0.1, 0.1, 12] },
+              { name: "髪", diffuse: [0.45, 0.2, 0.17, 1], specular: [0.2, 0.2, 0.2, 30] },
+              ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1] }] : [])
+          ]
+        : [
+              { name: "服", diffuse: [0.25, 0.22, 0.3, 1] },
+              { name: "顔", diffuse: [1.0, 0.86, 0.8, 1] },
+              { name: "髪", diffuse: [0.75, 0.8, 0.78, 1] },
+              ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1] }] : [])
+          ];
     w.i32(materials.length);
     materials.forEach((m, i) => {
         w.text(m.name);
         w.text(m.name);
         w.f32(...m.diffuse); // diffuse
-        w.f32(0, 0, 0, 5); // specular, power
+        w.f32(...(m.specular ?? [0, 0, 0, 5])); // specular, power
         w.f32(0.5, 0.45, 0.5); // ambient
         w.u8(0x01 | 0x10); // double sided + edge
         w.f32(0, 0, 0, 1, 1); // black edge (exercises the outline recolor), size 1
@@ -335,12 +356,217 @@ export function makeTestModel(outPath, opts = {}) {
     return { bones: bones.length, vertices: verts.length };
 }
 
+// ---------- the rounded mannequin (opts.round) ----------
+
+/** The head of the rounded mannequin: an ellipsoid (centre, radii); the face quads follow its surface */
+const HEAD = { c: [0, 16.75, -0.05], r: [0.82, 1.02, 0.92] };
+
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const addv = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const mul = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a) => {
+    const l = Math.hypot(a[0], a[1], a[2]);
+    return l > 1e-9 ? mul(a, 1 / l) : [0, 0, 0];
+};
+
+/**
+ * A smooth closed tube around the line a → b. profile: [t (0..1 along the line), width radius, depth radius, sideways
+ * shift of the centre along the depth axis]; a radius of 0 closes the end. Normals are averaged over the faces that
+ * share a position, so the surface shades smoothly and the poles and the seam have no crease.
+ */
+function tube(bone, mat, a, b, profile, verts, indicesByMat, cols = 24) {
+    const axis = sub(b, a);
+    const len = Math.hypot(...axis);
+    const d = mul(axis, 1 / len);
+    const side = norm(Math.abs(d[2]) < 0.9 ? cross(d, [0, 0, 1]) : cross(d, [0, 1, 0]));
+    const depth = norm(cross(side, d));
+    const rows = profile.map(([t, rw, rd, shift = 0]) => {
+        const c = addv(addv(a, mul(d, t * len)), mul(depth, shift));
+        const ring = [];
+        for (let j = 0; j < cols; j++) {
+            const th = (j / cols) * Math.PI * 2;
+            ring.push(addv(c, addv(mul(side, rw * Math.cos(th)), mul(depth, rd * Math.sin(th)))));
+        }
+        return { c, ring };
+    });
+    const pos = rows.flatMap((r) => r.ring);
+    const tris = [];
+    for (let i = 0; i + 1 < rows.length; i++) {
+        for (let j = 0; j < cols; j++) {
+            const p00 = i * cols + j;
+            const p01 = i * cols + ((j + 1) % cols);
+            const p10 = (i + 1) * cols + j;
+            const p11 = (i + 1) * cols + ((j + 1) % cols);
+            tris.push([p00, p10, p11], [p00, p11, p01]);
+        }
+    }
+    // smooth normals: face normals summed per position (so poles and the seam share one)
+    const key = (p) => p.map((v) => Math.round(v * 1e4)).join(",");
+    const acc = new Map();
+    const live = [];
+    for (const t of tris) {
+        const [p0, p1, p2] = t.map((i) => pos[i]);
+        const n = cross(sub(p1, p0), sub(p2, p0));
+        if (Math.hypot(...n) < 1e-10) continue; // degenerate (at a closed end)
+        live.push(t);
+        for (const i of t) {
+            const k = key(pos[i]);
+            acc.set(k, addv(acc.get(k) ?? [0, 0, 0], n));
+        }
+    }
+    let normals = pos.map((p) => norm(acc.get(key(p)) ?? [0, 0, 0]));
+    // make them point outward (away from the axis)
+    let votes = 0;
+    rows.forEach((r, i) => r.ring.forEach((p, j) => (votes += Math.sign(dot(normals[i * cols + j], sub(p, r.c))))));
+    if (votes < 0) normals = normals.map((n) => mul(n, -1));
+    const base = verts.length;
+    pos.forEach((p, i) => verts.push({ pos: p, bone, normal: normals[i] }));
+    for (const t of live) {
+        const [p0, p1, p2] = t.map((i) => pos[i]);
+        const n = addv(addv(normals[t[0]], normals[t[1]]), normals[t[2]]);
+        // the winding the other quads of this model use: cross(p1 - p0, p2 - p0) points away from the outside
+        const flip = dot(cross(sub(p1, p0), sub(p2, p0)), n) > 0;
+        indicesByMat[mat].push(base + t[0], base + (flip ? t[2] : t[1]), base + (flip ? t[1] : t[2]));
+    }
+}
+
+/** An ellipsoid with radii [along a → b / 2, width, depth], built as a closed tube */
+function ellipsoid(bone, mat, c, r, verts, indicesByMat, axis = [0, 1, 0], rowsN = 16, cols = 24) {
+    const a = sub(c, mul(axis, r[0]));
+    const b = addv(c, mul(axis, r[0]));
+    const profile = [];
+    for (let i = 0; i <= rowsN; i++) {
+        const t = i / rowsN;
+        const s = Math.sin(Math.PI * t);
+        profile.push([t, r[1] * s, r[2] * s]);
+    }
+    tube(bone, mat, a, b, profile, verts, indicesByMat, cols);
+}
+
+/** A capsule-ish limb: radii along the line [t, r] (round cross-section), closed at both ends */
+function limb(bone, mat, a, b, radii, verts, indicesByMat, cols = 20) {
+    const profile = [[0, 0, 0]];
+    for (const [t, rw, rd = rw, shift = 0] of radii) profile.push([t, rw, rd, shift]);
+    profile.push([1, 0, 0]);
+    tube(bone, mat, a, b, profile, verts, indicesByMat, cols);
+}
+
+function roundParts(bones, segs, opts, verts, indicesByMat) {
+    const bi = (name) => bones.findIndex((b) => b.name === name);
+    const P = (name) => bones[bi(name)].pos;
+    const V = verts;
+    const I = indicesByMat;
+    const BODY = 0;
+    const FACE = 1;
+    const HAIR = 2;
+    // a smooth profile from a few control points [y or t, width, depth, back shift], with in-between rows
+    const smooth = (pts, steps = 3) => {
+        const out = [];
+        for (let i = 0; i + 1 < pts.length; i++) {
+            for (let k = 0; k < steps; k++) {
+                const u = k / steps;
+                const e = u * u * (3 - 2 * u);
+                out.push(pts[i].map((v, n) => v + ((pts[i + 1][n] ?? 0) - v) * (n === 0 ? u : e)));
+            }
+        }
+        out.push(pts[pts.length - 1]);
+        return out;
+    };
+    const lathe = (bone, mat, y0, y1, pts) =>
+        tube(bone, mat, [0, y0, 0], [0, y1, 0], smooth(pts).map(([y, w, d, z = 0]) => [(y - y0) / (y1 - y0), w, d, z]), V, I, 32);
+
+    if (opts.legs) {
+        // hips: wide at the seat, narrowing to the waist; the seat sits a little back
+        lathe(bi("下半身"), BODY, 7.55, 11, [
+            [7.55, 0, 0, 0.05],
+            [7.75, 0.75, 0.55, 0.08],
+            [8.15, 1.3, 0.95, 0.12],
+            [8.85, 1.47, 1.05, 0.12],
+            [9.7, 1.36, 0.92, 0.06],
+            [10.5, 1.08, 0.76, 0],
+            [11, 0.98, 0.7, 0]
+        ]);
+    } else {
+        lathe(bi("センター"), BODY, 0, 11, [
+            [0, 0, 0],
+            [0.3, 0.9, 0.7],
+            [10.6, 1.0, 0.72],
+            [11, 0.98, 0.7]
+        ]);
+    }
+    // torso: waist, ribs, shoulders, closing at the neck
+    // (it starts a little inside the hips, so no gap opens at the waist when she turns)
+    lathe(bi("上半身"), BODY, 10.5, 15.2, [
+        [10.5, 0.97, 0.69, 0],
+        [11, 0.98, 0.7, 0],
+        [11.7, 0.93, 0.68, 0],
+        [12.5, 1.1, 0.76, -0.02],
+        [13.3, 1.24, 0.8, -0.02],
+        [14.0, 1.36, 0.78, 0],
+        [14.55, 1.15, 0.66, 0.02],
+        [14.95, 0.55, 0.42, 0.02],
+        [15.2, 0, 0, 0.02]
+    ]);
+    // chest, on the chest bones
+    for (const name of ["左胸", "右胸"]) {
+        const [x] = P(name);
+        ellipsoid(bi(name), BODY, [x * 0.92, 13.05, -0.52], [0.46, 0.5, 0.42], V, I, [0.08 * Math.sign(x), 0.94, -0.33].map((v, _, arr) => v / Math.hypot(...arr)));
+    }
+    // neck and head (face, nose), hair over the top and back
+    limb(bi("首"), BODY, [0, 14.6, 0.05], [0, 16.0, 0.02], [[0.08, 0.36], [0.5, 0.33], [0.92, 0.34]], V, I);
+    ellipsoid(bi("頭"), FACE, HEAD.c, [HEAD.r[1], HEAD.r[0], HEAD.r[2]], V, I);
+    ellipsoid(bi("頭"), FACE, [0, 16.55, -0.95], [0.17, 0.08, 0.1], V, I, [0, 0.94, -0.34], 8, 12);
+    ellipsoid(bi("頭"), HAIR, [0, 17.02, 0.12], [1.1, 0.92, 0.98], V, I);
+    ellipsoid(bi("頭"), HAIR, [0, 16.25, 0.42], [1.25, 0.86, 0.56], V, I);
+
+    // arms: shoulder ball, upper arm, elbow ball, forearm, wrist ball, palm; fingers as thin capsules
+    for (const side of ["左", "右"]) {
+        const sh = P(side + "腕");
+        const el = P(side + "ひじ");
+        const wr = P(side + "手首");
+        const arm = bi(side + "腕");
+        const elbow = bi(side + "ひじ");
+        const wrist = bi(side + "手首");
+        ellipsoid(arm, BODY, sh, [0.44, 0.44, 0.42], V, I);
+        limb(arm, BODY, sh, el, [[0.04, 0.38], [0.4, 0.37, 0.36], [0.85, 0.29], [0.96, 0.27]], V, I);
+        ellipsoid(elbow, BODY, el, [0.28, 0.28, 0.28], V, I, [0, 1, 0], 10, 16);
+        limb(elbow, BODY, el, wr, [[0.04, 0.27], [0.28, 0.3, 0.27], [0.8, 0.21], [0.96, 0.19]], V, I);
+        ellipsoid(wrist, BODY, wr, [0.2, 0.2, 0.2], V, I, [0, 1, 0], 8, 14);
+        const along = norm(sub(wr, el));
+        ellipsoid(wrist, BODY, addv(wr, mul(along, 0.22)), [0.32, 0.3, 0.13], V, I, along, 10, 16);
+    }
+    for (const s of segs) {
+        if (s.key || !/指/.test(bones[s.bone].name)) continue;
+        limb(s.bone, BODY, [s.a[0], s.a[1], 0], [s.b[0], s.b[1], 0], [[0.15, 0.07], [0.85, 0.06]], V, I, 10);
+    }
+
+    if (opts.legs) {
+        for (const side of ["左", "右"]) {
+            const leg = bi(side + "足");
+            const knee = bi(side + "ひざ");
+            const ankle = bi(side + "足首");
+            const [x] = P(side + "足");
+            const k = P(side + "ひざ");
+            const an = P(side + "足首");
+            const sx = Math.sign(x);
+            // thigh (a touch outward at the top), knee ball, calf with its bulge at the back, ankle ball, foot
+            limb(leg, BODY, [x + 0.05 * sx, 9.0, 0.05], [k[0], k[1], 0], [[0.05, 0.72], [0.2, 0.74, 0.76, 0.04], [0.6, 0.58], [0.92, 0.44]], V, I);
+            ellipsoid(knee, BODY, [k[0], k[1], -0.02], [0.44, 0.44, 0.44], V, I, [0, 1, 0], 12, 18);
+            limb(knee, BODY, [k[0], k[1], 0], [an[0], an[1], 0], [[0.05, 0.42], [0.3, 0.47, 0.5, 0.1], [0.75, 0.3], [0.95, 0.27]], V, I);
+            ellipsoid(ankle, BODY, [an[0], an[1], 0], [0.27, 0.27, 0.27], V, I, [0, 1, 0], 10, 16);
+            ellipsoid(ankle, BODY, [an[0], 0.36, -0.4], [0.8, 0.32, 0.36], V, I, [0, -0.15, -1].map((v) => v / Math.hypot(0.15, 1)), 12, 18);
+        }
+    }
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const out = process.argv[2];
     if (!out) {
-        console.error("usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite]");
+        console.error("usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round]");
         process.exit(1);
     }
     const flag = (f) => process.argv.includes(`--${f}`);
-    console.log(makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite") }));
+    console.log(makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round") }));
 }
