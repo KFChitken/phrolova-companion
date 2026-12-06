@@ -3,7 +3,7 @@
 import type { Scene } from "@babylonjs/core/scene";
 import { VpdReader } from "babylon-mmd/esm/Loader/Parser/vpdReader";
 import { VmdLoader } from "babylon-mmd/esm/Loader/vmdLoader";
-import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
+import { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 
 import { cleanPose, type PoseData } from "../../../shared/pose";
 import { decodeSjis } from "../../../shared/sjis";
@@ -70,6 +70,21 @@ export function motionContent(a: MmdAnimation): "motion" | "pose" | "camera" | "
     const forModel = a.boneTracks.length + a.movableBoneTracks.length + a.morphTracks.length > 0;
     if (!forModel) return a.cameraTrack.frameNumbers.length > 0 ? "camera" : "empty";
     return modelEndFrame(a) === 0 ? "pose" : "motion";
+}
+
+/** Only expressions (a dance's face or lip-sync file): it goes on top of a body motion */
+export function faceOnly(a: MmdAnimation): boolean {
+    return a.boneTracks.length + a.movableBoneTracks.length === 0 && a.morphTracks.length > 0;
+}
+
+/**
+ * A body motion with the expressions of face / lip-sync files on top: theirs replace the body's own for the same
+ * expression, the body's others stay.
+ */
+export function withFaces(name: string, body: MmdAnimation, faces: readonly MmdAnimation[]): MmdAnimation {
+    const morphs = new Map(body.morphTracks.map((t) => [t.name, t]));
+    for (const f of faces) for (const t of f.morphTracks) morphs.set(t.name, t);
+    return new MmdAnimation(name, body.boneTracks, body.movableBoneTracks, [...morphs.values()], body.propertyTrack, body.cameraTrack);
 }
 
 /** The last frame of the parts that move a model (a camera track can be longer) */
