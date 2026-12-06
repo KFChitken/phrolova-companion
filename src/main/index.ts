@@ -14,6 +14,7 @@ import {
     type ArmPose,
     armPoseFor,
     DEFAULT_CONFIG,
+    type ModelEntry,
     type ModelSettings,
     normalizeChatSettings,
     type PanelState,
@@ -34,6 +35,8 @@ import { voiceMenu } from "./voice/menu";
 import { VoiceService } from "./voice/service";
 import { WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
+import { scanModels } from "./modelScan";
+import { displayName, groupWardrobe } from "../shared/wardrobe";
 
 // Tests: keep the config in a throwaway folder instead of the real one
 if (process.env["PHROLOVA_USER_DATA"]) app.setPath("userData", process.env["PHROLOVA_USER_DATA"]);
@@ -902,11 +905,50 @@ async function pickModel(): Promise<void> {
     if (r.canceled || r.filePaths.length === 0) return;
     const path = r.filePaths[0]!;
     if (!config.models.some((m) => m.path === path)) {
-        config.models.push({ name: basename(dirname(path)) + " / " + basename(path), path });
+        config.models.push({ name: displayName(path), path });
     }
     config.currentModel = path;
     saveConfig();
     reloadPet();
+}
+
+/** Adds every model in the chosen folders and the folders inside them; what she wears does not change */
+function addModelsFrom(roots: string[]): { added: string[]; already: number; duplicates: string[] } {
+    const known = config.models.map((m) => m.path);
+    const added: string[] = [];
+    const duplicates: string[] = [];
+    let already = 0;
+    for (const root of roots) {
+        const r = scanModels(root, [...known, ...added]);
+        duplicates.push(...r.duplicates);
+        for (const path of r.found) {
+            if (known.includes(path) || added.includes(path)) already++;
+            else added.push(path);
+        }
+    }
+    for (const path of added) config.models.push({ name: displayName(path), path });
+    if (!config.currentModel && added.length) config.currentModel = added[0]!;
+    if (added.length) saveConfig();
+    workshop?.modelsChanged();
+    return { added, already, duplicates };
+}
+
+async function pickModelFolder(): Promise<void> {
+    const r = await dialog.showOpenDialog({
+        title: "选择放模型的文件夹（里面的子文件夹也会找）",
+        buttonLabel: "添加里面的全部模型",
+        properties: ["openDirectory", "multiSelections"]
+    });
+    if (r.canceled || r.filePaths.length === 0) return;
+    const wasEmpty = !config.currentModel;
+    const { added, already, duplicates } = addModelsFrom(r.filePaths);
+    if (wasEmpty && config.currentModel) reloadPet();
+    const lines = [
+        added.length ? `新加了 ${added.length} 套模型，在「衣柜」里按角色分好了。` : "没有找到新的模型。",
+        already ? `${already} 套本来就在衣柜里。` : "",
+        duplicates.length ? `${duplicates.length} 个文件和别的模型一模一样（同一个模型解压了两次），没有重复加。` : ""
+    ].filter(Boolean);
+    await dialog.showMessageBox({ type: "info", message: lines[0]!, detail: lines.slice(1).join("\n") || undefined, buttons: ["好"] });
 }
 
 async function pickIdleMotion(): Promise<void> {
@@ -1055,21 +1097,46 @@ async function confirmRemoveMissing(model: { name: string; path: string }): Prom
     if (r.response === 0) applyRemoveModel(model.path);
 }
 
+/**
+ * The wardrobe: Phrolova's outfits first at the top level, then one sub-menu per Snowbreak character (in roster
+ * order), then everything else. `forRemove` builds the same tree for "移除模型".
+ */
+function wardrobeTree(forRemove: boolean): Electron.MenuItemConstructorOptions[] {
+    const groups = groupWardrobe(config.models);
+    const item = ({ item: m, label }: { item: ModelEntry; label: string }): Electron.MenuItemConstructorOptions => {
+        if (forRemove) return { label, click: () => void confirmRemoveModel(m) };
+        const missing = !existsSync(m.path);
+        return {
+            label: missing ? `${label}（找不到文件）` : label,
+            type: "checkbox",
+            checked: m.path === config.currentModel,
+            click: () => (missing ? void confirmRemoveMissing(m) : wear(m.path))
+        };
+    };
+    const wearing = (list: { item: ModelEntry }[]): boolean => !forRemove && list.some((x) => x.item.path === config.currentModel);
+    const sub = (label: string, list: { item: ModelEntry; label: string }[]): Electron.MenuItemConstructorOptions => ({
+        label: `${wearing(list) ? "● " : ""}${label}（${list.length}）`,
+        submenu: list.map(item)
+    });
+    const out: Electron.MenuItemConstructorOptions[] = groups.phrolova.map(item);
+    if (groups.snowbreak.length) {
+        if (out.length) out.push({ type: "separator" });
+        const chars = groups.snowbreak.map((g) => sub(g.character, g.items));
+        const all = groups.snowbreak.flatMap((g) => g.items);
+        // a few characters: list them right here; many: tuck them into one 尘白禁区 sub-menu
+        if (groups.snowbreak.length <= 3) out.push(...chars);
+        else out.push({ label: `${wearing(all) ? "● " : ""}尘白禁区（${all.length}）`, submenu: chars });
+    }
+    if (groups.others.length) {
+        if (out.length) out.push({ type: "separator" });
+        out.push(sub("其他", groups.others));
+    }
+    return out;
+}
+
 function wardrobeMenu(): Electron.MenuItemConstructorOptions[] {
     if (!config.models.length) return [{ label: "（还没有模型）", enabled: false }];
-    return [
-        ...config.models.map((m): Electron.MenuItemConstructorOptions => {
-            const missing = !existsSync(m.path);
-            return {
-                label: missing ? `${m.name}（找不到文件）` : m.name,
-                type: "radio",
-                checked: m.path === config.currentModel,
-                click: () => (missing ? void confirmRemoveMissing(m) : wear(m.path))
-            };
-        }),
-        { type: "separator" },
-        { label: "移除模型", submenu: config.models.map((m) => ({ label: m.name, click: () => void confirmRemoveModel(m) })) }
-    ];
+    return [...wardrobeTree(false), { type: "separator" }, { label: "移除模型", submenu: wardrobeTree(true) }];
 }
 
 /** Preset turns: degrees, positive = her face turns toward the right of the screen */
@@ -1097,6 +1164,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         ...(home ? [...home.menuItems(), { type: "separator" as const }] : []),
         ...(chat ? [...chat.menuItems(), { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
+        { label: "添加文件夹里的全部模型…", click: () => void pickModelFolder() },
         { label: "衣柜", submenu: wardrobeMenu() },
         { label: "隐藏部件…", enabled: !!config.currentModel, click: () => openParts() },
         { label: "工坊…", click: () => workshop?.open() },
@@ -1361,6 +1429,12 @@ function exposeForTests(): void {
         addModel: (path: string) => {
             if (!config.models.some((m) => m.path === path)) config.models.push({ name: basename(path), path });
             saveConfig();
+        },
+        addModelsFrom,
+        wardrobeLabels: () => {
+            const walk = (items: Electron.MenuItemConstructorOptions[]): unknown[] =>
+                items.filter((i) => i.type !== "separator").map((i) => (i.submenu ? { [i.label!]: walk(i.submenu as Electron.MenuItemConstructorOptions[]) } : i.label));
+            return walk(wardrobeTree(false));
         },
         openParts,
         openWorkshop: () => workshop?.open(),

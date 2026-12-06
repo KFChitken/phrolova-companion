@@ -9,6 +9,7 @@ import { clonePose, emptyPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
 import type { WorkshopState } from "../../../shared/workshop";
+import { displayName, groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
 import { armRotations } from "../armPose";
 import { PoseEditor } from "./editor";
 import { PoseGizmo } from "./gizmo";
@@ -207,13 +208,25 @@ async function start(): Promise<void> {
     // ---------- models ----------
 
     const fillModels = (): void => {
-        const opts = models.map((m) => {
+        const option = ({ item: m, label }: { item: (typeof models)[number]; label: string }): HTMLOptionElement => {
             const o = document.createElement("option");
             o.value = m.path;
-            o.textContent = m.name + (m.missing ? "（文件找不到）" : m.inWardrobe ? "" : "（只在工坊）");
+            o.textContent = label + (m.missing ? "（文件找不到）" : m.inWardrobe ? "" : "（只在工坊）");
             o.disabled = m.missing;
             return o;
-        });
+        };
+        const group = (label: string, list: { item: (typeof models)[number]; label: string }[]): HTMLOptGroupElement => {
+            const g = document.createElement("optgroup");
+            g.label = label;
+            g.append(...list.map(option));
+            return g;
+        };
+        // same grouping as the wardrobe menu: Phrolova first, then each Snowbreak character, then the rest
+        const groups = groupWardrobe(models);
+        const opts: HTMLElement[] = [];
+        if (groups.phrolova.length) opts.push(group(PHROLOVA, groups.phrolova));
+        for (const g of groups.snowbreak) opts.push(group(g.character, g.items));
+        if (groups.others.length) opts.push(group("其他", groups.others));
         modelSelect.replaceChildren(...opts);
         if (!models.some((m) => m.path === settings.modelPath)) {
             const o = document.createElement("option");
@@ -276,7 +289,7 @@ async function start(): Promise<void> {
                     const parts: string[] = [];
                     if (c.bones.length) parts.push(`骨骼 ${nameList(c.bones, 4)}`);
                     if (c.morphs.length) parts.push(`表情 ${nameList(c.morphs, 4)}`);
-                    toast(`姿势和表情已经套到「${models.find((m) => m.path === path)?.name ?? loaded.info.name}」上；这个模型没有：${parts.join("；")}（「模型」页有完整列表）`, 5200);
+                    toast(`姿势和表情已经套到「${displayName(path)}」上；这个模型没有：${parts.join("；")}（「模型」页有完整列表）`, 5200);
                 }
             } else {
                 // first time: start from the pet's arms (her arms hang down instead of the T / A pose)
