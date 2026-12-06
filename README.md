@@ -19,6 +19,7 @@
 - 右键菜单：和她说话、聊天记录、她的记忆、对话设置、添加模型、衣柜（切换、移除模型）、隐藏部件、转身、藏起来、回到屏幕右下角、松手后落下、待机动作（VMD）、物理开关、渲染风格、调整面板、大小、开发者工具、退出
 - 调整面板：拖滑块实时调手臂姿势，看模型的实时状态；每个模型可以单独保存，也可以一键应用到所有模型
 - 两种渲染风格：「MMD 原版」和「尘白禁区游戏风」（见下文）
+- 她的声音：戳她、拖她、藏起来时说的话会用弗洛洛的声音读出来，嘴巴跟着动，气泡一个字一个字出现（见下文「她的声音」）
 
 ## 在 Mac 上运行
 
@@ -93,6 +94,22 @@ npm run dev
 
 一个模型如果只有一个材质（整块），就没有可以单独藏的部件。
 
+## 她的声音
+
+声音在你的 Mac 上本地合成（GPT-SoVITS），不经过任何网络服务。用的是 Hugging Face 上 Richopera 做的弗洛洛社区音色模型，它的规约只允许个人、非商业地在本机使用，**不能转发或分发模型文件**，所以模型不在仓库里，由程序下载到你自己的电脑上。
+
+第一次用：
+
+1. 装 uv（运行 Python 的工具）：终端里 `brew install uv`
+2. 右键 →「声音」→「下载她的声音（约 2 GB）…」。下载完会自动启动；第一次启动还要装 Python 依赖，要等几分钟
+3. 右键 →「声音」第一行显示「她的声音已就绪」就好了
+
+右键 →「声音」里还可以：关掉她的声音（只显示文字）、调音量、换引擎（CPU 或 GPU，开不开 BERT）、重启语音服务、打开语音日志。默认用 CPU 并开 BERT，中文语气更自然；换成 GPU 会快一点但占显存。
+
+所有文件都在 `~/Library/Application Support/phrolova-companion/voice/`：模型、参考音频、Python 环境和日志 `service.log`。不想要了直接删这个文件夹即可。
+
+如果出不了声：右键 →「声音」看第一行写的状态；出错时点「打开语音日志」，把 `service.log` 最后几十行发给我。
+
 ## 渲染风格
 
 右键 →「渲染风格」：
@@ -157,15 +174,20 @@ npm run dev
 | `src/renderer/parts.html`、`src/renderer/src/partsWindow.ts` | 隐藏部件窗口 |
 | `src/renderer/src/modelParts.ts` | 在她身上藏部件、开关模型自带的开关、鼠标悬停时闪烁 |
 | `src/shared/parts.ts` | 认出模型自带的开关、部件名、哪些文件夹可以移到废纸篓（纯计算，有单元测试） |
-| `scripts/smoke-test.mjs` | 自动测试：启动应用、检查渲染、打开面板、拖滑块、检查配置和游戏风；转身、藏起来、落到窗口上、跟着窗口走、从衣柜移除；隐藏部件窗口、移到废纸篓 |
+| `scripts/smoke-test.mjs` | 自动测试：启动应用、检查渲染、打开面板、拖滑块、检查配置和游戏风；转身、藏起来、落到窗口上、跟着窗口走、从衣柜移除；隐藏部件窗口、移到废纸篓；声音（用假引擎发音：气泡逐字出现、嘴动、打断、关掉声音） |
 | `tests/*.test.ts` | 单元测试：落点计算、屏幕修正、衣柜移除、认出隐藏开关、废纸篓安全规则 |
 | `scripts/make-test-model.mjs` | 生成测试用的小模型（没有贴图，不涉及任何官方文件） |
-| `src/renderer/src/main.ts` | 启动、鼠标命中检测、单击/双击 |
+| `src/renderer/src/main.ts` | 启动、鼠标命中检测、单击/双击、本地台词（有声音时出声，没有时只显示文字） |
 | `src/main/chat/` | 对话核心（主进程）：`core.ts` 对话和打断，`provider.ts` 调用 Claude，`prompt.ts` 提示词，`text.ts` 拆句和标签，`memory.ts` 记忆文件，`consolidate.ts` 整理记忆，`search.ts` 找旧日记，`proactive.ts` 主动说话，`usage.ts` 花费，`secrets.ts` 密钥，`persona-default.md` 人设卡初稿 |
 | `src/renderer/src/chatUi.ts` | 脚下输入框、头顶气泡（语音功能可以通过 `addAccessory` / `submit` 接入麦克风按钮） |
 | `src/renderer/chat.html`、`src/renderer/src/chat.ts` | 聊天记录窗口和对话设置窗口 |
 | `tests/chat/` | 对话的单元测试（vitest）：对话核心、拆句、记忆、主动说话、花费，用假的大模型 |
+| `voice-service/` | 本地语音服务（Python）：下载音色模型、合成、每个字的时间和口型；`phrolova-voice setup / serve / say` |
+| `src/main/voice/` | 启动和看着语音服务、「声音」菜单 |
+| `src/renderer/src/voice/player.ts` | 播放她的声音（边合成边播）、逐字进度、常用台词预先合成、被打断时淡出 |
+| `src/renderer/src/voice/mouth.ts` | 按声音驱动嘴型（あいうえお） |
+| `src/shared/voice.ts`、`src/shared/lipsync.ts` | 声音设置、数据格式、口型计算（纯计算，有单元测试） |
 
-测试：`npm run typecheck` 检查类型；`npm test` 跑单元测试（包括 `tests/chat/` 里对话核心的测试）；`npm run smoke` 构建后跑一遍完整的启动测试（包括用假回复聊天、聊天记录窗口和对话设置窗口；需要 Playwright，云端环境自带；Linux 没有显示器时自动用 xvfb）。每个改动合并到 main 之前都要通过。
+测试：`npm run typecheck` 检查类型；`npm test` 跑单元测试（包括 `tests/chat/` 里对话核心的测试）；`npm run test:voice` 跑语音服务的测试（需要 uv，不下载模型）；`npm run smoke` 构建后跑一遍完整的启动测试（包括用假回复聊天、聊天记录窗口和对话设置窗口，以及用假引擎发音的声音测试；需要 Playwright，云端环境自带；Linux 没有显示器时自动用 xvfb）。每个改动合并到 main 之前都要通过。
 
-调试：`PHROLOVA_DEBUG=1 npm run dev` 会把渲染进程日志打到终端；没有显卡的环境加 `PHROLOVA_SOFTWARE_GL=1`。再加 `PHROLOVA_SNAPSHOT=/tmp/x.png` 会在 8 秒后截图，`PHROLOVA_DEBUG_VIEW=face` 只拍脸，`PHROLOVA_DEBUG_CURSOR=170,1400` 把鼠标固定在窗口里的某一点（比如让她低头）。
+调试：`PHROLOVA_DEBUG=1 npm run dev` 会把渲染进程日志打到终端；`PHROLOVA_VOICE_FAKE=1` 用「嘀嘀」声代替她的声音（不需要模型）；没有显卡的环境加 `PHROLOVA_SOFTWARE_GL=1`。再加 `PHROLOVA_SNAPSHOT=/tmp/x.png` 会在 8 秒后截图，`PHROLOVA_DEBUG_VIEW=face` 只拍脸，`PHROLOVA_DEBUG_CURSOR=170,1400` 把鼠标固定在窗口里的某一点（比如让她低头）。

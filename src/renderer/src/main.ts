@@ -6,6 +6,9 @@ import { attachParts } from "./modelParts";
 import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
+import { revealedLength, type VoiceStatus } from "../../shared/voice";
+import { attachMouth } from "./voice/mouth";
+import { VoicePlayer } from "./voice/player";
 
 declare global {
     interface Window {
@@ -42,10 +45,45 @@ const DRAG_LINES = ["……要带我去哪？", "慢一点，曲谱会掉的。"
 const LAND_LINES = ["嗯，这里也不错。", "落拍了……下次轻一点。", "这个位置，视野还行。"];
 const HIDE_LINES = ["这一段先到这里。", "我去后台调一下音。"];
 const SHOW_LINES = ["……又想听下一乐章了吗。", "我在。"];
+const GREETING = "……你来了。";
 const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
+/** Fixed lines are synthesised in the background once her voice is ready, so they play without delay */
+const FIXED_LINES = [GREETING, ...POKE_LINES, ...DRAG_LINES, ...LAND_LINES, ...HIDE_LINES, ...SHOW_LINES];
 
-/** A local line in the bubble (skipped while she is answering) */
+/** A local line in the bubble, text only (skipped while she is answering) */
 const say = (text: string): void => chatUi.say(text);
+
+// ---------- 声音：本地台词说出来，气泡跟着一个字一个字出现 ----------
+
+const voice = new VoicePlayer();
+
+function applyVoiceStatus(status: VoiceStatus): void {
+    voice.setVolume(status.settings.volume);
+    voice.setEndpoint(status.state === "ready" && status.settings.enabled ? (status.endpoint ?? null) : null);
+    if (voice.ready) voice.prewarm(FIXED_LINES);
+}
+
+/** A local line, out loud when her voice is ready, otherwise as text (skipped while she is answering) */
+function speak(text: string): void {
+    if (chatUi.talking()) return;
+    const ok = voice.speak(text, {
+        onProgress: (spokenEnd) => chatUi.sayPart(text.slice(0, revealedLength(text, spokenEnd)), null),
+        onEnd: (reason) => {
+            if (reason === "done") chatUi.sayPart(text, 1600);
+            else if (reason === "error") say(text);
+            else if (!voice.speaking) chatUi.sayPart(bubble.textContent ?? "", 800);
+        }
+    });
+    if (!ok) say(text);
+}
+
+/** She is already saying something */
+const busy = (): boolean => voice.speaking || bubble.classList.contains("show");
+
+// A reply from the chat takes over the bubble: stop a local line she is saying
+api.chat.onEvent((e) => {
+    if (e.type === "start") voice.stop();
+});
 
 /** The input bar and the empty-state hint take clicks; everywhere else only her own pixels do */
 const isUi = (target: EventTarget | null): boolean => target instanceof Element && !!target.closest(".ui");
@@ -96,7 +134,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             if (!moved && downAt && Math.hypot(e.screenX - downAt.x, e.screenY - downAt.y) > 4) {
                 moved = true;
                 motion?.lift();
-                if (!bubble.classList.contains("show") && Math.random() < 0.6) say(pick(DRAG_LINES));
+                if (!busy() && Math.random() < 0.6) speak(pick(DRAG_LINES));
             }
             api.dragMove();
             return;
@@ -143,7 +181,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
                     clickTimer = undefined;
                     behavior.poke();
                     api.chat.notePoke();
-                    say(pick(POKE_LINES));
+                    speak(pick(POKE_LINES));
                 }, 250);
             }
         }
@@ -172,7 +210,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
 /** Hide (fade out, then the main process hides the window) and come back */
 function setupHideShow(stage: Stage | null): void {
     api.onHide(() => {
-        say(pick(HIDE_LINES));
+        speak(pick(HIDE_LINES));
         window.setTimeout(() => {
             document.body.classList.add("faded");
             window.setTimeout(() => {
@@ -190,7 +228,7 @@ function setupHideShow(stage: Stage | null): void {
             stage.model?.initializePhysics();
         }
         document.body.classList.remove("faded");
-        window.setTimeout(() => say(pick(SHOW_LINES)), 300);
+        window.setTimeout(() => speak(pick(SHOW_LINES)), 300);
     });
 }
 
@@ -198,6 +236,8 @@ function setupHideShow(stage: Stage | null): void {
 
 async function boot(): Promise<void> {
     const config = await api.getConfig();
+    api.voice.onStatus(applyVoiceStatus);
+    applyVoiceStatus(await api.voice.getStatus());
     if (!config.currentModel) {
         empty.style.display = "block";
         setupPointer(null, null, null);
@@ -240,11 +280,12 @@ async function boot(): Promise<void> {
     const motion = attachMotion(stage, config.rotation);
     const behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel), motion });
     currentBehavior = behavior;
+    const mouth = attachMouth(stage, behavior, voice);
     setupPointer(stage, behavior, motion);
     setupHideShow(stage);
     // She greets on her own when talking is set up; otherwise the local line
     const greeted = await api.chat.petReady().catch(() => false);
-    if (!greeted) say("……你来了。");
+    if (!greeted) speak(GREETING);
 
     // Turning, falling and landing (driven by the main process)
     motion.onRotationSettled((degrees) => api.reportRotation(degrees));
@@ -252,7 +293,7 @@ async function boot(): Promise<void> {
     api.onAir((on) => motion.setAir(on));
     api.onLand((speed) => {
         motion.land(speed);
-        if (speed > 900 && !bubble.classList.contains("show")) say(pick(LAND_LINES));
+        if (speed > 900 && !busy()) speak(pick(LAND_LINES));
     });
     const sendMetrics = (): void => api.reportMetrics(motion.metrics());
     sendMetrics();
@@ -271,7 +312,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak };
 
     if (api.debug && stage.hasIdleMotion) {
         // 调试：确认待机动作在循环（时间一直增加，头的转动来回变化）

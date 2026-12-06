@@ -1,0 +1,196 @@
+"""Command line for the voice service.
+
+    phrolova-voice setup  [--voice-dir D] [--device cpu|mps] [--bert/--no-bert]
+    phrolova-voice serve  --port N [--voice-dir D] [--device cpu|mps|auto] [--bert/--no-bert]
+                          [--parent-pid P] [--fake]       (token in PHROLOVA_VOICE_TOKEN)
+    phrolova-voice status [--voice-dir D]
+    phrolova-voice say    TEXT --out file.wav [--emotion 平静] [--device ...] [--bert/--no-bert]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import secrets
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import __version__
+from .assets import (
+    fetch_base_models,
+    fetch_reference_clips,
+    fetch_voice_model,
+    load_installed,
+    write_installed,
+)
+from .paths import Layout
+
+log = logging.getLogger("phrolova_voice")
+
+
+def _setup_logging(verbose: bool = False) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+        force=True,
+    )
+
+
+def cmd_setup(args) -> int:
+    layout = Layout.at(args.voice_dir)
+    layout.root.mkdir(parents=True, exist_ok=True)
+    print(f"[1/3] Phrolova's voice model -> {layout.voice_models}", flush=True)
+    gpt, sovits = fetch_voice_model(layout)
+    print(f"[2/3] reference clips -> {layout.refs}", flush=True)
+    refs = fetch_reference_clips(layout)
+    print(f"[3/3] base models ({args.device}, BERT {'on' if args.bert else 'off'}) -> {layout.gsv_models}", flush=True)
+    fetch_base_models(layout, args.device, args.bert)
+    write_installed(layout, gpt, sovits, refs)
+    print("done", flush=True)
+    return 0
+
+
+def cmd_status(args) -> int:
+    layout = Layout.at(args.voice_dir)
+    inst = load_installed(layout)
+    print(json.dumps({
+        "voiceDir": str(layout.root),
+        "installed": inst is not None,
+        "emotions": sorted(inst.refs) if inst else [],
+    }, ensure_ascii=False))
+    return 0 if inst else 1
+
+
+def _make_engine(args):
+    if getattr(args, "fake", False):
+        from .engine import FakeEngine
+
+        return FakeEngine()
+    from .engine import GsvEngine
+
+    layout = Layout.at(args.voice_dir)
+    inst = load_installed(layout)
+    if inst is None:
+        raise SystemExit(f"voice files are not installed in {layout.root}; run `phrolova-voice setup` first")
+    return GsvEngine(layout.gsv_models, inst, device=args.device, bert=args.bert)
+
+
+def _watch_parent(pid: int) -> None:
+    """Exit when the app that started us is gone, so no orphan keeps the model in memory."""
+
+    def loop():
+        while True:
+            time.sleep(2)
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                log.info("parent %d is gone; exiting", pid)
+                os._exit(0)
+            except PermissionError:
+                pass  # exists but not ours to signal; still alive
+
+    threading.Thread(target=loop, name="parent-watch", daemon=True).start()
+
+
+def cmd_serve(args) -> int:
+    import uvicorn
+
+    from .server import create_app
+
+    token = os.environ.get("PHROLOVA_VOICE_TOKEN") or ""
+    if not token:
+        token = secrets.token_urlsafe(24)
+        print(f"PHROLOVA_VOICE_TOKEN not set; using {token}", file=sys.stderr, flush=True)
+    if args.parent_pid:
+        _watch_parent(args.parent_pid)
+    engine = _make_engine(args)
+    if hasattr(engine, "start_loading") and engine.state == "loading":
+        engine.start_loading()
+    app = create_app(engine, token)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
+    return 0
+
+
+def cmd_say(args) -> int:
+    import numpy as np
+    import soundfile as sf
+
+    engine = _make_engine(args)
+    if engine.state == "loading":
+        engine._load()  # load synchronously; the CLI has nothing else to do meanwhile
+    if engine.state != "ready":
+        raise SystemExit(f"voice failed to load: {engine.error}")
+    t0 = time.perf_counter()
+    first = None
+    pcm = bytearray()
+    subs = []
+    rate = 32000
+    for chunk in engine.stream(args.text, emotion=args.emotion, speed=args.speed):
+        if first is None and chunk.pcm:
+            first = time.perf_counter() - t0
+        pcm += chunk.pcm
+        subs += chunk.subtitles
+        rate = chunk.sample_rate
+    total = time.perf_counter() - t0
+    audio = np.frombuffer(bytes(pcm), dtype="<i2")
+    sf.write(args.out, audio, rate)
+    Path(args.out).with_suffix(".json").write_text(json.dumps(subs, ensure_ascii=False, indent=1), encoding="utf-8")
+    secs = len(audio) / rate
+    print(json.dumps({"firstAudioS": round(first or total, 3), "totalS": round(total, 3), "audioS": round(secs, 3),
+                      "subtitles": len(subs)}, ensure_ascii=False))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="phrolova-voice", description="Local voice service for Phrolova")
+    ap.add_argument("--version", action="version", version=__version__)
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def engine_opts(p, device_default="cpu"):
+        p.add_argument("--voice-dir", type=Path, default=None)
+        p.add_argument("--device", choices=["cpu", "mps", "auto"], default=device_default)
+        p.add_argument("--bert", action=argparse.BooleanOptionalAction, default=True)
+
+    p = sub.add_parser("setup", help="download the voice model, reference clips and base models")
+    engine_opts(p)
+    p.set_defaults(func=cmd_setup)
+
+    p = sub.add_parser("status", help="print whether setup has finished")
+    p.add_argument("--voice-dir", type=Path, default=None)
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("serve", help="run the local HTTP service")
+    engine_opts(p)
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--parent-pid", type=int, default=0)
+    p.add_argument("--fake", action="store_true", help="tones instead of her voice (no models needed)")
+    p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("say", help="synthesise one line to a WAV file (for testing)")
+    engine_opts(p)
+    p.add_argument("text")
+    p.add_argument("--out", required=True)
+    p.add_argument("--emotion", default=None)
+    p.add_argument("--speed", type=float, default=1.0)
+    p.add_argument("--fake", action="store_true")
+    p.set_defaults(func=cmd_say)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    _setup_logging(args.verbose)
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    if getattr(args, "device", None) == "auto" and args.cmd == "setup":
+        args.device = "mps" if sys.platform == "darwin" else "cpu"
+    return int(args.func(args) or 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

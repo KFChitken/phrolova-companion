@@ -1,0 +1,293 @@
+"""Speech synthesis engines.
+
+GsvEngine runs Phrolova's GPT-SoVITS model through gsv-tts-lite. FakeEngine makes
+tones with the same output shape and needs no models; tests and `serve --fake`
+use it.
+
+An engine streams Chunks: 16-bit mono PCM plus the subtitles whose timing became
+final in that chunk. Subtitle times are seconds from the start of the stream.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import math
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator, Protocol
+
+import numpy as np
+
+from .assets import Installed
+from .visemes import subtitle_viseme, text_visemes
+
+log = logging.getLogger(__name__)
+
+SAMPLE_RATE = 32000
+MAX_TEXT = 500
+WARM_UP_TEXT = "你好，我在这里。"
+
+# Characters that carry sound: anything but punctuation, symbols and spaces.
+_SPEAKABLE = re.compile(r"[\w㐀-䶿一-鿿]", re.UNICODE)
+
+
+class Cancelled(Exception):
+    pass
+
+
+@dataclass
+class Chunk:
+    pcm: bytes  # int16 little-endian mono
+    sample_rate: int
+    subtitles: list[dict] = field(default_factory=list)
+
+    @property
+    def seconds(self) -> float:
+        return len(self.pcm) / 2 / self.sample_rate
+
+
+class Engine(Protocol):
+    state: str  # "loading" | "ready" | "error"
+    error: str | None
+
+    def info(self) -> dict: ...
+
+    def stream(
+        self, text: str, emotion: str | None = None, speed: float = 1.0, cancel: threading.Event | None = None
+    ) -> Iterator[Chunk]: ...
+
+
+def clean_text(text: str) -> str:
+    """Collapse whitespace; the TTS splits sentences itself."""
+    return re.sub(r"\s+", " ", text).strip()[:MAX_TEXT]
+
+
+def is_speakable(text: str) -> bool:
+    return bool(_SPEAKABLE.search(text))
+
+
+def to_pcm16(audio: np.ndarray) -> bytes:
+    return (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
+class SubtitleMerger:
+    """Turns gsv-tts-lite's per-chunk subtitles into one final entry per spoken unit.
+
+    gsv-tts-lite leaves the last subtitle of a non-final chunk open (end_s None) and
+    sends it again, finished, at the head of the next chunk. Open entries are held
+    back here and released once their end is known, so each unit is emitted once.
+    Emitted entries: {seq, index, endIndex, text, start, end, viseme, closeFirst}.
+    """
+
+    def __init__(self, text: str):
+        self.text = text
+        self.sentence = text_visemes(text)
+        self.held: dict | None = None
+        self.seq = 0
+
+    def _entry(self, sub: dict) -> dict:
+        n = len(self.text)
+        start_idx = int(sub.get("orig_idx_start", 0) or 0)
+        end_idx = int(sub.get("orig_idx_end", start_idx + 1) or start_idx + 1)
+        index = min(max(start_idx, 0), max(n - 1, 0))
+        end_index = min(max(end_idx, index + 1), n) if n else 0
+        unit = str(sub.get("text", ""))
+        vis = subtitle_viseme(unit, index, self.text, self.sentence)
+        end = sub.get("end_s")
+        return {
+            "index": index,
+            "endIndex": end_index,
+            "text": unit,
+            "start": round(max(float(sub.get("start_s") or 0.0), 0.0), 3),
+            "end": None if end is None else round(float(end), 3),
+            "viseme": vis.shape,
+            "closeFirst": vis.close_first,
+        }
+
+    def _emit(self, entry: dict) -> dict:
+        entry = {"seq": self.seq, **entry}
+        self.seq += 1
+        return entry
+
+    def feed(self, subtitles: list[dict]) -> list[dict]:
+        out: list[dict] = []
+        entries = [self._entry(s) for s in subtitles]
+        if self.held is not None and entries:
+            first = entries[0]
+            if first["index"] == self.held["index"] and first["text"] == self.held["text"]:
+                self.held = None  # the same unit again, now (maybe) finished
+            else:
+                held, self.held = self.held, None
+                held["end"] = max(held["start"], first["start"])
+                out.append(self._emit(held))
+        for e in entries:
+            if e["end"] is None:
+                self.held = e  # only ever the last entry of a chunk
+            else:
+                out.append(self._emit(e))
+        return out
+
+    def finish(self, total_seconds: float) -> list[dict]:
+        if self.held is None:
+            return []
+        held, self.held = self.held, None
+        held["end"] = round(max(held["start"], total_seconds), 3)
+        return [self._emit(held)]
+
+
+class GsvEngine:
+    """Phrolova's voice via gsv-tts-lite. Loads in the background; one synthesis at a time."""
+
+    def __init__(self, models_dir: Path, installed: Installed, device: str = "cpu", bert: bool = True):
+        self.models_dir = models_dir
+        self.installed = installed
+        self.device = device
+        self.bert = bert
+        self.state = "loading"
+        self.error: str | None = None
+        self.load_seconds: float | None = None
+        self._tts = None
+        self._lock = threading.Lock()
+
+    def info(self) -> dict:
+        return {"engine": "gsv", "device": self.device, "bert": self.bert, "loadSeconds": self.load_seconds}
+
+    def start_loading(self) -> threading.Thread:
+        t = threading.Thread(target=self._load, name="voice-load", daemon=True)
+        t.start()
+        return t
+
+    def _resolve_device(self) -> str:
+        import torch
+
+        if self.device in ("auto", "mps"):
+            if torch.backends.mps.is_available():
+                return "mps"
+            if self.device == "mps":
+                log.warning("MPS is not available; using the CPU")
+            return "cpu"
+        return "cpu"
+
+    def _load(self) -> None:
+        t0 = time.perf_counter()
+        try:
+            from gsv_tts import TTS
+
+            self.device = self._resolve_device()
+            log.info("loading voice on %s (BERT %s)", self.device, "on" if self.bert else "off")
+            tts = TTS(models_dir=str(self.models_dir), device=self.device, use_bert=self.bert)
+            tts.load_gpt_model(str(self.installed.gpt))
+            tts.load_sovits_model(str(self.installed.sovits))
+            self._tts = tts
+            for _ in self._synth(WARM_UP_TEXT, None, 1.0, None):
+                pass
+            self.load_seconds = round(time.perf_counter() - t0, 1)
+            self.state = "ready"
+            log.info("voice ready in %.1f s", self.load_seconds)
+        except Exception as err:  # surfaced through /health
+            log.exception("voice failed to load")
+            self.error = f"{type(err).__name__}: {err}"
+            self.state = "error"
+
+    def _synth(self, text: str, emotion: str | None, speed: float, cancel: threading.Event | None):
+        ref, ref_text = self.installed.ref_for(emotion)
+        gen = self._tts.infer_stream(
+            spk_audio_path=str(ref),
+            prompt_audio_path=str(ref),
+            prompt_audio_text=ref_text,
+            text=text,
+            text_language="zh",
+            prompt_language="zh",
+            return_subtitles=True,
+            speed=speed,
+            debug=False,
+        )
+        with contextlib.closing(gen):
+            for clip in gen:
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                yield clip
+
+    def stream(self, text, emotion=None, speed=1.0, cancel=None):
+        if self.state != "ready":
+            raise RuntimeError(f"voice is {self.state}")
+        text = clean_text(text)
+        if not is_speakable(text):
+            return
+        while not self._lock.acquire(timeout=0.1):
+            if cancel is not None and cancel.is_set():
+                return
+        try:
+            merger = SubtitleMerger(text)
+            total = 0.0
+            try:
+                for clip in self._synth(text, emotion, speed, cancel):
+                    pcm = to_pcm16(np.asarray(clip.audio_data, dtype=np.float32))
+                    chunk = Chunk(pcm, int(clip.samplerate), merger.feed(list(clip.subtitles or [])))
+                    total += chunk.seconds
+                    yield chunk
+            except Cancelled:
+                return
+            tail = merger.finish(total)
+            if tail:
+                yield Chunk(b"", SAMPLE_RATE, tail)
+        finally:
+            self._lock.release()
+
+
+class FakeEngine:
+    """Tones instead of a voice: same stream shape as GsvEngine, no models needed."""
+
+    def __init__(self, seconds_per_char: float = 0.15, chars_per_chunk: int = 6, chunk_delay: float = 0.0,
+                 load_delay: float = 0.0):
+        self.seconds_per_char = seconds_per_char
+        self.chars_per_chunk = chars_per_chunk
+        self.chunk_delay = chunk_delay
+        self.load_delay = load_delay
+        self.state = "loading" if load_delay > 0 else "ready"
+        self.error: str | None = None
+        self.calls: list[dict] = []
+
+    def info(self) -> dict:
+        return {"engine": "fake", "device": "none", "bert": False, "loadSeconds": self.load_delay}
+
+    def start_loading(self) -> threading.Thread:
+        def load():
+            time.sleep(self.load_delay)
+            self.state = "ready"
+
+        t = threading.Thread(target=load, daemon=True)
+        t.start()
+        return t
+
+    def stream(self, text, emotion=None, speed=1.0, cancel=None):
+        if self.state != "ready":
+            raise RuntimeError(f"voice is {self.state}")
+        text = clean_text(text)
+        self.calls.append({"text": text, "emotion": emotion, "speed": speed})
+        if not is_speakable(text):
+            return
+        merger = SubtitleMerger(text)
+        step = self.seconds_per_char / max(speed, 0.1)
+        t = 0.0
+        for c0 in range(0, len(text), self.chars_per_chunk):
+            if cancel is not None and cancel.is_set():
+                return
+            if self.chunk_delay:
+                time.sleep(self.chunk_delay)
+            part = text[c0 : c0 + self.chars_per_chunk]
+            subs, waves = [], []
+            for k, ch in enumerate(part):
+                n = int(step * SAMPLE_RATE)
+                speakable = is_speakable(ch)
+                freq = 220.0 + 40.0 * (ord(ch) % 7)
+                x = np.arange(n) / SAMPLE_RATE
+                waves.append(0.3 * np.sin(2 * math.pi * freq * x) if speakable else np.zeros(n))
+                subs.append({"text": ch, "start_s": t, "end_s": t + step,
+                             "orig_idx_start": c0 + k, "orig_idx_end": c0 + k + 1})
+                t += step
+            yield Chunk(to_pcm16(np.concatenate(waves).astype(np.float32)), SAMPLE_RATE, merger.feed(subs))

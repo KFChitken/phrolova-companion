@@ -24,6 +24,11 @@ export interface ChatUi {
     input: ChatInputHandle;
     /** A local line (poke reactions, the greeting); ignored while she is talking */
     say(text: string, ms?: number): void;
+    /**
+     * A local line shown as far as she has spoken it out loud; hidden `hideAfterMs` later (null = keep it up).
+     * Ignored while she is answering.
+     */
+    sayPart(text: string, hideAfterMs: number | null): void;
     /** A reply is being written or shown */
     talking(): boolean;
 }
@@ -226,6 +231,11 @@ export function setupChatUi(els: {
             show(text);
             window.clearTimeout(localTimer);
             hideLater(ms);
+        },
+        sayPart(text: string, hideAfterMs: number | null): void {
+            if (talking()) return;
+            show(text);
+            if (hideAfterMs !== null) hideLater(hideAfterMs);
         },
         talking
     };

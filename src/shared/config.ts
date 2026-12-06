@@ -1,4 +1,6 @@
+// .ts extensions: the Node test runner loads these files directly
 import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS } from "./chat.ts";
+import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
 export type SizePreset = "S" | "M" | "L";
 
@@ -31,6 +33,8 @@ export interface AppConfig {
     hideShortcut: string;
     /** Talking with her (the API key is not here: it is kept encrypted, see src/main/chat/secrets.ts) */
     chat: ChatSettings;
+    /** Her voice: on/off, volume and how the voice model runs */
+    voice: VoiceSettings;
 }
 
 /** Settings that belong to one model */
@@ -120,7 +124,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     rotation: 0,
     dropToSurface: true,
     hideShortcut: "Control+Alt+P",
-    chat: { ...DEFAULT_CHAT_SETTINGS }
+    chat: { ...DEFAULT_CHAT_SETTINGS },
+    voice: { ...DEFAULT_VOICE }
 };
 
 /** Fills in missing chat settings and drops values that are not allowed */

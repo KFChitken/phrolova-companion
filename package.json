@@ -12,6 +12,7 @@
     "start": "install-electron && electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts && vitest run",
+    "test:voice": "uv run --project voice-service --frozen pytest -q voice-service/tests",
     "smoke": "electron-vite build && node scripts/smoke-test.mjs"
   },
   "dependencies": {

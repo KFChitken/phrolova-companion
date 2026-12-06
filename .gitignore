@@ -4,3 +4,8 @@ dist/
 models/
 *.pmx
 *.vmd
+__pycache__/
+*.pyc
+.voice-bench/
+
+.venv/
