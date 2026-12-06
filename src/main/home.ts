@@ -1,0 +1,469 @@
+// Her home: a full-screen room she lives in. On macOS it is a native full-screen window, so it has a desktop
+// (Space) of its own and you swipe between it and your other desktops. Only one of her exists at a time: while
+// you are at home the desktop pet steps aside; swiping to another desktop takes her along as the pet (when
+// "followOut" is on), swiping back she walks in through the door again.
+// Rooms and furniture stay on this computer (never in the app or the repository). Each room has a layout file
+// in userData/rooms/ with its interaction points, placed furniture, door and lighting.
+import { app, BrowserWindow, dialog, ipcMain, Menu, type MenuItemConstructorOptions, screen, systemPreferences } from "electron";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import type { AppConfig } from "../shared/config";
+import {
+    type ClipName,
+    fileStem,
+    findClips,
+    type HomeSettings,
+    MUSIC_FILE,
+    normalizeHome,
+    normalizeLayout,
+    ROOM_FILE,
+    type RoomEntry,
+    type RoomLayout
+} from "../shared/home";
+
+export interface HomeHost {
+    getConfig: () => AppConfig;
+    saveConfig: () => void;
+    /** The desktop pet steps aside quietly (she is at home now) */
+    hidePet: () => void;
+    /** She is back on the desktop */
+    showPet: () => void;
+    /** Where the pet window is, so the home opens on that screen */
+    petBounds: () => Electron.Rectangle | null;
+    /** The wardrobe (shared with the pet's menu) */
+    wardrobeMenu: () => MenuItemConstructorOptions[];
+    preload: string;
+    loadPage: (win: BrowserWindow, page: string, hash: string) => void;
+}
+
+/** What the home window gets when it starts */
+export interface HomeState {
+    config: AppConfig;
+    room: RoomEntry | null;
+    layout: RoomLayout | null;
+    /** Her motion files, by clip */
+    clips: Partial<Record<ClipName, string>>;
+    /** Piano pieces she may play */
+    music: string[];
+    platform: NodeJS.Platform;
+}
+
+export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "vmd";
+
+export interface HomeFeature {
+    /** 回家: open the home (asks for a room first when there is none) */
+    open: () => Promise<void>;
+    /** 出门: she walks out of the door, then the home closes */
+    leave: () => void;
+    isOpen: () => boolean;
+    /** You are looking at the home (its desktop is the one on screen) */
+    isPresent: () => boolean;
+    /** Switch to the home's desktop */
+    focus: () => void;
+    window: () => BrowserWindow | null;
+    /** Folders the home may load files from (rooms, furniture, motions, music) */
+    roots: () => string[];
+    /** She changed clothes: load the new model in the home */
+    reloadModel: () => void;
+    /** Items for the pet's and the menu bar icon's menus */
+    menuItems: () => MenuItemConstructorOptions[];
+    /** Tests: pretend the desktop was swiped away / back */
+    test: { away: () => void; back: () => void; state: () => Record<string, unknown>; layoutPath: (room: string) => string };
+    dispose: () => void;
+}
+
+/** Seconds the home waits for her to walk out of the door before it closes anyway */
+const LEAVE_TIMEOUT_MS = 12_000;
+
+/** Asks macOS whether a window is on the desktop (Space) being shown; prints 1 or 0 */
+const ON_SCREEN_SCRIPT = `
+function run(argv) {
+    ObjC.import("CoreGraphics");
+    var id = parseInt(argv[0], 10);
+    var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+    for (var i = 0; i < list.length; i++) if (list[i].kCGWindowNumber === id) return "1";
+    return "0";
+}
+`;
+
+export function layoutFile(room: string): string {
+    const id = createHash("sha1").update(resolve(room)).digest("hex").slice(0, 16);
+    return join(app.getPath("userData"), "rooms", `${id}.json`);
+}
+
+export function readLayout(room: string): RoomLayout {
+    try {
+        return normalizeLayout(JSON.parse(readFileSync(layoutFile(room), "utf8")), room);
+    } catch {
+        return normalizeLayout(null, room);
+    }
+}
+
+function writeLayout(layout: RoomLayout): void {
+    const file = layoutFile(layout.room);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(layout, null, 2), "utf8");
+}
+
+const listDir = (dir: string | null): string[] => {
+    if (!dir) return [];
+    try {
+        return readdirSync(dir).filter((f) => !f.startsWith("."));
+    } catch {
+        return [];
+    }
+};
+
+export function setupHome(host: HomeHost): HomeFeature {
+    let win: BrowserWindow | null = null;
+    let present = false;
+    let leaving: NodeJS.Timeout | null = null;
+    let spaceTimer: NodeJS.Timeout | null = null;
+    /** Folders picked in this session (a file picked for the layout loads before the layout is saved) */
+    const picked = new Set<string>();
+    let layoutCache: RoomLayout | null = null;
+    let quitting = false;
+    app.on("before-quit", () => {
+        quitting = true;
+    });
+
+    const config = (): AppConfig => host.getConfig();
+    const home = (): HomeSettings => config().home;
+    const currentRoom = (): RoomEntry | null => home().rooms.find((r) => r.path === home().currentRoom) ?? home().rooms[0] ?? null;
+
+    function state(): HomeState {
+        const room = currentRoom();
+        const layout = room ? readLayout(room.path) : null;
+        layoutCache = layout;
+        const folder = home().motionFolder;
+        const clips: Partial<Record<ClipName, string>> = {};
+        for (const [name, file] of Object.entries(findClips(listDir(folder)))) clips[name as ClipName] = join(folder!, file);
+        const music = listDir(home().musicFolder)
+            .filter((f) => MUSIC_FILE.test(f))
+            .map((f) => join(home().musicFolder!, f));
+        return { config: config(), room, layout, clips, music, platform: process.platform };
+    }
+
+    function roots(): string[] {
+        const dirs = new Set<string>(picked);
+        for (const r of home().rooms) dirs.add(dirname(r.path));
+        if (home().motionFolder) dirs.add(home().motionFolder!);
+        if (home().musicFolder) dirs.add(home().musicFolder!);
+        for (const f of layoutCache?.furniture ?? []) dirs.add(dirname(f.path));
+        for (const p of layoutCache?.points ?? []) if (p.motion) dirs.add(dirname(p.motion));
+        return [...dirs].map((d) => resolve(d));
+    }
+
+    // ---------- the window ----------
+
+    function displayForHome(): Electron.Display {
+        const b = host.petBounds();
+        return b ? screen.getDisplayMatching(b) : screen.getPrimaryDisplay();
+    }
+
+    async function open(): Promise<void> {
+        if (win && !win.isDestroyed()) {
+            focus();
+            return;
+        }
+        if (!currentRoom()) {
+            const room = await pickRoom(null);
+            if (!room) return;
+        }
+        const { bounds } = displayForHome();
+        present = true;
+        host.hidePet();
+        const w = new BrowserWindow({
+            ...bounds,
+            show: false,
+            title: "弗洛洛的家",
+            backgroundColor: "#0c0b10",
+            fullscreenable: true,
+            autoHideMenuBar: true,
+            webPreferences: {
+                preload: host.preload,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: false
+            }
+        });
+        win = w;
+        w.once("ready-to-show", () => {
+            w.show();
+            // macOS: native full screen = a desktop of its own (swipe between it and the others)
+            w.setFullScreen(true);
+        });
+        w.on("closed", () => {
+            if (win === w) win = null;
+            present = false;
+            if (leaving) clearTimeout(leaving);
+            leaving = null;
+            if (!quitting) host.showPet();
+        });
+        // closed without walking out (the window's own close button): let her walk out first
+        w.on("close", (e) => {
+            if (leaving || quitting) return;
+            e.preventDefault();
+            leave();
+        });
+        if (process.env["PHROLOVA_DEBUG"]) w.webContents.on("console-message", (e) => console.log(`[home:${e.level}] ${e.message}`));
+        host.loadPage(w, "home.html", "");
+    }
+
+    /** Ask her to walk out of the door; the window closes when she has (or after a while anyway) */
+    function leave(): void {
+        if (!win || win.isDestroyed()) return;
+        if (leaving) return;
+        leaving = setTimeout(close, LEAVE_TIMEOUT_MS);
+        if (!present) {
+            // not looking at it: no need to watch her walk out
+            close();
+            return;
+        }
+        win.webContents.send("home:leave");
+    }
+
+    function close(): void {
+        const w = win;
+        if (!w || w.isDestroyed()) return;
+        // destroy() skips the "close" event, so this never asks her to walk out again
+        if (w.isFullScreen()) {
+            // leave full screen first, so macOS removes the home's desktop cleanly
+            w.once("leave-full-screen", () => setTimeout(() => !w.isDestroyed() && w.destroy(), 50));
+            w.setFullScreen(false);
+            setTimeout(() => !w.isDestroyed() && w.destroy(), 1500);
+        } else {
+            w.destroy();
+        }
+    }
+
+    function focus(): void {
+        if (!win || win.isDestroyed()) return;
+        if (process.platform === "darwin") app.focus({ steal: true });
+        win.show();
+        win.focus();
+    }
+
+    // ---------- swiping to another desktop and back ----------
+
+    function away(): void {
+        if (!win || !present) return;
+        present = false;
+        win.webContents.send("home:pause");
+        if (home().followOut) host.showPet();
+    }
+
+    function back(): void {
+        if (!win || present) return;
+        present = true;
+        host.hidePet();
+        win.webContents.send("home:resume");
+    }
+
+    function onScreenCheck(done: (onScreen: boolean | null) => void): void {
+        const w = win;
+        if (!w || w.isDestroyed()) return done(null);
+        const id = Number(/^window:(\d+):/.exec(w.getMediaSourceId())?.[1]);
+        if (process.platform !== "darwin" || !Number.isFinite(id)) return done(null);
+        execFile("osascript", ["-l", "JavaScript", "-e", ON_SCREEN_SCRIPT, String(id)], { timeout: 3000 }, (err, stdout) => {
+            done(err ? null : String(stdout).trim() === "1");
+        });
+    }
+
+    function checkSpace(): void {
+        onScreenCheck((onScreen) => {
+            const w = win;
+            if (!w || w.isDestroyed()) return;
+            // without the window list (osascript failed) fall back to whether the home has the focus
+            const here = onScreen ?? w.isFocused();
+            if (here) back();
+            else away();
+        });
+    }
+
+    let spaceSubscription: number | null = null;
+    if (process.platform === "darwin") {
+        try {
+            spaceSubscription = systemPreferences.subscribeWorkspaceNotification("NSWorkspaceActiveSpaceDidChangeNotification", () => {
+                if (!win || win.isDestroyed() || leaving) return;
+                // after the swipe animation has settled
+                if (spaceTimer) clearTimeout(spaceTimer);
+                spaceTimer = setTimeout(checkSpace, 450);
+            });
+        } catch (err) {
+            console.warn("[家] 没能订阅桌面切换通知：", (err as Error).message);
+        }
+    }
+
+    // ---------- rooms ----------
+
+    async function pickRoom(parent: BrowserWindow | null): Promise<RoomEntry | null> {
+        const opts: Electron.OpenDialogOptions = {
+            title: "选择房间（PMX、GLB 或 glTF）",
+            properties: ["openFile"],
+            filters: [{ name: "房间", extensions: ["pmx", "glb", "gltf"] }]
+        };
+        const res = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
+        const path = res.filePaths[0];
+        if (res.canceled || !path || !ROOM_FILE.test(path)) return null;
+        return addRoom(path);
+    }
+
+    function addRoom(path: string): RoomEntry {
+        const h = home();
+        let room = h.rooms.find((r) => r.path === path);
+        if (!room) {
+            room = { name: fileStem(path), path };
+            h.rooms.push(room);
+        }
+        h.currentRoom = path;
+        host.saveConfig();
+        return room;
+    }
+
+    function switchRoom(path: string): void {
+        home().currentRoom = path;
+        host.saveConfig();
+        win?.webContents.reload();
+    }
+
+    function removeRoom(path: string): void {
+        const h = home();
+        h.rooms = h.rooms.filter((r) => r.path !== path);
+        if (h.currentRoom === path) h.currentRoom = h.rooms[0]?.path ?? null;
+        host.saveConfig();
+        if (!win) return;
+        if (!h.currentRoom) close();
+        else win.webContents.reload();
+    }
+
+    function roomsMenu(): MenuItemConstructorOptions[] {
+        const h = home();
+        return [
+            ...h.rooms.map(
+                (r): MenuItemConstructorOptions => ({
+                    label: existsSync(r.path) ? r.name : `${r.name}（找不到文件）`,
+                    type: "radio",
+                    checked: r.path === currentRoom()?.path,
+                    enabled: existsSync(r.path),
+                    click: () => switchRoom(r.path)
+                })
+            ),
+            { type: "separator" },
+            {
+                label: "添加房间（PMX / GLB）…",
+                click: async () => {
+                    const room = await pickRoom(win);
+                    if (room) win?.webContents.reload();
+                }
+            },
+            {
+                label: "从列表里移除房间",
+                enabled: h.rooms.length > 0,
+                submenu: h.rooms.map((r) => ({ label: r.name, click: () => removeRoom(r.path) }))
+            }
+        ];
+    }
+
+    // ---------- IPC (only from the home window) ----------
+
+    const fromHome = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents;
+
+    ipcMain.handle("home:get-state", (e) => (fromHome(e) ? state() : null));
+    ipcMain.on("home:save-layout", (e, raw: unknown) => {
+        const room = currentRoom();
+        if (!fromHome(e) || !room) return;
+        const layout = normalizeLayout(raw, room.path);
+        layoutCache = layout;
+        writeLayout(layout);
+    });
+    ipcMain.handle("home:set-settings", (e, patch: Partial<HomeSettings>) => {
+        if (!fromHome(e) || !patch || typeof patch !== "object") return home();
+        const { rooms: _r, currentRoom: _c, ...rest } = patch;
+        config().home = normalizeHome({ ...home(), ...rest });
+        host.saveConfig();
+        return home();
+    });
+    ipcMain.handle("home:pick", async (e, kind: HomePick) => {
+        if (!fromHome(e) || !win) return null;
+        if (kind === "room") {
+            const room = await pickRoom(win);
+            if (room) win.webContents.reload();
+            return room?.path ?? null;
+        }
+        const folder = kind === "motion-folder" || kind === "music-folder";
+        const res = await dialog.showOpenDialog(win, {
+            title:
+                kind === "furniture"
+                    ? "选择家具（PMX、GLB 或 glTF）"
+                    : kind === "vmd"
+                      ? "选择动作（VMD）"
+                      : kind === "motion-folder"
+                        ? "选择放她动作文件的文件夹（走路.vmd、坐下.vmd……）"
+                        : "选择放钢琴曲的文件夹",
+            properties: folder ? ["openDirectory"] : ["openFile"],
+            filters: folder ? [] : kind === "vmd" ? [{ name: "VMD", extensions: ["vmd"] }] : [{ name: "家具", extensions: ["pmx", "glb", "gltf"] }]
+        });
+        const path = res.filePaths[0];
+        if (res.canceled || !path) return null;
+        if (folder) {
+            if (kind === "motion-folder") home().motionFolder = path;
+            else home().musicFolder = path;
+            host.saveConfig();
+            return path;
+        }
+        picked.add(dirname(path));
+        return path;
+    });
+    ipcMain.on("home:menu", (e, which: "wardrobe" | "rooms") => {
+        if (!fromHome(e) || !win) return;
+        const items = which === "wardrobe" ? host.wardrobeMenu() : roomsMenu();
+        Menu.buildFromTemplate(items).popup({ window: win });
+    });
+    // she has walked out of the door
+    ipcMain.on("home:left", (e) => {
+        if (fromHome(e)) close();
+    });
+
+    function menuItems(): MenuItemConstructorOptions[] {
+        const isOpen = !!win && !win.isDestroyed();
+        return [
+            isOpen && present
+                ? { label: "出门（回到桌面）", click: () => leave() }
+                : { label: isOpen ? "回家（她的家）" : "回家…", click: () => void open() }
+        ];
+    }
+
+    return {
+        open,
+        leave,
+        isOpen: () => !!win && !win.isDestroyed(),
+        isPresent: () => !!win && !win.isDestroyed() && present,
+        focus,
+        window: () => win,
+        roots,
+        reloadModel: () => win?.webContents.send("home:reload-model"),
+        menuItems,
+        test: {
+            away,
+            back,
+            state: () => ({
+                open: !!win && !win.isDestroyed(),
+                present,
+                fullScreen: win && !win.isDestroyed() ? win.isFullScreen() : false,
+                bounds: win && !win.isDestroyed() ? win.getBounds() : null,
+                room: currentRoom()?.path ?? null
+            }),
+            layoutPath: layoutFile
+        },
+        dispose(): void {
+            if (spaceSubscription !== null) systemPreferences.unsubscribeWorkspaceNotification(spaceSubscription);
+            if (spaceTimer) clearTimeout(spaceTimer);
+            if (win && !win.isDestroyed()) win.destroy();
+            win = null;
+        }
+    };
+}

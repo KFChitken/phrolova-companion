@@ -117,12 +117,36 @@ export interface Behavior {
     speechAnchor(): HeadAnchor | null;
     /** Called live while the tuning panel's sliders move */
     setArmPose(pose: ArmPose): void;
+    /** Eyes closed (asleep), blended in and out */
+    setEyesClosed(on: boolean): void;
     /** Shown in the tuning panel: bones used for the arm pose, bones/morphs not found */
     readonly armBones: number;
     readonly missing: string[];
 }
 
-export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: Motion }): Behavior {
+/** Adds rotations / offsets on top of this frame's pose (they combine with every other change to the same bone) */
+export interface PoseContext {
+    dt: number;
+    /** Extra rotation in the bone's own rest frame (before its current rotation) */
+    rotate(bone: IMmdRuntimeBone | null, extra: Quaternion): void;
+    /** Extra rotation in the parent's frame, after the bone's current rotation (swing a hanging arm forward) */
+    rotateAfter(bone: IMmdRuntimeBone | null, extra: Quaternion): void;
+    move(bone: IMmdRuntimeBone | null, extra: Vector3): void;
+}
+
+export interface BehaviorOptions {
+    armPose: ArmPose;
+    motion?: Motion;
+    /**
+     * Where she looks, in world space (the home: the camera). Without it she follows the mouse cursor the main
+     * process reports (the pet). Returning null = look straight ahead.
+     */
+    lookAt?: () => Vector3 | null;
+    /** Extra poses (the home: walking, sitting, lying), applied after her own each frame */
+    poseLayer?: (ctx: PoseContext) => void;
+}
+
+export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     const motion = opts.motion;
     const model = stage.model!;
     const bones = {
@@ -223,28 +247,43 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
      * 把额外旋转叠加到骨骼“这一帧动画给出的旋转”上。
      * 如果动画这一帧没有写这根骨骼（没有 VMD，或 VMD 里没有它），就沿用上一帧记下的基准，避免越叠越多。
      */
-    const written = new Map<IMmdRuntimeBone, { base: Quaternion; out: Quaternion }>();
-    function apply(bone: IMmdRuntimeBone | null, extra: Quaternion): void {
+    // A second change to the same bone in one frame goes on top of the first one
+    let frameNo = 0;
+    const written = new Map<IMmdRuntimeBone, { base: Quaternion; out: Quaternion; frame: number }>();
+    function apply(bone: IMmdRuntimeBone | null, extra: Quaternion, after = false): void {
         if (!bone) return;
         const cur = bone.linkedBone.rotationQuaternion.clone();
         const prev = written.get(bone);
-        const base = prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur;
-        const out = base.multiply(extra);
+        const sameFrame = prev?.frame === frameNo;
+        const base = sameFrame ? prev!.base : prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur;
+        const from = sameFrame ? cur : base;
+        const out = after ? extra.multiply(from) : from.multiply(extra);
         bone.linkedBone.rotationQuaternion = out;
-        written.set(bone, { base, out: out.clone() });
+        written.set(bone, { base, out: out.clone(), frame: frameNo });
     }
 
     /** Like apply(), for bone positions (IK targets, センター) */
-    const movedTo = new Map<IMmdRuntimeBone, { base: Vector3; out: Vector3 }>();
+    const movedTo = new Map<IMmdRuntimeBone, { base: Vector3; out: Vector3; frame: number }>();
     function applyPosition(bone: IMmdRuntimeBone | null, extra: Vector3): void {
         if (!bone) return;
         const cur = bone.linkedBone.position.clone();
         const prev = movedTo.get(bone);
-        const base = prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur;
-        const out = base.add(extra);
+        const sameFrame = prev?.frame === frameNo;
+        const base = sameFrame ? prev!.base : prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur;
+        const out = (sameFrame ? cur : base).add(extra);
         bone.linkedBone.position = out;
-        movedTo.set(bone, { base, out: out.clone() });
+        movedTo.set(bone, { base, out: out.clone(), frame: frameNo });
     }
+    const poseContext: PoseContext = {
+        dt: 0,
+        rotate: (bone, extra) => apply(bone, extra),
+        rotateAfter: (bone, extra) => apply(bone, extra, true),
+        move: applyPosition
+    };
+    let eyesClosed = false;
+    let closedAmount = 0;
+    const lookPos = new Vector3();
+    const lookInv = new Matrix();
 
     /** Carried, falling and landing: arms lift, knees bend, chest follows the motion */
     function motionPose(dt: number): void {
@@ -284,13 +323,30 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
         const now = performance.now();
         const dt = Math.min(0.05, (now - lastTick) / 1000) || 1 / 60;
         lastTick = now;
+        frameNo++;
         const t = (now - start) / 1000;
         const engine = stage.engine;
 
         // ---- 视线：算出头在屏幕上的位置，再看向鼠标 ----
         let targetYaw = 0;
         let targetPitch = 0;
-        if (bones.head) {
+        if (opts.lookAt) {
+            // the home: look at a point in the room, relative to the way her body faces
+            const target = opts.lookAt();
+            if (target && bones.head) {
+                bones.head.getWorldTranslationToRef(headPos);
+                stage.mesh!.getWorldMatrix().invertToRef(lookInv);
+                Vector3.TransformCoordinatesToRef(target, lookInv, lookPos);
+                const dx = lookPos.x - headPos.x;
+                const dy = lookPos.y - headPos.y;
+                const dz = lookPos.z - headPos.z;
+                // she faces -Z: a target on +X (her left) = negative yaw, above = positive pitch
+                const rel = -Math.atan2(dx, -dz);
+                const away = Math.abs(rel) > 1.9;
+                targetYaw = away ? 0 : clamp(rel, -0.7, 0.7);
+                targetPitch = away ? 0 : clamp(Math.atan2(dy, Math.hypot(dx, dz)) * 0.8, -0.35, 0.4);
+            }
+        } else if (bones.head) {
             bones.head.getWorldTranslationToRef(headPos);
             const world = stage.mesh!.getWorldMatrix();
             const p = Vector3.Project(
@@ -355,6 +411,10 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
         // ---- 没有待机动作时摆好手臂（保持静止，避免手臂的碰撞体一直碰到胸部和头发的物理） ----
         if (!stage.hasIdleMotion) arms.apply();
         motionPose(dt);
+        if (opts.poseLayer) {
+            poseContext.dt = dt;
+            opts.poseLayer(poseContext);
+        }
 
         // ---- 眨眼 ----
         if (blinkT < 0 && now > nextBlink) blinkT = now;
@@ -368,7 +428,8 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
                 nextBlink = now + 2200 + Math.random() * 4000;
             }
         }
-        if (morphs.blink) model.morph.setMorphWeight(morphs.blink, clamp(blink, 0, 1));
+        closedAmount += ((eyesClosed ? 1 : 0) - closedAmount) * Math.min(1, dt * 2.5);
+        if (morphs.blink) model.morph.setMorphWeight(morphs.blink, clamp(Math.max(blink, closedAmount), 0, 1));
 
         // ---- 表情：慢慢过渡到回复里的情绪 ----
         for (const [name, w] of faceWeights) {
@@ -423,6 +484,9 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: 
             const scale = window.innerWidth / engine.getRenderWidth();
             const pxPerUnit = window.innerHeight / stage.view.height;
             return { x: p.x * scale, y: p.y * scale, r: headRestY * TAIL_GAP * pxPerUnit };
+        },
+        setEyesClosed(on: boolean): void {
+            eyesClosed = on;
         },
         setArmPose(pose: ArmPose): void {
             arms.setPose(pose);

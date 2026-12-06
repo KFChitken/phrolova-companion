@@ -61,6 +61,8 @@ export function setupChatUi(els: {
     accessories: HTMLElement;
     hint: HTMLElement;
     actor: () => Actor | null;
+    /** Where typed messages come from (the pet, or her home) */
+    source?: ChatSource;
 }): ChatUi {
     const api = window.companion.chat;
     const { bubble, form, input, accessories, hint } = els;
@@ -228,7 +230,7 @@ export function setupChatUi(els: {
         form.classList.remove("show");
         input.blur();
     }
-    function submit(text: string, source: ChatSource = "pet", meta?: SendMeta): void {
+    function submit(text: string, source: ChatSource = els.source ?? "pet", meta?: SendMeta): void {
         if (!text.trim()) return;
         void api.send(text, source, meta);
     }

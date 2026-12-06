@@ -2,11 +2,13 @@
 // It has the bones the app looks for (頭, 首, 上半身, 両目, arms, elbows, wrists, fingers)
 // and three materials named like a real model (服 / 顔 / 髪) so the render-style classifier is exercised,
 // plus a material morph that hides the hair so the part-hiding window has a built-in switch to find.
-// Usage: node scripts/make-test-model.mjs out.pmx
+// Options (for her home): legs = thighs, knees, ankles and leg IK like a real MMD model;
+// solid = boxes instead of flat quads, so she can be seen from the side.
+// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid]
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-class Writer {
+export class Writer {
     constructor() {
         this.buf = Buffer.alloc(1 << 16);
         this.len = 0;
@@ -53,7 +55,7 @@ class Writer {
     }
 }
 
-export function makeTestModel(outPath) {
+export function makeTestModel(outPath, opts = {}) {
     const rad = (d) => (d * Math.PI) / 180;
     const c35 = Math.cos(rad(35));
     const s35 = Math.sin(rad(35));
@@ -70,11 +72,30 @@ export function makeTestModel(outPath) {
     add("右胸", [-0.6, 13, -0.6], upper);
 
     // Flat quads facing the camera (-Z). material: 0 = 服 (body), 1 = 顔 (face), 2 = 髪 (hair)
-    const segs = []; // { bone, a, b, width, mat, z }
-    segs.push({ bone: center, a: [0, 0, 0], b: [0, 11, 0], width: 2.0, mat: 0, z: 0 });
+    const segs = []; // { bone, a, b, width, mat, z, depth? }
+    const iks = []; // { bone, target, links: [{ bone, min?, max? }] }
+    if (opts.legs) {
+        const lower = add("下半身", [0, 11, 0], center);
+        segs.push({ bone: lower, a: [0, 8, 0], b: [0, 11, 0], width: 2.4, mat: 0, z: 0 });
+        for (const [side, sg] of [["左", 1], ["右", -1]]) {
+            const x = 0.75 * sg;
+            const leg = add(side + "足", [x, 8.6, 0], lower);
+            const knee = add(side + "ひざ", [x, 4.6, 0], leg);
+            const ankle = add(side + "足首", [x, 0.8, 0], knee);
+            segs.push({ bone: leg, a: [x, 8.8, 0], b: [x, 4.6, 0], width: 1.1, mat: 0, z: 0 });
+            segs.push({ bone: knee, a: [x, 4.6, 0], b: [x, 0.8, 0], width: 0.8, mat: 0, z: 0 });
+            // foot: points forward (-Z) so a walk or a sit shows which way she faces
+            segs.push({ bone: ankle, a: [x, 0.8, 0], b: [x, 0, 0], width: 0.7, mat: 0, z: -0.6, depth: 2.2 });
+            const ik = add(side + "足ＩＫ", [x, 0.8, 0], -1);
+            iks.push({ bone: ik, target: ankle, links: [{ bone: knee, min: [-Math.PI, 0, 0], max: [-0.0087, 0, 0] }, { bone: leg }] });
+        }
+    } else {
+        segs.push({ bone: center, a: [0, 0, 0], b: [0, 11, 0], width: 2.0, mat: 0, z: 0 });
+    }
     segs.push({ bone: upper, a: [0, 11, 0], b: [0, 15, 0], width: 2.4, mat: 0, z: 0 });
-    segs.push({ bone: head, a: [0, 15.5, 0], b: [0, 18, 0], width: 1.6, mat: 1, z: 0 });
-    segs.push({ bone: head, a: [0, 15.2, 0], b: [0, 18.4, 0], width: 2.2, mat: 2, z: 0.1 });
+    // in solid mode the face is a box in front of the hair
+    segs.push({ bone: head, a: [0, 15.5, 0], b: [0, 18, 0], width: 1.6, mat: 1, z: opts.solid ? -0.3 : 0, depth: 1.4 });
+    segs.push({ bone: head, a: [0, 15.2, 0], b: [0, 18.4, 0], width: 2.2, mat: 2, z: opts.solid ? 0.35 : 0.1, depth: 1.9 });
     for (const [side, sg] of [["左", 1], ["右", -1]]) {
         const sh = [1.5 * sg, 14, 0];
         const arm = add(side + "腕", sh, upper);
@@ -97,7 +118,7 @@ export function makeTestModel(outPath) {
         }
     }
 
-    const verts = []; // { pos, bone }
+    const verts = []; // { pos, bone, normal? }
     const indicesByMat = [[], [], []];
     for (const s of segs) {
         const dx = s.b[0] - s.a[0];
@@ -105,16 +126,50 @@ export function makeTestModel(outPath) {
         const len = Math.hypot(dx, dy);
         const nx = (-dy / len) * (s.width / 2);
         const ny = (dx / len) * (s.width / 2);
-        const base = verts.length;
-        for (const [x, y] of [
+        const corners = [
             [s.a[0] + nx, s.a[1] + ny],
             [s.a[0] - nx, s.a[1] - ny],
             [s.b[0] - nx, s.b[1] - ny],
             [s.b[0] + nx, s.b[1] + ny]
-        ]) {
-            verts.push({ pos: [x, y, s.z], bone: s.bone });
+        ];
+        if (!opts.solid) {
+            const base = verts.length;
+            for (const [x, y] of corners) verts.push({ pos: [x, y, s.z], bone: s.bone });
+            indicesByMat[s.mat].push(base, base + 1, base + 2, base, base + 2, base + 3);
+            continue;
         }
-        indicesByMat[s.mat].push(base, base + 1, base + 2, base, base + 2, base + 3);
+        // a box around the segment: front and back faces, then the four sides
+        const half = (s.depth ?? s.width * 0.8) / 2;
+        const z0 = s.z - half;
+        const z1 = s.z + half;
+        const quad = (pts, normal) => {
+            const base = verts.length;
+            for (const pos of pts) verts.push({ pos, bone: s.bone, normal });
+            indicesByMat[s.mat].push(base, base + 1, base + 2, base, base + 2, base + 3);
+        };
+        quad(corners.map(([x, y]) => [x, y, z0]), [0, 0, -1]);
+        quad(corners.map(([x, y]) => [x, y, z1]), [0, 0, 1]);
+        for (let i = 0; i < 4; i++) {
+            const [x0, y0] = corners[i];
+            const [x1, y1] = corners[(i + 1) % 4];
+            const ex = x1 - x0;
+            const ey = y1 - y0;
+            const el = Math.hypot(ex, ey) || 1;
+            // outward normal of this edge (the corners go around the segment)
+            const cx = (s.a[0] + s.b[0]) / 2;
+            const cy = (s.a[1] + s.b[1]) / 2;
+            let n = [ey / el, -ex / el, 0];
+            if ((x0 - cx) * n[0] + (y0 - cy) * n[1] < 0) n = [-n[0], -n[1], 0];
+            quad(
+                [
+                    [x0, y0, z0],
+                    [x1, y1, z0],
+                    [x1, y1, z1],
+                    [x0, y0, z1]
+                ],
+                n
+            );
+        }
     }
 
     const w = new Writer();
@@ -128,7 +183,7 @@ export function makeTestModel(outPath) {
 
     w.i32(verts.length);
     for (const v of verts) {
-        w.f32(...v.pos, 0, 0, -1, 0, 0); // position, normal (toward camera), uv
+        w.f32(...v.pos, ...(v.normal ?? [0, 0, -1]), 0, 0); // position, normal (toward camera), uv
         w.u8(0); // BDEF1
         w.i32(v.bone);
         w.f32(1); // edge scale
@@ -163,15 +218,28 @@ export function makeTestModel(outPath) {
     });
 
     w.i32(bones.length);
-    for (const b of bones) {
+    bones.forEach((b, i) => {
+        const ik = iks.find((k) => k.bone === i);
         w.text(b.name);
         w.text(b.name);
         w.f32(...b.pos);
         w.i32(b.parent);
         w.i32(0); // deform layer
-        w.u16(0x2 | 0x8 | 0x10); // rotatable, visible, enabled; tail given as an offset
-        w.f32(0, 1, 0);
-    }
+        // rotatable, visible, enabled; tail given as an offset; IK bones also movable
+        w.u16(ik ? 0x2 | 0x4 | 0x8 | 0x10 | 0x20 : 0x2 | 0x8 | 0x10);
+        w.f32(0, ik ? -1 : 1, 0);
+        if (ik) {
+            w.i32(ik.target);
+            w.i32(40); // loops
+            w.f32(2); // angle limit per step (radians), as MMD models use for leg IK
+            w.i32(ik.links.length);
+            for (const l of ik.links) {
+                w.i32(l.bone);
+                w.u8(l.min ? 1 : 0);
+                if (l.min) w.f32(...l.min, ...l.max);
+            }
+        }
+    });
     // Morphs: a material morph that hides the hair (like the "隐藏鞋子" switches real models ship with),
     // a group morph that wraps it, and a colour-only material morph that must not count as a switch
     const materialMorph = (name, elements) => {
@@ -211,8 +279,8 @@ export function makeTestModel(outPath) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const out = process.argv[2];
     if (!out) {
-        console.error("usage: node scripts/make-test-model.mjs out.pmx");
+        console.error("usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid]");
         process.exit(1);
     }
-    console.log(makeTestModel(out));
+    console.log(makeTestModel(out, { legs: process.argv.includes("--legs"), solid: process.argv.includes("--solid") }));
 }

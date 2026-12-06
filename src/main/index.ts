@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 import { type ChatFeature, setupChat } from "./chat";
+import { type HomeFeature, setupHome } from "./home";
 
 import {
     type AppConfig,
@@ -26,6 +27,7 @@ import {
 } from "../shared/config";
 import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
+import { normalizeHome } from "../shared/home";
 import { normalizeVoice, type VoiceSettings } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
@@ -76,6 +78,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     merged.dropToSurface = merged.dropToSurface !== false;
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
     merged.voice = normalizeVoice(raw.voice);
+    merged.home = normalizeHome(raw.home);
     return merged;
 }
 
@@ -164,7 +167,7 @@ protocol.registerSchemesAsPrivileged([
 
 function allowedRoots(): string[] {
     const paths = [...config.models.map((m) => m.path), config.idleMotion].filter((p): p is string => !!p);
-    return paths.map((p) => resolve(dirname(p)));
+    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? [])];
 }
 
 function registerLocalProtocol(): void {
@@ -308,6 +311,8 @@ function reloadPet(): void {
     panel?.webContents.send("status", null);
     partsWin?.webContents.send("parts:refresh");
     pet?.webContents.reload();
+    // the home shows the same her (clothes, render style, physics)
+    home?.reloadModel();
 }
 
 
@@ -583,18 +588,24 @@ function ensureOnScreen(): void {
 let hidden = false;
 let hideTimer: NodeJS.Timeout | null = null;
 
-function hidePet(): void {
+/** `quiet`: she went home, so no goodbye line (the home greets you instead) */
+function hidePet(quiet = false): void {
     if (!pet || hidden) return;
     hidden = true;
     stopFall();
     updateWatcher();
     pet.setIgnoreMouseEvents(true, { forward: true });
-    pet.webContents.send("pet:hide");
+    pet.webContents.send("pet:hide", { quiet });
     // the pet says goodbye and fades out, then answers "pet:hidden-ready"; hide anyway if it does not
-    hideTimer = setTimeout(() => pet?.hide(), 2500);
+    hideTimer = setTimeout(() => pet?.hide(), quiet ? 1000 : 2500);
 }
 
 function showPet(): void {
+    // she is at home (or stays home while you are on another desktop): go to her there
+    if (home?.isOpen() && (home.isPresent() || !config.home.followOut)) {
+        home.focus();
+        return;
+    }
     if (!pet) {
         createPetWindow();
         return;
@@ -1030,6 +1041,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
     };
     return [
         ...(forTray ? [hideItem, { type: "separator" as const }] : []),
+        ...(home ? [...home.menuItems(), { type: "separator" as const }] : []),
         ...(chat ? [...chat.menuItems(), { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
         { label: "衣柜", submenu: wardrobeMenu() },
@@ -1224,6 +1236,7 @@ function registerIpc(): void {
 // ---------- 对话 ----------
 
 let chat: ChatFeature | null = null;
+let home: HomeFeature | null = null;
 
 function loadPage(win: BrowserWindow, page: string, hash: string): void {
     if (process.env["ELECTRON_RENDERER_URL"]) {
@@ -1247,7 +1260,19 @@ app.whenReady().then(() => {
         saveConfig,
         getPet: () => pet,
         showPet,
-        isHidden: () => hidden,
+        // at home she is not hidden: she can still speak first there
+        isHidden: () => hidden && !home?.isPresent(),
+        getInputWindow: () => (home?.isPresent() ? home.window() : null),
+        preload: join(here, "../preload/index.cjs"),
+        loadPage
+    });
+    home = setupHome({
+        getConfig: () => config,
+        saveConfig,
+        hidePet: () => hidePet(true),
+        showPet,
+        petBounds: () => (pet && !pet.isDestroyed() ? pet.getBounds() : null),
+        wardrobeMenu,
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
@@ -1278,6 +1303,27 @@ function exposeForTests(): void {
         },
         openParts,
         startFall,
+        chat: {
+            script: (replies: string[]) => chat?.test.script(replies),
+            requests: () => chat?.test.requests() ?? []
+        },
+        home: {
+            open: () => home?.open(),
+            leave: () => home?.leave(),
+            away: () => home?.test.away(),
+            back: () => home?.test.back(),
+            state: () => home?.test.state(),
+            layoutPath: (room: string) => home?.test.layoutPath(room),
+            addRoom: (path: string) => {
+                if (!config.home.rooms.some((r) => r.path === path)) config.home.rooms.push({ name: basename(path).replace(/\.[^.]+$/, ""), path });
+                config.home.currentRoom = path;
+                saveConfig();
+            },
+            setHome: (patch: Partial<AppConfig["home"]>) => {
+                config.home = normalizeHome({ ...config.home, ...patch });
+                saveConfig();
+            }
+        },
         voiceStatus: () => voice?.status(),
         updateVoice,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
@@ -1312,6 +1358,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("will-quit", () => {
+    home?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     voice?.shutdown();

@@ -266,8 +266,8 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
 
 /** Hide (fade out, then the main process hides the window) and come back */
 function setupHideShow(stage: Stage | null): void {
-    api.onHide(() => {
-        speak(pick(HIDE_LINES));
+    api.onHide(({ quiet }) => {
+        if (!quiet) speak(pick(HIDE_LINES));
         window.setTimeout(() => {
             document.body.classList.add("faded");
             window.setTimeout(() => {
@@ -275,7 +275,7 @@ function setupHideShow(stage: Stage | null): void {
                 // nothing to draw while hidden: stop rendering and physics to save battery
                 stage?.engine.stopRenderLoop();
             }, 450);
-        }, 900);
+        }, quiet ? 0 : 900);
     });
     api.onShow(() => {
         if (stage) {
