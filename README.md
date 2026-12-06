@@ -110,6 +110,17 @@ npm run dev
 
 如果出不了声：右键 →「声音」看第一行写的状态；出错时点「打开语音日志」，把 `service.log` 最后几十行发给我。
 
+### 开口跟她说话
+
+她也听得懂你说话。语音识别同样在本机运行（SenseVoice-Small，约 240 MB，第一次启动时自动下载，之后不联网），录音不会离开你的电脑。识别模型在你第一次开口时才载入（约半秒，之后多占约 600 MB 内存），不说话就不占。
+
+- **按 ⌥⇧空格**（全局快捷键，可在「对话设置」里改）：她脚下的输入框打开，显示「说吧，我在听……」。直接说，说完停一下，她就把听到的话发出去并回答。再按一次快捷键也可以马上结束。
+- **输入框里的麦克风按钮**：点一下和快捷键一样；按住说、松开就发。
+- **开口就打断她**：她正在说话时你开始听，她会马上停下，没说完的回答只记到她停下的地方。
+- 她还会听出你说话的语气（开心、生气、惊讶……），作为参考告诉她。「难过」不算：识别模型常把平静的话也听成难过。
+- 第一次用时 macOS 会问能不能用麦克风，选「好」。如果之前拒绝了，在「系统设置 › 隐私与安全性 › 麦克风」里打开（从终端运行时打开的是「终端」那一项）。
+- 在「家」里也一样，用的是同一个快捷键和按钮。右键 →「声音」第二行显示能不能听。听要先打开她的声音（两者用同一个本地服务）。
+
 ## 渲染风格
 
 右键 →「渲染风格」：
@@ -183,12 +194,14 @@ npm run dev
 | `src/renderer/bubble.html`、`src/renderer/src/bubble.ts`、`src/main/chat/bubble.ts`、`src/shared/bubble.ts` | 说话气泡：她头旁边的一个透明小窗，尾巴指向她的嘴，靠屏幕边时换边 |
 | `src/renderer/chat.html`、`src/renderer/src/chat.ts` | 聊天记录窗口和对话设置窗口 |
 | `tests/chat/` | 对话的单元测试（vitest）：对话核心、拆句、记忆、主动说话、花费，用假的大模型 |
-| `voice-service/` | 本地语音服务（Python）：下载音色模型、合成、每个字的时间和口型；`phrolova-voice setup / serve / say` |
+| `voice-service/` | 本地语音服务（Python）：下载音色模型、合成、每个字的时间和口型，以及语音识别（`/stt`）；`phrolova-voice setup / serve / say` |
 | `src/main/voice/` | 启动和看着语音服务、「声音」菜单 |
 | `src/renderer/src/voice/player.ts` | 播放她的声音（边合成边播）、逐字进度、常用台词预先合成、被打断时淡出 |
 | `src/renderer/src/voice/mouth.ts` | 按声音驱动嘴型（あいうえお） |
-| `src/shared/voice.ts`、`src/shared/lipsync.ts` | 声音设置、数据格式、口型计算（纯计算，有单元测试） |
+| `src/renderer/src/voice/chatVoice.ts` | 把她的聊天回复一句一句念出来（只在她所在的窗口：桌宠或「家」） |
+| `src/renderer/src/voice/listen.ts`、`ears.ts` | 听你说话：麦克风、判断一句话什么时候说完、送去识别；麦克风按钮和快捷键 |
+| `src/shared/voice.ts`、`src/shared/lipsync.ts`、`src/shared/listen.ts` | 声音设置、数据格式、口型计算、一句话的起止判断（纯计算，有单元测试） |
 
-测试：`npm run typecheck` 检查类型；`npm test` 跑单元测试（包括 `tests/chat/` 里对话核心的测试）；`npm run test:voice` 跑语音服务的测试（需要 uv，不下载模型）；`npm run smoke` 构建后跑一遍完整的启动测试（包括用假回复聊天、聊天记录窗口和对话设置窗口，以及用假引擎发音的声音测试；需要 Playwright，云端环境自带；Linux 没有显示器时自动用 xvfb）。每个改动合并到 main 之前都要通过。
+测试：`npm run typecheck` 检查类型；`npm test` 跑单元测试（包括 `tests/chat/` 里对话核心的测试）；`npm run test:voice` 跑语音服务的测试（需要 uv，不下载模型）；`npm run smoke` 构建后跑一遍完整的启动测试（包括用假回复聊天、聊天记录窗口和对话设置窗口，以及用假引擎发音的声音测试和用假麦克风的听写测试；需要 Playwright，云端环境自带；Linux 没有显示器时自动用 xvfb）。每个改动合并到 main 之前都要通过。
 
-调试：`PHROLOVA_DEBUG=1 npm run dev` 会把渲染进程日志打到终端；`PHROLOVA_VOICE_FAKE=1` 用「嘀嘀」声代替她的声音（不需要模型）；没有显卡的环境加 `PHROLOVA_SOFTWARE_GL=1`。再加 `PHROLOVA_SNAPSHOT=/tmp/x.png` 会在 8 秒后截图，`PHROLOVA_DEBUG_VIEW=face` 只拍脸，`PHROLOVA_DEBUG_CURSOR=170,1400` 把鼠标固定在窗口里的某一点（比如让她低头）。
+调试：`PHROLOVA_DEBUG=1 npm run dev` 会把渲染进程日志打到终端；`PHROLOVA_VOICE_FAKE=1` 用「嘀嘀」声代替她的声音（不需要模型），语音识别也换成假的：听到声音就当你说了「我回来了。」（`PHROLOVA_STT_FAKE_TEXT` 可以改）；没有显卡的环境加 `PHROLOVA_SOFTWARE_GL=1`。再加 `PHROLOVA_SNAPSHOT=/tmp/x.png` 会在 8 秒后截图，`PHROLOVA_DEBUG_VIEW=face` 只拍脸，`PHROLOVA_DEBUG_CURSOR=170,1400` 把鼠标固定在窗口里的某一点（比如让她低头）。

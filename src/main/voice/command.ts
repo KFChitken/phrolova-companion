@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import type { VoiceSettings } from "../../shared/voice";
+import type { SttState, VoiceSettings } from "../../shared/voice";
 
 /** The Python version the voice service is locked and tested with */
 export const PYTHON_VERSION = "3.11";
@@ -44,7 +44,7 @@ function uvRun(o: ServiceCommandOptions): string[] {
         "--project",
         o.projectDir,
         "--frozen",
-        ...(o.fake ? [] : ["--extra", "gsv"]),
+        ...(o.fake ? [] : ["--extra", "gsv", "--extra", "stt"]),
         "--python",
         PYTHON_VERSION,
         "--quiet",
@@ -82,6 +82,24 @@ export function serviceEnv(base: NodeJS.ProcessEnv, voiceDir: string, token: str
         PYTHONUNBUFFERED: "1",
         PYTORCH_ENABLE_MPS_FALLBACK: "1"
     };
+}
+
+/** What the menu says about listening */
+export function listenLabel(stt: SttState, hotkey: string): string {
+    switch (stt) {
+        case "ready":
+            return hotkey ? `听你说话：已就绪（${hotkey}）` : "听你说话：已就绪（用输入框里的麦克风）";
+        case "downloading":
+            return "听你说话：正在下载语音识别模型…";
+        case "loading":
+            return "听你说话：正在加载…";
+        case "error":
+            return "听你说话：出错了（看语音日志）";
+        case "missing":
+            return "听你说话：还没有语音识别模型";
+        default:
+            return "听你说话：要先打开她的声音";
+    }
 }
 
 /** What the menu shows for each state */

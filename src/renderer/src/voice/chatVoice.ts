@@ -1,13 +1,19 @@
 // Says the chat's replies out loud, sentence by sentence, and tells the chat core how far she got
 // (the bubble shows each sentence when its playback starts; an interrupted reply is logged up to where she stopped).
+// Only the window she is in does this: the pet, or her home while she is there.
 import type { ChatEvent, PlaybackPhase } from "../../../shared/chat";
 import { readingTime } from "../chatUi";
 import type { VoicePlayer } from "./player";
 
-export function attachChatVoice(voice: VoicePlayer, voiceOn: () => boolean): void {
+export function attachChatVoice(voice: VoicePlayer, voiceOn: () => boolean, here: () => boolean = () => true): void {
     const chat = window.companion.chat;
     let turn = -1;
     chat.onEvent((e: ChatEvent) => {
+        if (e.type === "start" && !here()) {
+            voice.stop();
+            turn = -1;
+            return;
+        }
         if (e.type === "start") {
             voice.stop(); // a new reply (or her local line) gives way
             turn = e.turnId;

@@ -23,6 +23,9 @@ gsv = [
   "psutil>=5.9",
 ]
 
+# Speech recognition (SenseVoice through sherpa-onnx; ONNX Runtime, no PyTorch needed).
+stt = ["sherpa-onnx==2.0.3"]
+
 [project.scripts]
 phrolova-voice = "phrolova_voice.cli:main"
 

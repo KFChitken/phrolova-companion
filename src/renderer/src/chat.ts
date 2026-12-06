@@ -1,6 +1,7 @@
 // The chat history window (#history) and the chat settings window (#settings).
 import type { CompanionApi } from "../../preload/index";
 import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry } from "../../shared/chat";
+import type { VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 
 declare global {
@@ -312,6 +313,34 @@ function setupSettings(): void {
 
     chat.onStatus(render);
     void chat.status().then(render);
+
+    // ---- listening shortcut (a voice setting, shown here next to the other shortcut) ----
+    const voice = window.companion.voice;
+    const listenHotkey = $<HTMLInputElement>("listen-hotkey");
+    let voiceStatus: VoiceStatus | null = null;
+    const renderListen = (s: VoiceStatus): void => {
+        voiceStatus = s;
+        if (document.activeElement !== listenHotkey) listenHotkey.value = s.settings.listenHotkey ? prettyHotkey(s.settings.listenHotkey, isMac) : "（未设置）";
+        const msg = $("listen-hotkey-msg");
+        msg.className = "msgline " + (s.listenHotkeyOk === false ? "warn" : "dim");
+        msg.textContent = s.listenHotkeyOk === false ? "开口说话的快捷键被别的软件占用了，换一个吧。" : "";
+    };
+    listenHotkey.addEventListener("focus", () => {
+        listenHotkey.value = "按下新的组合键……（Esc 取消）";
+    });
+    listenHotkey.addEventListener("blur", () => {
+        if (voiceStatus) renderListen(voiceStatus);
+    });
+    listenHotkey.addEventListener("keydown", (e) => {
+        e.preventDefault();
+        if (e.key === "Escape") return listenHotkey.blur();
+        const accel = acceleratorFrom(e, isMac);
+        if (!accel) return;
+        listenHotkey.blur();
+        void voice.setSettings({ listenHotkey: accel }).then(renderListen);
+    });
+    voice.onStatus(renderListen);
+    void voice.getStatus().then(renderListen);
 }
 
 if (location.hash === "#settings") setupSettings();

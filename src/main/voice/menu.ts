@@ -2,8 +2,18 @@
 import { shell } from "electron";
 
 import { VOLUME_PRESETS, type VoiceDevice, type VoiceSettings } from "../../shared/voice";
-import { statusLabel } from "./command";
+import { listenLabel, statusLabel } from "./command";
 import type { VoiceService } from "./service";
+
+/** "Alt+Shift+Space" → "⌥⇧Space" on a Mac (menus are read, not typed) */
+function prettyAccelerator(accel: string): string {
+    if (process.platform !== "darwin") return accel;
+    const map: Record<string, string> = { Alt: "⌥", Option: "⌥", Shift: "⇧", Control: "⌃", Ctrl: "⌃", Command: "⌘", Cmd: "⌘", CommandOrControl: "⌘", CmdOrCtrl: "⌘", Space: "空格" };
+    return accel
+        .split("+")
+        .map((k) => map[k] ?? k)
+        .join("");
+}
 
 export function voiceMenu(
     service: VoiceService,
@@ -17,6 +27,7 @@ export function voiceMenu(
     ];
     const items: Electron.MenuItemConstructorOptions[] = [
         { label: statusLabel(status.state, status.message, settings), enabled: false },
+        { label: listenLabel(status.stt, prettyAccelerator(settings.listenHotkey)), enabled: false },
         { type: "separator" },
         {
             label: "她的声音",
