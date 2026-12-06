@@ -16,7 +16,8 @@ const api = {
     pickModel: (): void => ipcRenderer.send("model:pick"),
     dragStart: (): void => ipcRenderer.send("drag:start"),
     dragMove: (): void => ipcRenderer.send("drag:move"),
-    dragEnd: (): void => ipcRenderer.send("drag:end"),
+    /** `moved` = she was actually carried (not just clicked) */
+    dragEnd: (moved: boolean): void => ipcRenderer.send("drag:end", moved),
     onCursor: (cb: (p: { x: number; y: number }) => void): void => {
         ipcRenderer.on("cursor", (_e, p: { x: number; y: number }) => cb(p));
     },
@@ -25,6 +26,31 @@ const api = {
         ipcRenderer.on("arm-pose", (_e, pose: ArmPose) => cb(pose));
     },
     reportStatus: (status: PetStatus): void => ipcRenderer.send("status:report", status),
+    /** Where her feet are in the window and how big a scene unit is, for falling and landing */
+    reportMetrics: (m: { footRatio: number; worldPerPx: number }): void => ipcRenderer.send("pet:metrics", m),
+    /** She finished turning: save the angle */
+    reportRotation: (degrees: number): void => ipcRenderer.send("rotation:report", degrees),
+    /** Fade-out finished: the main process can hide the window */
+    hideReady: (): void => ipcRenderer.send("pet:hidden-ready"),
+    onRotateTo: (cb: (degrees: number) => void): void => {
+        ipcRenderer.on("pet:rotate-to", (_e, degrees: number) => cb(degrees));
+    },
+    /** The window moved (screen position of its top-left corner) */
+    onPos: (cb: (p: { x: number; y: number }) => void): void => {
+        ipcRenderer.on("pet:pos", (_e, p: { x: number; y: number }) => cb(p));
+    },
+    onAir: (cb: (on: boolean) => void): void => {
+        ipcRenderer.on("pet:air", (_e, on: boolean) => cb(on));
+    },
+    onLand: (cb: (speed: number) => void): void => {
+        ipcRenderer.on("pet:land", (_e, speed: number) => cb(speed));
+    },
+    onHide: (cb: () => void): void => {
+        ipcRenderer.on("pet:hide", () => cb());
+    },
+    onShow: (cb: () => void): void => {
+        ipcRenderer.on("pet:show", () => cb());
+    },
     openPanel: (): void => ipcRenderer.send("panel:open"),
 
     // ---- tuning panel ----

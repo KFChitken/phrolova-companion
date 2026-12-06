@@ -64,6 +64,9 @@ export function makeTestModel(outPath) {
     const neck = add("首", [0, 15, 0], upper);
     const head = add("頭", [0, 16, 0], neck);
     add("両目", [0, 16.5, 0], head);
+    // chest bones without physics: the app gives them a simulated spring when she falls and lands
+    add("左胸", [0.6, 13, -0.6], upper);
+    add("右胸", [-0.6, 13, -0.6], upper);
 
     // Flat quads facing the camera (-Z). material: 0 = 服 (body), 1 = 顔 (face), 2 = 髪 (hair)
     const segs = []; // { bone, a, b, width, mat, z }

@@ -48,6 +48,10 @@ export interface Stage {
     hasIdleMotion: boolean;
     /** 模型里所有表情名（createMmdModel 会裁掉元数据，所以先记下来） */
     morphNames: string[];
+    /** Bones moved by physics (hair, skirt, chest...), recorded before createMmdModel strips the metadata */
+    physicsBones: Set<string>;
+    /** How the camera frames her: visible scene height at her depth, its centre, and the camera target */
+    view: { height: number; centerY: number; target: Vector3 } | null;
 }
 
 export async function createStage(canvas: HTMLCanvasElement, opts: { physics: boolean }): Promise<Stage> {
@@ -95,7 +99,20 @@ export async function createStage(canvas: HTMLCanvasElement, opts: { physics: bo
     window.addEventListener("resize", () => engine.resize());
     engine.runRenderLoop(() => scene.render());
 
-    return { engine, scene, camera, sun, hemi, runtime, model: null, mesh: null, hasIdleMotion: false, morphNames: [] };
+    return {
+        engine,
+        scene,
+        camera,
+        sun,
+        hemi,
+        runtime,
+        model: null,
+        mesh: null,
+        hasIdleMotion: false,
+        morphNames: [],
+        physicsBones: new Set(),
+        view: null
+    };
 }
 
 export async function loadModel(stage: Stage, pmxPath: string, physics: boolean): Promise<void> {
@@ -106,6 +123,14 @@ export async function loadModel(stage: Stage, pmxPath: string, physics: boolean)
     container.addAllToScene();
     const mesh = container.meshes[0] as MmdMesh;
     stage.morphNames = mesh.metadata.morphs.map((m) => m.name);
+    if (physics) {
+        // physicsMode 0 = follows its bone; 1 and 2 = simulated
+        const bones = mesh.metadata.bones;
+        for (const body of mesh.metadata.rigidBodies) {
+            const bone = bones[body.boneIndex];
+            if (body.physicsMode !== 0 && bone) stage.physicsBones.add(bone.name);
+        }
+    }
     const model = stage.runtime.createMmdModel(mesh, {
         materialProxyConstructor: MmdStandardMaterialProxy,
         buildPhysics: physics
@@ -171,5 +196,7 @@ function frameCamera(stage: Stage): void {
     const tan = Math.tan(stage.camera.fov / 2);
     const dist = Math.max((height * 1.06) / 2 / tan, (halfWidth * 1.1) / (tan * aspect));
     stage.camera.position.set(0, centerY, -dist);
-    stage.camera.setTarget(new Vector3(0, centerY, 0));
+    const target = new Vector3(0, centerY, 0);
+    stage.camera.setTarget(target);
+    stage.view = { height: 2 * dist * tan, centerY, target };
 }

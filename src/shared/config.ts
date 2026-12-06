@@ -21,6 +21,12 @@ export interface AppConfig {
     renderStyle: RenderStyle;
     /** Per-model overrides, keyed by PMX path; anything not set falls back to the shared settings above */
     modelSettings: Record<string, ModelSettings>;
+    /** Which way she faces, in degrees: 0 = facing the screen, positive = her face turns toward the right of the screen */
+    rotation: number;
+    /** After being dropped she falls onto the window below her, or onto the bottom of the screen */
+    dropToSurface: boolean;
+    /** Global shortcut that hides / brings her back (Electron accelerator syntax) */
+    hideShortcut: string;
 }
 
 /** Settings that belong to one model */
@@ -31,6 +37,27 @@ export interface ModelSettings {
 /** The arm pose a model actually uses: its own if it has one, otherwise the shared one */
 export function armPoseFor(config: AppConfig, modelPath: string | null): ArmPose {
     return (modelPath ? config.modelSettings[modelPath]?.armPose : undefined) ?? config.armPose;
+}
+
+/** Wrap an angle in degrees into [-180, 180) */
+export function wrapDegrees(deg: number): number {
+    const d = (((deg + 180) % 360) + 360) % 360 - 180;
+    return Object.is(d, -0) ? 0 : d;
+}
+
+/**
+ * Remove a model from the wardrobe (the files on disk are not touched).
+ * Its own settings go too; if she is wearing it, she switches to the next one in the list (or the previous one when
+ * it was the last), or to nothing when the wardrobe becomes empty.
+ */
+export function removeModel(config: AppConfig, path: string): AppConfig {
+    const index = config.models.findIndex((m) => m.path === path);
+    if (index < 0) return config;
+    const models = config.models.filter((m) => m.path !== path);
+    const { [path]: _removed, ...modelSettings } = config.modelSettings;
+    let currentModel = config.currentModel;
+    if (currentModel === path) currentModel = (models[index] ?? models[index - 1])?.path ?? null;
+    return { ...config, models, modelSettings, currentModel };
 }
 
 export type RenderStyle = "mmd" | "snowbreak";
@@ -75,7 +102,10 @@ export const DEFAULT_CONFIG: AppConfig = {
     windowPos: null,
     armPose: { ...ARM_PRESETS[0]!.pose },
     renderStyle: "mmd",
-    modelSettings: {}
+    modelSettings: {},
+    rotation: 0,
+    dropToSurface: true,
+    hideShortcut: "Control+Alt+P"
 };
 
 export const SIZE_PRESETS: Record<SizePreset, { width: number; height: number }> = {

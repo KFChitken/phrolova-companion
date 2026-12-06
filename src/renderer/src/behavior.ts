@@ -5,6 +5,7 @@ import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import type { ArmPose } from "../../shared/config";
 import { createArmPoser } from "./armPose";
+import type { Motion } from "./motion";
 import type { Stage } from "./stage";
 
 /** 常见的骨骼/表情名（日文标准名优先，带几个中文/英文备选） */
@@ -13,8 +14,20 @@ const BONE_NAMES = {
     neck: ["首", "颈", "neck", "Neck"],
     upper: ["上半身", "upper body"],
     upper2: ["上半身2", "上半身２"],
-    eyes: ["両目", "双眼", "eyes"]
+    eyes: ["両目", "双眼", "eyes"],
+    center: ["センター", "center"],
+    armL: ["左腕"],
+    armR: ["右腕"],
+    elbowL: ["左ひじ", "左肘"],
+    elbowR: ["右ひじ", "右肘"],
+    legIkL: ["左足ＩＫ", "左足IK"],
+    legIkR: ["右足ＩＫ", "右足IK"]
 };
+/** Chest bones that get a simulated spring when the model has no chest physics of its own */
+const CHEST_PAIRS = [
+    ["左胸", "右胸"],
+    ["左乳", "右乳"]
+];
 /** How a missing bone / morph is named in the tuning panel and the console */
 const MISSING_LABELS: Record<string, string> = {
     head: "骨骼「頭」",
@@ -29,7 +42,8 @@ const MISSING_LABELS: Record<string, string> = {
 const MORPH_NAMES = {
     blink: ["まばたき", "眨眼", "blink", "Blink", "闭眼"],
     smile: ["にこり", "笑い", "微笑", "笑", "smile"],
-    mouthA: ["あ", "a", "A"]
+    mouthA: ["あ", "a", "A"],
+    surprised: ["びっくり", "驚き", "惊讶", "惊", "surprised"]
 };
 
 function findBone(stage: Stage, names: string[]): IMmdRuntimeBone | null {
@@ -61,7 +75,8 @@ export interface Behavior {
     readonly missing: string[];
 }
 
-export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavior {
+export function attachBehavior(stage: Stage, opts: { armPose: ArmPose; motion?: Motion }): Behavior {
+    const motion = opts.motion;
     const model = stage.model!;
     const bones = {
         head: findBone(stage, BONE_NAMES.head),
@@ -76,6 +91,28 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavi
         smile: findMorph(stage, MORPH_NAMES.smile),
         mouthA: findMorph(stage, MORPH_NAMES.mouthA)
     };
+    // Bones for being carried / falling / landing (optional: whatever is missing is just skipped)
+    const body = {
+        center: findBone(stage, BONE_NAMES.center),
+        armL: findBone(stage, BONE_NAMES.armL),
+        armR: findBone(stage, BONE_NAMES.armR),
+        elbowL: findBone(stage, BONE_NAMES.elbowL),
+        elbowR: findBone(stage, BONE_NAMES.elbowR),
+        legIkL: findBone(stage, BONE_NAMES.legIkL),
+        legIkR: findBone(stage, BONE_NAMES.legIkR)
+    };
+    const surprised = findMorph(stage, MORPH_NAMES.surprised);
+    // Chest: real physics if the model has it, otherwise a simulated spring
+    const chestPair = CHEST_PAIRS.map((names) => names.map((n) => findBone(stage, [n]))).find((pair) => pair.every((b) => b));
+    const chestSpring = chestPair && !chestPair.some((b) => stage.physicsBones.has(b!.name)) ? (chestPair as IMmdRuntimeBone[]) : null;
+    let chestAngle = 0;
+    let chestSpeed = 0;
+    // Poses below are tuned for a model whose head bone sits about 18 units up; scale them for bigger / smaller models
+    const headBone = bones.head;
+    const modelScale = headBone ? headBone.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation().y / 18 : 1;
+    if (window.companion.debug) {
+        console.info(`[motion] chest ${chestSpring ? "spring (no chest physics)" : chestPair ? "uses the model's physics" : "bones not found"}`);
+    }
     const missing = [...Object.entries(bones), ...Object.entries(morphs)].filter(([, v]) => !v).map(([k]) => MISSING_LABELS[k] ?? k);
     if (missing.length) console.warn("[弗洛洛] 没找到:", missing.join("、"), "（打开开发者工具看实际名字后改 behavior.ts）");
 
@@ -127,8 +164,56 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavi
         written.set(bone, { base, out: out.clone() });
     }
 
+    /** Like apply(), for bone positions (IK targets, センター) */
+    const movedTo = new Map<IMmdRuntimeBone, { base: Vector3; out: Vector3 }>();
+    function applyPosition(bone: IMmdRuntimeBone | null, extra: Vector3): void {
+        if (!bone) return;
+        const cur = bone.linkedBone.position.clone();
+        const prev = movedTo.get(bone);
+        const base = prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur;
+        const out = base.add(extra);
+        bone.linkedBone.position = out;
+        movedTo.set(bone, { base, out: out.clone() });
+    }
+
+    /** Carried, falling and landing: arms lift, knees bend, chest follows the motion */
+    function motionPose(dt: number): void {
+        if (!motion) return;
+        const held = motion.held;
+        const air = motion.air;
+        const squat = motion.squat;
+        // arms: lift outward a little when carried, more while falling; elbows bend
+        const lift = (12 * held + 32 * air) * (Math.PI / 180);
+        const bend = (6 * held + 22 * air) * (Math.PI / 180);
+        apply(body.armL, Quaternion.RotationAxis(Vector3.Forward(), lift));
+        apply(body.armR, Quaternion.RotationAxis(Vector3.Forward(), -lift));
+        // same bend axes as armPose.ts (forearm × forward: +Y on the left, -Y on the right)
+        apply(body.elbowL, Quaternion.RotationAxis(Vector3.Up(), bend));
+        apply(body.elbowR, Quaternion.RotationAxis(Vector3.Up(), -bend));
+        // legs: feet drawn up a little (knees bend through the leg IK), one foot a bit ahead of the other
+        const s = modelScale;
+        applyPosition(body.legIkL, new Vector3(0, (0.35 * held + 1.1 * air) * s, -(0.15 * held + 0.5 * air) * s));
+        applyPosition(body.legIkR, new Vector3(0, (0.25 * held + 0.7 * air) * s, (0.1 * held + 0.3 * air) * s));
+        // landing: lower the body while the feet stay on the ground, upper body leans forward a little
+        applyPosition(body.center, new Vector3(0, -1.6 * squat * s, 0));
+        apply(bones.upper, Quaternion.RotationAxis(Vector3.Right(), -0.12 * squat)); // she faces -Z: negative = forward
+
+        // chest spring (only when the model has no chest physics): lags behind the body's vertical motion
+        if (chestSpring) {
+            const omega = 2 * Math.PI * 3.2;
+            const zeta = 0.16;
+            const target = 0.06 * air; // weightless while falling
+            chestSpeed += (omega * omega * (target - chestAngle) - 2 * zeta * omega * chestSpeed - motion.accelY * 0.045) * dt;
+            chestAngle = clamp(chestAngle + chestSpeed * dt, -0.3, 0.3);
+            for (const b of chestSpring) apply(b, Quaternion.RotationAxis(Vector3.Right(), chestAngle));
+        }
+    }
+
+    let lastTick = performance.now();
     function tick(): void {
         const now = performance.now();
+        const dt = Math.min(0.05, (now - lastTick) / 1000) || 1 / 60;
+        lastTick = now;
         const t = (now - start) / 1000;
         const engine = stage.engine;
 
@@ -149,8 +234,13 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavi
             const dy = cursor.y - p.y * scale;
             const reach = window.innerWidth * 1.5;
             // 她面朝屏幕外：鼠标在屏幕右边 = 她的左边（-yaw），鼠标在上 = 抬头（+pitch）
-            targetYaw = clamp(-Math.atan2(dx, reach), -0.7, 0.7);
-            targetPitch = clamp(-Math.atan2(dy, reach) * 0.8, -0.35, 0.4);
+            // relative to the way her body faces: turned sideways she looks back over her shoulder (up to the same
+            // limit), facing away she does not turn her head at all
+            let rel = -Math.atan2(dx, reach) - (motion?.yaw ?? 0);
+            rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+            const away = Math.abs(rel) > 1.9;
+            targetYaw = away ? 0 : clamp(rel, -0.7, 0.7);
+            targetPitch = away ? 0 : clamp(-Math.atan2(dy, reach) * 0.8, -0.35, 0.4);
         }
         look.yaw += (targetYaw - look.yaw) * 0.08;
         look.pitch += (targetPitch - look.pitch) * 0.08;
@@ -175,6 +265,7 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavi
 
         // ---- 没有待机动作时摆好手臂（保持静止，避免手臂的碰撞体一直碰到胸部和头发的物理） ----
         if (!stage.hasIdleMotion) arms.apply();
+        motionPose(dt);
 
         // ---- 眨眼 ----
         if (blinkT < 0 && now > nextBlink) blinkT = now;
@@ -191,6 +282,7 @@ export function attachBehavior(stage: Stage, opts: { armPose: ArmPose }): Behavi
         if (morphs.blink) model.morph.setMorphWeight(morphs.blink, clamp(blink, 0, 1));
         if (morphs.smile) model.morph.setMorphWeight(morphs.smile, pokeT >= 0 ? 0.7 : 0);
         if (morphs.mouthA) model.morph.setMorphWeight(morphs.mouthA, mouthOpen);
+        if (surprised && motion) model.morph.setMorphWeight(surprised, clamp(0.35 * motion.held + 0.6 * motion.air, 0, 1));
     }
 
     // Once the sliders stop moving, re-initialise physics so hair / chest / skirt settle around the new pose
