@@ -47,6 +47,7 @@ import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdB
 
 import type { Placement } from "../../../shared/cast";
 import type { ModelParts } from "../../../shared/parts";
+import { describeRepair, repairPhysics } from "../../../shared/physicsRepair";
 import type { LightSettings, RenderSettings } from "../../../shared/workshop";
 import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
 import { partsOf, toLocalUrl } from "../stage";
@@ -86,6 +87,8 @@ export interface ModelInfo {
     morphs: number;
     rigidBodies: number;
     textures: string[];
+    /** Broken physics values repaired when the model loaded, in words ("" = none) */
+    physicsFix: string;
 }
 
 export interface LoadedModel {
@@ -264,6 +267,9 @@ export class WorkshopScene {
         container.addAllToScene();
         const mesh = container.meshes[0] as MmdMesh;
         const meta = mesh.metadata;
+        // before anything reads the physics: values the engine cannot simulate (hair that vanishes or falls off)
+        const physicsFix = describeRepair(repairPhysics(meta));
+        if (physicsFix) console.info(`[工坊] 物理：${physicsFix}`);
 
         const physicsBones = new Set<number>();
         for (const body of meta.rigidBodies) if (body.physicsMode !== 0 && body.boneIndex >= 0) physicsBones.add(body.boneIndex);
@@ -314,7 +320,8 @@ export class WorkshopScene {
             bones: meta.bones.length,
             morphs: meta.morphs.length,
             rigidBodies: meta.rigidBodies.length,
-            textures: [...textures].sort()
+            textures: [...textures].sort(),
+            physicsFix
         };
 
         const model = this.runtime.createMmdModel(mesh, {

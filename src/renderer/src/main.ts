@@ -384,7 +384,8 @@ async function boot(): Promise<void> {
             armBones: behavior.armBones,
             hasIdleMotion: stage.hasIdleMotion,
             missing: behavior.missing,
-            chest: stage.chest.why
+            chest: stage.chest.why,
+            physicsFix: stage.physicsFix || undefined
         });
     report();
     window.setInterval(report, 1000);
