@@ -62,6 +62,54 @@ export async function readMotion(scene: Scene, name: string, data: Uint8Array): 
     return loader.loadFromBufferAsync(name, copy);
 }
 
+/**
+ * What a .vmd from elsewhere holds: a motion for a character, a single pose (every key on frame 0: poses are often
+ * shared like that), or only a camera / light (dances come with a separate camera file), which moves no one.
+ */
+export function motionContent(a: MmdAnimation): "motion" | "pose" | "camera" | "empty" {
+    const forModel = a.boneTracks.length + a.movableBoneTracks.length + a.morphTracks.length > 0;
+    if (!forModel) return a.cameraTrack.frameNumbers.length > 0 ? "camera" : "empty";
+    return modelEndFrame(a) === 0 ? "pose" : "motion";
+}
+
+/** The last frame of the parts that move a model (a camera track can be longer) */
+function modelEndFrame(a: MmdAnimation): number {
+    let end = 0;
+    for (const t of [...a.boneTracks, ...a.movableBoneTracks, ...a.morphTracks]) {
+        const n = t.frameNumbers.length;
+        if (n) end = Math.max(end, t.frameNumbers[n - 1]!);
+    }
+    const p = a.propertyTrack.frameNumbers;
+    if (p.length) end = Math.max(end, p[p.length - 1]!);
+    return end;
+}
+
+/** A one-frame .vmd as a pose: each bone's turn and offset, the expressions, which IK it switches off */
+export function animationPose(a: MmdAnimation): PoseData {
+    const pose: PoseData = { bones: {}, morphs: {} };
+    for (const t of a.boneTracks) {
+        if (!t.frameNumbers.length) continue;
+        const r = t.rotations;
+        pose.bones[t.name] = { r: [r[0]!, r[1]!, r[2]!, r[3]!] };
+    }
+    for (const t of a.movableBoneTracks) {
+        if (!t.frameNumbers.length) continue;
+        const r = t.rotations;
+        const p = t.positions;
+        const offset: [number, number, number] = [p[0]!, p[1]!, p[2]!];
+        pose.bones[t.name] = { r: [r[0]!, r[1]!, r[2]!, r[3]!], ...(offset.some((v) => Math.abs(v) > 1e-6) ? { t: offset } : {}) };
+    }
+    for (const t of a.morphTracks) {
+        if (t.frameNumbers.length && t.weights[0]! !== 0) pose.morphs[t.name] = t.weights[0]!;
+    }
+    const p = a.propertyTrack;
+    if (p.frameNumbers.length) {
+        const off = p.ikBoneNames.filter((_, i) => p.getIkState(i)[0] === 0);
+        if (off.length) pose.ikOff = [...off];
+    }
+    return cleanPose(pose);
+}
+
 /** The timeline being edited, ready to play (built straight from the keyframes: no file, nothing lost) */
 export function timelineAnimation(timeline: TimelineData, name = "workshop"): MmdAnimation {
     return motionToAnimation(name, timelineToMotion(timeline, ""));
