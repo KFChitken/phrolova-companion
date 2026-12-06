@@ -1,4 +1,5 @@
-// .ts extension: the Node test runner loads this file directly
+// .ts extensions: the Node test runner loads these files directly
+import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS } from "./chat.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
 export type SizePreset = "S" | "M" | "L";
@@ -30,6 +31,8 @@ export interface AppConfig {
     dropToSurface: boolean;
     /** Global shortcut that hides / brings her back (Electron accelerator syntax) */
     hideShortcut: string;
+    /** Talking with her (the API key is not here: it is kept encrypted, see src/main/chat/secrets.ts) */
+    chat: ChatSettings;
     /** Her voice: on/off, volume and how the voice model runs */
     voice: VoiceSettings;
 }
@@ -121,8 +124,22 @@ export const DEFAULT_CONFIG: AppConfig = {
     rotation: 0,
     dropToSurface: true,
     hideShortcut: "Control+Alt+P",
+    chat: { ...DEFAULT_CHAT_SETTINGS },
     voice: { ...DEFAULT_VOICE }
 };
+
+/** Fills in missing chat settings and drops values that are not allowed */
+export function normalizeChatSettings(raw: unknown): ChatSettings {
+    const r = (raw && typeof raw === "object" ? raw : {}) as Partial<ChatSettings>;
+    const out: ChatSettings = { ...DEFAULT_CHAT_SETTINGS };
+    if (CHAT_MODELS.some((m) => m.id === r.model)) out.model = r.model!;
+    if (CHAT_MODELS.some((m) => m.id === r.memoryModel)) out.memoryModel = r.memoryModel!;
+    if (typeof r.proactive === "boolean") out.proactive = r.proactive;
+    if (typeof r.hotkey === "string") out.hotkey = r.hotkey.trim();
+    const budget = Number(r.dailyBudgetUsd);
+    if (Number.isFinite(budget) && budget >= 0) out.dailyBudgetUsd = Math.round(budget * 100) / 100;
+    return out;
+}
 
 export const SIZE_PRESETS: Record<SizePreset, { width: number; height: number }> = {
     S: { width: 260, height: 460 },

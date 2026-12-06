@@ -1,0 +1,545 @@
+// The chat core: one conversation shared by the pet, the "home" scene and (later) voice.
+// It keeps the conversation history sent to Claude, streams replies sentence by sentence as events,
+// writes the chat log, cuts a reply short when she is interrupted, and folds finished conversations
+// into her memory files.
+import {
+    type Action,
+    type ChatContext,
+    type ChatEvent,
+    type ChatSettings,
+    type ChatSource,
+    type Emotion,
+    type InterruptReason,
+    type LogEntry,
+    type Playback,
+    type SendMeta
+} from "../../shared/chat";
+import { consolidate } from "./consolidate";
+import { shiftDay, type MemoryStore } from "./memory";
+import { buildContext, buildSystem, formatTime, proactiveNote, type ProactiveReason, userContent } from "./prompt";
+import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
+import { cutAt, parseSentence, SentenceSplitter, toSpeakText } from "./text";
+import { costOf, type UsageLedger } from "./usage";
+
+export interface CoreDeps {
+    memory: MemoryStore;
+    ledger: UsageLedger;
+    /** null when there is no API key */
+    getProvider: () => ChatProvider | null;
+    getSettings: () => ChatSettings;
+    emit: (e: ChatEvent) => void;
+    now?: () => Date;
+    log?: (message: string) => void;
+}
+
+/** A conversation is over after this long without a message; then it is folded into memory */
+export const IDLE_MS = 10 * 60_000;
+/** Voice counts as in use if it reported playback this recently */
+const VOICE_ACTIVE_MS = 10 * 60_000;
+/** If the voice never says it finished, log the reply anyway after this long */
+const SETTLE_TIMEOUT_MS = 3 * 60_000;
+const MAX_HISTORY = 100;
+const KEEP_HISTORY = 60;
+
+export const LINES = {
+    budget: "……今天说得够多了。剩下的，明天再继续吧。",
+    refusal: "……这个，我不想谈。换个话题吧。",
+    empty: "……"
+};
+
+const ERRORS: Record<ChatErrorKind | "no_key", { message: string; line: string }> = {
+    no_key: { message: "还没有填 API 密钥（右键 →「对话设置」）", line: "……我好像听不见你。去右键菜单的「对话设置」里填上密钥吧。" },
+    auth: { message: "API 密钥无效或没有权限（右键 →「对话设置」检查）", line: "……这把钥匙打不开门。去「对话设置」看看密钥吧。" },
+    credit: { message: "API 额度不足（去 Claude Console 查看余额）", line: "……今天的乐章只能到这里了。" },
+    network: { message: "连不上 Claude（网络问题）", line: "……信号断了。等一下再和我说吧。" },
+    busy: { message: "Claude 现在很忙（限流或过载），稍后再试", line: "……外面太吵了。稍等片刻再说。" },
+    bad_request: { message: "请求出错", line: "……嗯？刚才走神了。再说一遍？" },
+    other: { message: "出错了", line: "……嗯？刚才走神了。再说一遍？" },
+    aborted: { message: "已取消", line: "……" }
+};
+
+interface Sentence {
+    raw: string;
+    display: string;
+    speak: string;
+    emotion: Emotion;
+    action: Action | null;
+}
+
+interface Turn {
+    id: number;
+    proactive: boolean;
+    abort: AbortController;
+    generating: boolean;
+    /** Stopped by interrupt(); late stream callbacks are ignored */
+    aborted: boolean;
+    sentences: Sentence[];
+    rawText: string;
+    /** Latest voice playback report for this turn */
+    played: { index: number; charIndex: number | null; ended: boolean } | null;
+    /** The reply is in history and the chat log, final */
+    settled: boolean;
+    assistantInHistory: boolean;
+    settleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+export class ChatCore {
+    private history: ChatMessage[] = [];
+    private turnSeq = 0;
+    private current: Turn | null = null;
+    private context: ChatContext = { place: null, furniture: null };
+    private pokes = 0;
+    private wasInterrupted = false;
+    private lastChatAt: Date | null = null;
+    private lastPlaybackAt = -Infinity;
+    private idleTimer: ReturnType<typeof setTimeout> | null = null;
+    private consolidating: Promise<void> | null = null;
+    private readonly now: () => Date;
+
+    constructor(private readonly deps: CoreDeps) {
+        this.now = deps.now ?? (() => new Date());
+    }
+
+    /** Loads the recent conversation back from the chat log */
+    init(): void {
+        this.deps.memory.ensure();
+        const entries = this.deps.memory.recentLog(KEEP_HISTORY);
+        this.history = historyFromLog(entries);
+        const last = entries[entries.length - 1];
+        this.lastChatAt = last ? new Date(last.t) : null;
+    }
+
+    // ---------- the interface shared with the pet, "home" and voice ----------
+
+    /** Sends what the user said; returns the new turn's id (null for empty text) */
+    send(text: string, source: ChatSource, meta: SendMeta = {}): number | null {
+        text = text.trim();
+        if (!text) return null;
+        this.interrupt("new_message");
+        const now = this.now();
+        this.writeLog({ t: now.toISOString(), role: "user", text, source });
+        this.deps.emit({ type: "user", text, source });
+        const context = this.contextFor(text, meta.userEmotion);
+        this.pushUser(userContent(context, text));
+        this.lastChatAt = now;
+        this.resetIdle();
+        return this.startTurn(false);
+    }
+
+    /** Stops the reply being written or spoken; what was already said stays, cut where it stopped */
+    interrupt(_reason: InterruptReason): void {
+        const turn = this.current;
+        if (!turn || turn.settled) return;
+        if (turn.generating) {
+            turn.generating = false;
+            turn.aborted = true;
+            turn.abort.abort();
+            this.settle(turn, true, true);
+            this.deps.emit({ type: "end", turnId: turn.id, reason: "interrupted" });
+        } else {
+            this.settle(turn, true, false);
+        }
+    }
+
+    /** Where she is in "home" (null = not at home) */
+    setContext(ctx: ChatContext | null): void {
+        this.context = ctx ? { place: ctx.place ?? null, furniture: ctx.furniture ? [...ctx.furniture] : null } : { place: null, furniture: null };
+    }
+
+    /** Voice playback progress; re-broadcast to every window */
+    reportPlayback(p: Playback): void {
+        this.lastPlaybackAt = this.now().getTime();
+        this.deps.emit({ type: "playback", ...p });
+        const turn = this.current;
+        if (!turn || turn.id !== p.turnId || turn.settled) return;
+        turn.played = { index: p.index, charIndex: p.charIndex ?? null, ended: p.phase === "end" };
+        if (p.phase === "end" && !turn.generating && p.index >= turn.sentences.length - 1) this.settle(turn, false);
+    }
+
+    /** The user clicked her; mentioned in the next message's context */
+    notePoke(): void {
+        this.pokes++;
+    }
+
+    /** She speaks first. Returns false when she can't right now (busy, no key, over budget) */
+    proactive(reason: ProactiveReason, awayMs?: number): boolean {
+        if (this.busy() || !this.deps.getProvider()) return false;
+        if (this.deps.ledger.todayUsd() >= this.deps.getSettings().dailyBudgetUsd) return false;
+        if (this.history[this.history.length - 1]?.role === "user") return false;
+        const context = this.contextFor("", undefined);
+        this.pushUser(userContent(context, proactiveNote(reason, awayMs)));
+        this.deps.memory.bumpProactive();
+        this.startTurn(true);
+        return true;
+    }
+
+    /** A reply is being written, or is still being spoken */
+    busy(): boolean {
+        return !!this.current && !this.current.settled;
+    }
+
+    lastChat(): Date | null {
+        return this.lastChatAt;
+    }
+
+    /** Folds the conversation so far into memory (no-op when there is nothing new) */
+    consolidateNow(): Promise<void> {
+        if (this.consolidating) return this.consolidating;
+        const provider = this.deps.getProvider();
+        if (!provider) return Promise.resolve();
+        const model = this.deps.getSettings().memoryModel;
+        this.consolidating = consolidate(this.deps.memory, provider, model)
+            .then((usage) => {
+                if (usage) {
+                    this.deps.ledger.add(costOf(model, usage));
+                    this.deps.log?.("[记忆] 整理完成");
+                }
+            })
+            .catch((err: unknown) => this.deps.log?.(`[记忆] 整理失败，下次再试：${(err as Error).message}`))
+            .finally(() => {
+                this.consolidating = null;
+            });
+        return this.consolidating;
+    }
+
+    /** Called when quitting: finish the current reply's log, then fold it into memory */
+    async shutdown(timeoutMs = 20_000): Promise<void> {
+        this.interrupt("manual");
+        if (this.idleTimer) clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+        await Promise.race([this.consolidateNow(), new Promise((r) => setTimeout(r, timeoutMs))]);
+    }
+
+    dispose(): void {
+        if (this.idleTimer) clearTimeout(this.idleTimer);
+        if (this.current?.settleTimer) clearTimeout(this.current.settleTimer);
+        this.current?.abort.abort();
+    }
+
+    /** For tests */
+    get messages(): readonly ChatMessage[] {
+        return this.history;
+    }
+
+    // ---------- one reply ----------
+
+    private startTurn(proactive: boolean): number {
+        const turn: Turn = {
+            id: ++this.turnSeq,
+            proactive,
+            abort: new AbortController(),
+            generating: true,
+            aborted: false,
+            sentences: [],
+            rawText: "",
+            played: null,
+            settled: false,
+            assistantInHistory: false,
+            settleTimer: null
+        };
+        this.current = turn;
+        void this.run(turn);
+        return turn.id;
+    }
+
+    private async run(turn: Turn): Promise<void> {
+        const settings = this.deps.getSettings();
+        const emit = this.deps.emit;
+        emit({ type: "start", turnId: turn.id, proactive: turn.proactive });
+
+        const provider = this.deps.getProvider();
+        if (!provider) return this.fail(turn, "no_key");
+        const spent = this.deps.ledger.todayUsd();
+        if (spent >= settings.dailyBudgetUsd) {
+            this.popUser();
+            this.writeLog({ t: this.now().toISOString(), role: "event", text: `今天的花费已到上限（$${settings.dailyBudgetUsd}），没有调用 Claude` });
+            this.localLine(turn, LINES.budget);
+            this.finishTurn(turn);
+            emit({ type: "end", turnId: turn.id, reason: "budget" });
+            return;
+        }
+
+        const splitter = new SentenceSplitter();
+        let carry: { emotion: Emotion | null; action: Action | null; goTo: string | null } = { emotion: null, action: null, goTo: null };
+        let silent = false;
+        const handle = (raw: string): void => {
+            if (turn.aborted) return;
+            const p = parseSentence(raw, this.context.furniture);
+            if (!p.display) {
+                // A tag on its own: it applies to the next sentence
+                if (p.silent) silent = true;
+                carry = { emotion: p.emotion ?? carry.emotion, action: p.action ?? carry.action, goTo: p.goTo ?? carry.goTo };
+                return;
+            }
+            const prev = turn.sentences[turn.sentences.length - 1];
+            const emotion = p.emotion ?? carry.emotion ?? prev?.emotion ?? "平静";
+            const action = p.action ?? carry.action;
+            const goTo = p.goTo ?? carry.goTo;
+            carry = { emotion: null, action: null, goTo: null };
+            const s: Sentence = { raw, display: p.display, speak: toSpeakText(p.display), emotion, action };
+            turn.sentences.push(s);
+            emit({ type: "sentence", turnId: turn.id, index: turn.sentences.length - 1, display: s.display, speak: s.speak, emotion, action, goTo });
+        };
+
+        const system = buildSystem(this.deps.memory.readPersona(), {
+            profile: this.deps.memory.readProfile(),
+            relationship: this.deps.memory.readRelationship(),
+            recentDiaries: this.deps.memory.recentDiaries(7)
+        });
+
+        try {
+            const result = await provider.stream(
+                { model: settings.model, system, messages: [...this.history] },
+                (text) => {
+                    if (turn.aborted) return;
+                    turn.rawText += text;
+                    for (const s of splitter.push(text)) handle(s);
+                },
+                turn.abort.signal
+            );
+            this.deps.ledger.add(costOf(settings.model, result.usage));
+            if (turn.aborted) return;
+            for (const s of splitter.flush()) handle(s);
+            turn.generating = false;
+
+            if (result.stopReason === "refusal") {
+                this.popUser();
+                this.localLine(turn, LINES.refusal);
+                this.writeAssistantLog(turn, turn.sentences, false);
+                turn.settled = true;
+                this.finishTurn(turn);
+                emit({ type: "end", turnId: turn.id, reason: "done" });
+                return;
+            }
+            if (turn.sentences.length === 0) {
+                if (turn.proactive || silent) {
+                    // She chose to stay quiet
+                    if (turn.proactive) this.popUser();
+                    turn.settled = true;
+                    this.finishTurn(turn);
+                    emit({ type: "end", turnId: turn.id, reason: "silent" });
+                    return;
+                }
+                this.localLine(turn, LINES.empty);
+            }
+            this.history.push({ role: "assistant", content: turn.rawText.trim() || joinRaw(turn.sentences) });
+            turn.assistantInHistory = true;
+            this.trimHistory();
+            emit({ type: "end", turnId: turn.id, reason: "done" });
+            if (this.voiceActive()) {
+                turn.settleTimer = setTimeout(() => this.settle(turn, false), SETTLE_TIMEOUT_MS);
+            } else {
+                this.settle(turn, false);
+            }
+        } catch (err) {
+            const e = err instanceof ChatError ? err : new ChatError("other", String(err));
+            if (e.usage) this.deps.ledger.add(costOf(settings.model, e.usage));
+            if (turn.aborted) return;
+            this.deps.log?.(`[对话] 出错（${e.kind}）：${e.message}`);
+            this.fail(turn, e.kind, e.message);
+        }
+    }
+
+    /** Error: show her fallback line; keep what she already said, otherwise forget the unanswered message */
+    private fail(turn: Turn, kind: ChatErrorKind | "no_key", detail?: string): void {
+        turn.generating = false;
+        const info = ERRORS[kind];
+        if (turn.sentences.length > 0) {
+            this.settle(turn, true, true);
+        } else {
+            this.popUser();
+            turn.settled = true;
+            this.finishTurn(turn);
+        }
+        this.writeLog({ t: this.now().toISOString(), role: "event", text: `出错：${info.message}${detail ? `（${detail}）` : ""}` });
+        this.deps.emit({ type: "error", turnId: turn.id, message: info.message, fallbackLine: info.line });
+        this.deps.emit({ type: "end", turnId: turn.id, reason: "error" });
+    }
+
+    /** A line written by the program, not by Claude (budget reached, refusal, empty reply) */
+    private localLine(turn: Turn, line: string): void {
+        const s: Sentence = { raw: `〔平静〕${line}`, display: line, speak: toSpeakText(line), emotion: "平静", action: null };
+        turn.sentences.push(s);
+        this.deps.emit({
+            type: "sentence",
+            turnId: turn.id,
+            index: turn.sentences.length - 1,
+            display: s.display,
+            speak: s.speak,
+            emotion: s.emotion,
+            action: null,
+            goTo: null
+        });
+    }
+
+    /**
+     * Makes the reply final: works out how much was actually said (all of it, or up to where the voice
+     * was when interrupted), puts that in history and the chat log.
+     */
+    private settle(turn: Turn, interrupted: boolean, wasGenerating = false): void {
+        if (turn.settled) return;
+        turn.settled = true;
+        if (turn.settleTimer) clearTimeout(turn.settleTimer);
+
+        let said = turn.sentences;
+        let cutOff = false;
+        if (interrupted) {
+            const part = this.deliveredPart(turn);
+            said = part.said;
+            // She had started speaking and didn't get to finish; she is told so next time
+            cutOff = said.length > 0 && (part.cut || said.length < turn.sentences.length || wasGenerating);
+            if (cutOff) this.wasInterrupted = true;
+        }
+
+        if (said.length > 0) {
+            const raw = joinRaw(said);
+            const last = this.history[this.history.length - 1];
+            if (turn.assistantInHistory && last?.role === "assistant") {
+                if (interrupted) last.content = raw;
+            } else {
+                this.history.push({ role: "assistant", content: raw });
+                turn.assistantInHistory = true;
+            }
+            this.writeAssistantLog(turn, said, cutOff);
+        } else {
+            if (turn.assistantInHistory) {
+                // Nothing was heard after all
+                if (this.history[this.history.length - 1]?.role === "assistant") this.history.pop();
+                turn.assistantInHistory = false;
+            }
+            // Her own opening line that never got said: forget the cue. A user message stays, and is
+            // sent together with their next one.
+            if (turn.proactive) this.popUser();
+        }
+        this.finishTurn(turn);
+    }
+
+    /** The sentences that were actually delivered; the last one cut where the voice stopped */
+    private deliveredPart(turn: Turn): { said: Sentence[]; cut: boolean } {
+        if (turn.played) {
+            const { index, charIndex, ended } = turn.played;
+            const full = turn.sentences.slice(0, index);
+            const current = turn.sentences[index];
+            if (!current) return { said: full, cut: false };
+            if (ended || charIndex === null) return { said: [...full, current], cut: false };
+            if (charIndex <= 0) return { said: full, cut: full.length > 0 };
+            const display = cutAt(current.display, charIndex);
+            const cutSentence: Sentence = { ...current, display, speak: cutAt(current.speak, charIndex), raw: tagOf(current) + display };
+            return { said: [...full, cutSentence], cut: true };
+        }
+        // With voice on, nothing is heard before playback starts; without voice, everything shown counts
+        if (this.voiceActive()) return { said: [], cut: false };
+        return { said: turn.sentences, cut: false };
+    }
+
+    private writeAssistantLog(turn: Turn, said: Sentence[], interrupted: boolean): void {
+        const entry: LogEntry = { t: this.now().toISOString(), role: "assistant", text: said.map((s) => s.display).join(""), raw: joinRaw(said) };
+        if (interrupted) entry.interrupted = true;
+        if (turn.proactive) entry.proactive = true;
+        this.writeLog(entry);
+        this.lastChatAt = this.now();
+        this.resetIdle();
+    }
+
+    private finishTurn(turn: Turn): void {
+        if (turn.settleTimer) clearTimeout(turn.settleTimer);
+        turn.settleTimer = null;
+    }
+
+    // ---------- helpers ----------
+
+    private contextFor(text: string, userEmotion: string | undefined): string {
+        const now = this.now();
+        const recentDays = new Set(Array.from({ length: 7 }, (_, i) => shiftDay(this.deps.memory.today(), i)));
+        const oldDiaries = text ? this.deps.memory.searchDiaries(text, { exclude: recentDays, limit: 3 }) : [];
+        const ctx = buildContext({
+            now,
+            lastChatAt: this.lastChatAt,
+            pokes: this.pokes,
+            interrupted: this.wasInterrupted,
+            place: this.context.place,
+            furniture: this.context.furniture,
+            userEmotion,
+            oldDiaries
+        });
+        this.pokes = 0;
+        this.wasInterrupted = false;
+        return ctx;
+    }
+
+    /** Adds a user message; one that never got an answer is merged with the new one */
+    private pushUser(content: string): void {
+        const last = this.history[this.history.length - 1];
+        if (last?.role === "user") last.content += "\n" + content;
+        else this.history.push({ role: "user", content });
+    }
+
+    private popUser(): void {
+        if (this.history[this.history.length - 1]?.role === "user") this.history.pop();
+    }
+
+    private trimHistory(): void {
+        if (this.history.length <= MAX_HISTORY) return;
+        let start = this.history.length - KEEP_HISTORY;
+        while (start < this.history.length && this.history[start]!.role !== "user") start++;
+        this.history = this.history.slice(start);
+    }
+
+    private voiceActive(): boolean {
+        return this.now().getTime() - this.lastPlaybackAt < VOICE_ACTIVE_MS;
+    }
+
+    private writeLog(entry: LogEntry): void {
+        try {
+            this.deps.memory.appendLog(entry);
+        } catch (err) {
+            this.deps.log?.(`[对话] 写聊天记录失败：${(err as Error).message}`);
+        }
+    }
+
+    private resetIdle(): void {
+        if (this.idleTimer) clearTimeout(this.idleTimer);
+        this.idleTimer = setTimeout(() => {
+            this.idleTimer = null;
+            if (this.busy()) return this.resetIdle();
+            void this.consolidateNow();
+        }, IDLE_MS);
+    }
+}
+
+function tagOf(s: Sentence): string {
+    return `〔${s.emotion}${s.action ? `·${s.action}` : ""}〕`;
+}
+
+function joinRaw(sentences: Sentence[]): string {
+    return sentences.map((s) => (s.raw.includes("〔") ? s.raw : tagOf(s) + s.raw)).join("");
+}
+
+/** Rebuilds the message list sent to Claude from the chat log (user and assistant turns alternate) */
+export function historyFromLog(entries: LogEntry[]): ChatMessage[] {
+    const out: ChatMessage[] = [];
+    for (const e of entries) {
+        if (e.role === "event") continue;
+        const last = out[out.length - 1];
+        const stamp = `<context>\n现在：${formatTime(new Date(e.t))}\n</context>\n`;
+        if (e.role === "user") {
+            if (last?.role === "user") last.content += "\n" + e.text;
+            else out.push({ role: "user", content: stamp + e.text });
+            continue;
+        }
+        const content = e.raw || e.text;
+        if (!content) continue;
+        if (!last || (last.role === "assistant" && e.proactive)) {
+            if (!e.proactive) continue; // can't start with her reply to something we no longer have
+            out.push({ role: "user", content: stamp + "（对方没有说话，你主动开了口。）" });
+            out.push({ role: "assistant", content });
+        } else if (last.role === "assistant") {
+            last.content += content;
+        } else {
+            out.push({ role: "assistant", content });
+        }
+    }
+    // A message that never got an answer
+    while (out[out.length - 1]?.role === "user") out.pop();
+    return out;
+}

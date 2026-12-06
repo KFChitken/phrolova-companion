@@ -1,6 +1,7 @@
 import type { CompanionApi } from "../../preload/index";
 import { armPoseFor, partChoiceFor } from "../../shared/config";
 import { attachBehavior, type Behavior } from "./behavior";
+import { setupChatUi } from "./chatUi";
 import { attachParts } from "./modelParts";
 import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
@@ -20,7 +21,17 @@ const canvas = document.getElementById("stage") as HTMLCanvasElement;
 const bubble = document.getElementById("bubble") as HTMLDivElement;
 const empty = document.getElementById("empty") as HTMLDivElement;
 
-// 点她时随机说一句（第二阶段换成大模型 + 语音）
+let currentBehavior: Behavior | null = null;
+const chatUi = setupChatUi({
+    bubble,
+    form: document.getElementById("chat-input") as HTMLFormElement,
+    input: document.getElementById("chat-text") as HTMLInputElement,
+    accessories: document.getElementById("chat-accessories") as HTMLDivElement,
+    hint: document.getElementById("chat-hint") as HTMLDivElement,
+    actor: () => currentBehavior
+});
+
+// 点她时随机说一句（本地台词，不调用 Claude；她正在说话时不插嘴）
 const POKE_LINES = [
     "……嗯？你在找我吗。",
     "别急，这一乐章还没有结束。",
@@ -39,21 +50,10 @@ const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines
 /** Fixed lines are synthesised in the background once her voice is ready, so they play without delay */
 const FIXED_LINES = [GREETING, ...POKE_LINES, ...DRAG_LINES, ...LAND_LINES, ...HIDE_LINES, ...SHOW_LINES];
 
-let bubbleTimer: number | undefined;
-/** Show the bubble; hide it after `hideAfterMs` (null = keep it up) */
-function showBubble(text: string, hideAfterMs: number | null): void {
-    bubble.textContent = text;
-    bubble.classList.add("show");
-    window.clearTimeout(bubbleTimer);
-    if (hideAfterMs !== null) bubbleTimer = window.setTimeout(() => bubble.classList.remove("show"), hideAfterMs);
-}
+/** A local line in the bubble, text only (skipped while she is answering) */
+const say = (text: string): void => chatUi.say(text);
 
-/** Text only */
-function say(text: string): void {
-    showBubble(text, 3200);
-}
-
-// ---------- 声音：她说出来，气泡跟着一个字一个字出现 ----------
+// ---------- 声音：本地台词说出来，气泡跟着一个字一个字出现 ----------
 
 const voice = new VoicePlayer();
 
@@ -63,14 +63,15 @@ function applyVoiceStatus(status: VoiceStatus): void {
     if (voice.ready) voice.prewarm(FIXED_LINES);
 }
 
-/** Say a line out loud when her voice is ready, otherwise as a text bubble */
+/** A local line, out loud when her voice is ready, otherwise as text (skipped while she is answering) */
 function speak(text: string): void {
+    if (chatUi.talking()) return;
     const ok = voice.speak(text, {
-        onProgress: (spokenEnd) => showBubble(text.slice(0, revealedLength(text, spokenEnd)), null),
+        onProgress: (spokenEnd) => chatUi.sayPart(text.slice(0, revealedLength(text, spokenEnd)), null),
         onEnd: (reason) => {
-            if (reason === "done") showBubble(text, 1600);
+            if (reason === "done") chatUi.sayPart(text, 1600);
             else if (reason === "error") say(text);
-            else if (!voice.speaking) showBubble(bubble.textContent ?? "", 800);
+            else if (!voice.speaking) chatUi.sayPart(bubble.textContent ?? "", 800);
         }
     });
     if (!ok) say(text);
@@ -78,6 +79,14 @@ function speak(text: string): void {
 
 /** She is already saying something */
 const busy = (): boolean => voice.speaking || bubble.classList.contains("show");
+
+// A reply from the chat takes over the bubble: stop a local line she is saying
+api.chat.onEvent((e) => {
+    if (e.type === "start") voice.stop();
+});
+
+/** The input bar and the empty-state hint take clicks; everywhere else only her own pixels do */
+const isUi = (target: EventTarget | null): boolean => target instanceof Element && !!target.closest(".ui");
 
 // ---------- 鼠标：在她身上才可点击，否则穿透到下面的窗口 ----------
 
@@ -101,6 +110,8 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     let lastX = 0;
     let lastT = 0;
     let spin = 0;
+    // A single click waits a moment so a double-click (open the input bar) doesn't also count as a poke
+    let clickTimer: number | undefined;
 
     const setIgnore = (v: boolean): void => {
         if (v === ignoring) return;
@@ -128,14 +139,13 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             api.dragMove();
             return;
         }
-        const overUi = empty.style.display === "block" && e.target === empty;
-        setIgnore(!(overUi || (stage && isOverModel(stage, e.clientX, e.clientY))));
+        setIgnore(!(isUi(e.target) || (stage && isOverModel(stage, e.clientX, e.clientY))));
     });
     window.addEventListener("mouseleave", () => {
         if (!dragging && !rotating) setIgnore(true);
     });
     window.addEventListener("mousedown", (e) => {
-        if (e.button !== 0 || ignoring || e.target === empty) return;
+        if (e.button !== 0 || ignoring || isUi(e.target)) return;
         if (e.altKey && motion) {
             rotating = true;
             lastX = e.screenX;
@@ -162,10 +172,20 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         motion?.release();
         api.dragEnd(moved);
         if (!moved && behavior) {
-            behavior.poke();
-            speak(pick(POKE_LINES));
+            if (clickTimer !== undefined) {
+                window.clearTimeout(clickTimer);
+                clickTimer = undefined;
+                chatUi.input.open();
+            } else {
+                clickTimer = window.setTimeout(() => {
+                    clickTimer = undefined;
+                    behavior.poke();
+                    api.chat.notePoke();
+                    speak(pick(POKE_LINES));
+                }, 250);
+            }
         }
-        setIgnore(!(stage && isOverModel(stage, e.clientX, e.clientY)));
+        setIgnore(!(isUi(e.target) || (stage && isOverModel(stage, e.clientX, e.clientY))));
     });
     // Trackpad: two fingers left/right over her turns her (like turning a figure on a turntable).
     // With natural scrolling, fingers moving right give a negative deltaX: her front follows the fingers.
@@ -259,10 +279,13 @@ async function boot(): Promise<void> {
     }
     const motion = attachMotion(stage, config.rotation);
     const behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel), motion });
+    currentBehavior = behavior;
     const mouth = attachMouth(stage, behavior, voice);
     setupPointer(stage, behavior, motion);
     setupHideShow(stage);
-    speak(GREETING);
+    // She greets on her own when talking is set up; otherwise the local line
+    const greeted = await api.chat.petReady().catch(() => false);
+    if (!greeted) speak(GREETING);
 
     // Turning, falling and landing (driven by the main process)
     motion.onRotationSettled((degrees) => api.reportRotation(degrees));
@@ -289,7 +312,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, voice, mouth, speak };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak };
 
     if (api.debug && stage.hasIdleMotion) {
         // 调试：确认待机动作在循环（时间一直增加，头的转动来回变化）

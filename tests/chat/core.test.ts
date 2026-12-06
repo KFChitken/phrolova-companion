@@ -1,0 +1,350 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { type ChatEvent, type ChatSettings, DEFAULT_CHAT_SETTINGS } from "../../src/shared/chat";
+import { ChatCore, historyFromLog, IDLE_MS, LINES } from "../../src/main/chat/core";
+import { MemoryStore } from "../../src/main/chat/memory";
+import { ChatError, FakeProvider } from "../../src/main/chat/provider";
+import { UsageLedger } from "../../src/main/chat/usage";
+
+const cores: ChatCore[] = [];
+afterEach(() => {
+    for (const c of cores.splice(0)) c.dispose();
+    vi.useRealTimers();
+});
+
+function setup(opts: { replies?: string[]; jsonReplies?: unknown[]; delay?: number; noKey?: boolean; settings?: Partial<ChatSettings> } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "phrolova-core-"));
+    const clock = { now: new Date("2026-12-06T20:00:00") };
+    const memory = new MemoryStore(dir, "# 人设卡\n测试用的弗洛洛\n", () => clock.now);
+    const ledger = new UsageLedger(join(dir, "usage.json"), () => memory.today());
+    const provider = new FakeProvider({ replies: opts.replies ?? [], jsonReplies: opts.jsonReplies ?? [], delay: opts.delay ?? 0 });
+    const settings: ChatSettings = { ...DEFAULT_CHAT_SETTINGS, ...opts.settings };
+    const events: ChatEvent[] = [];
+    const core = new ChatCore({
+        memory,
+        ledger,
+        getProvider: () => (opts.noKey ? null : provider),
+        getSettings: () => settings,
+        emit: (e) => events.push(e),
+        now: () => clock.now
+    });
+    core.init();
+    cores.push(core);
+    const sentences = () => events.filter((e) => e.type === "sentence");
+    const ends = () => events.filter((e): e is Extract<ChatEvent, { type: "end" }> => e.type === "end");
+    const log = () => memory.listLogDays().flatMap((d) => memory.readLog(d));
+    return { dir, clock, memory, ledger, provider, settings, events, core, sentences, ends, log };
+}
+
+async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
+    const start = Date.now();
+    while (!check()) {
+        if (Date.now() - start > ms) throw new Error("timed out");
+        await new Promise((r) => setTimeout(r, 2));
+    }
+}
+
+describe("a reply", () => {
+    it("arrives as sentences with emotion and action, and is logged", async () => {
+        const t = setup({ replies: ["〔微笑·点头〕……嗯，我在。〔思考〕今天的旋律，有些疲惫。"] });
+        const id = t.core.send("你好", "pet");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.events.map((e) => e.type)).toEqual(["user", "start", "sentence", "sentence", "end"]);
+        const [a, b] = t.sentences() as Extract<ChatEvent, { type: "sentence" }>[];
+        expect(a).toMatchObject({ turnId: id, index: 0, display: "……嗯，我在。", emotion: "微笑", action: "点头", goTo: null });
+        expect(b).toMatchObject({ index: 1, display: "今天的旋律，有些疲惫。", emotion: "思考", action: null });
+        expect(t.ends()[0]!.reason).toBe("done");
+        const log = t.log();
+        expect(log.map((e) => [e.role, e.text])).toEqual([
+            ["user", "你好"],
+            ["assistant", "……嗯，我在。今天的旋律，有些疲惫。"]
+        ]);
+        expect(log[1]!.raw).toContain("〔微笑·点头〕");
+        expect(t.ledger.todayUsd()).toBeGreaterThan(0);
+    });
+
+    it("sends the character card, rules, memory and a context block", async () => {
+        const t = setup();
+        t.memory.writeProfile("# 关于你\n- 名字：Breeze\n");
+        t.core.notePoke();
+        t.core.notePoke();
+        t.core.send("在吗", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const req = t.provider.requests[0]!;
+        expect(req.model).toBe("claude-sonnet-5-5");
+        expect(req.system[0]!.text).toContain("测试用的弗洛洛");
+        expect(req.system[0]!.text).toContain("〔情绪·动作〕");
+        expect(req.system[1]!.text).toContain("名字：Breeze");
+        expect(req.system.every((b) => b.cache_control?.type === "ephemeral")).toBe(true);
+        const user = req.messages[0]!.content;
+        expect(user).toMatch(/^<context>\n现在：2026年12月6日 星期日 20:00/);
+        expect(user).toContain("戳了你 2 下");
+        expect(user).toContain("这是你们第一次说话");
+        expect(user.endsWith("在吗")).toBe(true);
+        // Pokes are only mentioned once
+        t.core.send("再问一次", "pet");
+        await waitFor(() => t.ends().length === 2);
+        expect(t.provider.requests[1]!.messages[2]!.content).not.toContain("戳了你");
+    });
+
+    it("keeps history alternating and append-only", async () => {
+        const t = setup({ replies: ["〔平静〕一。", "〔平静〕二。"] });
+        t.core.send("甲", "pet");
+        await waitFor(() => t.ends().length === 1);
+        t.core.send("乙", "voice", { userEmotion: "开心" });
+        await waitFor(() => t.ends().length === 2);
+        const msgs = t.provider.requests[1]!.messages;
+        expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+        expect(msgs[1]!.content).toBe("〔平静〕一。");
+        expect(msgs[2]!.content).toContain("语气听起来：开心");
+        expect(t.provider.requests[0]!.messages[0]).toEqual(msgs[0]);
+    });
+
+    it("only allows walking to furniture from the latest context", async () => {
+        const t = setup({ replies: ["〔平静·去=钢琴〕我去弹一会儿。", "〔平静·去=钢琴〕再弹一会儿。"] });
+        t.core.setContext({ place: "客厅", furniture: ["钢琴", "沙发"] });
+        t.core.send("弹琴吧", "home");
+        await waitFor(() => t.ends().length === 1);
+        expect((t.sentences()[0] as { goTo: string | null }).goTo).toBe("钢琴");
+        expect(t.provider.requests[0]!.messages[0]!.content).toContain("身边的家具：钢琴、沙发");
+        t.core.setContext(null);
+        t.core.send("再弹", "pet");
+        await waitFor(() => t.ends().length === 2);
+        expect((t.sentences()[1] as { goTo: string | null }).goTo).toBeNull();
+    });
+
+    it("carries a tag written on its own line over to the next sentence", async () => {
+        const t = setup({ replies: ["〔害羞·歪头〕\n……别这样看着我。"] });
+        t.core.send("你真好看", "pet");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.sentences()).toEqual([expect.objectContaining({ display: "……别这样看着我。", emotion: "害羞", action: "歪头", index: 0 })]);
+    });
+});
+
+describe("interrupting", () => {
+    it("keeps what was shown when there is no voice, and tells her next time", async () => {
+        const t = setup({ delay: 3, replies: ["〔平静〕第一句话。〔平静〕第二句话还没有说完就被打断了。", "〔平静〕好。"] });
+        t.core.send("说点什么", "pet");
+        await waitFor(() => t.sentences().length === 1);
+        t.core.interrupt("manual");
+        expect(t.ends()[0]!.reason).toBe("interrupted");
+        const said = t.log().filter((e) => e.role === "assistant");
+        expect(said.map((e) => e.text)).toEqual(["第一句话。"]);
+        expect(said[0]!.interrupted).toBe(true);
+        t.core.send("继续", "pet");
+        await waitFor(() => t.ends().length === 2);
+        const msgs = t.provider.requests[1]!.messages;
+        expect(msgs[1]).toEqual({ role: "assistant", content: "〔平静〕第一句话。" });
+        expect(msgs[2]!.content).toContain("被打断");
+    });
+
+    it("cuts the sentence where the voice stopped", async () => {
+        const t = setup({ replies: ["〔平静〕第一句话。〔微笑〕第二句话很长很长。"] });
+        const id = t.core.send("说吧", "voice")!;
+        // The voice reports playback, so the reply is not logged until it has been heard
+        t.core.reportPlayback({ turnId: id, index: 0, phase: "start" });
+        await waitFor(() => t.ends().length === 1);
+        expect(t.log().filter((e) => e.role === "assistant")).toEqual([]);
+        t.core.reportPlayback({ turnId: id, index: 0, phase: "end" });
+        t.core.reportPlayback({ turnId: id, index: 1, phase: "start" });
+        t.core.reportPlayback({ turnId: id, index: 1, phase: "progress", charIndex: 3 });
+        t.core.interrupt("user_speaking");
+        const said = t.log().filter((e) => e.role === "assistant");
+        expect(said.map((e) => e.text)).toEqual(["第一句话。第二句……"]);
+        expect(said[0]!.interrupted).toBe(true);
+        expect(t.core.messages[t.core.messages.length - 1]).toEqual({ role: "assistant", content: "〔平静〕第一句话。〔微笑〕第二句……" });
+        expect(t.events.filter((e) => e.type === "playback").length).toBe(4);
+    });
+
+    it("logs a voiced reply in full once its last sentence has been played", async () => {
+        const t = setup({ replies: ["〔平静〕一句。〔平静〕两句。"] });
+        const id = t.core.send("嗯", "voice")!;
+        t.core.reportPlayback({ turnId: id, index: 0, phase: "start" });
+        await waitFor(() => t.ends().length === 1);
+        expect(t.core.busy()).toBe(true);
+        t.core.reportPlayback({ turnId: id, index: 1, phase: "end" });
+        expect(t.core.busy()).toBe(false);
+        expect(t.log().filter((e) => e.role === "assistant").map((e) => [e.text, e.interrupted])).toEqual([["一句。两句。", undefined]]);
+    });
+
+    it("merges a message sent before she said anything with the next one", async () => {
+        const t = setup({ delay: 20, replies: ["〔平静〕这句不会出现。", "〔平静〕两件事我都听到了。"] });
+        t.core.send("第一件事", "pet");
+        t.core.send("第二件事", "pet");
+        await waitFor(() => t.ends().length === 2);
+        expect(t.ends().map((e) => e.reason)).toEqual(["interrupted", "done"]);
+        const msgs = t.provider.requests[1]!.messages;
+        expect(msgs.length).toBe(1);
+        expect(msgs[0]!.content).toContain("第一件事");
+        expect(msgs[0]!.content).toContain("第二件事");
+        expect(msgs[0]!.content).not.toContain("被打断");
+    });
+});
+
+describe("when Claude can't be used", () => {
+    it("stops at the daily budget with a local line, without calling Claude", async () => {
+        const t = setup({ settings: { dailyBudgetUsd: 0.5 } });
+        t.ledger.add(0.6);
+        t.core.send("在吗", "pet");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.provider.requests.length).toBe(0);
+        expect(t.ends()[0]!.reason).toBe("budget");
+        expect(t.sentences()).toEqual([expect.objectContaining({ display: LINES.budget })]);
+        expect(t.core.messages).toEqual([]);
+        expect(t.log().some((e) => e.role === "event" && e.text.includes("上限"))).toBe(true);
+    });
+
+    it("says how to add a key when there is none", async () => {
+        const t = setup({ noKey: true });
+        t.core.send("在吗", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const err = t.events.find((e) => e.type === "error") as Extract<ChatEvent, { type: "error" }>;
+        expect(err.message).toContain("API 密钥");
+        expect(err.fallbackLine).toContain("对话设置");
+        expect(t.ends()[0]!.reason).toBe("error");
+        expect(t.core.messages).toEqual([]);
+    });
+
+    it("forgets an unanswered message after a network error", async () => {
+        const t = setup();
+        t.provider.failWith = new ChatError("network", "socket hang up");
+        t.core.send("在吗", "pet");
+        await waitFor(() => t.ends().length === 1);
+        expect((t.events.find((e) => e.type === "error") as { message: string }).message).toContain("网络");
+        expect(t.core.messages).toEqual([]);
+        expect(t.log().map((e) => e.role)).toEqual(["user", "event"]);
+    });
+
+    it("answers a refusal with her own line and drops the exchange from history", async () => {
+        const t = setup();
+        vi.spyOn(t.provider, "stream").mockResolvedValueOnce({ stopReason: "refusal", usage: { input: 10, cacheWrite: 0, cacheRead: 0, output: 0 } });
+        t.core.send("越界的话", "pet");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.sentences()).toEqual([expect.objectContaining({ display: LINES.refusal })]);
+        expect(t.core.messages).toEqual([]);
+    });
+});
+
+describe("speaking first", () => {
+    it("can stay silent, leaving no trace", async () => {
+        const t = setup({ replies: ["〔静默〕"] });
+        expect(t.core.proactive("startup")).toBe(true);
+        await waitFor(() => t.ends().length === 1);
+        expect(t.ends()[0]!.reason).toBe("silent");
+        expect(t.sentences()).toEqual([]);
+        expect(t.core.messages).toEqual([]);
+        expect(t.log()).toEqual([]);
+        expect(t.memory.proactiveCount()).toBe(1);
+        expect(t.provider.requests[0]!.messages[0]!.content).toContain("主动开口的时机");
+    });
+
+    it("logs what she says as her own opening", async () => {
+        const t = setup({ replies: ["〔平静〕……这么晚了，还不睡吗。"] });
+        t.core.proactive("late_night");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.log()).toEqual([expect.objectContaining({ role: "assistant", text: "……这么晚了，还不睡吗。", proactive: true })]);
+        expect(t.core.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    });
+
+    it("does not start while a reply is running or without a key", async () => {
+        const t = setup({ delay: 5, replies: ["〔平静〕好长的一句话。"] });
+        t.core.send("你好", "pet");
+        expect(t.core.proactive("return", 3600_000)).toBe(false);
+        await waitFor(() => t.ends().length === 1);
+        expect(setup({ noKey: true }).core.proactive("startup")).toBe(false);
+    });
+});
+
+describe("history from the chat log", () => {
+    it("rebuilds alternating turns and skips events and unanswered messages", () => {
+        const msgs = historyFromLog([
+            { t: "2026-12-06T10:00:00.000Z", role: "assistant", text: "……你来了。", raw: "〔平静〕……你来了。", proactive: true },
+            { t: "2026-12-06T10:01:00.000Z", role: "user", text: "嗯" },
+            { t: "2026-12-06T10:01:01.000Z", role: "user", text: "我回来了" },
+            { t: "2026-12-06T10:01:05.000Z", role: "assistant", text: "欢迎。", raw: "〔微笑〕欢迎。" },
+            { t: "2026-12-06T10:02:00.000Z", role: "event", text: "出错：网络" },
+            { t: "2026-12-06T10:03:00.000Z", role: "user", text: "没回答的" }
+        ]);
+        expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant"]);
+        expect(msgs[0]!.content).toContain("主动开了口");
+        expect(msgs[2]!.content).toContain("嗯\n我回来了");
+        expect(msgs[3]!.content).toBe("〔微笑〕欢迎。");
+    });
+
+    it("is loaded when the app starts again", async () => {
+        const t = setup({ replies: ["〔平静〕记得。"] });
+        t.core.send("还记得我吗", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const again = new ChatCore({
+            memory: t.memory,
+            ledger: t.ledger,
+            getProvider: () => t.provider,
+            getSettings: () => t.settings,
+            emit: () => {},
+            now: () => t.clock.now
+        });
+        again.init();
+        cores.push(again);
+        expect(again.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+        expect(again.lastChat()).not.toBeNull();
+    });
+});
+
+describe("folding into memory", () => {
+    const result = {
+        profile: "# 关于你\n\n- 名字：Breeze\n- 喜欢钢琴\n",
+        relationship: "# 我们的关系\n\n还算陌生，但她记住了他的名字。",
+        diaries: [
+            { day: "2026-12-06", text: "# 2026-12-06\n\n今天他告诉我他叫 Breeze。" },
+            { day: "1999-01-01", text: "不该写的日子" }
+        ]
+    };
+
+    it("happens after 10 quiet minutes, with the memory model, and keeps backups", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const t = setup({ replies: ["〔微笑〕Breeze……我记住了。"], jsonReplies: [result] });
+        t.core.send("我叫 Breeze", "pet");
+        await vi.advanceTimersByTimeAsync(10);
+        expect(t.ends().length).toBe(1);
+        await vi.advanceTimersByTimeAsync(IDLE_MS + 10);
+        expect(t.provider.requests.length).toBe(2);
+        const req = t.provider.requests[1]!;
+        expect(req.model).toBe("claude-opus-5-5");
+        expect(req.messages[0]!.content).toContain("对方：我叫 Breeze");
+        expect(req.messages[0]!.content).toContain('days="2026-12-06"');
+        expect(t.memory.readProfile()).toContain("名字：Breeze");
+        expect(t.memory.readRelationship()).toContain("记住了他的名字");
+        expect(t.memory.readDiary("2026-12-06")).toContain("他叫 Breeze");
+        expect(t.memory.readDiary("1999-01-01")).toBeNull();
+        expect(readdirSync(join(t.dir, "备份")).length).toBe(2); // the old 关于你 and 我们的关系
+        expect(t.memory.unconsolidated()).toEqual([]);
+        // Nothing new: no second call
+        await t.core.consolidateNow();
+        expect(t.provider.requests.length).toBe(2);
+    });
+
+    it("skips the call when only she spoke", async () => {
+        const t = setup({ replies: ["〔平静〕……早。"] });
+        t.core.proactive("startup");
+        await waitFor(() => t.ends().length === 1);
+        await t.core.consolidateNow();
+        expect(t.provider.requests.length).toBe(1);
+        expect(t.memory.unconsolidated()).toEqual([]);
+    });
+
+    it("leaves everything as it was when the call fails, and never deletes logs", async () => {
+        const t = setup({ replies: ["〔平静〕嗯。"] });
+        t.core.send("今天好累", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const before = t.memory.readProfile();
+        await t.core.consolidateNow(); // no scripted JSON reply: fails
+        expect(t.memory.readProfile()).toBe(before);
+        expect(t.memory.unconsolidated().length).toBe(2);
+        expect(existsSync(join(t.dir, "聊天记录", "2026-12-06.jsonl"))).toBe(true);
+        expect(readFileSync(join(t.dir, "聊天记录", "2026-12-06.jsonl"), "utf8")).toContain("今天好累");
+    });
+});

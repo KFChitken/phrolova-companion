@@ -11,13 +11,15 @@
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
-//  13. her voice (fake engine): the service starts, the bubble fills in as she speaks, her mouth moves,
+//  13. chat (with scripted replies, no API key, no cost): her greeting, the input bar, the bubble,
+//      the chat log on disk, the chat history window and the chat settings window
+//  14. her voice (fake engine): the service starts, the bubble fills in as she speaks, her mouth moves,
 //      a new line interrupts the old one, switching the voice off falls back to text
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -427,6 +429,105 @@ try {
     check(existsSync(loosePath), "without the option, files stay where they are");
     cfg = readConfig();
     check(![ownPath, pairPath, loosePath].some((p) => cfg.models.some((m) => m.path === p)), "all three left the wardrobe");
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
+    // ---------- chat (scripted replies) ----------
+    console.log("Chat with scripted replies");
+    writeConfig({ renderStyle: "mmd" });
+    run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    const bubbleText = () => run.pet.locator("#bubble").innerText();
+    await run.pet.waitForFunction(() => document.getElementById("bubble")?.textContent?.includes("我在"), null, { timeout: 10_000 });
+    check((await bubbleText()).includes("……嗯，我在。"), "she greets on her own at startup (first sentence in the bubble)");
+    await run.pet.waitForFunction(() => document.getElementById("bubble")?.textContent?.includes("旋律"), null, { timeout: 10_000 });
+    check(true, "the second sentence replaces the first");
+
+    // The global shortcut / menu item sends this to the pet
+    await run.app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛")?.webContents.send("chat:open-input");
+    });
+    await run.pet.waitForSelector("#chat-input.show", { timeout: 5000 });
+    check(true, "the input bar opens at her feet");
+    check(!(await run.pet.locator("#chat-hint").isVisible()), "no missing-key hint in test mode");
+    await run.pet.locator("#chat-text").fill("今天好累");
+    await run.pet.locator("#chat-text").press("Enter");
+    await run.pet.waitForFunction(() => document.getElementById("bubble")?.textContent?.includes("休息"), null, { timeout: 10_000 });
+    check(true, "a typed message gets a reply in the bubble");
+    check((await run.pet.locator("#chat-text").inputValue()) === "", "the input bar clears after sending");
+
+    // A head shake moves the head bone
+    const headYaws = await run.pet.evaluate(async () => {
+        const head = window.__phrolova.stage.model.runtimeBones.find((b) => b.name === "頭");
+        window.__phrolova.behavior.doAction("摇头");
+        const out = [];
+        for (let i = 0; i < 12; i++) {
+            await new Promise((r) => setTimeout(r, 60));
+            out.push(head.linkedBone.rotationQuaternion.y);
+        }
+        return out;
+    });
+    check(Math.max(...headYaws) - Math.min(...headYaws) > 0.03, "a 摇头 action shakes her head");
+
+    await sleep(500);
+    const logDir = join(userData, "弗洛洛的记忆", "聊天记录");
+    const logText = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
+    check(logText.includes("今天好累") && logText.includes("\"proactive\":true"), "the chat log on disk has her greeting and the message");
+    check(readdirSync(join(userData, "弗洛洛的记忆")).includes("人设卡.md"), "the memory folder has the character card");
+
+    const historyPromise = run.app.waitForEvent("window");
+    await run.pet.evaluate(() => window.companion.chat.openWindow("history"));
+    const history = await historyPromise;
+    run.watch(history, "history");
+    await history.waitForSelector(".msg.user", { timeout: 10_000 });
+    const historyText = await history.locator("#log").innerText();
+    check(historyText.includes("今天好累") && historyText.includes("我在"), "the chat history window lists today's messages");
+    check(historyText.includes("她主动说的"), "her own openings are marked");
+    await history.locator("#text").fill("晚安");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("去喝点水"), null, { timeout: 10_000 });
+    check(true, "messages sent from the history window get replies there too");
+
+    const settingsPromise = run.app.waitForEvent("window");
+    await run.pet.evaluate(() => window.companion.chat.openWindow("settings"));
+    const settingsWin = await settingsPromise;
+    run.watch(settingsWin, "settings");
+    await settingsWin.waitForFunction(() => document.getElementById("key-status")?.textContent?.includes("测试模式"), null, { timeout: 10_000 });
+    check(true, "the settings window shows the key status");
+    await settingsWin.locator("#budget").fill("3");
+    await settingsWin.locator("#budget").dispatchEvent("change");
+    await sleep(400);
+    check(readConfig().chat?.dailyBudgetUsd === 3, "the daily budget is saved to config.json");
+    check(!JSON.stringify(readConfig()).includes("sk-ant"), "no API key in config.json");
+    if (shots) {
+        // Grow the settings window to fit everything, then capture each window in light and dark appearance
+        const fullHeight = await settingsWin.evaluate(() => document.body.scrollHeight);
+        await run.app.evaluate(({ BrowserWindow }, h) => {
+            BrowserWindow.getAllWindows().find((w) => w.getTitle() === "对话设置 · 弗洛洛")?.setContentSize(400, h);
+        }, fullHeight);
+        await sleep(300);
+        for (const theme of ["light", "dark"]) {
+            for (const page of [settingsWin, history, run.pet]) await page.emulateMedia({ colorScheme: theme });
+            await sleep(400);
+            const suffix = theme === "dark" ? "-dark" : "";
+            await settingsWin.screenshot({ path: join(shots, `chat-settings${suffix}.png`) });
+            await history.screenshot({ path: join(shots, `chat-history${suffix}.png`) });
+            await run.pet.locator("#chat-text").fill("你在想什么？");
+            await run.pet.evaluate(() => {
+                const b = document.getElementById("bubble");
+                b.textContent = "那就先休息一下，我替你守着这一小节。";
+                b.classList.add("show");
+            });
+            await sleep(400);
+            const png = await run.app.evaluate(async ({ BrowserWindow }) => {
+                const win = BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛");
+                return (await win.webContents.capturePage()).toPNG().toString("base64");
+            });
+            writeFileSync(join(shots, `chat-pet${suffix}.png`), Buffer.from(png, "base64"));
+            await run.pet.locator("#chat-text").fill("");
+        }
+        for (const page of [settingsWin, history, run.pet]) await page.emulateMedia({ colorScheme: null });
+    }
+
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 
