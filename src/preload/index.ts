@@ -92,7 +92,10 @@ const workshop = {
     /** Open a .vpd / .vmd from anywhere */
     importFile: (): Promise<WorkshopFile | null> => ipcRenderer.invoke("workshop:import"),
     list: (kind: LibraryKind): Promise<LibraryItem[]> => ipcRenderer.invoke("workshop:list", kind),
-    read: (kind: LibraryKind, name: string): Promise<WorkshopFile | { preset: unknown } | null> => ipcRenderer.invoke("workshop:read", kind, name),
+    /** `file`: a listed item's file (its path from the kind's folder) */
+    read: (kind: LibraryKind, file: string): Promise<WorkshopFile | { preset: unknown } | null> => ipcRenderer.invoke("workshop:read", kind, file),
+    /** A picture beside a pose / motion from elsewhere that has none (never replaces one) */
+    thumb: (kind: "pose" | "motion", file: string, png: Uint8Array): Promise<boolean> => ipcRenderer.invoke("workshop:thumb", kind, file, png),
     /** Save a file; resolves to the name it got (" 2" is added when the name is taken, unless overwrite) */
     write: (
         kind: LibraryKind,
@@ -101,9 +104,9 @@ const workshop = {
         opts: { sidecar?: unknown; thumb?: Uint8Array; overwrite?: boolean } = {}
     ): Promise<{ name: string } | { error: string }> => ipcRenderer.invoke("workshop:write", kind, name, data, opts),
     exists: (kind: LibraryKind, name: string): Promise<boolean> => ipcRenderer.invoke("workshop:exists", kind, name),
-    reveal: (kind: LibraryKind, name?: string): void => ipcRenderer.send("workshop:reveal", kind, name),
+    reveal: (kind: LibraryKind, file?: string): void => ipcRenderer.send("workshop:reveal", kind, file),
     /** Asks first; moves the file (and its .json / .png) to the Trash, never deletes it */
-    trash: (kind: LibraryKind, name: string): Promise<boolean> => ipcRenderer.invoke("workshop:trash", kind, name),
+    trash: (kind: LibraryKind, file: string): Promise<boolean> => ipcRenderer.invoke("workshop:trash", kind, file),
     onLibraryChanged: (cb: () => void): void => {
         ipcRenderer.on("workshop:library-changed", () => cb());
     },

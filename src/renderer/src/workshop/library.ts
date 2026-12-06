@@ -1,6 +1,7 @@
 // The left sidebar: what is saved in ~/Documents/弗洛洛工坊/ (poses, motions, light + render presets, screenshots).
 // Click to open, right-click to show in Finder or move to the Trash; the box at the bottom saves the current one
-// under a name. Poses and motions are MMD files, so .vpd / .vmd made elsewhere open too (「打开 .vpd / .vmd…」).
+// under a name. Poses and motions are MMD files, so .vpd / .vmd made elsewhere open too (「打开 .vpd / .vmd…」), and
+// a downloaded folder dropped into 姿势 / 动作 shows up as it is, under its folder's name.
 import type { CompanionApi } from "../../../preload/index";
 import { clonePose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
@@ -14,7 +15,7 @@ import {
     type WorkshopSettings
 } from "../../../shared/workshop";
 import type { PoseEditor } from "./editor";
-import { motionFile, poseFile, readMotion, readPose, sidecarTimeline } from "./files";
+import { animationPose, motionContent, motionFile, poseFile, readMotion, readPose, sidecarTimeline } from "./files";
 import type { Rig } from "./rig";
 import type { WorkshopScene } from "./scene";
 import type { TimelineUi } from "./timelineUi";
@@ -107,24 +108,34 @@ export class Library {
             this.list.replaceChildren(el("div", { cls: "lib-empty", textContent: SAVE_LABEL[kind].empty }));
             return;
         }
-        this.list.replaceChildren(
-            ...items.map((item) => {
-                const thumb = el("div", { cls: "thumb", textContent: item.thumb ? "" : ICON[kind] });
-                if (item.thumb) thumb.style.backgroundImage = `url("${item.thumb}")`;
-                const node = el(
-                    "div",
-                    { cls: "lib-item", title: `${item.name}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / 移到废纸篓`, data: { name: item.name } },
-                    thumb,
-                    el("div", { cls: "name", textContent: item.name })
-                );
-                node.addEventListener("click", () => void this.open(item));
-                node.addEventListener("contextmenu", (e) => {
-                    e.preventDefault();
-                    this.openMenu(item, e.clientX, e.clientY);
-                });
-                return node;
-            })
+        // items come sorted: loose files first, then each folder's (a download dropped in) under its name
+        const nodes: HTMLElement[] = [];
+        let folder = "";
+        for (const item of items) {
+            if (item.folder && item.folder !== folder) {
+                folder = item.folder;
+                nodes.push(el("div", { cls: "lib-folder", textContent: `📁 ${folder}`, title: folder }));
+            }
+            nodes.push(this.itemNode(item));
+        }
+        this.list.replaceChildren(...nodes);
+    }
+
+    private itemNode(item: LibraryItem): HTMLElement {
+        const thumb = el("div", { cls: "thumb", textContent: item.thumb ? "" : ICON[item.kind] });
+        if (item.thumb) thumb.style.backgroundImage = `url("${item.thumb}")`;
+        const node = el(
+            "div",
+            { cls: "lib-item", title: `${item.file}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / 移到废纸篓`, data: { name: item.name, file: item.file } },
+            thumb,
+            el("div", { cls: "name", textContent: item.name })
         );
+        node.addEventListener("click", () => void this.open(item));
+        node.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            this.openMenu(item, e.clientX, e.clientY);
+        });
+        return node;
     }
 
     // ---------- right-click menu ----------
@@ -143,8 +154,8 @@ export class Library {
             "div",
             { cls: "ctx-menu" },
             ...(item.kind === "shot" ? [] : [entry("打开", () => void this.open(item))]),
-            entry("在访达中显示", () => this.deps.api.reveal(item.kind, item.name)),
-            entry("移到废纸篓…", () => void this.deps.api.trash(item.kind, item.name).then((done) => {
+            entry("在访达中显示", () => this.deps.api.reveal(item.kind, item.file)),
+            entry("移到废纸篓…", () => void this.deps.api.trash(item.kind, item.file).then((done) => {
                 if (done) void this.refresh();
             }))
         );
@@ -177,10 +188,10 @@ export class Library {
 
     async open(item: LibraryItem): Promise<void> {
         if (item.kind === "shot") {
-            this.deps.api.reveal("shot", item.name);
+            this.deps.api.reveal("shot", item.file);
             return;
         }
-        const r = await this.deps.api.read(item.kind, item.name);
+        const r = await this.deps.api.read(item.kind, item.file);
         if (!r) {
             toast(`「${item.name}」打不开（文件可能被移走了）`);
             void this.refresh();
@@ -190,7 +201,17 @@ export class Library {
             this.applyPreset(item.name, r.preset);
             return;
         }
-        await this.openFile(r as FileData);
+        const opened = await this.openFile(r as FileData);
+        // a file from elsewhere has no picture: take one of how it looks on her, the first time
+        if (opened && !item.thumb && (item.kind === "pose" || item.kind === "motion")) this.thumbLater(item);
+    }
+
+    private thumbLater(item: LibraryItem): void {
+        const kind = item.kind as "pose" | "motion";
+        window.setTimeout(async () => {
+            const png = await this.thumbnail();
+            if (png && (await this.deps.api.thumb(kind, item.file, png)) && this.kind === kind) this.refreshSoon();
+        }, 1500);
     }
 
     private applyPreset(name: string, raw: unknown): void {
@@ -207,24 +228,29 @@ export class Library {
         toast(`换上了预设「${name}」`);
     }
 
-    /** A pose or motion file, from the library or from anywhere (import) */
-    async openFile(f: FileData): Promise<void> {
+    /** A pose put into the editor (from a .vpd, or a .vmd that is one frame) */
+    private openPose(name: string, pose: PoseData, note = ""): void {
+        const fitted = this.fit(pose);
+        if (this.deps.timeline.fileMotion) this.deps.timeline.stopFileMotion();
+        if (this.deps.timeline.playing) this.deps.timeline.pause();
+        this.deps.editor.replace(fitted.pose, "file");
+        if (this.kind === "pose") this.nameBox.value = name;
+        toast(`打开了姿势「${name}」${note}${this.missingNote(fitted.missingBones, fitted.missingMorphs)}`, 4200);
+    }
+
+    /** A pose or motion file, from the library or from anywhere (import). True when it was opened. */
+    async openFile(f: FileData): Promise<boolean> {
         const rig = this.deps.rig();
         if (!rig) {
             toast("先打开一个模型");
-            return;
+            return false;
         }
-        if (this.busy) return;
+        if (this.busy) return false;
         this.busy = true;
         try {
             if (f.kind === "pose") {
-                const fitted = this.fit(readPose(f.data, f.sidecar));
-                if (this.deps.timeline.fileMotion) this.deps.timeline.stopFileMotion();
-                if (this.deps.timeline.playing) this.deps.timeline.pause();
-                this.deps.editor.replace(fitted.pose, "file");
-                if (this.kind === "pose") this.nameBox.value = f.name;
-                toast(`打开了姿势「${f.name}」${this.missingNote(fitted.missingBones, fitted.missingMorphs)}`, 4200);
-                return;
+                this.openPose(f.name, readPose(f.data, f.sidecar));
+                return true;
             }
             const own = sidecarTimeline(f.sidecar);
             if (own) {
@@ -247,23 +273,41 @@ export class Library {
                 this.deps.timeline.selected = null;
                 this.deps.timeline.seek(keys[0]!.frame);
                 toast(`打开了动作「${f.name}」，关键帧都在下面的时间轴上，可以接着改${this.missingNote([...missingB], [...missingM])}`, 4200);
-                return;
+                return true;
             }
             // made elsewhere (or edited elsewhere since): play it, scrub it, take a frame out of it
             const animation = await readMotion(this.deps.scene.scene, f.name, f.data);
+            const content = motionContent(animation);
+            if (content === "camera" || content === "empty") {
+                toast(
+                    content === "camera"
+                        ? `「${f.name}」是镜头动作：只动摄像机、不动人，工坊还不会播镜头。舞蹈一般把人物动作和镜头分成两个文件，打开人物的那个就行。`
+                        : `「${f.name}」里没有能让人动的内容（没有骨骼和表情）。`,
+                    6000
+                );
+                return false;
+            }
+            if (content === "pose") {
+                // poses are often shared as a .vmd of one frame: it goes to the editor like a .vpd
+                this.openPose(f.name, animationPose(animation), "（这个 .vmd 只有一帧，是个姿势，可以直接改）");
+                return true;
+            }
             const names = new Set(rig.bones.map((b) => b.name));
             const morphs = new Set(rig.morphNames);
             const missingBones = [...animation.boneTracks, ...animation.movableBoneTracks].map((t) => t.name).filter((n) => !names.has(n));
             const missingMorphs = animation.morphTracks.map((t) => t.name).filter((n) => !morphs.has(n));
             this.deps.showTimeline();
             await this.deps.timeline.openFileMotion(f.name, animation);
+            const camera = animation.cameraTrack.frameNumbers.length ? "（里面带的镜头动作不播）" : "";
             toast(
-                `正在播放「${f.name}」：这是别处做的动作，可以播放、拖动进度、「取出这一帧」来改${this.missingNote([...new Set(missingBones)], [...new Set(missingMorphs)])}`,
+                `正在播放「${f.name}」：这是别处做的动作，可以播放、拖动进度、「取出这一帧」来改${camera}${this.missingNote([...new Set(missingBones)], [...new Set(missingMorphs)])}`,
                 5200
             );
+            return true;
         } catch (e) {
             console.error("[工坊] 打开文件失败", e);
             toast(`「${f.name}」打不开：${e instanceof Error ? e.message : String(e)}`, 4200);
+            return false;
         } finally {
             this.busy = false;
         }

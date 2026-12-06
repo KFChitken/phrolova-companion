@@ -13,6 +13,7 @@ import { emptyTimeline, endFrame, normalizeTimeline, timelineToMotion } from "..
 import { boneInterpolation, type VmdMotion, writeVmd } from "../../src/shared/vmd";
 import { vpdText, writeVpd } from "../../src/shared/vpd";
 import { motionToAnimation } from "../../src/renderer/src/workshop/animation";
+import { animationPose, motionContent, readMotion, readPose } from "../../src/renderer/src/workshop/files";
 
 const silent = { log: () => {}, warn: () => {}, error: () => {} };
 
@@ -108,6 +109,75 @@ describe("VMD", () => {
         expect(built.morphTracks.map((t) => t.name).sort()).toEqual(["まばたき", "惊"].sort());
         expect(built.propertyTrack.ikBoneNames).toEqual(["左足ＩＫ"]);
         expect([...built.propertyTrack.getIkState(0)]).toEqual([1, 0]);
+    });
+});
+
+/** A camera-only .vmd (what dances ship beside the dance): no bones, no morphs, two camera keys */
+function cameraVmd(): Uint8Array {
+    const out = new Uint8Array(30 + 20 + 4 + 4 + 4 + 2 * 61 + 4 + 4 + 4);
+    const view = new DataView(out.buffer);
+    out.set(new TextEncoder().encode("Vocaloid Motion Data 0002"), 0);
+    out.set(encodeSjis("カメラ・照明")!, 30);
+    let at = 50;
+    view.setUint32(at, 0, true); // bones
+    view.setUint32((at += 4), 0, true); // morphs
+    view.setUint32((at += 4), 2, true); // camera keys
+    at += 4;
+    for (const frame of [0, 90]) {
+        view.setUint32(at, frame, true);
+        view.setFloat32(at + 4, -45, true); // distance
+        view.setFloat32(at + 12, 10, true); // position y
+        for (let i = 0; i < 24; i++) out[at + 32 + i] = i % 2 ? 107 : 20;
+        view.setUint32(at + 56, 30, true); // angle of view
+        at += 61;
+    }
+    return out;
+}
+
+describe("a .vmd from elsewhere", () => {
+    const pose: PoseData = {
+        bones: { センター: { r: [0, Math.sin(0.3), 0, Math.cos(0.3)], t: [1, -2, 0.5] }, 左腕: { r: [0, 0, Math.sin(0.4), Math.cos(0.4)] } },
+        morphs: { 笑い: 0.6 },
+        ikOff: ["左足ＩＫ"]
+    };
+    const oneFrame: VmdMotion = {
+        modelName: "どこかのモデル",
+        bones: Object.entries(pose.bones).map(([name, b]) => ({ name, frame: 0, t: b.t ?? [0, 0, 0], r: b.r, curve: [20, 20, 107, 107] as [number, number, number, number] })),
+        morphs: [{ name: "笑い", frame: 0, weight: 0.6 }],
+        ik: [{ frame: 0, states: [{ name: "左足ＩＫ", on: false }, { name: "右足ＩＫ", on: true }] }]
+    };
+    const load = (data: Uint8Array) => readMotion(null as unknown as Scene, "x", data);
+
+    test("one frame is a pose: bones, offsets, expressions and the IK it switches off come out as one", async () => {
+        const a = await load(writeVmd(oneFrame).data);
+        expect(motionContent(a)).toBe("pose");
+        const got = animationPose(a);
+        expect(Object.keys(got.bones).sort()).toEqual(["センター", "左腕"].sort());
+        for (const [name, b] of Object.entries(pose.bones)) {
+            got.bones[name]!.r.forEach((v, i) => expect(v).toBeCloseTo(b.r[i]!, 6));
+            if (b.t) got.bones[name]!.t!.forEach((v, i) => expect(v).toBeCloseTo(b.t![i]!, 6));
+        }
+        expect(got.bones["左腕"]!.t).toBeUndefined();
+        expect(got.morphs["笑い"]).toBeCloseTo(0.6, 6);
+        expect(got.ikOff).toEqual(["左足ＩＫ"]);
+    });
+
+    test("the same pose as a one-frame .vmd and as a .vpd opens the same", async () => {
+        const fromVmd = animationPose(await load(writeVmd({ ...oneFrame, ik: [] }).data));
+        const fromVpd = readPose(writeVpd({ ...pose, ikOff: undefined }, "どこかのモデル").data, null);
+        expect(Object.keys(fromVmd.bones).sort()).toEqual(Object.keys(fromVpd.bones).sort());
+        for (const name of Object.keys(fromVpd.bones)) {
+            fromVmd.bones[name]!.r.forEach((v, i) => expect(v).toBeCloseTo(fromVpd.bones[name]!.r[i]!, 5));
+        }
+        expect(fromVmd.morphs["笑い"]).toBeCloseTo(fromVpd.morphs["笑い"]!, 5);
+    });
+
+    test("keys on more than one frame are a motion; a camera file moves no one", async () => {
+        expect(motionContent(await load(writeVmd(motion).data))).toBe("motion");
+        const camera = await load(cameraVmd());
+        expect(camera.cameraTrack.frameNumbers.length).toBe(2);
+        expect(motionContent(camera)).toBe("camera");
+        expect(motionContent(await load(writeVmd({ modelName: "", bones: [], morphs: [], ik: [] }).data))).toBe("empty");
     });
 });
 
