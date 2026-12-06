@@ -185,6 +185,11 @@ function registerLocalProtocol(): void {
 
 let pet: BrowserWindow | null = null;
 let cursorTimer: NodeJS.Timeout | null = null;
+/** Whether the pet window lets the mouse through (it does except over her body) */
+let ignoringMouse = true;
+/** Tests: a screen point used instead of the real cursor position */
+let fakeCursor: { x: number; y: number } | null = null;
+const cursorPoint = (): Electron.Point => fakeCursor ?? screen.getCursorScreenPoint();
 let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
 
 function createPetWindow(): void {
@@ -270,7 +275,7 @@ function createPetWindow(): void {
             pet.webContents.send("cursor", { x: fixedCursor[0], y: fixedCursor[1] });
             return;
         }
-        const p = screen.getCursorScreenPoint();
+        const p = cursorPoint();
         const b = pet.getBounds();
         pet.webContents.send("cursor", { x: p.x - b.x, y: p.y - b.y });
     }, 33);
@@ -1038,6 +1043,7 @@ function registerIpc(): void {
     ipcMain.handle("config:get", () => config);
     ipcMain.handle("voice:status", () => voice?.status() ?? { state: "off", settings: config.voice });
     ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
+        ignoringMouse = ignore;
         pet?.setIgnoreMouseEvents(ignore, { forward: true });
     });
     ipcMain.on("menu:show", () => showMenu());
@@ -1048,12 +1054,12 @@ function registerIpc(): void {
         dragging = true;
         perch = null;
         dragSamples = [];
-        dragOrigin = { cursor: screen.getCursorScreenPoint(), win: pet.getPosition() };
+        dragOrigin = { cursor: cursorPoint(), win: pet.getPosition() };
         updateWatcher();
     });
     ipcMain.on("drag:move", () => {
         if (!pet || !dragOrigin) return;
-        const p = screen.getCursorScreenPoint();
+        const p = cursorPoint();
         const x = dragOrigin.win[0]! + p.x - dragOrigin.cursor.x;
         const y = dragOrigin.win[1]! + p.y - dragOrigin.cursor.y;
         movePet(x, y);
@@ -1196,6 +1202,9 @@ function exposeForTests(): void {
         voiceStatus: () => voice?.status(),
         updateVoice,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
+        setFakeCursor: (p: { x: number; y: number } | null) => {
+            fakeCursor = p;
+        },
         menuLabels: () => {
             const labels = (items: Electron.MenuItemConstructorOptions[]): unknown[] =>
                 items.filter((i) => i.label).map((i) => (Array.isArray(i.submenu) ? { [i.label!]: labels(i.submenu) } : i.label));
@@ -1212,6 +1221,7 @@ function exposeForTests(): void {
             footOffset: footOffset(),
             metrics,
             shortcut: registeredShortcut,
+            ignoringMouse,
             tray: !!tray
         })
     };
