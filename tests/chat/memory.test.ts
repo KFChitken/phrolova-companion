@@ -192,3 +192,31 @@ describe("her past", () => {
         expect(m.searchPast("赫卡忒", { exclude: new Set(), limit: 2 })).toEqual([]);
     });
 });
+
+describe("her past as shipped", () => {
+    const dir = join(__dirname, "../../src/main/chat/her-past");
+    const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+
+    it("has an overview and entries that each name their keywords", () => {
+        expect(files).toContain("总览.md");
+        const entries = files.filter((f) => f !== "总览.md");
+        expect(entries.length).toBeGreaterThanOrEqual(20);
+        for (const f of entries) {
+            const text = readFileSync(join(dir, f), "utf8");
+            expect(text, f).toMatch(/^# .+\n\n关键词：.+\n/);
+            expect(Array.from(text).length, f).toBeLessThan(900);
+        }
+    });
+
+    it("comes to mind when asked about her, and stays quiet in small talk", () => {
+        const past = Object.fromEntries(files.map((f) => [f, readFileSync(join(dir, f), "utf8")]));
+        const m = new MemoryStore(mkdtempSync(join(tmpdir(), "phrolova-shipped-")), "# 人设卡\n", () => at("2026-12-06T20:00:00"), { past });
+        m.ensure();
+        const ids = (q: string) => m.searchPast(q, { exclude: new Set(), limit: 2 }).map((e) => e.id);
+        for (const q of ["今天好累", "晚安", "我去吃饭了", "我喜欢你", "你还记得我吗", "我明天考试"]) expect(ids(q), q).toEqual([]);
+        expect(ids("你的眼罩下面是什么")).toContain("右眼");
+        expect(ids("你妈妈呢")).toContain("母亲");
+        expect(ids("赫卡忒是谁")).toContain("彼世与赫卡忒");
+        expect(ids("你喜欢吃什么")).toContain("红醋栗");
+    });
+});
