@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 import { type ChatFeature, setupChat } from "./chat";
+import { type HomeFeature, setupHome } from "./home";
 
 import {
     type AppConfig,
@@ -24,8 +25,9 @@ import {
     type SizePreset,
     wrapDegrees
 } from "../shared/config";
-import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type ScreenWindow, updatePerch } from "../shared/geometry";
+import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
+import { normalizeHome } from "../shared/home";
 import { normalizeVoice, type VoiceSettings } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
@@ -77,6 +79,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     merged.dropToSurface = merged.dropToSurface !== false;
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
     merged.voice = normalizeVoice(raw.voice);
+    merged.home = normalizeHome(raw.home);
     return merged;
 }
 
@@ -166,7 +169,7 @@ protocol.registerSchemesAsPrivileged([
 
 function allowedRoots(): string[] {
     const paths = [...config.models.map((m) => m.path), config.idleMotion].filter((p): p is string => !!p);
-    return [...paths.map((p) => resolve(dirname(p))), ...(workshop?.extraRoots() ?? [])];
+    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? []), ...(workshop?.extraRoots() ?? [])];
 }
 
 function registerLocalProtocol(): void {
@@ -310,6 +313,8 @@ function reloadPet(): void {
     panel?.webContents.send("status", null);
     partsWin?.webContents.send("parts:refresh");
     pet?.webContents.reload();
+    // the home shows the same her (clothes, render style, physics)
+    home?.reloadModel();
 }
 
 
@@ -349,6 +354,15 @@ function displayUnderPet(): Electron.Display {
     return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) });
 }
 
+/**
+ * Carrying and falling write one line each to the terminal (npm run dev shows it), so a user's log tells where a drop
+ * went wrong on their machine: how the drag ended, where the fall started, and what she landed on.
+ */
+function logDrop(message: string): void {
+    console.log(`[drop] ${message}`);
+}
+const describeWindow = (w: Rect): string => `${Math.round(w.x)},${Math.round(w.y)} ${Math.round(w.width)}x${Math.round(w.height)}`;
+
 /** Poll the window list only while it matters: carried, falling, or standing on a window */
 function updateWatcher(): void {
     const want = config.dropToSurface && !!pet && !hidden && (dragging || !!fall || perch?.kind === "window");
@@ -367,13 +381,34 @@ function stopFall(): void {
 
 /** Let her fall from where she is, with an initial velocity (a throw) */
 function startFall(vx = 0, vy = 0): void {
-    if (!pet || hidden || dragging) return;
+    if (!pet || hidden || dragging) {
+        logDrop(`not falling: ${!pet ? "no window" : hidden ? "she is hidden" : "still carried"}`);
+        return;
+    }
     stopFall();
     perch = null;
     const [x, y] = pet.getPosition() as [number, number];
-    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFall, 16) };
+    const display = displayUnderPet();
+    const known = watcher.latest;
+    logDrop(
+        `falling from feet y=${Math.round(y + footOffset())} (window ${x},${y}, speed ${Math.round(vx)},${Math.round(vy)}); ` +
+            `ground y=${display.workArea.y + display.workArea.height} on display ${display.id} (bounds ${describeWindow(display.bounds)}); ` +
+            `${known ? `${known.length} other windows known` : "window list not read yet"}`
+    );
+    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFallSafely, 16) };
     pet.webContents.send("pet:air", true);
     updateWatcher();
+}
+
+/** A fall step that fails would leave her hanging in the air: log it and stop instead of failing every 16 ms */
+function stepFallSafely(): void {
+    try {
+        stepFall();
+    } catch (err) {
+        logDrop(`fall stopped by an error: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+        stopFall();
+        pet?.webContents.send("pet:land", 0);
+    }
 }
 
 function stepFall(): void {
@@ -413,6 +448,10 @@ function stepFall(): void {
         const speed = fall.vy;
         stopFall();
         perch = landing.perch;
+        if (landing.perch.kind === "window") {
+            const w = landing.perch.bounds as ScreenWindow;
+            logDrop(`landed on top of a window of ${w.app ? `"${w.app}"` : "an unnamed app"} (${describeWindow(w)}), feet y=${landing.footY}`);
+        } else logDrop(`landed on the bottom of the screen, feet y=${landing.footY}`);
         movePet(nx, landing.footY - fo);
         pet.webContents.send("pet:land", speed);
         updateWatcher();
@@ -456,6 +495,7 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
     const b = pet.getBounds();
     const update = updatePerch(perch, windows, b.x + b.width / 2);
     if (update.kind === "fall") {
+        logDrop("the window she stood on moved away, closed or got covered");
         startFall();
         return;
     }
@@ -469,16 +509,18 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
 /** Drop onto whatever is below her now (start-up, after showing her again, after the option is switched on) */
 async function settle(): Promise<void> {
     if (!config.dropToSurface || !pet || hidden || dragging || fall) return;
+    logDrop("settling onto whatever is below her");
     watcher.start(200);
     await watcher.fresh(800);
     startFall();
 }
 
 /** Let go of her: carried somewhere (or caught mid-air), she falls from there, keeping the speed of the throw */
-function finishDrag(moved: boolean): void {
+function finishDrag(moved: boolean, how: string): void {
     if (!dragging) return;
     dragOrigin = null;
     dragging = false;
+    logDrop(`let go (${how}), ${moved ? "carried" : "only clicked"}${config.dropToSurface ? "" : "; 松手后落下 is off, so she stays there"}`);
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
         startFall(v.vx, v.vy);
@@ -495,8 +537,7 @@ function checkStuckDrag(cursor: Electron.Point, bounds: Electron.Rectangle): voi
     const ex = dragOrigin.win[0]! + cursor.x - dragOrigin.cursor.x;
     const ey = dragOrigin.win[1]! + cursor.y - dragOrigin.cursor.y;
     if (Math.hypot(ex - bounds.x, ey - bounds.y) < 24) return;
-    console.log("[drag] the cursor moved on without her: letting go of her");
-    finishDrag(true);
+    finishDrag(true, "main: the cursor moved on without her");
     pet?.webContents.send("drag:cancel");
 }
 
@@ -508,8 +549,7 @@ function noteMouseButton(down: boolean): void {
     if (!dragging || Date.now() - dragStartedAt < 250) return;
     buttonUpSnapshots = down ? 0 : buttonUpSnapshots + 1;
     if (buttonUpSnapshots < 2) return;
-    console.log("[drag] mouse button is up but the page never saw the release: letting go of her");
-    finishDrag(true);
+    finishDrag(true, "main: the system says the mouse button is up");
     pet?.webContents.send("drag:cancel");
 }
 watcher.onButton = noteMouseButton;
@@ -550,18 +590,24 @@ function ensureOnScreen(): void {
 let hidden = false;
 let hideTimer: NodeJS.Timeout | null = null;
 
-function hidePet(): void {
+/** `quiet`: she went home, so no goodbye line (the home greets you instead) */
+function hidePet(quiet = false): void {
     if (!pet || hidden) return;
     hidden = true;
     stopFall();
     updateWatcher();
     pet.setIgnoreMouseEvents(true, { forward: true });
-    pet.webContents.send("pet:hide");
+    pet.webContents.send("pet:hide", { quiet });
     // the pet says goodbye and fades out, then answers "pet:hidden-ready"; hide anyway if it does not
-    hideTimer = setTimeout(() => pet?.hide(), 2500);
+    hideTimer = setTimeout(() => pet?.hide(), quiet ? 1000 : 2500);
 }
 
 function showPet(): void {
+    // she is at home (or stays home while you are on another desktop): go to her there
+    if (home?.isOpen() && (home.isPresent() || !config.home.followOut)) {
+        home.focus();
+        return;
+    }
     if (!pet) {
         createPetWindow();
         return;
@@ -997,6 +1043,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
     };
     return [
         ...(forTray ? [hideItem, { type: "separator" as const }] : []),
+        ...(home ? [...home.menuItems(), { type: "separator" as const }] : []),
         ...(chat ? [...chat.menuItems(), { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
         { label: "衣柜", submenu: wardrobeMenu() },
@@ -1108,6 +1155,7 @@ function registerIpc(): void {
         perch = null;
         dragSamples = [];
         dragOrigin = { cursor: cursorPoint(), win: pet.getPosition() };
+        logDrop(`picked up (window ${dragOrigin.win.join(",")}, cursor ${dragOrigin.cursor.x},${dragOrigin.cursor.y})`);
         updateWatcher();
     });
     ipcMain.on("drag:move", () => {
@@ -1121,7 +1169,7 @@ function registerIpc(): void {
         dragSamples.push({ t: now, x, y });
         while (dragSamples.length > 2 && now - dragSamples[0]!.t > 150) dragSamples.shift();
     });
-    ipcMain.on("drag:end", (_e, moved: boolean) => finishDrag(moved));
+    ipcMain.on("drag:end", (_e, moved: boolean, how: unknown) => finishDrag(moved, `page: ${typeof how === "string" ? how : "release"}`));
 
     // Falling, turning, hiding
     ipcMain.on("pet:metrics", (_e, m: { footRatio: number; worldPerPx: number }) => {
@@ -1191,6 +1239,7 @@ function registerIpc(): void {
 // ---------- 对话 ----------
 
 let chat: ChatFeature | null = null;
+let home: HomeFeature | null = null;
 let workshop: Workshop | null = null;
 
 function loadPage(win: BrowserWindow, page: string, hash: string): void {
@@ -1215,7 +1264,19 @@ app.whenReady().then(() => {
         saveConfig,
         getPet: () => pet,
         showPet,
-        isHidden: () => hidden,
+        // at home she is not hidden: she can still speak first there
+        isHidden: () => hidden && !home?.isPresent(),
+        getInputWindow: () => (home?.isPresent() ? home.window() : null),
+        preload: join(here, "../preload/index.cjs"),
+        loadPage
+    });
+    home = setupHome({
+        getConfig: () => config,
+        saveConfig,
+        hidePet: () => hidePet(true),
+        showPet,
+        petBounds: () => (pet && !pet.isDestroyed() ? pet.getBounds() : null),
+        wardrobeMenu,
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
@@ -1249,6 +1310,27 @@ function exposeForTests(): void {
         openWorkshop: () => workshop?.open(),
         workshopDir: () => workshop?.libraryDir(),
         startFall,
+        chat: {
+            script: (replies: string[]) => chat?.test.script(replies),
+            requests: () => chat?.test.requests() ?? []
+        },
+        home: {
+            open: () => home?.open(),
+            leave: () => home?.leave(),
+            away: () => home?.test.away(),
+            back: () => home?.test.back(),
+            state: () => home?.test.state(),
+            layoutPath: (room: string) => home?.test.layoutPath(room),
+            addRoom: (path: string) => {
+                if (!config.home.rooms.some((r) => r.path === path)) config.home.rooms.push({ name: basename(path).replace(/\.[^.]+$/, ""), path });
+                config.home.currentRoom = path;
+                saveConfig();
+            },
+            setHome: (patch: Partial<AppConfig["home"]>) => {
+                config.home = normalizeHome({ ...config.home, ...patch });
+                saveConfig();
+            }
+        },
         voiceStatus: () => voice?.status(),
         updateVoice,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
@@ -1283,6 +1365,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("will-quit", () => {
+    home?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     voice?.shutdown();

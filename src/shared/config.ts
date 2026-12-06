@@ -1,5 +1,6 @@
 // .ts extensions: the Node test runner loads these files directly
 import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS } from "./chat.ts";
+import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
 export type SizePreset = "S" | "M" | "L";
@@ -35,6 +36,8 @@ export interface AppConfig {
     chat: ChatSettings;
     /** Her voice: on/off, volume and how the voice model runs */
     voice: VoiceSettings;
+    /** Her home: rooms, going out, what she does on her own, picture quality (each room's layout is its own file) */
+    home: HomeSettings;
 }
 
 /** Settings that belong to one model */
@@ -125,7 +128,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     dropToSurface: true,
     hideShortcut: "Control+Alt+P",
     chat: { ...DEFAULT_CHAT_SETTINGS },
-    voice: { ...DEFAULT_VOICE }
+    voice: { ...DEFAULT_VOICE },
+    home: { ...DEFAULT_HOME, rooms: [] }
 };
 
 /** Fills in missing chat settings and drops values that are not allowed */

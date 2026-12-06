@@ -18,7 +18,12 @@
 //      the chat log on disk, the chat history window and the chat settings window
 //  14. her voice (fake engine): the service starts, the bubble fills in as she speaks, her mouth moves,
 //      a new line interrupts the old one, switching the voice off falls back to text
-//  15. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
+//  15. her home (a synthetic room and a glTF piano, no motion files: built-in poses): opens full screen and hides
+//      the pet, the layout mode places the piano / points / door and saves them with the room, she walks to the
+//      sofa when it is clicked, goes to the piano when her reply says so, lies on the bed, looks out of the window,
+//      the chat knows where she is, lighting presets, swiping away and back, going out brings the pet back;
+//      with motion files (synthetic 走路.vmd / 坐着.vmd) they play instead of the built-in poses
+//  16. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
 //      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; the pet
 //      and its config are left alone
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
@@ -32,6 +37,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { makeTestModel } from "./make-test-model.mjs";
+import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
+import { makeHomeMotions } from "./make-test-vmd.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
@@ -214,7 +221,7 @@ try {
         switches: [...document.querySelectorAll("#switches .item .name")].map((e) => e.textContent),
         unticked: [...document.querySelectorAll("#parts .item")].filter((e) => !e.querySelector("input").checked).map((e) => e.querySelector(".name").textContent)
     }));
-    check(JSON.stringify(listed.parts) === JSON.stringify(["服", "顔", "髪", "目"]), `every material is listed as a part (${listed.parts.join(", ")})`);
+    check(JSON.stringify(listed.parts) === JSON.stringify(["服", "顔", "髪"]), `every material is listed as a part (${listed.parts.join(", ")})`);
     check(
         JSON.stringify(listed.switches) === JSON.stringify(["隐藏头发", "头发开关"]),
         `the model's own hide switches are found, colour-only morphs are not (${listed.switches.join(", ")})`
@@ -747,7 +754,7 @@ try {
     // ---------- her voice (fake engine: tones instead of her voice, no model download) ----------
     console.log("voice");
     writeConfig({});
-    run = await launch({ PHROLOVA_VOICE_FAKE: "1" });
+    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1" });
     const voiceHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     let vs = await voiceHooks("return h.voiceStatus()");
     for (let i = 0; i < 360 && vs?.state !== "ready" && vs?.state !== "error"; i++) {
@@ -759,6 +766,8 @@ try {
     const voiceLabels = JSON.stringify(await voiceHooks("return h.menuLabels()"));
     check(voiceLabels.includes("她的声音已就绪"), "the 声音 menu says her voice is ready");
     await run.pet.waitForFunction(() => window.__phrolova.voice.ready, null, { timeout: 10_000 });
+    // her greeting from the (scripted) chat comes first; local lines wait until she has finished it
+    await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 });
 
     const line = "你来了，我在这里等你很久了。";
     const heard = await run.pet.evaluate(async (text) => {
@@ -792,6 +801,38 @@ try {
     });
     check(interrupted.text === "嗯。" && !interrupted.speaking, `a new line interrupts the old one (bubble: ${interrupted.text})`);
 
+    // a chat reply is spoken sentence by sentence: the bubble shows each one as she starts it, her mouth moves,
+    // and the reply reaches the chat log once she has finished saying it
+    await run.app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛")?.webContents.send("chat:open-input");
+    });
+    await run.pet.waitForSelector("#chat-input.show", { timeout: 5000 });
+    await run.pet.locator("#chat-text").fill("我回来了");
+    await run.pet.locator("#chat-text").press("Enter");
+    const reply = await run.pet.evaluate(async () => {
+        const p = window.__phrolova;
+        const bubbleEl = document.getElementById("bubble");
+        const seen = new Set();
+        let mouthMax = 0;
+        let spoke = false;
+        const t0 = performance.now();
+        while (performance.now() - t0 < 20_000) {
+            await new Promise((r) => setTimeout(r, 40));
+            if (bubbleEl.classList.contains("show")) seen.add(bubbleEl.textContent);
+            mouthMax = Math.max(mouthMax, ...Object.values(p.mouth.weights));
+            if (p.voice.speaking) spoke = true;
+            if (spoke && !p.voice.speaking && !p.chatUi.talking()) break;
+        }
+        return { seen: [...seen], mouthMax };
+    });
+    const replyLines = reply.seen.filter((t) => !t.startsWith("…") || t.length > 2);
+    check(replyLines.length >= 2, `each sentence of the reply shows as she says it (${replyLines.join(" / ")})`);
+    check(reply.mouthMax > 0.1, `her mouth moves while she says the reply (max ${reply.mouthMax.toFixed(2)})`);
+    await sleep(500);
+    const voiceLogDir = join(userData, "弗洛洛的记忆", "聊天记录");
+    const voiceLog = readdirSync(voiceLogDir).map((f) => readFileSync(join(voiceLogDir, f), "utf8")).join("");
+    check(voiceLog.includes("我回来了") && /"role":"assistant"[^\n]*"text":"[^"]{4,}/.test(voiceLog.split("我回来了")[1] ?? ""), "the spoken reply is in the chat log");
+
     // switching her voice off: the service stops, lines show as text straight away, and it is saved
     await voiceHooks("h.updateVoice({ enabled: false })");
     await run.pet.waitForFunction(() => !window.__phrolova.voice.ready, null, { timeout: 5000 });
@@ -805,19 +846,343 @@ try {
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 
-    // ---------- the workshop ----------
-    console.log("workshop");
-    const litePath = join(work, "model2", "测试模型二号.pmx");
-    mkdirSync(dirname(litePath), { recursive: true });
-    makeTestModel(litePath, "lite");
+    // ---------- her home (synthetic room and piano; no motion files, so her built-in poses) ----------
+    console.log("her home");
+    const homeDir = join(work, "home");
+    mkdirSync(homeDir, { recursive: true });
+    const legsModel = join(modelDir, "测试模型（有腿）.pmx");
+    makeTestModel(legsModel, { legs: true, solid: true });
+    const roomPath = join(homeDir, "测试房间.pmx");
+    makeTestRoom(roomPath);
+    const pianoPath = join(homeDir, "钢琴.glb");
+    makeTestPiano(pianoPath);
     writeFileSync(
         configPath,
-        JSON.stringify({ models: [{ name: "测试模型", path: modelPath }, { name: "测试模型二号", path: litePath }], currentModel: modelPath }, null, 2)
+        JSON.stringify({ models: [{ name: "测试模型（有腿）", path: legsModel }], currentModel: legsModel, home: { rooms: [{ name: "测试房间", path: roomPath }], currentRoom: roomPath } }, null, 2)
+    );
+    run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    const homeHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+    check(JSON.stringify(await homeHooks("return h.menuLabels()")).includes("回家"), "the menu offers 回家");
+    const homeWinPromise = run.app.waitForEvent("window");
+    await homeHooks("h.home.open()");
+    let homePage = await homeWinPromise;
+    run.watch(homePage, "home");
+    await homePage.waitForFunction(() => !!window.__home, null, { timeout: 60_000 });
+    // software rendering draws a few frames a second: half resolution, and her time runs 4× faster
+    await homePage.evaluate(() => {
+        window.__home.her.timeScale = 4;
+        window.__home.stage.engine.setHardwareScalingLevel(2);
+    });
+    await sleep(2500);
+    const homeState = () => homeHooks("return h.home.state()");
+    const petVisible = async () => (await homeHooks("return h.state()")).visible;
+    let hs = await homeState();
+    check(hs.open && hs.present && hs.fullScreen, "the home opens full screen");
+    check(!(await petVisible()), "the desktop pet is hidden while she is home");
+    const homePixels = () =>
+        run.app.evaluate(async ({ BrowserWindow }) => {
+            const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "弗洛洛的家");
+            const bm = (await w.webContents.capturePage()).toBitmap();
+            let sum = 0;
+            let sq = 0;
+            let n = 0;
+            for (let i = 0; i < bm.length; i += 64) {
+                const l = (bm[i] + bm[i + 1] + bm[i + 2]) / 3;
+                sum += l;
+                sq += l * l;
+                n++;
+            }
+            const mean = sum / n;
+            return { mean, sd: Math.sqrt(Math.max(0, sq / n - mean * mean)) };
+        });
+    let px = await homePixels();
+    check(px.sd > 12 && px.mean > 25, `the room is drawn (brightness ${px.mean.toFixed(0)} ± ${px.sd.toFixed(0)})`);
+    const herState = () =>
+        homePage.evaluate(() => {
+            const h = window.__home;
+            const a = h.her.activity;
+            const cam = h.cam.camera.position;
+            const center = h.stage.model.runtimeBones.find((b) => b.name === "センター");
+            const v = h.her.head().clone();
+            center.getWorldTranslationToRef(v);
+            return {
+                phase: a.phase,
+                at: a.at?.id ?? null,
+                pos: a.pos,
+                yaw: a.yaw,
+                amounts: { ...h.her.amounts },
+                head: h.her.head().asArray(),
+                hips: v.y,
+                facingCamera: -Math.sin((a.yaw * Math.PI) / 180) * (cam.x - a.pos[0]) - Math.cos((a.yaw * Math.PI) / 180) * (cam.z - a.pos[2]),
+                context: h.context()
+            };
+        });
+    let her = await herState();
+    check(!!(await homePage.evaluate(() => !!window.__home.nav())), "a walkable floor is worked out from the room");
+    check(Math.abs(her.pos[1]) < 0.5, `she stands on the floor (y ${her.pos[1].toFixed(2)})`);
+    check(her.facingCamera > 0, "with no door marked she is already in the room, facing you");
+    if (shots) await homePage.screenshot({ path: join(shots, "home-arrive.png") });
+
+    // layout mode: the piano (glTF, in metres), a sofa, the piano bench, the bed, the window, the door
+    const ids = await homePage.evaluate(async (piano) => {
+        const h = window.__home;
+        const t = h.layoutMode.test;
+        h.layoutMode.toggle(true);
+        const f = await t.addFurniture(piano, [30, 0, -42], 0);
+        const sofa = t.addPoint("sit", [-21, 0, -37.5], 180);
+        const bench = t.addPoint("piano", [30, 0, -32], 0, f?.id ?? null);
+        const bed = t.addPoint("sit", [-49, 0, 17], 180);
+        t.setKind(bed.id, "lie");
+        const win = t.addPoint("window", [-2, 0, -40], 0);
+        t.setDoor([26, 0, 40]);
+        t.select(sofa.id);
+        return { furniture: f?.id ?? null, sofa: sofa.id, piano: bench.id, bed: bed.id, win: win.id };
+    }, pianoPath);
+    check(!!ids.furniture, "a glTF piano can be placed in the room");
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 1.25;
+            c.beta = 0.75;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-layout.png") });
+    }
+    // dragging the gizmo's red arrow with the mouse moves the selected point along it. Software rendering draws a
+    // few frames a second, so every step waits for frames to be drawn rather than for a fixed time.
+    const frameNow = () => homePage.evaluate(() => window.__home.stage.scene.getFrameId());
+    const waitFrames = async (n) => {
+        const start = await frameNow();
+        for (let i = 0; i < 300 && (await frameNow()) < start + n; i++) await sleep(50);
+    };
+    await homePage.evaluate((id) => window.__home.layoutMode.test.select(id), ids.win);
+    // the camera glides to the selection (turning to the open side of the room, since the window point is by a
+    // wall): let it get there at once, then let the gizmo be drawn where it is
+    await homePage.evaluate(() => {
+        window.__home.cam.update(1);
+        window.__home.cam.update(1);
+    });
+    await waitFrames(3);
+    const winBefore = await homePage.evaluate((id) => [...window.__home.layout.points.find((p) => p.id === id).pos], ids.win);
+    const centre = await homePage.evaluate((p) => window.__home.screenOf(p), winBefore);
+    const alongX = await homePage.evaluate((p) => window.__home.screenOf([p[0] + 1, p[1], p[2]]), winBefore);
+    const axisLength = Math.hypot(alongX.x - centre.x, alongX.y - centre.y) || 1;
+    const axis = { x: (alongX.x - centre.x) / axisLength, y: (alongX.y - centre.y) / axisLength };
+    const view = await homePage.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+    check(
+        centre.x > 0 && centre.x < view.w && centre.y > 0 && centre.y < view.h,
+        `selecting a point by the wall brings it into view (at ${centre.x.toFixed(0)}, ${centre.y.toFixed(0)} in ${view.w}×${view.h})`
+    );
+    // find the arrow: move along its axis until the gizmo says the mouse is over it
+    let grab = null;
+    for (let d = 20; d <= 160 && !grab; d += 10) {
+        await homePage.mouse.move(centre.x + axis.x * d, centre.y + axis.y * d);
+        await waitFrames(2);
+        if (await homePage.evaluate(() => window.__home.layoutMode.test.gizmoHovered())) grab = { x: centre.x + axis.x * d, y: centre.y + axis.y * d };
+    }
+    check(!!grab, "the gizmo's arrow is found under the mouse");
+    let winAfter = winBefore;
+    if (grab) {
+        await homePage.mouse.down();
+        await waitFrames(2);
+        for (let i = 1; i <= 5; i++) {
+            await homePage.mouse.move(grab.x + axis.x * 12 * i, grab.y + axis.y * 12 * i);
+            await waitFrames(1);
+        }
+        await homePage.mouse.up();
+        await waitFrames(2);
+        await sleep(300);
+        winAfter = await homePage.evaluate((id) => [...window.__home.layout.points.find((p) => p.id === id).pos], ids.win);
+    }
+    check(
+        Math.abs(winAfter[0] - winBefore[0]) > 0.3 && near(winAfter[2], winBefore[2], 0.05),
+        `dragging the gizmo arrow moves the point (x ${winBefore[0].toFixed(1)} → ${winAfter[0].toFixed(1)})`
+    );
+    await homePage.evaluate(() => window.__home.layoutMode.toggle(false));
+    await sleep(1500);
+    const layoutFile = await homeHooks("return h.home.layoutPath(a)", roomPath);
+    const saved = existsSync(layoutFile) ? JSON.parse(readFileSync(layoutFile, "utf8")) : {};
+    const savedPoint = (id) => saved.points?.find((p) => p.id === id);
+    check(saved.points?.length === 4 && savedPoint(ids.bed)?.kind === "lie", "the points are saved in the room's layout file");
+    check(near(savedPoint(ids.bed)?.pos?.[1], 5.5, 0.3), `the bed's point is on the mattress (y ${savedPoint(ids.bed)?.pos?.[1]?.toFixed?.(2)})`);
+    check(savedPoint(ids.piano)?.furniture === ids.furniture, "the bench point belongs to the piano (moves with it)");
+    check(saved.furniture?.[0]?.path === pianoPath && near(saved.door?.pos?.[1], 0, 0.5), "the piano and the door are saved");
+
+    /** Waits until she has settled into a point (or gives up) */
+    const settleAt = async (id, seconds = 45) => {
+        const t0 = Date.now();
+        let st = await herState();
+        while (Date.now() - t0 < seconds * 1000 && !(st.phase === "hold" && st.at === id)) {
+            await sleep(400);
+            st = await herState();
+        }
+        await sleep(1500); // the pose blends in
+        return herState();
+    };
+    const standingHips = (await herState()).hips;
+
+    // clicking the sofa, as a person would: she walks there and sits down
+    await homePage.evaluate(() => {
+        const c = window.__home.cam.camera;
+        c.alpha = Math.PI / 2;
+        c.beta = 1.05;
+    });
+    await sleep(2500);
+    const sofaBox = await homePage.evaluate(() => window.__home.screenOf([-21, 5, -40.5]));
+    const viewport = await homePage.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+    check(sofaBox.x > 0 && sofaBox.x < viewport.w && sofaBox.y > 0 && sofaBox.y < viewport.h, "the sofa is on the screen");
+    await homePage.mouse.click(sofaBox.x, sofaBox.y);
+    her = await settleAt(ids.sofa);
+    check(her.phase === "hold" && her.at === ids.sofa, `clicking the sofa: she walks there and sits down (${her.phase})`);
+    check(near(her.amounts.sit, 1, 0.05) && her.hips < standingHips - 2, `her hips go down onto the seat (${standingHips.toFixed(1)} → ${her.hips.toFixed(1)})`);
+    check(her.context?.[0] === "测试房间，坐在沙发上", `the chat is told where she is (${her.context?.[0]})`);
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 0.35;
+            c.beta = 1.2;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-sofa.png") });
+    }
+
+    // her reply says she goes to the piano: she gets up, walks there and plays (built-in hands)
+    await homeHooks("h.chat.script(a)", ["〔微笑·去=钢琴〕嗯，我去弹一会儿。"]);
+    await homePage.locator("#chat-text").fill("弹首曲子吧");
+    await homePage.locator("#chat-text").press("Enter");
+    her = await settleAt(ids.piano);
+    check(her.at === ids.piano && her.amounts.piano > 0.9, `"去=钢琴" in her reply: she sits at the piano and plays (${her.phase}, ${her.amounts.piano.toFixed(2)})`);
+    check(her.context?.[0] === "测试房间，坐在钢琴前弹琴", `the chat knows she is at the piano (${her.context?.[0]})`);
+    const requests = JSON.stringify(await homeHooks("return h.chat.requests()"));
+    check(requests.includes("测试房间") && requests.includes("钢琴"), "the message to the model says she is at home, with the furniture names");
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 0.2;
+            c.beta = 1.25;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-piano.png") });
+    }
+
+    // the bed: she lies down on top of it, head toward the headboard
+    await homePage.evaluate((id) => window.__home.sendTo(id), ids.bed);
+    her = await settleAt(ids.bed);
+    check(her.at === ids.bed && near(her.amounts.lie, 1, 0.05), `she lies down on the bed (${her.phase})`);
+    check(her.head[1] > 5.5 && her.head[1] < 9 && her.head[2] < her.pos[2] - 5, `her head rests on the bed near the headboard (head at ${her.head.map((v) => v.toFixed(1)).join(", ")})`);
+    check(her.context?.[0] === "测试房间，躺在床上", "the chat knows she is lying in bed");
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 0;
+            c.beta = 1.2;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-bed.png") });
+    }
+
+    // the window: she stands there looking out
+    await homePage.evaluate((id) => window.__home.sendTo(id), ids.win);
+    her = await settleAt(ids.win);
+    check(her.at === ids.win && near(her.amounts.lie, 0, 0.05) && her.head[1] > standingHips, "she gets up and goes to the window");
+    check(her.context?.[0] === "测试房间，站在窗边看外面", "the chat knows she is at the window");
+
+    // lighting: presets change the room and are saved with it
+    await homePage.locator("#btn-settings").click();
+    await homePage.locator('#light-presets button[data-preset="moon"]').click();
+    await sleep(2000);
+    const moon = await homePixels();
+    if (shots) await homePage.screenshot({ path: join(shots, "home-settings-moon.png") });
+    await homePage.locator('#light-presets button[data-preset="day"]').click();
+    await sleep(2000);
+    const day = await homePixels();
+    check(day.mean > moon.mean + 10, `深夜月光 is darker than 白天 (${moon.mean.toFixed(0)} vs ${day.mean.toFixed(0)})`);
+    await homePage.locator("#settings-close").click();
+    await sleep(1200);
+    check(JSON.parse(readFileSync(layoutFile, "utf8")).lighting?.preset === "day", "the lighting is saved with the room");
+    if (shots) await homePage.screenshot({ path: join(shots, "home-day.png") });
+
+    // swiping to another desktop: she comes along as the pet and the home stops drawing; swiping back she walks in
+    const frameId = () => homePage.evaluate(() => window.__home.stage.scene.getFrameId());
+    await homeHooks("h.home.away()");
+    await sleep(2000);
+    check(await petVisible(), "swiping away: she comes along as the desktop pet");
+    const f1 = await frameId();
+    await sleep(1500);
+    check((await frameId()) === f1, "the home stops drawing while nobody looks at it");
+    await homeHooks("h.home.back()");
+    await sleep(2500);
+    hs = await homeState();
+    her = await herState();
+    check(hs.present && !(await petVisible()), "swiping back: the pet hides again");
+    check(Math.hypot(her.pos[0] - 26, her.pos[2] - 40) < 25 && (await frameId()) > f1, "she walks in through the door");
+
+    // going out: she walks to the door, the home closes, the pet is back on the desktop
+    const closed = homePage.waitForEvent("close", { timeout: 40_000 });
+    await homePage.locator("#btn-out").click();
+    await closed;
+    await sleep(1500);
+    hs = await homeState();
+    check(!hs.open && (await petVisible()), "going out closes the home and the pet is back");
+
+    // with her motion files (a walk and a sitting VMD): they play instead of the built-in poses
+    const motionDir = join(homeDir, "动作");
+    makeHomeMotions(motionDir);
+    await homeHooks("h.home.setHome(a)", { motionFolder: motionDir });
+    const homeAgain = run.app.waitForEvent("window");
+    await homeHooks("h.home.open()");
+    homePage = await homeAgain;
+    run.watch(homePage, "home");
+    await homePage.waitForFunction(() => !!window.__home, null, { timeout: 60_000 });
+    await homePage.evaluate(() => {
+        window.__home.her.timeScale = 4;
+        window.__home.stage.engine.setHardwareScalingLevel(2);
+    });
+    await sleep(2000);
+    check(await homePage.evaluate(() => window.__home.her.mixer.has("walk") && window.__home.her.mixer.has("sitIdle")), "her motion files are found by name (走路.vmd, 坐着.vmd)");
+    await homePage.evaluate((id) => window.__home.sendTo(id), ids.sofa);
+    let walking = null;
+    for (let i = 0; i < 80 && !walking; i++) {
+        const w = await homePage.evaluate(() => ({ phase: window.__home.her.activity.phase, weight: window.__home.her.mixer.weight("walk"), builtIn: window.__home.her.amounts.walk }));
+        if (w.phase === "walk" && w.weight > 0.9) walking = w;
+        else await sleep(150);
+    }
+    check(!!walking && walking.builtIn < 0.05, "walking plays 走路.vmd instead of the built-in walk");
+    her = await settleAt(ids.sofa);
+    const sitWeight = await homePage.evaluate(() => window.__home.her.mixer.weight("sitIdle"));
+    check(her.at === ids.sofa && sitWeight > 0.95 && her.amounts.sit === 0, `sitting plays 坐着.vmd (weight ${sitWeight.toFixed(2)})`);
+    check(her.hips < standingHips - 2, `the motion file lowers her hips onto the seat (${her.hips.toFixed(1)})`);
+    if (shots) {
+        await homePage.evaluate(() => {
+            const c = window.__home.cam.camera;
+            c.alpha = 0.35;
+            c.beta = 1.2;
+        });
+        await sleep(2500);
+        await homePage.screenshot({ path: join(shots, "home-sofa-vmd.png") });
+    }
+    const closedAgain = homePage.waitForEvent("close", { timeout: 40_000 });
+    await homePage.locator("#btn-out").click();
+    await closedAgain;
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+
+    // ---------- the workshop ----------
+    console.log("workshop");
+    // a model with legs, leg and toe IK, eyes and face morphs, and a second character that lacks some of them
+    const wsModel = join(work, "workshop-models", "工坊测试模型.pmx");
+    const litePath = join(work, "workshop-models", "测试模型二号.pmx");
+    mkdirSync(dirname(wsModel), { recursive: true });
+    makeTestModel(wsModel, { legs: true, face: true, toes: true });
+    makeTestModel(litePath, { legs: true, face: true, lite: true });
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "工坊测试模型", path: wsModel }, { name: "测试模型二号", path: litePath }], currentModel: wsModel }, null, 2)
     );
     const workshopDir = join(work, "workshop");
     run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir });
     const petConfig = JSON.stringify({ ...readConfig(), windowPos: undefined });
-    await workshopSmoke({ run, check, sleep, workshopDir, modelPath, litePath, shots, armAngle });
+    await workshopSmoke({ run, check, sleep, workshopDir, modelPath: wsModel, litePath, shots, armAngle });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
     check(JSON.stringify({ ...readConfig(), windowPos: undefined }) === petConfig, "the pet's config.json is not touched by the workshop");

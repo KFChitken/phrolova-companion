@@ -25,6 +25,7 @@ from .assets import (
     fetch_reference_clips,
     fetch_voice_model,
     load_installed,
+    refresh_reference_clips,
     write_installed,
 )
 from .paths import Layout
@@ -77,7 +78,9 @@ def _make_engine(args):
     inst = load_installed(layout)
     if inst is None:
         raise SystemExit(f"voice files are not installed in {layout.root}; run `phrolova-voice setup` first")
-    return GsvEngine(layout.gsv_models, inst, device=args.device, bert=args.bert)
+    # clips added in a newer version of the app are fetched while the model loads
+    return GsvEngine(layout.gsv_models, inst, device=args.device, bert=args.bert,
+                     prepare=lambda i: refresh_reference_clips(layout, i))
 
 
 def _watch_parent(pid: int) -> None:

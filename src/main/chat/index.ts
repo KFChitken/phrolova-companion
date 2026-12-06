@@ -31,6 +31,8 @@ export interface ChatHost {
     showPet: () => void;
     /** She is hidden: she doesn't speak first then */
     isHidden: () => boolean;
+    /** Where the chat shortcut opens the input bar instead of the pet (her home, while you are there) */
+    getInputWindow?: () => BrowserWindow | null;
     /** Absolute path of the preload script */
     preload: string;
     /** Loads a renderer page (e.g. "chat.html") with a hash into a window */
@@ -43,6 +45,8 @@ export interface ChatFeature {
     /** Opens the input bar at her feet */
     openInput: () => void;
     shutdown: () => Promise<void>;
+    /** Tests (PHROLOVA_FAKE_CHAT=1 only): what she answers next, and the requests the fake model got */
+    test: { script: (replies: string[]) => void; requests: () => unknown[] };
 }
 
 /** Scripted replies for PHROLOVA_FAKE_CHAT=1 (screenshots and tests: no key, no cost) */
@@ -114,11 +118,11 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     function openInput(): void {
         host.showPet();
-        const pet = host.getPet();
-        if (!pet) return;
+        const target = host.getInputWindow?.() ?? host.getPet();
+        if (!target) return;
         if (process.platform === "darwin") app.focus({ steal: true });
-        pet.focus();
-        pet.webContents.send("chat:open-input");
+        target.focus();
+        target.webContents.send("chat:open-input");
     }
 
     // ---- windows ----
@@ -264,6 +268,10 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     return {
         openInput,
+        test: {
+            script: (replies) => void fakeProvider?.replies.splice(0, fakeProvider.replies.length, ...replies),
+            requests: () => fakeProvider?.requests ?? []
+        },
         menuItems: () => {
             const s = settings();
             const st = status();

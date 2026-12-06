@@ -8,6 +8,7 @@ import {
     DEFAULT_VOICE,
     normalizeVoice,
     revealedLength,
+    silentUnits,
     type SpokenUnit,
     splitNdjson,
     StreamTimeline
@@ -146,4 +147,23 @@ test("menu status labels", () => {
     assert.equal(statusLabel("ready", undefined, { device: "cpu", bert: true }), "她的声音已就绪（CPU · BERT）");
     assert.equal(statusLabel("loading", undefined, { device: "mps", bert: false }), "正在加载她的声音（GPU）…");
     assert.match(statusLabel("error", "boom", { device: "cpu", bert: true }), /boom/);
+});
+
+test("a line said without sound is spread evenly over its time, mouth closed", () => {
+    const units = silentUnits("你好。", 1.5);
+    assert.deepEqual(units.map((u) => [u.index, u.endIndex]), [[0, 1], [1, 2], [2, 3]]);
+    assert.equal(units[1]!.start, 0.5);
+    assert.equal(units[2]!.end, 1.5);
+    assert.ok(units.every((u) => u.viseme === null));
+    // characters outside the BMP count as two UTF-16 units
+    assert.deepEqual(silentUnits("a😀", 1).map((u) => [u.index, u.endIndex]), [[0, 1], [1, 3]]);
+    assert.deepEqual(silentUnits("", 1), []);
+});
+
+test("the timeline knows where its first chunk starts", () => {
+    const tl = new StreamTimeline();
+    assert.equal(tl.clockStart, null);
+    tl.add(0.5, 3);
+    tl.add(0.5, 3.5);
+    assert.equal(tl.clockStart, 3);
 });

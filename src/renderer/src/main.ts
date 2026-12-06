@@ -7,6 +7,7 @@ import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
 import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
 import { revealedLength, type VoiceStatus } from "../../shared/voice";
+import { attachChatVoice } from "./voice/chatVoice";
 import { attachMouth } from "./voice/mouth";
 import { VoicePlayer } from "./voice/player";
 
@@ -56,8 +57,10 @@ const say = (text: string): void => chatUi.say(text);
 // ---------- 声音：本地台词说出来，气泡跟着一个字一个字出现 ----------
 
 const voice = new VoicePlayer();
+let voiceOn = false;
 
 function applyVoiceStatus(status: VoiceStatus): void {
+    voiceOn = status.settings.enabled;
     voice.setVolume(status.settings.volume);
     voice.setEndpoint(status.state === "ready" && status.settings.enabled ? (status.endpoint ?? null) : null);
     if (voice.ready) voice.prewarm(FIXED_LINES);
@@ -80,10 +83,8 @@ function speak(text: string): void {
 /** She is already saying something */
 const busy = (): boolean => voice.speaking || bubble.classList.contains("show");
 
-// A reply from the chat takes over the bubble: stop a local line she is saying
-api.chat.onEvent((e) => {
-    if (e.type === "start") voice.stop();
-});
+// Her chat replies: spoken sentence by sentence (or timed silently when her voice is off)
+attachChatVoice(voice, () => voiceOn);
 
 /** The input bar and the empty-state hint take clicks; everywhere else only her own pixels do */
 const isUi = (target: EventTarget | null): boolean => target instanceof Element && !!target.closest(".ui");
@@ -139,7 +140,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             if (e.buttons === 0) {
                 const now = performance.now();
                 if (upMoves === 0) upSince = now;
-                if (++upMoves >= 3 && now - upSince >= 120) endPress(e.clientX, e.clientY, e.target);
+                if (++upMoves >= 3 && now - upSince >= 120) endPress(e.clientX, e.clientY, e.target, "mouse moved with no button down");
                 return;
             }
             upMoves = 0;
@@ -188,11 +189,11 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         api.dragStart();
     });
     /** The press on her ended: a drag is over (she falls), or it was a click (poke / double-click opens the input) */
-    function endPress(clientX: number, clientY: number, target: EventTarget | null): void {
+    function endPress(clientX: number, clientY: number, target: EventTarget | null, how: string): void {
         if (!dragging) return;
         dragging = false;
         motion?.release();
-        api.dragEnd(moved);
+        api.dragEnd(moved, how);
         if (!moved && behavior) {
             if (clickTimer !== undefined) {
                 window.clearTimeout(clickTimer);
@@ -226,17 +227,17 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             setIgnore(!(stage && isOverModel(stage, e.clientX, e.clientY)));
             return;
         }
-        endPress(e.clientX, e.clientY, e.target);
+        endPress(e.clientX, e.clientY, e.target, "mouseup");
     });
     // Other signs that the press is over, in case the mouseup itself never arrives
     for (const type of ["pointerup", "pointercancel"] as const) {
         window.addEventListener(type, (e) => {
-            if (!rotating) endPress(e.clientX, e.clientY, e.target);
+            if (!rotating) endPress(e.clientX, e.clientY, e.target, type);
         });
     }
     window.addEventListener("blur", () => {
         rotating = false;
-        endPress(-1, -1, null);
+        endPress(-1, -1, null, "window lost focus");
     });
     // The main process saw the mouse button come up (macOS) while the page heard nothing
     api.onDragCancel(() => {
@@ -266,8 +267,8 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
 
 /** Hide (fade out, then the main process hides the window) and come back */
 function setupHideShow(stage: Stage | null): void {
-    api.onHide(() => {
-        speak(pick(HIDE_LINES));
+    api.onHide(({ quiet }) => {
+        if (!quiet) speak(pick(HIDE_LINES));
         window.setTimeout(() => {
             document.body.classList.add("faded");
             window.setTimeout(() => {
@@ -275,7 +276,7 @@ function setupHideShow(stage: Stage | null): void {
                 // nothing to draw while hidden: stop rendering and physics to save battery
                 stage?.engine.stopRenderLoop();
             }, 450);
-        }, 900);
+        }, quiet ? 0 : 900);
     });
     api.onShow(() => {
         if (stage) {
