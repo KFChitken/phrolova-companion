@@ -28,3 +28,9 @@ test("button up, unknown, and the older list-only format", () => {
     assert.equal(parseSnapshot("not json", 1), null);
     assert.equal(parseSnapshot(JSON.stringify({ b: 1 }), 1), null);
 });
+
+test("the owning app's name is kept for the log", () => {
+    const s = parseSnapshot(JSON.stringify({ b: 0, w: [[8, 3, 0, 1, 5, 6, 400, 300, "Finder"], [9, 3, 0, 1, 5, 6, 400, 300, ""]] }), 1);
+    assert.deepEqual(s?.windows[0], { id: 8, x: 5, y: 6, width: 400, height: 300, app: "Finder" });
+    assert.equal(s?.windows[1]?.app, undefined);
+});
