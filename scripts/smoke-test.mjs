@@ -1774,6 +1774,16 @@ try {
     check(her.at === ids.win && near(her.amounts.lie, 0, 0.05) && her.head[1] > standingHips, "she gets up and goes to the window");
     check(her.context?.[0] === "测试房间，站在窗边看外面", "the chat knows she is at the window");
 
+    // a violin point with no violin motions (this home has no motion files): clicking it says what is missing
+    const violinHint = await homePage.evaluate(() => {
+        const h = window.__home;
+        const p = h.layoutMode.test.addPoint("violin", [-2, 0, -30], 0);
+        const text = h.violinHint(h.resolved().find((x) => x.id === p.id));
+        document.getElementById("pt-delete").click();
+        return text;
+    });
+    check(violinHint.includes("还没有拉小提琴的动作"), `clicking a violin point without its motions says what is missing (${violinHint.slice(0, 20)}…)`);
+
     // lighting: presets change the room and are saved with it
     await homePage.locator("#btn-settings").click();
     await homePage.locator('#light-presets button[data-preset="moon"]').click();
