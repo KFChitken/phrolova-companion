@@ -54,6 +54,8 @@ export type ChatEvent =
           goTo: string | null;
       }
     | ({ type: "playback" } & Playback)
+    /** She told you about something she read on the web: a link card under her words */
+    | { type: "share"; turnId: number; title: string; url: string; source: string }
     | { type: "end"; turnId: number; reason: EndReason }
     | { type: "error"; turnId: number; message: string; fallbackLine: string };
 
@@ -108,6 +110,8 @@ export interface LogEntry {
     source?: ChatSource;
     interrupted?: boolean;
     proactive?: boolean;
+    /** Assistant only: links she shared in this reply (shown as cards under it) */
+    links?: { title: string; url: string; source: string }[];
 }
 
 export interface HistoryDay {

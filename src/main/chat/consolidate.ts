@@ -1,6 +1,7 @@
-// After a conversation ends, one Claude call folds it into her memory: it rewrites 关于你, 我们的关系 and
-// 我的心事, and writes (or extends) the diary of each day the conversation touched. Old versions go to 备份/.
+// After a conversation ends, one Claude call folds it into her memory: it rewrites 关于你, 我们的关系, 我的心事 and
+// 我的爱好, and writes (or extends) the diary of each day the conversation touched. Old versions go to 备份/.
 // She is asked to judge as a person would: what she is sure of, what she guesses, what she doubts.
+// She may also change her signature, and say she wants a new avatar (the program decides when).
 import type { LogEntry, ModelId } from "../../shared/chat";
 import { dayKey, type MemoryStore } from "./memory";
 import { characterText, formatTime, type SystemBlock } from "./prompt";
@@ -11,7 +12,18 @@ export interface ConsolidationResult {
     profile: string;
     relationship: string;
     thoughts: string;
+    hobbies: string;
     diaries: { day: string; text: string }[];
+    /** A new signature, or "" to keep it */
+    signature: string;
+    /** Why she wants a new avatar, or "" */
+    avatar_wish: string;
+}
+
+/** What the program does with beyond the memory files: her signature and avatar */
+export interface ConsolidationExtras {
+    signature: string;
+    avatarWish: string;
 }
 
 export const CONSOLIDATION_SCHEMA = {
@@ -20,6 +32,9 @@ export const CONSOLIDATION_SCHEMA = {
         profile: { type: "string", description: "关于你.md 的完整新内容（Markdown）" },
         relationship: { type: "string", description: "我们的关系.md 的完整新内容（Markdown）" },
         thoughts: { type: "string", description: "我的心事.md 的完整新内容（Markdown）" },
+        hobbies: { type: "string", description: "我的爱好.md 的完整新内容（Markdown）" },
+        signature: { type: "string", description: "新的个性签名；不换就留空" },
+        avatar_wish: { type: "string", description: "想换头像的理由；不想换就留空" },
         diaries: {
             type: "array",
             items: {
@@ -33,13 +48,13 @@ export const CONSOLIDATION_SCHEMA = {
             }
         }
     },
-    required: ["profile", "relationship", "thoughts", "diaries"],
+    required: ["profile", "relationship", "thoughts", "hobbies", "diaries", "signature", "avatar_wish"],
     additionalProperties: false
 } as const;
 
 const INSTRUCTIONS = `# 现在要做的事：整理记忆
 你是弗洛洛。刚才和对方的一段对话结束了，现在像真人睡前回想一样，把它整理进你的记忆。
-你有自己的判断：对方说的话不一定全信；你会从细节里推测，也会怀疑。按 JSON 格式输出四样东西：
+你有自己的判断：对方说的话不一定全信；你会从细节里推测，也会怀疑。按 JSON 格式输出下面这些：
 
 1. profile：「关于你.md」的完整新内容。第一行「# 关于你」，下面分三节，各用简短的条目：
    - 「## 确定的」：对方明确说过、前后一致、你没有理由怀疑的事：名字和称呼、作息、工作和学习、喜好和讨厌的东西、最近在忙的事、重要的人和日子、希望你记住的话。
@@ -56,9 +71,15 @@ const INSTRUCTIONS = `# 现在要做的事：整理记忆
    - 已经问过、有了答案或不再在意的，删掉。这是你自己的心思，不是写给对方的留言。
 4. diaries：对话涉及到的每一天（下面会列出），各写一篇完整的日记。
    - 用你自己的口吻、第一人称，写今天和对方聊了什么、你注意到什么、心里怎么想，也可以写你的推测和怀疑。100 到 400 字。
+   - 你跟对方说了上网看到的事，就写下说了哪件、对方怎么回的。
    - 如果这一天已经有日记，在原有内容上续写或改写成一篇完整的，不要丢掉原来记下的事。
+5. hobbies：「我的爱好.md」的完整新内容，你出门上网时照着它找东西看。
+   - 保留原来的结构和对方写进去的东西。对方聊起、你也起了好奇的话题，可以加进「最近好奇的」；淡了的可以删。
+   - 不加关于对方隐私的东西（名字、住址、学校、公司），也不加「不去看的」里的东西。多数时候原样返回。
+6. signature：你的个性签名，像聊天软件名字旁边那一行，一句话，不超过 20 字（比如「今日休止。」）。心情变了才换，多数时候留空，表示不换。现在的签名见 <current_signature>。
+7. avatar_wish：你想换头像时，写一句为什么（心情变了、关系变了、看腻了）；程序会找几张图给你挑。多数时候留空。
 
-对话里没有新信息时，profile、relationship 和 thoughts 原样返回即可。`;
+对话里没有新信息时，profile、relationship、thoughts 和 hobbies 原样返回即可。`;
 
 /** Days a set of log entries belongs to */
 function daysOf(entries: LogEntry[]): string[] {
@@ -78,7 +99,8 @@ function transcript(entries: LogEntry[]): string {
 
 export function buildConsolidationRequest(
     memory: MemoryStore,
-    entries: LogEntry[]
+    entries: LogEntry[],
+    signature: string | null = null
 ): { system: SystemBlock[]; user: string; days: string[] } {
     const days = daysOf(entries);
     const diaries = days
@@ -97,6 +119,12 @@ export function buildConsolidationRequest(
         "<current_thoughts>",
         memory.readThoughts().trim(),
         "</current_thoughts>",
+        "<current_hobbies>",
+        memory.readHobbies().trim(),
+        "</current_hobbies>",
+        "<current_signature>",
+        signature?.trim() || "（还没有签名）",
+        "</current_signature>",
         `<diaries_to_write days="${days.join(",")}">`,
         diaries,
         "</diaries_to_write>",
@@ -116,6 +144,8 @@ export function applyConsolidation(memory: MemoryStore, result: ConsolidationRes
     if (relationship) memory.writeRelationship((relationship.startsWith("#") ? relationship : `# 我们的关系\n\n${relationship}`) + "\n");
     const thoughts = result.thoughts?.trim();
     if (thoughts) memory.writeThoughts((thoughts.startsWith("#") ? thoughts : `# 我的心事\n\n${thoughts}`) + "\n");
+    const hobbies = result.hobbies?.trim();
+    if (hobbies) memory.writeHobbies((hobbies.startsWith("#") ? hobbies : `# 我的爱好\n\n${hobbies}`) + "\n");
     for (const d of result.diaries ?? []) {
         const text = d.text?.trim();
         if (!text || !days.includes(d.day)) continue;
@@ -124,10 +154,15 @@ export function applyConsolidation(memory: MemoryStore, result: ConsolidationRes
 }
 
 /**
- * Folds every log entry not yet in memory into it. Returns the tokens spent, or null when there was
- * nothing worth a call (no user line since last time).
+ * Folds every log entry not yet in memory into it. Returns the tokens spent and what she said about her signature
+ * and avatar, or null when there was nothing worth a call (no user line since last time).
  */
-export async function consolidate(memory: MemoryStore, provider: ChatProvider, model: ModelId): Promise<TokenUsage | null> {
+export async function consolidate(
+    memory: MemoryStore,
+    provider: ChatProvider,
+    model: ModelId,
+    signature: string | null = null
+): Promise<{ usage: TokenUsage; extras: ConsolidationExtras } | null> {
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
     const upTo = entries[entries.length - 1]!.t;
@@ -136,7 +171,7 @@ export async function consolidate(memory: MemoryStore, provider: ChatProvider, m
         memory.markConsolidated(upTo);
         return null;
     }
-    const req = buildConsolidationRequest(memory, entries);
+    const req = buildConsolidationRequest(memory, entries, signature);
     const { value, usage } = await provider.json<ConsolidationResult>({
         model,
         system: req.system,
@@ -145,5 +180,6 @@ export async function consolidate(memory: MemoryStore, provider: ChatProvider, m
     });
     applyConsolidation(memory, value, req.days);
     memory.markConsolidated(upTo);
-    return usage;
+    const one = (v: unknown, n: number): string => (typeof v === "string" ? Array.from(v.replace(/\s+/g, " ").trim()).slice(0, n).join("") : "");
+    return { usage, extras: { signature: one(value.signature, 24), avatarWish: one(value.avatar_wish, 80) } };
 }

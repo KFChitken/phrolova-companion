@@ -58,8 +58,19 @@ describe("parseSentence", () => {
             goTo: null,
             silent: false,
             teased: false,
+            shared: false,
             commands: []
         });
+    });
+
+    it("reads 分享 and 换头像", () => {
+        const p = parseSentence("〔思考·分享〕……有人在拍卖一把三百年前的小提琴。", null);
+        expect(p).toMatchObject({ display: "……有人在拍卖一把三百年前的小提琴。", emotion: "思考", shared: true, commands: [] });
+        const q = parseSentence("〔平静·点头·换头像〕好，我去找找。", null);
+        expect(q).toMatchObject({ display: "好，我去找找。", shared: false, commands: [{ kind: "new_avatar" }] });
+        // a bracket that only says 分享 is still her tag; ordinary words in square brackets stay text
+        expect(parseSentence("【分享】看这个", null).shared).toBe(true);
+        expect(parseSentence("【分享一下】看这个", null).display).toBe("【分享一下】看这个");
     });
 
     it("accepts other brackets and separators", () => {

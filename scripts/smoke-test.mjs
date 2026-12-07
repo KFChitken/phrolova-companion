@@ -980,6 +980,76 @@ try {
     await sleep(400);
     check(!run.app.windows().some((p) => p.url().includes("#snooze")), "the snooze bar goes away with the dimming");
 
+    // ---------- her outings on the web, the link card, her avatar and signature ----------
+    console.log("her outings and her avatar");
+    const found = {
+        notes: {
+            items: [
+                { title: "一把 1714 年的斯特拉迪瓦里要拍卖", url: "https://example.com/strad", source: "Example News", summary: "拍卖行说这把琴保存完好。", why: "她拉琴" },
+                { title: "made up", url: "https://made-up.example.net/x", source: "?", summary: "这条的网址搜索里没出现过。", why: "" },
+                { title: "下周有流星雨", url: "https://example.org/meteor", source: "Sky", summary: "峰值在周四凌晨。", why: "她喜欢夜晚" }
+            ]
+        },
+        sources: [
+            { url: "https://example.com/strad", title: "Strad" },
+            { url: "https://example.org/meteor", title: "Meteor" }
+        ]
+    };
+    const thoughts = { thoughts: ["琴还在，拉过它的人都不在了。", "凌晨的事，我替你看着。"], share: 1, opener: "有人要拍卖一把三百年前的琴。" };
+    check(await rights.evaluate((script) => window.companion.life.testOuting(script), { browse: [found], json: [thoughts] }), "the fake model can be told what she finds");
+    check((await rights.locator("#out-per-day").inputValue()) === "1" && (await rights.locator("#out-when").inputValue()) === "away", "outings default to once a day, while you are away");
+    check((await rights.locator("#for-you").inputValue()) === "", "she looks out for nothing of yours unless you write it");
+    await rights.locator("#go-out").click();
+    await rights.waitForFunction(() => document.getElementById("out-state")?.textContent?.includes("刚回来"), null, { timeout: 15_000 });
+    const outState = await rights.locator("#out-state").innerText();
+    check(outState.includes("记下了 2 件事") && outState.includes("想告诉你：一把 1714 年的斯特拉迪瓦里要拍卖"), `the outing kept 2 notes (the made-up link dropped) and one thing to tell you (${outState.replace(/\n/g, " ")})`);
+    const seenDir = join(userData, "弗洛洛的记忆", "她看到的");
+    const seenFiles = existsSync(seenDir) ? readdirSync(seenDir) : [];
+    const seenText = seenFiles.length ? readFileSync(join(seenDir, seenFiles[0]), "utf8") : "";
+    check(seenText.includes("### 一把 1714 年的斯特拉迪瓦里要拍卖") && seenText.includes("- 我的感想：琴还在") && !seenText.includes("made-up"), "her notes are in 她看到的/ with her thoughts, only real links");
+    check(existsSync(join(userData, "弗洛洛的记忆", "我的爱好.md")), "我的爱好.md is in her memory folder");
+
+    await mainHooks(`h.chat.script(["〔思考·分享〕……有人在拍卖一把三百年前的琴。〔平静〕你说，它记得拉过它的人吗？"])`);
+    const reqBeforeShare = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("今天出去看到什么了？");
+    await history.locator("#text").press("Enter");
+    await history.waitForSelector(".link-card", { timeout: 10_000 });
+    const card = await history.locator(".link-card").last().innerText();
+    check(card.includes("一把 1714 年的斯特拉迪瓦里要拍卖") && card.includes("Example News") && card.includes("example.com"), `her words get a link card (${card.replace(/\n/g, " ")})`);
+    const shareReq = (await mainHooks("return h.chat.requests()"))[reqBeforeShare];
+    check(shareReq?.system[1].text.includes("<seen_online>") && shareReq.system[1].text.includes("琴还在"), "her memory holds what she saw this week");
+    await sleep(300);
+    const chatLogDir = join(userData, "弗洛洛的记忆", "聊天记录");
+    const logLines = readdirSync(chatLogDir).flatMap((f) => readFileSync(join(chatLogDir, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)));
+    check(logLines.some((e) => e.role === "assistant" && e.links?.[0]?.url === "https://example.com/strad"), "the chat log keeps the link with her words");
+    check(readFileSync(join(seenDir, seenFiles[0]), "utf8").includes("想告诉对方：是，已经说了"), "her notes say she told you");
+
+    // her avatar: she looks at pictures (drawn ones in tests) and picks
+    writeFileSync(join(userData, "弗洛洛的记忆", "我的签名.txt"), "今日休止。\n", "utf8");
+    await rights.evaluate((script) => window.companion.life.testOuting(script), { json: [{ choice: 2, reason: "这张……还算像我。", center_x: 0.5, center_y: 0.4, zoom: 1.4 }] });
+    await rights.locator("#new-avatar").click();
+    await rights.waitForSelector("#me-avatar img", { timeout: 15_000 });
+    check((await rights.locator("#me-about").innerText()).includes("这张……还算像我。"), "the rights page shows her new avatar and why she picked it");
+    const avatarFiles = readdirSync(join(userData, "弗洛洛的记忆", "头像"));
+    check(avatarFiles.some((f) => f.endsWith(".png")) && avatarFiles.includes("记录.json"), `her avatar is kept in 头像/ (${avatarFiles.join(", ")})`);
+    await history.waitForSelector("header .avatar img", { timeout: 5000 });
+    check((await history.locator("#signature").innerText()) === "今日休止。", "the chat history shows her avatar and her signature");
+    await rights.locator("#avatar-free").click();
+    await sleep(300);
+    check(readConfig().life?.avatarLocked === true && (await rights.locator("#new-avatar").isDisabled()), "locking her avatar is saved, and the button is off");
+    await rights.locator("#avatar-free").click();
+    await sleep(200);
+
+    if (shots) {
+        await history.locator(".link-card").last().scrollIntoViewIfNeeded();
+        for (const theme of ["light", "dark"]) {
+            await history.emulateMedia({ colorScheme: theme });
+            await sleep(300);
+            await history.screenshot({ path: join(shots, `chat-share${theme === "dark" ? "-dark" : ""}.png`) });
+        }
+        await history.emulateMedia({ colorScheme: null });
+    }
+
     if (shots) {
         const fullHeight = await rights.evaluate(() => document.body.scrollHeight);
         await run.app.evaluate(({ BrowserWindow }, h) => {

@@ -25,6 +25,56 @@ export interface ChatRequest {
     messages: ChatMessage[];
 }
 
+/** A piece of a message that carries pictures (she looks at avatar candidates) */
+export type ContentPart = { type: "text"; text: string } | { type: "image"; source: { type: "base64"; media_type: "image/jpeg" | "image/png"; data: string } };
+
+export interface JsonMessage {
+    role: "user" | "assistant";
+    content: string | ContentPart[];
+}
+
+export interface JsonRequest {
+    model: ModelId;
+    system: SystemBlock[];
+    messages: JsonMessage[];
+    schema: Record<string, unknown>;
+}
+
+/** What one outing on the web has spent so far */
+export interface BrowseSpend {
+    usage: TokenUsage;
+    searches: number;
+    fetches: number;
+}
+
+/** One outing on the web: search and read pages, then hand back notes through the `submit` tool */
+export interface BrowseRequest {
+    model: ModelId;
+    system: string;
+    user: string;
+    maxSearches: number;
+    maxFetches: number;
+    /** Sites she never visits */
+    blockedDomains: string[];
+    /** A page read is cut to about this many tokens */
+    maxPageTokens: number;
+    /** The tool the notes come back through; its input is the notes */
+    submit: { name: string; description: string; schema: Record<string, unknown> };
+    /** Asked after each request: true stops the outing (no notes) */
+    overBudget: (spent: BrowseSpend) => boolean;
+    signal?: AbortSignal;
+}
+
+export type BrowseStop = "submitted" | "no_notes" | "over_budget" | "too_long" | "refusal" | "max_tokens";
+
+export interface BrowseResult extends BrowseSpend {
+    /** The submit tool's input as the model wrote it (not yet checked), or null */
+    notes: unknown;
+    /** Every http(s) page the searches and reads returned: the only links notes may point to */
+    sources: { url: string; title: string }[];
+    stop: BrowseStop;
+}
+
 export interface StreamResult {
     /** "end_turn", "max_tokens", "refusal", ... */
     stopReason: string | null;
@@ -47,8 +97,10 @@ export class ChatError extends Error {
 export interface ChatProvider {
     /** Streams a reply; `onText` gets each piece of text as it arrives */
     stream(req: ChatRequest, onText: (text: string) => void, signal: AbortSignal): Promise<StreamResult>;
-    /** One reply that follows a JSON schema (used to reorganise memory) */
-    json<T>(req: ChatRequest & { schema: Record<string, unknown> }): Promise<{ value: T; usage: TokenUsage }>;
+    /** One reply that follows a JSON schema (used to reorganise memory, her thoughts on an outing, picking an avatar) */
+    json<T>(req: JsonRequest): Promise<{ value: T; usage: TokenUsage }>;
+    /** An outing on the web (web search + reading pages, both run by Anthropic's servers) */
+    browse(req: BrowseRequest): Promise<BrowseResult>;
 }
 
 const EMPTY_USAGE: TokenUsage = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
@@ -58,6 +110,10 @@ interface RawUsage {
     cache_creation_input_tokens?: number | null;
     cache_read_input_tokens?: number | null;
     output_tokens?: number | null;
+}
+
+function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+    return { input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output };
 }
 
 function toUsage(u: RawUsage | undefined, prev: TokenUsage = EMPTY_USAGE): TokenUsage {
@@ -86,6 +142,76 @@ function modelOptions(model: ModelId): Record<string, unknown> {
             // Memory only: thinking is always on, so it is far too slow to start talking
             return { max_tokens: 16000, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
     }
+}
+
+/** The parts of a reply the outing loop reads (so tests can feed it plain objects) */
+export interface BrowseReply {
+    content: { type: string; [key: string]: unknown }[];
+    stop_reason: string | null;
+    usage?: (RawUsage & { server_tool_use?: { web_search_requests?: number | null; web_fetch_requests?: number | null } | null }) | null;
+}
+
+const NUDGE = "（请现在调用 submit_notes 工具交回笔记，不要再搜索或读网页。没找到值得记的，就交一个空的 items 列表。）";
+/** Requests in one outing: the first, resumes after a pause, and one reminder to hand the notes in */
+const MAX_BROWSE_REQUESTS = 5;
+
+const isHttp = (u: unknown): u is string => typeof u === "string" && /^https?:\/\/[^\s]+$/i.test(u);
+
+/** The pages a reply's search and read results contain */
+export function sourcesIn(content: BrowseReply["content"]): { url: string; title: string }[] {
+    const out: { url: string; title: string }[] = [];
+    for (const b of content) {
+        if (b.type === "web_search_tool_result" && Array.isArray(b["content"])) {
+            for (const r of b["content"] as { type?: string; url?: unknown; title?: unknown }[]) {
+                if (r.type === "web_search_result" && isHttp(r.url)) out.push({ url: r.url, title: typeof r.title === "string" ? r.title : "" });
+            }
+        } else if (b.type === "web_fetch_tool_result") {
+            const r = b["content"] as { type?: string; url?: unknown; content?: { title?: unknown } } | undefined;
+            if (r?.type === "web_fetch_result" && isHttp(r.url)) out.push({ url: r.url, title: typeof r.content?.title === "string" ? r.content.title : "" });
+        }
+    }
+    return out;
+}
+
+/**
+ * Runs one outing: sends the request, resumes it when the server pauses a long search turn (the paused reply
+ * goes back unchanged), and once reminds the model to hand its notes in if it stopped without them.
+ * `send` makes one request with the messages so far.
+ */
+export async function browseLoop(
+    req: Pick<BrowseRequest, "user" | "submit" | "overBudget">,
+    send: (messages: { role: "user" | "assistant"; content: unknown }[]) => Promise<BrowseReply>
+): Promise<BrowseResult> {
+    const messages: { role: "user" | "assistant"; content: unknown }[] = [{ role: "user", content: req.user }];
+    const spent: BrowseSpend = { usage: EMPTY_USAGE, searches: 0, fetches: 0 };
+    const sources = new Map<string, { url: string; title: string }>();
+    let nudged = false;
+    const result = (stop: BrowseStop, notes: unknown = null): BrowseResult => ({ ...spent, notes, sources: [...sources.values()], stop });
+    for (let i = 0; i < MAX_BROWSE_REQUESTS; i++) {
+        const reply = await send(messages);
+        spent.usage = addUsage(spent.usage, toUsage(reply.usage ?? undefined));
+        spent.searches += reply.usage?.server_tool_use?.web_search_requests ?? 0;
+        spent.fetches += reply.usage?.server_tool_use?.web_fetch_requests ?? 0;
+        for (const src of sourcesIn(reply.content)) if (!sources.has(src.url)) sources.set(src.url, src);
+        if (reply.stop_reason === "refusal") return result("refusal");
+        const submitted = reply.content.find((b) => b.type === "tool_use" && b["name"] === req.submit.name);
+        if (submitted) {
+            // a cut-off tool call parses as a partial object: don't trust it
+            if (reply.stop_reason === "max_tokens") return result("max_tokens");
+            return result("submitted", submitted["input"] ?? null);
+        }
+        if (reply.stop_reason === "max_tokens") return result("max_tokens");
+        if (req.overBudget(spent)) return result("over_budget");
+        if (reply.stop_reason === "pause_turn") {
+            messages.push({ role: "assistant", content: reply.content });
+            continue;
+        }
+        if (nudged || !reply.content.length) return result("no_notes");
+        nudged = true;
+        messages.push({ role: "assistant", content: reply.content });
+        messages.push({ role: "user", content: NUDGE });
+    }
+    return result("too_long");
 }
 
 export function classifyError(err: unknown): ChatError {
@@ -138,7 +264,7 @@ export class AnthropicProvider implements ChatProvider {
         }
     }
 
-    async json<T>(req: ChatRequest & { schema: Record<string, unknown> }): Promise<{ value: T; usage: TokenUsage }> {
+    async json<T>(req: JsonRequest): Promise<{ value: T; usage: TokenUsage }> {
         try {
             const options = modelOptions(req.model);
             const stream = this.client.beta.messages.stream({
@@ -157,6 +283,39 @@ export class AnthropicProvider implements ChatProvider {
             return { value: JSON.parse(text) as T, usage: toUsage(final.usage as RawUsage) };
         } catch (err) {
             if (err instanceof SyntaxError) throw new ChatError("other", "reply was not valid JSON");
+            throw classifyError(err);
+        }
+    }
+
+    async browse(req: BrowseRequest): Promise<BrowseResult> {
+        // Dynamic filtering is off ("direct"): search and read results then come back as plain result blocks,
+        // so the links in her notes can be checked against them, and max_uses holds for the whole turn.
+        const web = { allowed_callers: ["direct"], blocked_domains: req.blockedDomains };
+        const tools = [
+            { type: "web_search_20260318", name: "web_search", max_uses: req.maxSearches, ...web },
+            { type: "web_fetch_20260318", name: "web_fetch", max_uses: req.maxFetches, max_content_tokens: req.maxPageTokens, ...web },
+            { name: req.submit.name, description: req.submit.description, input_schema: req.submit.schema }
+        ];
+        try {
+            return await browseLoop(req, async (messages) => {
+                const stream = this.client.beta.messages.stream(
+                    {
+                        model: req.model,
+                        system: [{ type: "text", text: req.system }],
+                        messages,
+                        tools,
+                        output_config: { effort: "medium" },
+                        // a resumed turn sends the same prefix again
+                        cache_control: { type: "ephemeral" },
+                        ...modelOptions(req.model),
+                        max_tokens: 8000
+                    } as unknown as Parameters<Anthropic["beta"]["messages"]["stream"]>[0],
+                    // searching and reading several pages can take minutes
+                    { signal: req.signal, timeout: 5 * 60_000 }
+                );
+                return (await stream.finalMessage()) as unknown as BrowseReply;
+            });
+        } catch (err) {
             throw classifyError(err);
         }
     }
@@ -196,12 +355,26 @@ export class FakeProvider implements ChatProvider {
         return { stopReason: "end_turn", usage: { input: 1000, cacheWrite: 0, cacheRead: 0, output: Math.ceil(chars.length / 2) } };
     }
 
-    async json<T>(req: ChatRequest & { schema: Record<string, unknown> }): Promise<{ value: T; usage: TokenUsage }> {
-        this.requests.push(structuredClone({ model: req.model, system: req.system, messages: req.messages }));
+    async json<T>(req: JsonRequest): Promise<{ value: T; usage: TokenUsage }> {
+        this.requests.push(structuredClone({ model: req.model, system: req.system, messages: req.messages as ChatMessage[] }));
         if (this.failWith) throw this.failWith;
         const value = this.jsonReplies.shift();
         if (value === undefined) throw new ChatError("other", "no scripted JSON reply");
         return { value: value as T, usage: { input: 2000, cacheWrite: 0, cacheRead: 0, output: 500 } };
+    }
+
+    /** Outings answer from `browseReplies`: each is what the model hands back, with the pages it "found" */
+    browseReplies: { notes: unknown; sources: { url: string; title: string }[] }[] = [];
+    readonly browseRequests: BrowseRequest[] = [];
+
+    async browse(req: BrowseRequest): Promise<BrowseResult> {
+        this.browseRequests.push({ ...req, signal: undefined });
+        if (this.failWith) throw this.failWith;
+        if (this.delay) await new Promise((r) => setTimeout(r, this.delay * 10));
+        const next = this.browseReplies.shift();
+        const spent = { usage: { input: 60_000, cacheWrite: 0, cacheRead: 0, output: 3000 }, searches: 4, fetches: 2 };
+        if (!next) return { ...spent, notes: null, sources: [], stop: "no_notes" };
+        return { ...spent, notes: next.notes, sources: next.sources, stop: "submitted" };
     }
 }
 

@@ -408,7 +408,8 @@ export class LifeEngine {
         return lines;
     }
 
-    status(now: Date): LifeStatus {
+    /** What the rights page shows (the outings part comes from the outing keeper) */
+    status(now: Date): Omit<LifeStatus, "outings"> {
         const s = this.settings;
         const focus = this.breaks.focusing(now);
         return {

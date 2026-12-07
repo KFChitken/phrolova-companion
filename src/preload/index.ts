@@ -17,7 +17,7 @@ import type {
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
-import type { LifeSettings, LifeStatus } from "../shared/life";
+import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
@@ -88,8 +88,9 @@ const life = {
         ipcRenderer.on("life:status", listener);
         return () => ipcRenderer.off("life:status", listener);
     },
-    setSettings: (patch: Partial<Omit<LifeSettings, "bedtime">> & { bedtime?: Partial<LifeSettings["bedtime"]> }): Promise<LifeStatus> =>
-        ipcRenderer.invoke("life:set-settings", patch),
+    setSettings: (
+        patch: Partial<Omit<LifeSettings, "bedtime" | "outings">> & { bedtime?: Partial<LifeSettings["bedtime"]>; outings?: Partial<LifeSettings["outings"]> }
+    ): Promise<LifeStatus> => ipcRenderer.invoke("life:set-settings", patch),
     /** "再给我 15 分钟": false when no snoozes are left */
     snooze: (): Promise<boolean> => ipcRenderer.invoke("life:snooze"),
     skipTonight: (skip: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:skip-tonight", skip),
@@ -98,7 +99,26 @@ const life = {
     removeReminder: (id: string): Promise<LifeStatus> => ipcRenderer.invoke("life:remove-reminder", id),
     /** Confirm (or turn down) the bedtime she suggested */
     answerProposal: (accept: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:answer-proposal", accept),
-    openRights: (): void => ipcRenderer.send("life:open-rights")
+    openRights: (): void => ipcRenderer.send("life:open-rights"),
+    /** "现在去逛一圈": resolves when she is back, with what came of it */
+    goOut: (): Promise<{ ok: boolean; items: number; costUsd: number; note: string }> => ipcRenderer.invoke("life:go-out"),
+    /** Her avatar and signature */
+    profile: (): Promise<ProfileView> => ipcRenderer.invoke("life:profile"),
+    onProfile: (cb: (p: ProfileView) => void): (() => void) => {
+        const listener = (_e: unknown, p: ProfileView): void => cb(p);
+        ipcRenderer.on("life:profile", listener);
+        return () => ipcRenderer.off("life:profile", listener);
+    },
+    /** Ask her to pick a new avatar; resolves with what happened */
+    newAvatar: (): Promise<string> => ipcRenderer.invoke("life:new-avatar"),
+    /** Switch back to an earlier avatar */
+    useAvatar: (file: string): Promise<boolean> => ipcRenderer.invoke("life:use-avatar", file),
+    /** Open a link she shared, in the browser */
+    openLink: (url: string): void => ipcRenderer.send("life:open-link", url),
+    /** Open 我的爱好.md, the 她看到的 folder or the 头像 folder */
+    open: (what: "hobbies" | "seen" | "avatars"): void => ipcRenderer.send("life:open", what),
+    /** Tests (fake chat only): what her next outing "finds", and her thoughts on it */
+    testOuting: (script: { browse?: unknown[]; json?: unknown[] }): Promise<boolean> => ipcRenderer.invoke("life:test-outing", script)
 };
 
 /** A pose / motion file for the workshop: the file's bytes and the workshop's own .json beside it */

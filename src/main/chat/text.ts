@@ -75,6 +75,8 @@ export interface ParsedSentence {
     silent: boolean;
     /** She is teasing or laughing at you (〔轻笑·吐槽〕), counted so she doesn't do it every time */
     teased: boolean;
+    /** She is telling you about what she saw on the web (〔思考·分享〕): the link goes under this sentence */
+    shared: boolean;
     /** Things she asked the program to do: keep a reminder, a bedtime, focus time … */
     commands: LifeCommand[];
 }
@@ -82,7 +84,7 @@ export interface ParsedSentence {
 /** 〔…〕 can hold a reminder, so it may be long; other brackets are ordinary punctuation more often than tags */
 const TAG_RE = /〔([^〔〕]{1,80})〕|[【［\[]([^〔〕【】［］\[\]]{1,24})[】］\]]/g;
 const KEYED = /^(提醒|问|睡觉|专注)[=＝:：]\s*(.+)$/;
-const FLAGS = new Set(["静默", "吐槽", "今晚不催"]);
+const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像"]);
 
 /** A "key=value" part of a tag as a command, or null when the value makes no sense */
 function readCommand(key: string, value: string, now: Date): LifeCommand | null {
@@ -121,6 +123,7 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
     let goTo: string | null = null;
     let silent = false;
     let teased = false;
+    let shared = false;
     const commands: LifeCommand[] = [];
     let sawTag = false;
     const display = raw
@@ -140,6 +143,10 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
                 const keyed = p.match(KEYED);
                 if (p === "静默") silent = true;
                 else if (p === "吐槽") teased = true;
+                else if (p === "分享") shared = true;
+                else if (p === "换头像") {
+                    if (!commands.some((c) => c.kind === "new_avatar")) commands.push({ kind: "new_avatar" });
+                }
                 else if (p === "今晚不催") commands.push({ kind: "skip_tonight" });
                 else if (keyed) {
                     const c = readCommand(keyed[1]!, keyed[2]!.trim(), now);
@@ -155,7 +162,7 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
         })
         .replace(/\s+/g, " ")
         .trim();
-    return { display: sawTag ? display : raw.trim(), emotion, action, goTo, silent, teased, commands };
+    return { display: sawTag ? display : raw.trim(), emotion, action, goTo, silent, teased, shared, commands };
 }
 
 /** Replies (raw, with tags) in which she was teasing */
