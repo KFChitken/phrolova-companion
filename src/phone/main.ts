@@ -11,6 +11,7 @@ import { Listener, type ListenOutcome, type ListenPhase } from "../renderer/src/
 import { VoicePlayer } from "../renderer/src/voice/player";
 import { api, ApiError, auth, readEvents } from "./api";
 import { callPause, PhoneCall, setCallPause } from "./call";
+import { microphoneOn, preferPlayback } from "./session";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const pad = (n: number): string => String(n).padStart(2, "0");
@@ -172,8 +173,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     const unlock = (): void => {
         voice.unlock();
         // iOS: play even with the ring / silent switch on, like a video would (only once she is actually asked to speak)
-        const session = (navigator as { audioSession?: { type: string } }).audioSession;
-        if (session) session.type = "playback";
+        preferPlayback();
     };
     document.addEventListener("pointerdown", () => voice.unlock(), { once: true, capture: true });
 
@@ -664,7 +664,12 @@ function setupChat(): { start: () => void; stop: () => void } {
         voice.stop();
         if (activeTurn !== null) void api("/api/interrupt", {}).catch(() => undefined);
         // (holding the button never gives up on its own; after a tap, nothing said for a while does)
-        void listener.listen(endBy, { noSpeechMs: PRESS_NO_SPEECH_MS }).then(heard);
+        // (Safari refuses the microphone while the page plays like a video: switch for as long as it listens)
+        const micOff = microphoneOn();
+        void listener.listen(endBy, { noSpeechMs: PRESS_NO_SPEECH_MS }).then((outcome) => {
+            micOff();
+            heard(outcome);
+        });
     }
 
     let pressedAt = 0;

@@ -18,6 +18,7 @@ import {
 } from "../shared/call";
 import { cleanHeard, Downsampler, FRAME_SAMPLES, type Heard, inSpokenLanguage, LISTEN_RATE, rms, toPcm16, userEmotionFrom, Vad } from "../shared/listen";
 import { api, ApiError, auth } from "./api";
+import { microphoneOn } from "./session";
 
 const PAUSE_KEY = "phrolova.phone.callPause";
 const BG_KEY = "phrolova.phone.callBackground";
@@ -114,6 +115,8 @@ export class PhoneCall {
     private keyAskedAt = 0;
     /** The Mac has her drawn and listening */
     private live = false;
+    /** Ends the microphone's hold on the audio session */
+    private micOff: (() => void) | null = null;
     /** What came and went in this call (for the tests, and for looking into a bad call) */
     readonly stats = { codec: "", video: 0, drawn: 0, audio: 0, captions: [] as string[], sent: [] as string[] };
 
@@ -190,8 +193,12 @@ export class PhoneCall {
         this.startedAt = 0;
         this.ui.timer.textContent = "";
         void this.keepAwake();
+        // Safari only opens the microphone in a "play-and-record" audio session
+        this.micOff = microphoneOn();
         const mic = await this.ears.start(callPause());
-        if (!mic.ok) this.ui.toast(mic.denied ? "没有麦克风权限：她听不到你（在设置里允许后重新打）" : "麦克风打不开：她听不到你");
+        if (!mic.ok && !mic.cancelled && this.open) {
+            this.ui.toast(mic.denied ? "没有麦克风权限：她听不到你（在设置里允许后重新打）" : `麦克风打不开（${mic.error ?? "?"}）：她听不到你`);
+        }
         this.connect();
         this.raf = requestAnimationFrame(this.draw);
     }
@@ -207,6 +214,8 @@ export class PhoneCall {
         this.open = false;
         this.stopMedia();
         this.ears.stop();
+        this.micOff?.();
+        this.micOff = null;
         cancelAnimationFrame(this.raf);
         void this.wakeLock?.release().catch(() => undefined);
         this.wakeLock = null;
@@ -518,7 +527,7 @@ class CallEars {
         }
     ) {}
 
-    async start(pauseSeconds: number): Promise<{ ok: boolean; denied?: boolean }> {
+    async start(pauseSeconds: number): Promise<{ ok: boolean; denied?: boolean; cancelled?: boolean; error?: string }> {
         this.stop();
         this.pause = pauseSeconds;
         const gen = ++this.gen;
@@ -528,7 +537,7 @@ class CallEars {
             });
             if (gen !== this.gen) {
                 for (const t of stream.getTracks()) t.stop();
-                return { ok: false };
+                return { ok: false, cancelled: true };
             }
             this.stream = stream;
             let source: MediaStreamAudioSourceNode;
@@ -549,8 +558,10 @@ class CallEars {
             this.fresh();
             return { ok: true };
         } catch (err) {
+            if (gen !== this.gen) return { ok: false, cancelled: true };
             const name = (err as Error).name;
-            return { ok: false, denied: name === "NotAllowedError" || name === "SecurityError" };
+            console.warn("[call] microphone", name, (err as Error).message);
+            return { ok: false, denied: name === "NotAllowedError" || name === "SecurityError", error: name };
         }
     }
 
