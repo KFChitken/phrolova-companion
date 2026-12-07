@@ -134,11 +134,19 @@ const sense = {
     setSettings: (patch: Partial<SenseSettings>): Promise<SenseStatus> => ipcRenderer.invoke("sense:set-settings", patch),
     /** Pause for this many minutes (0 = resume) */
     pause: (minutes: number): Promise<SenseStatus> => ipcRenderer.invoke("sense:pause", minutes),
-    /** System Settings → Privacy & Security → Automation */
-    openPrivacy: (): void => ipcRenderer.send("sense:open-privacy"),
+    /** System Settings → Privacy & Security → Automation (or 屏幕与系统录音 with "screen") */
+    openPrivacy: (which?: "automation" | "screen"): void => ipcRenderer.send("sense:open-privacy", which ?? "automation"),
     openPanel: (): void => ipcRenderer.send("sense:open-panel"),
+    /** 让她看一眼: the window you are using; returns her turn's id (null when she didn't look) */
+    look: (): Promise<number | null> => ipcRenderer.invoke("sense:look"),
+    /** 陪你看 on / off */
+    watch: (on: boolean): Promise<SenseStatus> => ipcRenderer.invoke("sense:watch", on),
     /** Tests (fake Mac only): what the "Mac" shows now; returns the status after one look */
-    testSet: (state: Record<string, unknown>): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-set", state)
+    testSet: (state: Record<string, unknown>): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-set", state),
+    /** Tests (fake Mac only): a line "heard" from a video */
+    testHear: (text: string): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-hear", text),
+    /** Tests (fake Mac only): 陪你看 looks now */
+    testWatchNow: (): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-watch-now")
 };
 
 /** A pose / motion file for the workshop: the file's bytes and the workshop's own .json beside it */

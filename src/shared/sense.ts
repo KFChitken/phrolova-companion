@@ -1,9 +1,10 @@
 // What she may know about what you are doing on the Mac (「她能看到的」): which app is in front, what Spotify or
-// any other player is playing, and the browser's current tab. Every layer is off until you turn it on, and what
-// she sees goes to Claude only inside the message of a turn, as it is at that moment.
+// any other player is playing, the browser's current tab, what is being said in a video (the sound of browsers and
+// CapCut, turned into text on the Mac), and a picture of a window when you ask her to look. Every layer is off until
+// you turn it on, and what she sees goes to Claude only inside the message of a turn, as it is at that moment.
 
-export type SenseLayer = "app" | "spotify" | "nowPlaying" | "browser";
-export const SENSE_LAYERS: SenseLayer[] = ["app", "spotify", "nowPlaying", "browser"];
+export type SenseLayer = "app" | "spotify" | "nowPlaying" | "browser" | "hear" | "look";
+export const SENSE_LAYERS: SenseLayer[] = ["app", "spotify", "nowPlaying", "browser", "hear", "look"];
 
 export interface SenseSettings {
     /** Layer 1: the app in front, and for how long */
@@ -18,6 +19,16 @@ export interface SenseSettings {
     browser: boolean;
     /** Safari too: its private windows can't be told apart, so it is separate */
     safari: boolean;
+    /** Layer 5: what is said in videos (the sound browsers and CapCut play, turned into text on this Mac) */
+    hear: boolean;
+    /** Layer 6: a picture of the window in front, when you ask her to look (or while 陪你看 is on) */
+    look: boolean;
+    /** 陪你看: minutes between her looks */
+    watchMinutes: number;
+    /** The shortcut for 「让她看一眼」 (an Electron accelerator; empty = none) */
+    lookHotkey: string;
+    /** USD a day for pictures (让她看一眼 and 陪你看 together) */
+    visionCapUsd: number;
     /** She may bring it up herself after a new song or video: at most once an hour, counted in her daily openings */
     proactive: boolean;
     /** Keep the songs you played today for her to remember when she writes her diary */
@@ -76,6 +87,12 @@ export const DEFAULT_NEVER_SITES = [
     "account.apple.com"
 ];
 
+/** Sites where people talk to you (calls and meetings): she never listens to them or looks at them */
+export const MEETING_SITES = ["meet.google.com", "zoom.us", "*.zoom.us", "teams.microsoft.com", "teams.live.com", "webex.com", "whereby.com", "meeting.tencent.com", "voovmeeting.com", "discord.com", "app.slack.com", "facetime.apple.com"];
+
+export const WATCH_MINUTES = [2, 5, 10, 15, 30];
+export const DEFAULT_LOOK_HOTKEY = "Alt+Shift+L";
+
 export const DEFAULT_SENSE: SenseSettings = {
     app: false,
     spotify: false,
@@ -83,6 +100,11 @@ export const DEFAULT_SENSE: SenseSettings = {
     nowPlaying: false,
     browser: false,
     safari: false,
+    hear: false,
+    look: false,
+    watchMinutes: 5,
+    lookHotkey: DEFAULT_LOOK_HOTKEY,
+    visionCapUsd: 1,
     proactive: false,
     rememberMusic: false,
     neverApps: [...DEFAULT_NEVER_APPS],
@@ -111,6 +133,11 @@ export function normalizeSense(raw: unknown): SenseSettings {
         nowPlaying: r["nowPlaying"] === true,
         browser: r["browser"] === true,
         safari: r["safari"] === true,
+        hear: r["hear"] === true,
+        look: r["look"] === true,
+        watchMinutes: WATCH_MINUTES.includes(Number(r["watchMinutes"])) ? Number(r["watchMinutes"]) : DEFAULT_SENSE.watchMinutes,
+        lookHotkey: typeof r["lookHotkey"] === "string" ? r["lookHotkey"].trim().slice(0, 60) : DEFAULT_LOOK_HOTKEY,
+        visionCapUsd: typeof r["visionCapUsd"] === "number" && r["visionCapUsd"] >= 0.1 && r["visionCapUsd"] <= 5 ? Math.round(r["visionCapUsd"] * 100) / 100 : DEFAULT_SENSE.visionCapUsd,
         proactive: r["proactive"] === true,
         rememberMusic: r["rememberMusic"] === true,
         neverApps: cleanList(r["neverApps"], DEFAULT_NEVER_APPS, 100),
@@ -143,6 +170,16 @@ export const LAYER_INFO: Record<SenseLayer, { title: string; note: string; intro
         title: "浏览器当前标签",
         note: "Chrome、Edge、Brave、Arc 当前标签的标题和网站；B 站和 YouTube 再加网址。无痕窗口不看。每个浏览器第一次会弹一次「允许控制」。Firefox 没有这个接口。",
         intro: "她会知道你最近用的浏览器当前标签的标题和网站名，B 站、YouTube 还有视频网址。无痕窗口和「永远不看」里的网站不看。系统会为每个浏览器问一次能不能控制它，点允许就行（她只读）。她开口时，这些随那句话发给 Claude。"
+    },
+    hear: {
+        title: "视频里在说什么",
+        note: "只录浏览器和 CapCut 发出的声音（不录麦克风，不录她自己，也不录别的 App），在你 Mac 上转成文字，只留最近两分钟。浏览器要同时开着「浏览器当前标签」，无痕窗口、通话和会议网站不听。要开着她的声音（转文字用它的识别模型）。",
+        intro: "她会知道视频里最近两分钟在说什么。程序只录浏览器和 CapCut 这几个 App 发出的声音，不碰麦克风；声音在你 Mac 上转成文字，录音马上丢掉，文字也只在内存里放两分钟。只有她开口时，这几句文字才随那句话发给 Claude。第一次打开要在 Mac 上编译一个录音小工具（要装苹果的命令行工具），系统会问一次能不能「录制系统音频」，点允许。浏览器的声音要同时开着「浏览器当前标签」，这样无痕窗口、通话和会议网站、「永远不看」里的网站会自动停听。"
+    },
+    look: {
+        title: "看一眼屏幕",
+        note: "你按「让她看一眼」（快捷键或右键菜单）、说「你看这个」或开着「陪你看」时，截一张你在用的那个窗口给她看。截图只在内存里，看完就丢，不存盘。系统会问一次「屏幕录制」。",
+        intro: "打开后，你按「让她看一眼」、在输入框里说「你看这个」，或者开着「陪你看」时，程序会截一张你正在用的那个窗口（不是整个屏幕），缩到大约 1280 宽，随那句话发给 Claude。截图只在内存里，这一句说完就丢，不存盘。截之前她头上会闪一下小眼睛。「永远不看」里的 App 和网站、无痕窗口、通话和会议网站不截；浏览器要同时开着「浏览器当前标签」才截。系统会问一次「屏幕录制」，点允许。看一眼连她回话约 0.01 美元，每天有单独的上限。"
     }
 };
 
@@ -172,4 +209,12 @@ export interface SenseStatus {
     listened: string[];
     /** Who macOS asks about permissions: the app you started her from (终端 while she runs from npm) */
     launcher: string | null;
+    /** 陪你看 (on only while you leave it on; off when the Mac locks or sleeps) */
+    watch: { on: boolean; minutes: number; nextAt: string | null };
+    /** Pictures today: spent, the cap, how many */
+    vision: { spentUsd: number; capUsd: number; looks: number };
+    /** The 「让她看一眼」 shortcut: whether it could be registered */
+    lookHotkey: { accel: string; ok: boolean };
+    /** 「屏幕录制」 for the app she runs under (granted / denied / not-determined / …) */
+    screen: string;
 }

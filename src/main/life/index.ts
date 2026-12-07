@@ -19,15 +19,22 @@ import { AVATAR_DIR, AvatarKeeper } from "./avatar";
 import { LifeEngine } from "./engine";
 import { electronFetcher, electronImages, fakeFetcher } from "./images";
 import { Outings } from "./outings";
-import { setupSense } from "../sense";
+import { type EyeMark, setupSense } from "../sense";
+import type { Shot } from "../sense/vision";
 import type { SenseCue } from "../sense/watcher";
 
 export interface LifeHost {
     getConfig: () => AppConfig;
     saveConfig: () => void;
     getPet: () => BrowserWindow | null;
-    /** She speaks first through the chat; null when she can't */
-    speak: (cue: ProactiveCue, opts: { count: boolean }) => number | null;
+    /** She speaks first through the chat (with a picture for 让她看一眼 / 陪你看); null when she can't */
+    speak: (cue: ProactiveCue, opts: { count: boolean; shot?: Shot }) => number | null;
+    /** Stops what she is saying */
+    interrupt: () => void;
+    /** Her voice service (its recogniser turns what she hears from videos into text) */
+    voice: () => { url: string; token: string } | null;
+    /** The small eye above her head */
+    mark: (m: EyeMark) => void;
     /** A reply is being written or spoken */
     busy: () => boolean;
     logEvent: (text: string) => void;
@@ -62,6 +69,10 @@ export interface LifeFeature {
     takeSenseCue: () => void;
     /** Songs you played that she may remember (when 「记住我常听的歌」 is on) */
     listened: () => string[];
+    /** A picture for a message that asks her to look (「你看这个」), when you let her see the screen */
+    shotFor: (text: string) => Promise<Shot | null>;
+    /** What a turn with a picture cost (pictures have their own daily cap) */
+    addVisionCost: (usd: number) => void;
     onCommands: (commands: LifeCommand[]) => void;
     onChatEvent: (e: ChatEvent) => void;
     /** She has something from today's outing to tell you */
@@ -386,7 +397,13 @@ export function setupLife(host: LifeHost): LifeFeature {
         saveConfig: host.saveConfig,
         userData: host.userData,
         fake: host.fakeWeb,
-        openPanel: host.openEyes
+        openPanel: host.openEyes,
+        quietApps: () => settings().bedtime.quietApps,
+        voice: host.voice,
+        speak: host.speak,
+        interrupt: host.interrupt,
+        busy: host.busy,
+        mark: host.mark
     });
 
     return {
@@ -402,6 +419,8 @@ export function setupLife(host: LifeHost): LifeFeature {
         senseCue: () => sense.pendingCue(),
         takeSenseCue: () => sense.takeCue(),
         listened: () => sense.listened(),
+        shotFor: (text) => sense.shotFor(text),
+        addVisionCost: (usd) => sense.addVisionCost(usd),
         onCommands: (commands) => {
             if (commands.some((c) => c.kind === "new_avatar") && avatar.request()) void avatar.pick("asked");
             engine.onCommands(
@@ -411,6 +430,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         onChatEvent: (e) => {
             engine.onChatEvent(e);
+            sense.onChatEvent(e);
             if (e.type === "start") turnText.set(e.turnId, "");
             else if (e.type === "sentence") turnText.set(e.turnId, (turnText.get(e.turnId) ?? "") + e.display);
             else if (e.type === "share") shares.set(e.turnId, { link: { title: e.title, url: e.url, source: e.source }, text: "" });

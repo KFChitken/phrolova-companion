@@ -1577,6 +1577,10 @@ app.whenReady().then(() => {
         isHidden: () => hidden && !home?.isPresent(),
         getInputWindow: () => (home?.isPresent() ? home.window() : null),
         comeOver,
+        voice: () => {
+            const st = voice?.status();
+            return st?.state === "ready" ? (st.endpoint ?? null) : null;
+        },
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });

@@ -20,7 +20,20 @@ const FOLLOW_MS = 33;
 
 const finite = (n: unknown, fallback: number): number => (typeof n === "number" && Number.isFinite(n) ? n : fallback);
 
-export function setupBubble(host: BubbleHost): { dispose: () => void } {
+/** The small eye above her head: a blink when she takes a look, steady while 陪你看 is on */
+export type EyeMark = "flash" | "watch" | null;
+const MARK_SIZE = { width: 30, height: 22 } as const;
+
+function markPage(kind: "flash" | "watch"): string {
+    const anim =
+        kind === "flash"
+            ? "@keyframes blink{0%{transform:scaleY(.1);opacity:0}20%{transform:none;opacity:1}55%{transform:none}70%{transform:scaleY(.1)}85%{transform:none}100%{opacity:1}} svg{animation:blink 1.2s ease both}"
+            : "@keyframes breathe{0%,100%{opacity:.55}50%{opacity:.95}} svg{animation:breathe 3.2s ease-in-out infinite}";
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>她在看</title><style>html,body{margin:0;background:transparent;overflow:hidden}svg{display:block;margin:2px auto;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}${anim}</style></head><body><svg width="26" height="18" viewBox="0 0 26 18"><path d="M1.5 9C5 3.2 9 1.5 13 1.5S21 3.2 24.5 9C21 14.8 17 16.5 13 16.5S5 14.8 1.5 9Z" fill="#f4f1ff" stroke="#5b4a86" stroke-width="1.4"/><circle cx="13" cy="9" r="4.2" fill="#7a5cc9"/><circle cx="13" cy="9" r="1.9" fill="#1c1430"/><circle cx="14.6" cy="7.4" r="1" fill="#fff"/></svg></body></html>`;
+    return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+export function setupBubble(host: BubbleHost): { dispose: () => void; mark: (m: EyeMark) => void } {
     let win: BrowserWindow | null = null;
     let loaded = false;
     let state: BubbleState = { text: "", show: false, thinking: false, faded: false };
@@ -191,12 +204,86 @@ export function setupBubble(host: BubbleHost): { dispose: () => void } {
         place();
     });
 
+    // ---- the small eye above her head ----
+
+    let markWin: BrowserWindow | null = null;
+    let markKind: EyeMark = null;
+    let markTimer: NodeJS.Timeout | null = null;
+    let markBounds = "";
+
+    function placeMark(): void {
+        const pet = petVisible();
+        if (!markWin || markWin.isDestroyed()) return;
+        if (!pet) {
+            if (markWin.isVisible()) markWin.hide();
+            return;
+        }
+        const bounds = pet.getBounds();
+        const a = anchor ?? fallbackAnchor(bounds);
+        const area = screen.getDisplayNearestPoint({ x: Math.round(bounds.x + a.x), y: Math.round(bounds.y + a.y) }).workArea;
+        const x = Math.round(Math.min(Math.max(bounds.x + a.x + a.r * 0.45 - MARK_SIZE.width / 2, area.x), area.x + area.width - MARK_SIZE.width));
+        const y = Math.round(Math.max(bounds.y + a.y - a.r * 1.9 - MARK_SIZE.height, area.y));
+        const key = `${x},${y}`;
+        if (key !== markBounds) {
+            markBounds = key;
+            markWin.setBounds({ x, y, ...MARK_SIZE });
+        }
+        if (!markWin.isVisible()) {
+            markWin.showInactive();
+            markWin.setAlwaysOnTop(true, "floating", 2);
+        }
+    }
+
+    function mark(m: EyeMark): void {
+        if (m === markKind) return;
+        markKind = m;
+        if (markTimer) clearInterval(markTimer);
+        markTimer = null;
+        if (!m) {
+            if (markWin && !markWin.isDestroyed()) markWin.destroy();
+            markWin = null;
+            markBounds = "";
+            return;
+        }
+        if (!markWin || markWin.isDestroyed()) {
+            markWin = new BrowserWindow({
+                ...MARK_SIZE,
+                show: false,
+                transparent: true,
+                frame: false,
+                resizable: false,
+                movable: false,
+                focusable: false,
+                hasShadow: false,
+                skipTaskbar: true,
+                fullscreenable: false,
+                alwaysOnTop: true,
+                title: "她在看",
+                backgroundColor: "#00000000",
+                webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, javascript: false }
+            });
+            markWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+            markWin.setIgnoreMouseEvents(true);
+            markWin.on("closed", () => {
+                markWin = null;
+                markBounds = "";
+            });
+        }
+        void markWin.loadURL(markPage(m));
+        placeMark();
+        markTimer = setInterval(placeMark, 100);
+    }
+
     return {
+        mark,
         dispose(): void {
             stopFollowing();
             if (hideTimer) clearTimeout(hideTimer);
             if (win && !win.isDestroyed()) win.destroy();
             win = null;
+            if (markTimer) clearInterval(markTimer);
+            if (markWin && !markWin.isDestroyed()) markWin.destroy();
+            markWin = null;
         }
     };
 }

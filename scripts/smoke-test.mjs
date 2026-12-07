@@ -1131,6 +1131,109 @@ try {
     await eyes.locator("#never-apps").dispatchEvent("change");
     await sleep(300);
     await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
+
+    // ---------- 第④步: the video's sound, 「让她看一眼」, 陪你看 (a fake Mac: no real recording or screenshot) ----------
+    console.log("what she can hear and look at");
+    for (const layer of ["hear", "look"]) {
+        await eyes.locator(`label:has(#layer-${layer})`).click();
+        await eyes.waitForSelector("#eye-intro:not([hidden])", { timeout: 5000 });
+        const intro = await eyes.locator("#eye-intro-text").innerText();
+        check(layer === "hear" ? intro.includes("不碰麦克风") : intro.includes("不存盘"), `turning on「${layer}」says first what it does (${intro.slice(0, 40)}…)`);
+        await eyes.locator("#eye-intro-yes").click();
+        await sleep(200);
+    }
+    check(readConfig().life?.sense?.hear === true && readConfig().life?.sense?.look === true, "listening and looking are on and saved");
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
+    await eyes.evaluate(() => window.companion.sense.testHear("这一段的转场是不是太快了"));
+    await eyes.waitForFunction(() => document.getElementById("val-hear")?.textContent?.includes("转场"), null, { timeout: 5000 });
+    const hearValue = await eyes.locator("#val-hear").innerText();
+    check(hearValue.includes("在听") && hearValue.includes("CapCut") && hearValue.includes("Chrome"), `the panel says what she is listening to (${hearValue})`);
+    check((await eyes.locator("#val-look").innerText()).includes("CapCut 的窗口"), "the panel says which window she would look at");
+    check(!(await eyes.locator("#look-box").isHidden()) && (await eyes.locator("#look-hotkey").inputValue()).includes("L"), "the look box shows, with its hotkey");
+
+    await mainHooks(`h.chat.script(["〔轻笑〕……是有点急。"])`);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("你听到了吗");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
+    seeReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    seeUser = seeReq.messages.at(-1).content;
+    check(seeUser.includes("视频的声音里最近两分钟在说") && seeUser.includes("转场是不是太快了"), `the message to Claude carries what the video said (${seeUser.slice(0, 260).replace(/\n/g, " / ")})`);
+    check(seeReq.messages.every((m) => !m.image), "no picture goes with an ordinary message");
+    await sleep(800);
+
+    // 让她看一眼: the button (same as the hotkey and the menus)
+    await mainHooks(`h.chat.script(["〔思考〕……这个转场，确实急了一点。"])`);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await eyes.locator("#look-now").click();
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
+    const lookReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    const lookMsg = lookReq.messages.at(-1);
+    check(
+        lookMsg.image?.mediaType === "image/jpeg" && lookMsg.image.data.length > 200 && lookMsg.content.includes("让她看一眼") && lookMsg.content.includes("CapCut 的窗口"),
+        `「让她看一眼」sends one picture of the window in front (${String(lookMsg.content).slice(-120).replace(/\n/g, " / ")})`
+    );
+    check(lookReq.messages.filter((m) => m.image).length === 1, "only that one message carries a picture");
+    await eyes.waitForFunction(() => document.getElementById("vision-spent")?.textContent?.includes("看了 1 次"), null, { timeout: 5000 });
+    check(true, "the panel counts the look");
+    await sleep(800);
+
+    // 「你看这个」 in the input: the picture goes with that message, and is gone from the next one
+    await mainHooks(`h.chat.script(["〔微笑〕嗯，看到了。", "〔平静〕嗯。"])`);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("你看这个");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
+    const thisReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    const thisMsg = thisReq.messages.at(-1);
+    check(thisMsg.image?.mediaType === "image/jpeg" && thisMsg.content.includes("附上了 TA 屏幕上CapCut 的窗口的截图") && thisReq.messages.filter((m) => m.image).length === 1, "saying「你看这个」sends a picture with that message, and only with it");
+    await sleep(800);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("好了");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
+    const afterReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    check(afterReq.messages.every((m) => !m.image) && afterReq.messages.some((m) => String(m.content).includes("你看这个")), "the picture is dropped after one answer (the words stay)");
+    const logLines = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n");
+    check(logLines.includes("让她看了一眼：CapCut 的窗口（截图没有保存）") && logLines.includes("给她看了一眼：CapCut 的窗口（截图没有保存）") && !logLines.includes("base64") && !/"data":"\/9j/.test(logLines), "the chat log notes the looks, without the pictures");
+    await sleep(800);
+
+    // a meeting site in front: no picture
+    const meetingMac = { ...fakeMac, front: { name: "Google Chrome", bundleId: "com.google.Chrome", pid: 2 }, tabs: { "com.google.Chrome": { ok: true, value: { title: "Meet - abc", url: "https://meet.google.com/abc-defg-hij", private: "no" } } } };
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), meetingMac);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    const noLook = await eyes.evaluate(() => window.companion.sense.look());
+    await sleep(300);
+    check(noLook === null && (await mainHooks("return h.chat.requests()")).length === reqBefore, "she doesn't look during a meeting");
+    const meetingStatus = await eyes.evaluate((st) => window.companion.sense.testSet(st), meetingMac);
+    check(meetingStatus?.layers.hear.state === "hidden", `she stops listening during a meeting (${meetingStatus?.layers.hear.note ?? meetingStatus?.layers.hear.state})`);
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
+
+    // 陪你看: the eye above her head, a look that may stay silent
+    await eyes.locator("label:has(#sense-watch)").click();
+    await eyes.waitForFunction(() => document.getElementById("val-watch")?.textContent?.includes("开着"), null, { timeout: 5000 });
+    const eyeWindow = () => run.app.evaluate(({ BrowserWindow }) => {
+        const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.getTitle() === "她在看");
+        return w ? { visible: w.isVisible(), size: w.getSize() } : null;
+    });
+    let mark = null;
+    for (let i = 0; i < 30 && !mark?.visible; i++) {
+        mark = await eyeWindow();
+        await sleep(100);
+    }
+    check(mark?.visible === true && mark.size[0] <= 40, `陪你看 shows a small eye above her head (${JSON.stringify(mark)})`);
+    await mainHooks(`h.chat.script(["〔静默〕"])`);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await eyes.evaluate(() => window.companion.sense.testWatchNow());
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
+    const watchReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    const watchMsg = watchReq.messages.at(-1);
+    check(watchMsg.image?.mediaType === "image/jpeg" && watchMsg.content.includes("陪你看") && watchMsg.content.includes("〔静默〕"), "陪你看 sends a picture now and then, and she may stay quiet");
+    await sleep(800);
+    await eyes.locator("label:has(#sense-watch)").click();
+    for (let i = 0; i < 40 && (mark = await eyeWindow()) !== null; i++) await sleep(100);
+    check(mark === null && readConfig().life?.sense?.look === true, "turning 陪你看 off takes the eye away");
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
     if (shots) {
         const eyesHeight = await eyes.evaluate(() => document.body.scrollHeight);
         await run.app.evaluate(({ BrowserWindow }, h) => {
@@ -1144,9 +1247,9 @@ try {
         }
         await eyes.emulateMedia({ colorScheme: null });
     }
-    for (const layer of ["app", "spotify", "browser"]) await eyes.locator(`label:has(#layer-${layer})`).click();
+    for (const layer of ["app", "spotify", "browser", "hear", "look"]) await eyes.locator(`label:has(#layer-${layer})`).click();
     await sleep(300);
-    check(!["app", "spotify", "browser"].some((l) => readConfig().life?.sense?.[l]), "every layer can be turned off again");
+    check(!["app", "spotify", "browser", "hear", "look"].some((l) => readConfig().life?.sense?.[l]), "every layer can be turned off again");
 
     if (shots) {
         const fullHeight = await rights.evaluate(() => document.body.scrollHeight);
