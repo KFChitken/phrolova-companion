@@ -518,6 +518,9 @@ export async function workshopSmoke(t) {
     await ws.waitForFunction(() => window.__workshop.rig?.loaded.chest.mode === "spring", null, { timeout: 60_000 });
     await sleep(1500);
     check((await chestState()).spring, "back to auto: the spring again");
+    // she wears this model on the desktop too: the pet loaded again to pick the setting up
+    await run.pet.waitForFunction(() => !!window.__phrolova?.stage?.model, null, { timeout: 60_000 });
+    await sleep(2500);
 
     // ---- another model ----
     await click(ws.locator('#panel-tabs button[data-tab="face"]'));
