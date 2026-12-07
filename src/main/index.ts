@@ -958,6 +958,8 @@ function setParts(raw: unknown): void {
     else delete own.hiddenParts;
     if (choice.switchesOn.length > 0) own.switchesOn = choice.switchesOn;
     else delete own.switchesOn;
+    if (choice.outfit) own.outfit = choice.outfit;
+    else delete own.outfit;
     config.modelSettings[path] = own;
     pruneModelSettings();
     saveConfig();

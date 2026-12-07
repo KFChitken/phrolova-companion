@@ -3,6 +3,7 @@
 // post effects, and the MMD runtime with physics. Up to four models stand on it at once; each gets a physics world of
 // its own (babylon-mmd's default), so one's hair never catches on another's. Unlike the pet, Babylon keeps its own
 // pointer input here: the camera needs it.
+import { installBodyContact } from "../bodyContact";
 import "@babylonjs/core/Loading/loadingScreen";
 import "@babylonjs/core/Culling/ray"; // scene.createPickingRay (posing, zoom toward the mouse)
 import "@babylonjs/core/Rendering/depthRendererSceneComponent";
@@ -354,10 +355,12 @@ export class WorkshopScene {
             physicsFix
         };
 
+        const needsStrands = meta.rigidBodies.length === 0;
         const model = this.runtime.createMmdModel(mesh, {
             materialProxyConstructor: MmdStandardMaterialProxy,
             buildPhysics: true
         });
+        installBodyContact(model, () => this.physicsOn, needsStrands);
         // the chest's own physics, built MMD's way, as on the pet
         if (useMmdChestJoints(model, chest) > 0) console.info(`[工坊] 胸部：${chest.mmdJoints} 个胸部关节按 MMD 原版方式算`);
         // her height at rest, from the vertices themselves (bounding boxes of skinned meshes can be far too big)

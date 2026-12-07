@@ -1,4 +1,5 @@
 // 场景：透明背景 + 灯光 + 相机 + 加载 PMX/VMD + MMD 运行时（含物理）
+import { installBodyContact } from "./bodyContact";
 import "@babylonjs/core/Loading/loadingScreen";
 import "@babylonjs/core/Rendering/depthRendererSceneComponent";
 
@@ -14,6 +15,7 @@ import { Scene } from "@babylonjs/core/scene";
 import { RegisterMmdOutlineRenderer } from "babylon-mmd/esm/Loader/mmdOutlineRenderer";
 import type { MmdModelSerializationMetadata } from "babylon-mmd/esm/Loader/mmdModelMetadata";
 import { MmdStandardMaterialBuilder } from "babylon-mmd/esm/Loader/mmdStandardMaterialBuilder";
+import { OUTFIT_FRAME, readOutfitWardrobe } from "../../shared/outfits";
 import { PmxObject } from "babylon-mmd/esm/Loader/Parser/pmxObject";
 import { RegisterPmxLoader } from "babylon-mmd/esm/Loader/pmxLoader";
 import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeModelAnimation";
@@ -169,10 +171,12 @@ export async function loadModel(
     stage.chest = prepareChest(mesh.metadata, chest, physics);
     console.info(`[弗洛洛] 胸部：${stage.chest.why}`);
     recordParts(stage, mesh);
+    const needsStrands = mesh.metadata.rigidBodies.length === 0;
     const model = stage.runtime.createMmdModel(mesh, {
         materialProxyConstructor: MmdStandardMaterialProxy,
         buildPhysics: physics
     });
+    installBodyContact(model, () => physics, needsStrands);
     // the chest's own physics, built MMD's way (otherwise a wide chest rig sits lifted while she stands still)
     if (useMmdChestJoints(model, stage.chest) > 0) console.info(`[弗洛洛] 胸部：${stage.chest.mmdJoints} 个胸部关节按 MMD 原版方式算`);
     stage.mesh = mesh;
@@ -204,6 +208,10 @@ export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<str
     const variantGroups = meta.displayFrames?.filter((frame) => frame.englishName.startsWith("Wardrobe alternatives/"))
         .map((frame) => frame.frames.filter((entry) => entry.type === PmxObject.DisplayFrame.FrameData.FrameType.Morph)
             .map((entry) => morphs[entry.index]?.name).filter((name): name is string => !!name));
+    const recipeFrame = meta.displayFrames?.find(f => f.englishName.startsWith(OUTFIT_FRAME));
+    const outfitWardrobe = readOutfitWardrobe(recipeFrame?.englishName, new Set(morphs.map(m => m.name)));
+    const ruleNames = new Set(outfitWardrobe?.rules.map(r => r.morph));
+    const switchIndices = [...new Set([...(wardrobeMorphs ?? []), ...morphs.flatMap((m, i) => ruleNames.has(m.name) ? [i] : [])])];
     const keys = partKeys(materials.map((m) => m.name));
     const partMeshes = new Map<string, AbstractMesh[]>();
     if (materials.length > 1) {
@@ -221,7 +229,8 @@ export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<str
         parts: {
             parts,
             kinds: parts.map((k) => PART_LABEL[classifyMaterial(k)]),
-            switches: findPartSwitches(morphs, keys, wardrobeMorphs),
+            switches: findPartSwitches(morphs, keys, switchIndices),
+            outfitWardrobe,
             variantGroups,
             unseen: keys.filter((k, i) => partMeshes.has(k) && materials[i]!.alpha === 0)
         }

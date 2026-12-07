@@ -22,6 +22,7 @@ export function attachParts(stage: Stage, initial: PartChoice): PartsControl {
     const switchNames = new Set(stage.parts.switches.map((s) => s.name));
     let hidden = new Set<string>();
     let switchesOn = new Set<string>();
+    let selection: PartChoice["outfit"];
     let blinking: PartTarget | null = null;
 
     const showParts = (): void => {
@@ -38,6 +39,7 @@ export function attachParts(stage: Stage, initial: PartChoice): PartsControl {
         const saved = cleanPartChoice(stage.parts, choice);
         hidden = new Set(saved.hidden);
         switchesOn = new Set(saved.switchesOn);
+        selection = saved.outfit;
         showParts();
     };
     apply(initial);
@@ -63,7 +65,7 @@ export function attachParts(stage: Stage, initial: PartChoice): PartsControl {
             showParts();
         },
         get choice(): PartChoice {
-            return { hidden: [...hidden], switchesOn: [...switchesOn] };
+            return { hidden: [...hidden], switchesOn: [...switchesOn], ...(selection ? { outfit: selection } : {}) };
         }
     };
 }
