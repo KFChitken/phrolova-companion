@@ -12,7 +12,7 @@ import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation
 import { DEFAULT_EASE, EASES, type Ease } from "../../../shared/curves";
 import { clonePose, type PoseData } from "../../../shared/pose";
 import { emptyTimeline, endFrame, FPS, poseAt, SPEEDS, sortKeys, type TimelineData } from "../../../shared/timeline";
-import type { Actor, FileMotion } from "./cast";
+import { type Actor, type FileMotion, motionKey } from "./cast";
 import type { PoseEditor } from "./editor";
 import { timelineAnimation } from "./files";
 import type { StageMedia } from "./media";
@@ -609,7 +609,8 @@ export class TimelineUi {
     async openFileMotion(motion: FileMotion, a: Actor | null = this.deps.selected(), play = true): Promise<void> {
         if (!a?.rig) return;
         this.pause();
-        this.stopFileMotion(a);
+        // the same dance again (a face file put on top of it): its camera and music stay
+        this.dropFileMotion(a, !!a.fileMotion && motionKey(a.fileMotion) === motionKey(motion));
         a.fileMotion = motion.faces?.length ? motion : { ...motion, faces: undefined };
         this.frame = 0;
         this.selected = null;
@@ -625,14 +626,22 @@ export class TimelineUi {
         await this.play();
     }
 
-    /** Her opened motion stops (her own keyframes come back) */
+    /** Her opened motion stops (her own keyframes come back); the camera and music that came with it go */
     stopFileMotion(a: Actor | null = this.deps.selected()): void {
         if (!a?.fileMotion) return;
         if (this.playingNow) this.pause();
-        this.detach(a);
-        a.fileMotion = null;
+        this.dropFileMotion(a);
         if (!this.deps.actors().some((b) => b.fileMotion)) this.frame = 0;
         this.render();
+    }
+
+    /** Her opened motion comes off her, and (unless `keepMedia`) the camera and music that came with it go */
+    private dropFileMotion(a: Actor, keepMedia = false): void {
+        const gone = a.fileMotion;
+        if (!gone) return;
+        this.detach(a);
+        a.fileMotion = null;
+        if (!keepMedia) this.deps.media.release({ actor: a.id, motion: motionKey(gone) });
     }
 
     /** 「取出这一帧」: the pose the selected one shows now goes to the editor */
@@ -642,10 +651,7 @@ export class TimelineUi {
         if (!a || !rig || (!a.fileMotion && !this.playingNow)) return;
         const pose = rig.readPose();
         if (this.playingNow) this.pause();
-        if (a.fileMotion) {
-            this.detach(a);
-            a.fileMotion = null;
-        }
+        this.dropFileMotion(a);
         this.deps.editor.replace(pose, "take");
         this.render();
         toast("这一帧的姿势已经取出来，可以接着改了");
@@ -654,9 +660,9 @@ export class TimelineUi {
     /** Her model is about to go (removed, or a different one): stop what plays on her */
     forget(a: Actor): void {
         if (this.playingNow) this.pause();
+        this.dropFileMotion(a);
         this.detach(a);
         a.handle = null;
-        a.fileMotion = null;
         this.selected = null;
         this.render();
     }

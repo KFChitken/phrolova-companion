@@ -1,7 +1,9 @@
 // What a dance comes with besides the motion: the camera (an MMD camera .vmd) and the music. Both go by the
 // timeline's playhead, so they stay with the dance the way its author lined them up; each can be switched off or
 // taken away on its own. While the camera is followed the view is the dance's camera; dragging the view (or any of
-// the framing buttons) leaves it where it is and hands it back to the mouse.
+// the framing buttons) leaves it where it is and hands it back to the mouse. A camera or song that came with someone's
+// dance belongs to it: when she stops dancing it (another motion, a pose, 新动作…), they go too. One opened on its own
+// (a camera file, 「音乐…」) stays until it is taken away.
 import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeCameraAnimation";
 
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
@@ -22,6 +24,14 @@ const MIME: Record<string, string> = {
     ".flac": "audio/flac"
 };
 
+/** The dance a camera or song came with: someone (by her id) and the motion she dances (its ref, else its name) */
+export interface MediaOwner {
+    actor: number;
+    motion: string;
+}
+
+const sameOwner = (a: MediaOwner | null, b: MediaOwner | null): boolean => !!a && !!b && a.actor === b.actor && a.motion === b.motion;
+
 export interface StageCamera {
     name: string;
     /** The file it came from (null: the camera track of a motion) */
@@ -29,6 +39,8 @@ export interface StageCamera {
     animation: MmdAnimation;
     /** Its length in frames */
     frames: number;
+    /** The dance it came with (null: opened on its own) */
+    owner: MediaOwner | null;
 }
 
 export interface StageMusic {
@@ -38,6 +50,8 @@ export interface StageMusic {
     url: string;
     /** Its length in frames */
     frames: number;
+    /** The dance it came with (null: opened on its own) */
+    owner: MediaOwner | null;
 }
 
 /** Music further off the playhead than this (seconds) jumps to it; closer, it catches up by playing a little faster or slower */
@@ -80,14 +94,36 @@ export class StageMedia {
         return this.music ? this.offset + this.music.frames : 0;
     }
 
+    // ---------- whose dance they came with ----------
+
+    /** The camera / music on the stage now belong to this dance (the same file came with it) */
+    bind(kind: "camera" | "music", owner: MediaOwner | null): void {
+        const it = kind === "camera" ? this.camera : this.music;
+        if (it) it.owner = owner;
+    }
+
+    /** She stopped dancing it: the camera and music that came with that dance go. Returns what went. */
+    release(owner: MediaOwner): ("camera" | "music")[] {
+        const gone: ("camera" | "music")[] = [];
+        if (this.camera && sameOwner(this.camera.owner, owner)) {
+            this.clearCamera();
+            gone.push("camera");
+        }
+        if (this.music && sameOwner(this.music.owner, owner)) {
+            this.clearMusic();
+            gone.push("music");
+        }
+        return gone;
+    }
+
     // ---------- camera ----------
 
-    setCamera(name: string, animation: MmdAnimation, ref: string | null): void {
+    setCamera(name: string, animation: MmdAnimation, ref: string | null, owner: MediaOwner | null = null): void {
         this.dropHandle();
         const handle = this.mmdCamera.createRuntimeAnimation(animation);
         this.mmdCamera.setRuntimeAnimation(handle);
         this.handle = handle;
-        this.camera = { name, ref, animation, frames: Math.max(1, animation.cameraTrack.endFrame) };
+        this.camera = { name, ref, animation, frames: Math.max(1, animation.cameraTrack.endFrame), owner };
         this.follow = true;
         this.apply();
         this.changed();
@@ -156,7 +192,7 @@ export class StageMedia {
     // ---------- music ----------
 
     /** Music from a file's bytes; false when it cannot be played */
-    async setMusic(name: string, ref: string, data: Uint8Array, ext: string): Promise<boolean> {
+    async setMusic(name: string, ref: string, data: Uint8Array, ext: string, owner: MediaOwner | null = null): Promise<boolean> {
         const url = URL.createObjectURL(new Blob([data.slice().buffer], { type: MIME[ext] ?? "audio/*" }));
         const audio = new Audio();
         audio.preload = "auto";
@@ -186,7 +222,7 @@ export class StageMedia {
             return false;
         }
         this.dropMusic();
-        this.music = { name, ref, audio, url, frames: Math.round(audio.duration * FPS) };
+        this.music = { name, ref, audio, url, frames: Math.round(audio.duration * FPS), owner };
         this.musicOn = true;
         this.offset = 0;
         this.changed();
