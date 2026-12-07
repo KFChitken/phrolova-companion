@@ -191,6 +191,15 @@ export interface FolderListing {
  * One folder of a tab, the way the library browses a big pack: the folders in it (with how many files each holds)
  * and its own files, not everything at once. Presets and screenshots have no folders.
  */
+/** Nothing in it (hidden files aside) */
+function emptyFolder(dir: string): boolean {
+    try {
+        return readdirSync(dir).every((n) => n.startsWith("."));
+    } catch {
+        return false;
+    }
+}
+
 export function listFolder(root: string, kind: LibraryKind, rel: string): FolderListing {
     let folder = LIBRARY_DEPTH[kind] > 0 ? rel : "";
     let dir = libraryFolder(root, kind, folder);
@@ -218,7 +227,9 @@ export function listFolder(root: string, kind: LibraryKind, rel: string): Folder
         if (entry.isDirectory()) {
             if (depth < LIBRARY_DEPTH[kind] && !SKIP_FOLDERS.has(name)) {
                 const count = countFiles(file, exts, LIBRARY_DEPTH[kind] - depth - 1);
-                if (count) folders.push({ name, path: folder ? `${folder}/${name}` : name, count });
+                // a folder with none of these in it is someone's textures or the like; one with nothing at all was
+                // just made here (新建文件夹), to drag things into
+                if (count || emptyFolder(file)) folders.push({ name, path: folder ? `${folder}/${name}` : name, count });
             }
             continue;
         }

@@ -3,6 +3,7 @@ import { readOutfitChoice, type OutfitChoice } from "./outfits.ts";
 // Its settings live in userData/workshop.json, apart from config.json; nothing here changes the pet.
 // Pure data and checks (no Electron / Babylon) so the main process, the window and the tests share them.
 
+import type { BundleInfo } from "./bundle.ts";
 import { HOME_PLACE, MAX_CAST, normalizePlacement, type Placement } from "./cast.ts";
 import type { ChestMode, ChestStrength } from "./chest.ts";
 import type { ArmPose } from "./config.ts";
@@ -700,6 +701,8 @@ export interface LibraryItem {
     /** There is a picture beside it (or, for a screenshot, it is one) */
     hasThumb: boolean;
     mtime: number;
+    /** A motion: what opens with it (named like it or copied for it) and whether 「存进这个动作」 kept changes for it */
+    extras?: { camera: boolean; music: boolean; faces: number; tweak: boolean };
 }
 
 /** A folder inside 姿势 / 动作, as the library shows it */
@@ -709,6 +712,8 @@ export interface LibraryFolder {
     path: string;
     /** Poses / motions in it and in the folders inside it */
     count: number;
+    /** It is one dance (or one pose for a few people) with what goes with it: shown as one item */
+    bundle?: BundleInfo | null;
 }
 
 /** One folder of a tab: the folders in it, then its own files */

@@ -6,10 +6,15 @@
 // A dance opens with what came with it in its folder: the camera, a face / lip-sync file (played on top) and the music.
 // A folder holding a dance for several people (one file per dancer: A / B, 1P / 2P, 左 / 右) offers 「一键分给大家」;
 // the 组合 tab keeps whole stages (see combo.ts).
+// A folder that is one dance (no folders of poses / motions inside, see shared/bundle.ts) shows as one item: a click
+// opens it (with several dancers, a sheet asks who dances which file). 「＋」 makes folders, opens a file from
+// anywhere, imports a downloaded MMD project folder and finds lost cameras / music; items and folders are dragged onto
+// a folder (or the path bar) to move them. 大图 / 列表 shows big pictures or one row each.
 import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 
 import type { CompanionApi } from "../../../preload/index";
 import { type FolderPart, type FolderParts, guessParts, matchFaces, MAX_PARTS, type PartGuess, SCHEME_LABEL } from "../../../shared/dancers";
+import type { BundleInfo } from "../../../shared/bundle";
 import { clonePose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
@@ -33,6 +38,7 @@ import { animationPose, faceOnly, motionContent, motionFile, poseFile, readMotio
 import type { MediaOwner, StageMedia } from "./media";
 import type { Rig } from "./rig";
 import type { WorkshopScene } from "./scene";
+import { askName, chooseDancers, importSheet } from "./sheets";
 import type { TimelineUi } from "./timelineUi";
 import { el, toast } from "./ui";
 
@@ -72,6 +78,8 @@ export interface LibraryDeps {
     cast: Cast;
     /** The 组合 tab */
     combos: Combos;
+    /** The wardrobe (who can come on for a dance with more people than the stage has) */
+    models: () => { path: string; name: string; missing?: boolean }[];
 }
 
 const SAVE_LABEL: Record<LibraryKind, { placeholder: string; button: string; empty: string }> = {
@@ -89,6 +97,7 @@ const FILTER_FROM = 24;
 /** Pictures kept in memory (each is a small data: URL) */
 const THUMB_CACHE = 800;
 const FOLDER_KEY = "workshop.libraryFolder";
+const VIEW_KEY = "workshop.libraryView";
 
 /** Two dances that are the same one (a camera or song that came with it) */
 const sameMedia = (a: MediaOwner | null, b: MediaOwner | null): boolean => !!a && !!b && a.actor === b.actor && a.motion === b.motion;
@@ -130,8 +139,12 @@ export class Library {
     private dancers: { kind: "pose" | "motion"; folder: string; bodies: FolderPart[]; faces: FolderPart[]; guess: PartGuess } | null = null;
     /** What openFile would have said (quiet: several files are being opened at once) */
     private note = "";
-    private recoverRow = document.getElementById("lib-recover-row")!;
-    private recoverBtn = document.getElementById("lib-recover") as HTMLButtonElement;
+    private viewBtn = document.getElementById("lib-view") as HTMLButtonElement;
+    private addBtn = document.getElementById("lib-add") as HTMLButtonElement;
+    /** 大图 or 列表, per tab (kept across restarts) */
+    private view: Record<LibraryKind, "grid" | "list"> = { pose: "grid", motion: "list", combo: "grid", preset: "list", shot: "grid" };
+    /** What is being dragged to a folder */
+    private dragging: { rel: string; folder: boolean; name: string } | null = null;
     /** What 「找回镜头、表情和音乐」 found last (shown above the 动作 list until closed) */
     private report = document.getElementById("lib-report")!;
     private reportOpen = false;
@@ -146,10 +159,17 @@ export class Library {
             if (e.key === "Enter") void this.saveCurrent();
         });
         this.nameBox.addEventListener("input", () => this.disarm());
-        document.getElementById("lib-import")!.addEventListener("click", () => void this.importFile());
         this.assignBar.addEventListener("click", () => void this.assign());
-        this.recoverBtn.addEventListener("click", () => this.recoverMenu());
-        document.getElementById("lib-reveal")!.addEventListener("click", () => deps.api.reveal(this.kind, this.folder[this.kind] || undefined));
+        this.addBtn.addEventListener("click", () => this.addMenu());
+        this.viewBtn.addEventListener("click", () => {
+            this.view[this.kind] = this.view[this.kind] === "grid" ? "list" : "grid";
+            try {
+                localStorage.setItem(VIEW_KEY, JSON.stringify(this.view));
+            } catch {
+                // storage off: back to the default next time
+            }
+            this.render();
+        });
         this.filterBox.addEventListener("input", () => this.render());
         this.filterBox.addEventListener("keydown", (e) => {
             if (e.key === "Escape" && this.filterBox.value) {
@@ -160,6 +180,12 @@ export class Library {
         try {
             const saved = JSON.parse(localStorage.getItem(FOLDER_KEY) ?? "{}") as Record<string, unknown>;
             for (const k of ["pose", "motion"] as const) if (typeof saved[k] === "string") this.folder[k] = saved[k];
+        } catch {
+            // nothing kept yet
+        }
+        try {
+            const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "{}") as Record<string, unknown>;
+            for (const k of Object.keys(this.view) as LibraryKind[]) if (v[k] === "grid" || v[k] === "list") this.view[k] = v[k];
         } catch {
             // nothing kept yet
         }
@@ -177,7 +203,6 @@ export class Library {
         const label = SAVE_LABEL[kind];
         this.nameBox.placeholder = label.placeholder;
         this.nameBox.hidden = kind === "shot";
-        this.recoverRow.hidden = kind !== "motion";
         this.report.hidden = kind !== "motion" || !this.reportOpen;
         this.disarm();
         this.filterBox.value = "";
@@ -355,13 +380,20 @@ export class Library {
         const items = q ? this.items.filter((i) => i.name.toLowerCase().includes(q)) : this.items;
         this.thumbObserver.disconnect();
         this.thumbQueue.clear();
+        this.list.classList.toggle("list", this.view[kind] === "list");
+        this.viewBtn.textContent = this.view[kind] === "list" ? "▦" : "☰";
+        this.viewBtn.title = this.view[kind] === "list" ? "换成大图" : "换成列表（收起预览图）";
         if (!folders.length && !items.length) {
             const text = q ? `这个文件夹里没有名字带「${this.filterBox.value.trim()}」的` : folder ? "这个文件夹是空的。" : SAVE_LABEL[kind].empty;
             this.list.replaceChildren(el("div", { cls: "lib-empty", textContent: text }));
             return;
         }
-        const nodes: HTMLElement[] = folders.map((f) => this.folderNode(f));
-        if (folders.length && items.length) nodes.push(el("div", { cls: "lib-sep" }));
+        // folders that are one dance go with the files (they open like them); ordinary folders first
+        const plain = folders.filter((f) => !f.bundle);
+        const dances = folders.filter((f) => f.bundle);
+        const nodes: HTMLElement[] = plain.map((f) => this.folderNode(f));
+        if (plain.length && (dances.length || items.length)) nodes.push(el("div", { cls: "lib-sep" }));
+        for (const f of dances) nodes.push(this.bundleNode(f, f.bundle!));
         for (const item of items) nodes.push(this.itemNode(item));
         if (this.truncated) nodes.push(el("div", { cls: "lib-empty", textContent: "这个文件夹里的文件太多，只列出了前一部分。可以把它们分到几个子文件夹里。" }));
         this.list.replaceChildren(...nodes);
@@ -377,12 +409,16 @@ export class Library {
         const trail = folderTrail(folder);
         const crumb = (name: string, path: string, here: boolean): HTMLElement => {
             const b = el("button", { cls: here ? "crumb here" : "crumb", textContent: name, title: here ? folder : `回到「${name}」` });
-            if (!here) b.addEventListener("click", () => void this.goTo(path));
+            if (!here) {
+                b.addEventListener("click", () => void this.goTo(path));
+                this.dropTarget(b, path);
+            }
             return b;
         };
         const parent = trail.length > 1 ? trail[trail.length - 2]!.path : "";
         const up = el("button", { cls: "crumb up", textContent: "‹", title: "上一层" });
         up.addEventListener("click", () => void this.goTo(parent));
+        this.dropTarget(up, parent);
         // the way back up stays put; a long path scrolls, showing its end (where you are)
         const path = el("div", { cls: "trail" }, crumb(SAVE_LABEL_SHORT[this.kind], "", false));
         for (const [i, t] of trail.entries()) {
@@ -397,14 +433,298 @@ export class Library {
             "div",
             { cls: "lib-folder", title: `${f.path}\n${f.count} 个`, data: { path: f.path } },
             el("span", { cls: "name", textContent: f.name }),
-            el("span", { cls: "count", textContent: `📁 ${f.count} 个` })
+            el("span", { cls: "count", textContent: f.count ? `📁 ${f.count} 个` : "📁 空的（把东西拖进来）" })
         );
         node.addEventListener("click", () => void this.goTo(f.path));
         node.addEventListener("contextmenu", (e) => {
             e.preventDefault();
-            this.deps.api.reveal(this.kind, f.path);
+            void this.folderMenu(f, e.clientX, e.clientY);
         });
+        this.dragSource(node, f.path, true, f.name);
+        this.dropTarget(node, f.path);
         return node;
+    }
+
+    /** A folder that is one dance: shown like an item (its picture, what is in it), opened with a click */
+    private bundleNode(f: LibraryFolder, b: BundleInfo): HTMLElement {
+        const kind = this.kind;
+        const thumb = el("div", { cls: "thumb", textContent: b.people > 1 ? "👥" : ICON[kind] }, this.marks(bundleMarks(b)));
+        const what = `${b.people > 1 ? `${b.people} 个人的` : ""}${kind === "pose" ? "姿势" : "动作"}`;
+        const node = el(
+            "div",
+            {
+                cls: "lib-item bundle",
+                title: `${f.path}\n一个${what}（文件夹）：点一下打开${b.people > 1 ? "，先选谁跳哪个" : ""}\n右键：选角色打开 / 看里面的文件 / 当成普通文件夹`,
+                data: { bundle: f.path, name: f.name, ...(b.thumb ? { thumb: b.thumb } : {}) }
+            },
+            thumb,
+            el("div", { cls: "name", textContent: f.name }),
+            this.marks(bundleMarks(b))
+        );
+        if (b.thumb) {
+            const cached = this.thumbCache.get(`${kind}:${b.thumb}:0`);
+            if (cached !== undefined) this.setThumb(thumb, cached);
+            else this.thumbObserver.observe(node);
+        }
+        node.addEventListener("click", () => void this.openBundle(f, false));
+        node.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            this.bundleMenu(f, e.clientX, e.clientY);
+        });
+        this.dragSource(node, f.path, true, f.name);
+        this.dropTarget(node, f.path);
+        return node;
+    }
+
+    /** Small marks of what goes with an item (shown on its picture, or after its name in 列表) */
+    private marks(list: string[]): HTMLElement {
+        return el("span", { cls: "marks" }, ...list.map((m) => el("span", { cls: "mark", textContent: m })));
+    }
+
+    // ---------- moving things into folders by dragging ----------
+
+    private dragSource(node: HTMLElement, rel: string, folder: boolean, name: string): void {
+        if (!HAS_FOLDERS[this.kind]) return;
+        node.draggable = true;
+        node.addEventListener("dragstart", (e) => {
+            this.dragging = { rel, folder, name };
+            e.dataTransfer?.setData("text/plain", name);
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        });
+        node.addEventListener("dragend", () => {
+            this.dragging = null;
+            for (const n of Array.from(document.querySelectorAll(".drop"))) n.classList.remove("drop");
+        });
+    }
+
+    private dropTarget(node: HTMLElement, to: string): void {
+        if (!HAS_FOLDERS[this.kind]) return;
+        const ok = (): boolean => !!this.dragging && this.dragging.rel !== to;
+        node.addEventListener("dragover", (e) => {
+            if (!ok()) return;
+            e.preventDefault();
+            node.classList.add("drop");
+        });
+        node.addEventListener("dragleave", () => node.classList.remove("drop"));
+        node.addEventListener("drop", (e) => {
+            node.classList.remove("drop");
+            const d = this.dragging;
+            this.dragging = null;
+            if (!d || d.rel === to) return;
+            e.preventDefault();
+            void this.moveTo(d, to);
+        });
+    }
+
+    /** Move a file (with what goes with it) or a folder into the folder `to` ("" the tab's top) */
+    async moveTo(d: { rel: string; folder: boolean; name: string }, to: string): Promise<void> {
+        const r = await this.deps.api.move(this.kind, d.rel, to, d.folder);
+        if ("error" in r) {
+            toast(`没挪成：${r.error}`, 4200);
+            return;
+        }
+        const where = to ? to.split("/").pop() : SAVE_LABEL_SHORT[this.kind];
+        toast(`「${d.name}」挪到了「${where}」${d.folder ? "" : "（跟它一起的镜头、表情、音乐和图片也一起挪了）"}`, 3600);
+        await this.refresh();
+    }
+
+    // ---------- 「＋」 ----------
+
+    private addMenu(): void {
+        const kind = this.kind;
+        const entries: [string, () => void][] = [];
+        if (HAS_FOLDERS[kind]) entries.push(["📁 新建文件夹…", () => void this.newFolder()]);
+        if (kind === "pose" || kind === "motion") entries.push(["📂 打开 .vpd / .vmd…", () => void this.importFile()]);
+        if (kind === "motion") {
+            entries.push(["📦 导入 MMD 项目文件夹…", () => void this.importProject()]);
+            entries.push(["🔎 找回镜头、表情和音乐（在下载、桌面、文稿里找）", () => void this.recover({})]);
+            entries.push(["🔎 找回镜头、表情和音乐（选一个文件夹找）…", () => void this.recover({ pick: true })]);
+        }
+        entries.push(["在访达中打开这个文件夹", () => this.deps.api.reveal(kind, this.folder[kind] || undefined)]);
+        const r = this.addBtn.getBoundingClientRect();
+        this.popMenu(entries, r.left, r.bottom + 4);
+    }
+
+    async newFolder(): Promise<void> {
+        const kind = this.kind;
+        const here = this.folder[kind];
+        const name = await askName("新建文件夹", `建在「${here || SAVE_LABEL_SHORT[kind]}」里。把动作或姿势拖到文件夹上就能挪进去；里面没有子文件夹的文件夹会当成一个动作显示。`);
+        if (!name) return;
+        const r = await this.deps.api.mkdir(kind, here, name);
+        if ("error" in r) {
+            toast(`没建成：${r.error}`, 4200);
+            return;
+        }
+        toast(`建好了文件夹「${name}」`);
+        await this.refresh();
+    }
+
+    /** 导入 MMD 项目: pick a downloaded dance's folder, say what each file is, copy it in as one folder of 动作 */
+    async importProject(): Promise<void> {
+        const scan = await this.deps.api.scanProject();
+        if (!scan) return;
+        if ("error" in scan) {
+            toast(scan.error, 4200);
+            return;
+        }
+        const into = this.kind === "motion" ? this.folder.motion : "";
+        const pick = await importSheet(scan, into);
+        if (!pick) return;
+        const r = await this.deps.api.importProject(pick);
+        if ("error" in r) {
+            toast(`没导入成：${r.error}`, 5000);
+            return;
+        }
+        if (this.kind !== "motion") this.show("motion");
+        await this.goTo(into);
+        const sets = Object.values(pick.roles).filter((x) => x.kind === "scene" || x.kind === "prop").length;
+        toast(`导入好了「${r.folder.split("/").pop()}」：复制了 ${r.copied} 个文件，原来的没动。点它就能打开${sets ? `；场景/道具 ${sets} 个先存着` : ""}`, 6000);
+    }
+
+    // ---------- folders' right-click menus ----------
+
+    private async folderMenu(f: LibraryFolder, x: number, y: number): Promise<void> {
+        const could = await this.deps.api.couldBundle(this.kind, f.path);
+        const entries: [string, () => void][] = [["打开", () => void this.goTo(f.path)]];
+        if (could)
+            entries.push([
+                "当成一个动作",
+                () =>
+                    void this.deps.api.markFolder(this.kind, f.path, "bundle").then(() => {
+                        toast(`「${f.name}」当成一个动作了：点一下就打开`);
+                        void this.refresh();
+                    })
+            ]);
+        entries.push(["在访达中显示", () => this.deps.api.reveal(this.kind, f.path)]);
+        this.popMenu(entries, x, y);
+    }
+
+    private bundleMenu(f: LibraryFolder, x: number, y: number): void {
+        const entries: [string, () => void][] = [
+            ["打开", () => void this.openBundle(f, false)],
+            ["选角色打开…", () => void this.openBundle(f, true)],
+            ["看里面的文件", () => void this.goTo(f.path)],
+            [
+                "当成普通文件夹",
+                () =>
+                    void this.deps.api.markFolder(this.kind, f.path, "folder").then(() => {
+                        toast(`「${f.name}」当成普通文件夹了：点进去看里面的文件（右键可以改回来）`, 4200);
+                        void this.refresh();
+                    })
+            ],
+            ["在访达中显示", () => this.deps.api.reveal(this.kind, f.path)]
+        ];
+        this.popMenu(entries, x, y);
+    }
+
+    // ---------- opening a folder that is one dance ----------
+
+    /**
+     * One dancer: her file opens on the selected person, with the folder's camera, face files and music. Several (or
+     * 选角色打开): a sheet asks who dances which file (people may be added), then each one's file and face files go to
+     * her, and the camera and music come with the first.
+     */
+    async openBundle(f: LibraryFolder, choose: boolean): Promise<void> {
+        const kind = this.kind;
+        if (kind !== "pose" && kind !== "motion") return;
+        const parts = await this.deps.api.parts(kind, f.path);
+        if (!parts || !parts.bodies.length) {
+            toast(`「${f.name}」里没找到能跳的动作`);
+            void this.refresh();
+            return;
+        }
+        const cast = this.deps.cast;
+        const people = cast.actors.filter((a) => a.rig && !a.member.hidden);
+        if (!people.length) {
+            toast("先打开一个模型");
+            return;
+        }
+        const sets = parts.sets?.length ? `场景/道具 ${parts.sets.length} 个先存着，台上显示下一步做` : "";
+        if (parts.bodies.length === 1 && !choose) {
+            const body = parts.bodies[0]!;
+            const r = await this.deps.api.read(kind, body.file);
+            if (!r || "preset" in r) {
+                toast(`「${body.name}」打不开`);
+                return;
+            }
+            const opened = await this.openFile(r as FileData, true);
+            if (opened !== true) return;
+            if (!f.bundle?.thumb) this.thumbLater({ kind, name: body.name, file: body.file, folder: f.path, thumb: null, hasThumb: false, mtime: 0 });
+            toast([this.note || `打开了「${f.name}」`, sets].filter((x) => x).join("；"), sets ? 7000 : 5000);
+            return;
+        }
+        // who dances which: the selected person first when there is one file, else everyone in stage order
+        const ordered = parts.bodies.length > 1 ? people : [...people].sort((a, b) => (a === cast.selected ? -1 : b === cast.selected ? 1 : 0));
+        const choice = await chooseDancers({
+            title: `「${f.name}」：谁跳哪个`,
+            sub:
+                parts.bodies.length > 1
+                    ? `这里有 ${parts.bodies.length} 个人的${kind === "pose" ? "姿势" : "动作"}。给每个文件选台上的人，或者加一个人上台。${parts.set ? "镜头和音乐跟第一个人走。" : ""}`
+                    : "选谁来跳。",
+            parts: parts.bodies,
+            people: ordered.map((a) => ({ id: a.id, name: cast.nameOf(a), color: a.color })),
+            models: this.deps
+                .models()
+                .filter((m) => !m.missing)
+                .map((m) => ({ path: m.path, name: m.name })),
+            model: cast.selected?.member.path ?? null
+        });
+        if (!choice) return;
+        await this.giveParts(kind, f.name, parts, choice, sets);
+    }
+
+    /** Each chosen file to its person (adding people first), her face files on top; everyone lines up as the files say */
+    private async giveParts(
+        kind: "pose" | "motion",
+        title: string,
+        parts: FolderParts,
+        choice: ({ actor: number } | { add: string } | null)[],
+        extra: string
+    ): Promise<void> {
+        const cast = this.deps.cast;
+        const back = cast.selected;
+        const pairs: { part: FolderPart; a: Actor }[] = [];
+        const failed: string[] = [];
+        for (const [i, c] of choice.entries()) {
+            const part = parts.bodies[i]!;
+            if (!c) continue;
+            let a: Actor | null = null;
+            if ("actor" in c) a = cast.actors.find((x) => x.id === c.actor) ?? null;
+            else a = await cast.add(c.add);
+            if (a?.rig) pairs.push({ part, a });
+            else failed.push(part.name);
+        }
+        const read = async (file: string): Promise<FileData | null> => {
+            const f = await this.deps.api.read(kind, file);
+            return f && !("preset" in f) ? (f as FileData) : null;
+        };
+        const given: string[] = [];
+        let first = "";
+        for (const [i, { part, a }] of pairs.entries()) {
+            cast.select(a);
+            const f = await read(part.file);
+            if (!f || (await this.openFile(f, true)) !== true) {
+                failed.push(part.name);
+                continue;
+            }
+            if (i === 0 && this.note) first = this.note;
+            given.push(`${cast.nameOf(a)}「${part.name}」`);
+            for (const face of parts.faces) {
+                if (!face.person || face.person !== part.person || parts.bodies.length === 1) continue;
+                const ff = await read(face.file);
+                if (ff) await this.openFile(ff, true);
+            }
+        }
+        if (back && cast.actors.includes(back)) cast.select(back);
+        const people = pairs.map((p) => p.a);
+        const spread = people.length > 1 && this.ownSpots(people);
+        if (spread) cast.lineUp("motion", true);
+        const msg = [`「${title}」分好了：${given.join("，")}`];
+        if (first) msg.push(first);
+        if (spread) msg.push("动作里写好了各自的站位，大家站回了台子中间");
+        if (failed.length) msg.push(`${nameList(failed.map((x) => `「${x}」`))} 没放成`);
+        if (extra) msg.push(extra);
+        toast(msg.join("；"), 7000);
     }
 
     private itemNode(item: LibraryItem): HTMLElement {
@@ -419,6 +739,12 @@ export class Library {
             thumb,
             el("div", { cls: "name", textContent: item.name })
         );
+        const m = item.extras ? itemMarks(item.extras) : [];
+        if (m.length) {
+            thumb.append(this.marks(m));
+            node.append(this.marks(m));
+        }
+        this.dragSource(node, item.file, false, item.name);
         if (item.hasThumb) {
             const cached = this.thumbCache.get(this.thumbKey(item));
             if (cached !== undefined) this.setThumb(thumb, cached);
@@ -458,24 +784,31 @@ export class Library {
         const kind = this.kind;
         const nodes = [...this.thumbQueue].slice(0, 24);
         const byFile = new Map(this.items.map((i) => [i.file, i]));
-        const batch = nodes.map((n) => byFile.get(n.dataset["file"] ?? "")).filter((i): i is LibraryItem => !!i);
+        // an item's picture, or the picture a folder that is one dance shows (mtime 0: kept until the list changes)
+        const batch = nodes
+            .map((n) => {
+                const item = byFile.get(n.dataset["file"] ?? "");
+                if (item) return { node: n, rel: item.file, key: this.thumbKey(item) };
+                const rel = n.dataset["thumb"];
+                return rel ? { node: n, rel, key: `${kind}:${rel}:0` } : null;
+            })
+            .filter((x): x is { node: HTMLElement; rel: string; key: string } => !!x);
         for (const n of nodes) {
             this.thumbQueue.delete(n);
             this.thumbObserver.unobserve(n);
         }
         let urls: (string | null)[] = [];
         try {
-            urls = batch.length ? await this.deps.api.thumbs(kind, batch.map((i) => i.file)) : [];
+            urls = batch.length ? await this.deps.api.thumbs(kind, batch.map((b) => b.rel)) : [];
         } catch {
             // the window is closing
         }
         this.thumbTimer = 0;
         if (kind !== this.kind) return;
-        for (const [i, item] of batch.entries()) {
+        for (const [i, b] of batch.entries()) {
             const url = urls[i] ?? null;
-            this.thumbCache.set(this.thumbKey(item), url);
-            const node = nodes.find((n) => n.dataset["file"] === item.file);
-            if (node?.isConnected) this.setThumb(node.querySelector<HTMLElement>(".thumb")!, url);
+            this.thumbCache.set(b.key, url);
+            if (b.node.isConnected) this.setThumb(b.node.querySelector<HTMLElement>(".thumb")!, url);
         }
         while (this.thumbCache.size > THUMB_CACHE) this.thumbCache.delete(this.thumbCache.keys().next().value!);
         if (this.thumbQueue.size) this.thumbTimer = window.setTimeout(() => void this.loadThumbs(), 0);
@@ -531,20 +864,6 @@ export class Library {
 
     // ---------- 找回镜头、表情和音乐 ----------
 
-    private recoverMenu(): void {
-        if (this.recovering) return;
-        const r = this.recoverBtn.getBoundingClientRect();
-        this.popMenu(
-            [
-                ["在「下载」「桌面」「文稿」里找", () => void this.recover({})],
-                ["选一个文件夹找…", () => void this.recover({ pick: true })]
-            ],
-            r.left,
-            r.top,
-            true
-        );
-    }
-
     /**
      * The motions of 动作 that lost their camera and music (or the one `only`): their original download is looked for in
      * 下载 / 桌面 / 文稿 (or a folder the user picks), and its camera and music are copied next to them.
@@ -555,9 +874,7 @@ export class Library {
             return;
         }
         this.recovering = true;
-        const label = this.recoverBtn.textContent;
-        this.recoverBtn.disabled = true;
-        this.recoverBtn.textContent = "🔎 正在找…";
+        this.addBtn.textContent = "…";
         if (!opts.pick) toast(name ? `正在找「${name}」原来的镜头、表情和音乐…` : "正在「下载」「桌面」「文稿」里找原来下载的舞蹈…文件多的话要等一会儿", 6000);
         let r: RecoverReport | { error: string } | null = null;
         try {
@@ -566,8 +883,7 @@ export class Library {
             r = { error: e instanceof Error ? e.message : String(e) };
         } finally {
             this.recovering = false;
-            this.recoverBtn.disabled = false;
-            this.recoverBtn.textContent = label;
+            this.addBtn.textContent = "＋";
         }
         if (!r) return; // no folder picked
         if ("error" in r) {
@@ -618,7 +934,7 @@ export class Library {
         if (r.unreadable.length) tips.push(`${r.unreadable.map((u) => `「${u}」`).join("")}不让读：在 系统设置 → 隐私与安全性 → 文件和文件夹 里允许这个 app 访问，再找一次`);
         if (r.missing.length) {
             if (r.archives) tips.push(`${where}里有 ${r.archives} 个 .rar / .7z 压缩包，看不到里面：没找到的可能在里面，先解压再找一次`);
-            tips.push("原来下载的文件可能已经删了；在别的地方的话，点下面「找回镜头、表情和音乐…」→「选一个文件夹找…」，或者右键动作「配镜头、表情、音乐…」自己选");
+            tips.push("原来下载的文件可能已经删了；在别的地方的话，点上面「＋」→「找回镜头、表情和音乐（选一个文件夹找）…」，或者右键动作「配镜头、表情、音乐…」自己选");
         }
         if (r.capped) tips.push("文件太多，没找完：可以「选一个文件夹找…」只找放舞蹈的那个文件夹");
         for (const t of tips) parts.push(el("div", { cls: "tip", textContent: t }));
@@ -1109,3 +1425,24 @@ export class Library {
 }
 
 const SAVE_LABEL_SHORT: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", combo: "组合", preset: "预设", shot: "截图" };
+
+/** Marks on a motion: what opens with it */
+function itemMarks(x: NonNullable<LibraryItem["extras"]>): string[] {
+    const out: string[] = [];
+    if (x.camera) out.push("镜头");
+    if (x.music) out.push("音乐");
+    if (x.faces) out.push(x.faces > 1 ? `表情×${x.faces}` : "表情");
+    if (x.tweak) out.push("调整");
+    return out;
+}
+
+/** Marks on a folder that is one dance */
+function bundleMarks(b: BundleInfo): string[] {
+    const out: string[] = [];
+    if (b.people > 1) out.push(`${b.people} 人`);
+    if (b.camera) out.push("镜头");
+    if (b.music) out.push("音乐");
+    if (b.faces) out.push("表情");
+    if (b.sets) out.push(`场景/道具 ${b.sets}`);
+    return out;
+}

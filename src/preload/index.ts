@@ -27,6 +27,7 @@ import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
+import type { ProjectImport, ProjectScan } from "../shared/bundle";
 import type { AttachReply, LibraryKind, LibraryListing, RecoverReport, SavedTweak, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
@@ -183,6 +184,18 @@ const workshop = {
     attach: (target: { rel?: string; ref?: string | null } = {}): Promise<AttachReply | { error: string } | null> => ipcRenderer.invoke("workshop:attach", target),
     /** 「存进这个动作」: keep what was changed while a motion of 动作 (by its ref) played; nothing changed: take it away */
     saveTweak: (ref: string, tweak: SavedTweak): Promise<{ saved: boolean } | { error: "gone" | "outside" }> => ipcRenderer.invoke("workshop:save-tweak", ref, tweak),
+    /** 新建文件夹 in 姿势 / 动作 (`parent` "" for the top) */
+    mkdir: (kind: LibraryKind, parent: string, name: string): Promise<{ folder: string } | { error: string }> => ipcRenderer.invoke("workshop:mkdir", kind, parent, name),
+    /** Move a listed file (with what goes with it) or a folder (`folder` true) into the folder `to` ("" the top) */
+    move: (kind: LibraryKind, rel: string, to: string, folder: boolean): Promise<{ moved: string } | { error: string }> => ipcRenderer.invoke("workshop:move", kind, rel, to, folder),
+    /** 「当成一个动作」 / 「当成普通文件夹」 */
+    markFolder: (kind: LibraryKind, rel: string, as: "bundle" | "folder"): Promise<boolean> => ipcRenderer.invoke("workshop:mark-folder", kind, rel, as),
+    /** Whether a folder could be one dance (no folders of poses / motions inside, a few of them in it) */
+    couldBundle: (kind: LibraryKind, rel: string): Promise<boolean> => ipcRenderer.invoke("workshop:could-bundle", kind, rel),
+    /** 导入 MMD 项目: pick a folder; resolves to its files with a first guess of what each is (null: cancelled) */
+    scanProject: (): Promise<ProjectScan | { error: string } | null> => ipcRenderer.invoke("workshop:scan-project"),
+    /** Copy the files given a role into a new folder of 动作 */
+    importProject: (opts: ProjectImport): Promise<{ folder: string; copied: number } | { error: string }> => ipcRenderer.invoke("workshop:import-project", opts),
     /** One folder of a tab ("" for the top): its folders and its own files; pictures come from thumbs() */
     list: (kind: LibraryKind, folder = ""): Promise<LibraryListing | null> => ipcRenderer.invoke("workshop:list", kind, folder),
     /** Small pictures (data: URLs) for listed files, null where there is none */

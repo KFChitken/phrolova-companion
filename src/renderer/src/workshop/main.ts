@@ -422,7 +422,8 @@ async function start(): Promise<void> {
         showTimeline: () => showTimeline(true),
         screenshot,
         cast,
-        combos
+        combos,
+        models: () => models
     });
 
     // ---------- the pose follows the editor ----------
