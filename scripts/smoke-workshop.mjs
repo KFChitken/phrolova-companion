@@ -177,7 +177,7 @@ function wav(seconds) {
 
 /** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, searchDir: string, settingsFile: string, modelPath: string, litePath: string, sheerPath: string, shots?: string, armAngle: (pet: any) => Promise<number>, readConfig: () => any }} t */
 export async function workshopSmoke(t) {
-    const { run, check, sleep, workshopDir, settingsFile, modelPath, litePath, sheerPath, shots } = t;
+    const { run, check, sleep, workshopDir, settingsFile, modelPath, litePath, shots } = t;
     const petArm = await t.armAngle(run.pet);
 
     const opened = run.app.waitForEvent("window");
@@ -611,6 +611,7 @@ export async function workshopSmoke(t) {
     await danceSmoke(t, ws, { click, drag, sleep });
     await groupSmoke(t, ws, { click, sleep });
     await recoverSmoke(t, ws, { click, sleep });
+    await aoSmoke(t, ws, { click, sleep });
     return ws;
 }
 
@@ -1137,8 +1138,11 @@ async function recoverSmoke(t, ws, { click, sleep }) {
         w.media.clearCamera();
         w.timeline.stopFileMotion(w.cast.actors[0]);
     });
+}
 
-    // ---- ambient occlusion on see-through and double-sided parts ----
+/** Ambient occlusion on a see-through top lying on her skin and on the inside of a skirt (on the sheer test model) */
+async function aoSmoke(t, ws, { click, sleep }) {
+    const { check, sheerPath, shots } = t;
     // 薄纱 lies a hair's breadth over her torso, see-through and facing inward (as linings do); 裙's inside shows from
     // below. The old geometry buffer took them as solid (and, at 16 bits, could not tell them from the skin under
     // them) and their hidden side's normal sent the occlusion behind them: both went dark, in patches
