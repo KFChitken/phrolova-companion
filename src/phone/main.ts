@@ -10,7 +10,7 @@ import { toSpeakText } from "../main/chat/text";
 import { Listener, type ListenOutcome, type ListenPhase } from "../renderer/src/voice/listen";
 import { VoicePlayer } from "../renderer/src/voice/player";
 import { api, ApiError, auth, readEvents } from "./api";
-import { callPause, PhoneCall, setCallPause } from "./call";
+import { callPause, callSharpness, PhoneCall, setCallPause, setCallSharpness } from "./call";
 import { microphoneOn, preferPlayback } from "./session";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -580,6 +580,7 @@ function setupChat(): { start: () => void; stop: () => void } {
             mute: $<HTMLButtonElement>("call-mute"),
             captions: $<HTMLButtonElement>("call-cc"),
             background: $<HTMLButtonElement>("call-bg"),
+            distance: $<HTMLButtonElement>("call-near"),
             hangUp: $<HTMLButtonElement>("call-end"),
             toast: (text) => {
                 const el = $("call-toast");
@@ -609,6 +610,9 @@ function setupChat(): { start: () => void; stop: () => void } {
     const pauseSelect = $<HTMLSelectElement>("call-pause");
     pauseSelect.value = String(callPause());
     pauseSelect.addEventListener("change", () => setCallPause(Number(pauseSelect.value)));
+    const sharpSelect = $<HTMLSelectElement>("call-sharp");
+    sharpSelect.value = callSharpness();
+    sharpSelect.addEventListener("change", () => setCallSharpness(sharpSelect.value === "saver" ? "saver" : "sharp"));
 
     function showListening(phase: ListenPhase): void {
         mic.classList.toggle("on", phase === "opening" || phase === "waiting" || phase === "speech");

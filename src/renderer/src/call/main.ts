@@ -1,4 +1,4 @@
-// The video call's window. Nobody sees it: it draws her from the waist up, the way the pet looks (her model,
+// The video call's window. Nobody sees it: it draws her close up, the way the pet looks (her model,
 // clothes, hidden parts, render style), on a soft background, and sends the picture and her voice to the phone.
 // Her replies in the call are spoken here (silently on the Mac) so her mouth moves with her own voice; the
 // voice itself goes to the phone with the picture, on one timeline.
@@ -8,14 +8,16 @@ import type { CompanionApi } from "../../../preload/index";
 import type { ChatEvent, PlaybackPhase } from "../../../shared/chat";
 import {
     backgroundFor,
-    CALL_HEIGHT,
+    bitsFor,
     CALL_QUALITY,
-    CALL_WIDTH,
     type CallControl,
+    type CallSize,
+    DEFAULT_DISTANCE,
     floatToPcm16,
     packAudio,
     packControl,
-    packVideo
+    packVideo,
+    validDistance
 } from "../../../shared/call";
 import { armPoseFor, chestFor, partChoiceFor } from "../../../shared/config";
 import { attachBehavior, type Behavior } from "../behavior";
@@ -45,26 +47,27 @@ const voice = new VoicePlayer({
     cut: (atMs) => control({ type: "cut", at: atMs })
 });
 
-// ---------- the picture: her canvas laid over the background, 720×1280 ----------
+// ---------- the picture: her canvas laid over the background, at the size the phone asked for ----------
 
+/** The picture's size: the phone's screen shape, as sharp as its screen (set from the call's setup) */
+let size: CallSize = { width: 720, height: 1280 };
 const out = document.createElement("canvas");
-out.width = CALL_WIDTH;
-out.height = CALL_HEIGHT;
 const g = out.getContext("2d", { alpha: false })!;
 let background = backgroundFor(null);
 
 function paintBackground(): void {
-    const grad = g.createLinearGradient(0, 0, 0, CALL_HEIGHT);
+    const { width: w, height: h } = size;
+    const grad = g.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, background.top);
     grad.addColorStop(1, background.bottom);
     g.fillStyle = grad;
-    g.fillRect(0, 0, CALL_WIDTH, CALL_HEIGHT);
+    g.fillRect(0, 0, w, h);
     // a soft light behind her head
-    const glow = g.createRadialGradient(CALL_WIDTH / 2, CALL_HEIGHT * 0.3, 10, CALL_WIDTH / 2, CALL_HEIGHT * 0.3, CALL_WIDTH * 0.75);
+    const glow = g.createRadialGradient(w / 2, h * 0.3, 10, w / 2, h * 0.3, w * 0.75);
     glow.addColorStop(0, "rgba(255,255,255,0.10)");
     glow.addColorStop(1, "rgba(255,255,255,0)");
     g.fillStyle = glow;
-    g.fillRect(0, 0, CALL_WIDTH, CALL_HEIGHT);
+    g.fillRect(0, 0, w, h);
 }
 
 // ---------- encoding ----------
@@ -80,9 +83,10 @@ function encoderConfig(c: string): VideoEncoderConfig {
     const q = CALL_QUALITY[step]!;
     return {
         codec: c,
-        width: CALL_WIDTH,
-        height: CALL_HEIGHT,
-        bitrate: q.bitrate,
+        width: size.width,
+        height: size.height,
+        bitrate: bitsFor(step, size),
+        bitrateMode: "variable",
         framerate: q.fps,
         latencyMode: "realtime",
         ...(c.startsWith("avc1") ? { avc: { format: "avc" as const } } : {})
@@ -119,7 +123,7 @@ function openEncoder(): void {
             const cfg = meta?.decoderConfig;
             if (cfg) {
                 const desc = cfg.description ? new Uint8Array(ArrayBuffer.isView(cfg.description) ? cfg.description.buffer.slice(cfg.description.byteOffset, cfg.description.byteOffset + cfg.description.byteLength) : cfg.description) : null;
-                lastConfig = { type: "config", codec: cfg.codec || c, width: CALL_WIDTH, height: CALL_HEIGHT, ...(desc?.length ? { description: base64(desc) } : {}) };
+                lastConfig = { type: "config", codec: cfg.codec || c, width: size.width, height: size.height, ...(desc?.length ? { description: base64(desc) } : {}) };
                 control(lastConfig);
             }
             const data = new Uint8Array(chunk.byteLength);
@@ -142,7 +146,8 @@ function encodeFrame(): void {
     const fps = CALL_QUALITY[step]!.fps;
     const frame = new VideoFrame(out, { timestamp: Math.round(performance.now() * 1000) });
     try {
-        encoder.encode(frame, { keyFrame: needKey || frames % (fps * 2) === 0 });
+        // a whole picture every 4 seconds (more often costs sharpness; the phone asks for one when it needs it)
+        encoder.encode(frame, { keyFrame: needKey || frames % (fps * 4) === 0 });
         needKey = false;
         frames++;
     } finally {
@@ -150,23 +155,36 @@ function encodeFrame(): void {
     }
 }
 
-// ---------- framing: from the waist up, like a video call ----------
+// ---------- framing: close up, like a video call ----------
 
-function frameBust(stage: Stage): void {
-    const head = stage.model?.runtimeBones.find((b) => b.name === "頭" || b.name === "头");
+/** Above and below her head bone, in head sizes, for each distance: near = face and shoulders (her face about 40%) */
+const FRAMES = [
+    { above: 1.2, below: 1.5 },
+    { above: 1.4, below: 2.6 },
+    { above: 1.6, below: 4.6 }
+] as const;
+
+const restY = (stage: Stage, names: string[]): number | null => {
+    const bone = stage.model?.runtimeBones.find((b) => names.includes(b.name));
+    return bone ? bone.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation().y : null;
+};
+
+function frameBust(stage: Stage, distance: number): void {
+    const headY = restY(stage, ["頭", "头"]);
     const bounds = stage.mesh?.getHierarchyBoundingVectors(true) ?? null;
+    const f = FRAMES[validDistance(distance)]!;
     let top: number;
     let bottom: number;
-    if (head) {
-        // like a phone held at arm's length: her head about a third of the picture, a little room above it, down to her chest
-        const headY = head.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation().y;
-        const fromBounds = bounds ? Math.min(bounds.max.y, headY * 1.3) - headY : 0;
-        const headSize = fromBounds > headY * 0.06 ? fromBounds : headY * 0.15;
-        top = headY + headSize * 1.4;
-        bottom = headY - headSize * 2.2;
+    if (headY !== null) {
+        // the size of her head: from the head bone to the top of her model, kept between 12% and 20% of the head
+        // bone's height (a person's head is about that; a hat, a tall hair ornament or a tiny test head stays sane)
+        const fromBounds = bounds ? bounds.max.y - headY : 0;
+        const headSize = Math.min(headY * 0.2, Math.max(headY * 0.12, fromBounds > 0 ? fromBounds : headY * 0.15));
+        top = headY + headSize * f.above;
+        bottom = headY - headSize * f.below;
     } else if (bounds) {
         top = bounds.max.y;
-        bottom = bounds.min.y + (bounds.max.y - bounds.min.y) * 0.55;
+        bottom = bounds.min.y + (bounds.max.y - bounds.min.y) * (0.7 - 0.15 * distance);
     } else {
         top = 20;
         bottom = 11;
@@ -227,6 +245,10 @@ async function boot(): Promise<void> {
     const setup = await call.setup();
     step = Math.max(0, Math.min(CALL_QUALITY.length - 1, setup.quality));
     background = backgroundFor(setup.background);
+    size = { width: setup.width, height: setup.height };
+    out.width = size.width;
+    out.height = size.height;
+    let distance = setup.distance ?? DEFAULT_DISTANCE;
     control({ type: "state", state: "loading" });
 
     const applyVoice = (st: Awaited<ReturnType<typeof api.voice.getStatus>>): void =>
@@ -245,7 +267,7 @@ async function boot(): Promise<void> {
     let behavior: Behavior | null = null;
     if (config.currentModel) {
         try {
-            stage = await createStage(canvas, { physics: config.physics, resolution: CALL_WIDTH / Math.max(1, canvas.clientWidth), manualLoop: true });
+            stage = await createStage(canvas, { physics: config.physics, resolution: size.width / Math.max(1, canvas.clientWidth), manualLoop: true });
             await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel), config.bodyContact);
             attachParts(stage, partChoiceFor(config, config.currentModel));
             if (config.renderStyle === "snowbreak") {
@@ -259,7 +281,7 @@ async function boot(): Promise<void> {
             const stands = ((await api.idle.get().catch(() => null))?.clips ?? []).filter((c) => c.kind === "stand" && c.path);
             const stand = stands.find((c) => c.id.startsWith("single:")) ?? stands[Math.floor(Math.random() * stands.length)];
             if (stand?.path) await loadIdleMotion(stage, stand.path).catch((err: unknown) => console.error("[通话] 待机动作加载失败", err));
-            frameBust(stage);
+            frameBust(stage, distance);
             const camera = stage.camera;
             behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel), lookAt: () => camera.position });
             attachMouth(stage, behavior, voice);
@@ -292,12 +314,16 @@ async function boot(): Promise<void> {
         background = backgroundFor(id);
         control({ type: "background", id: background.id });
     });
+    call.onFraming((d) => {
+        distance = validDistance(d);
+        if (stage) frameBust(stage, distance);
+    });
 
     openEncoder();
     const draw = (): void => {
         if (stage) stage.scene.render();
         paintBackground();
-        if (stage) g.drawImage(canvas, 0, 0, CALL_WIDTH, CALL_HEIGHT);
+        if (stage) g.drawImage(canvas, 0, 0, size.width, size.height);
         encodeFrame();
     };
     if (stage) stage.engine.runRenderLoop(draw);
