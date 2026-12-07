@@ -108,8 +108,14 @@ export class VoicePlayer {
             this.analyser.connect(this.master);
             this.master.connect(this.ctx.destination);
         }
-        if (this.ctx.state === "suspended") void this.ctx.resume();
+        // "suspended" before the first tap, or "interrupted" on a phone after a call or the app was in the background
+        if (this.ctx.state !== "running" && this.ctx.state !== "closed") void this.ctx.resume().catch(() => undefined);
         return this.ctx;
+    }
+
+    /** Phones only let a page make sound after a tap: call this from one so later lines can play on their own */
+    unlock(): void {
+        this.audio();
     }
 
     /** Say `text` now, stopping whatever she was saying. Returns false when the voice is not available */

@@ -7,6 +7,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 import { type ChatFeature, setupChat } from "./chat";
 import { type HomeFeature, setupHome } from "./home";
+import { type PhoneFeature, setupPhone } from "./phone";
+import { fakeSpawner, Tailscale } from "./phone/tailscale";
 
 import {
     type AppConfig,
@@ -32,6 +34,7 @@ import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
+import { normalizePhone } from "../shared/phone";
 import { normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
@@ -93,6 +96,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
     merged.voice = normalizeVoice(raw.voice);
     merged.home = normalizeHome(raw.home);
+    merged.phone = normalizePhone(raw.phone);
     return merged;
 }
 
@@ -163,6 +167,7 @@ function sendVoiceStatus(): void {
     // the pet, her home and the chat settings window all show it
     const status = voiceStatus();
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("voice:status", status);
+    phone?.voiceChanged();
 }
 
 function startVoice(): void {
@@ -1277,7 +1282,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
     return [
         ...(forTray ? [hideItem, { type: "separator" as const }] : []),
         ...(home ? [...home.menuItems(), { type: "separator" as const }] : []),
-        ...(chat ? [...chat.menuItems(), { type: "separator" as const }] : []),
+        ...(chat ? [...chat.menuItems(), ...(phone ? [phone.menuItem()] : []), { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
         { label: "添加文件夹里的全部模型…", click: () => void pickModelFolder() },
         { label: "衣柜", submenu: wardrobeMenu() },
@@ -1493,6 +1498,7 @@ function registerIpc(): void {
 
 let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
+let phone: PhoneFeature | null = null;
 let workshop: Workshop | null = null;
 
 function loadPage(win: BrowserWindow, page: string, hash: string): void {
@@ -1532,6 +1538,20 @@ app.whenReady().then(() => {
         wardrobeMenu,
         preload: join(here, "../preload/index.cjs"),
         loadPage
+    });
+    phone = setupPhone({
+        getConfig: () => config,
+        saveConfig,
+        chat: chat.bridge,
+        voice: () => {
+            const st = voice?.status();
+            return st?.state === "ready" ? (st.endpoint ?? null) : null;
+        },
+        sttReady: () => voice?.status().stt === "ready",
+        staticDir: join(here, "../phone"),
+        preload: join(here, "../preload/index.cjs"),
+        loadPage,
+        tailscale: process.env["PHROLOVA_FAKE_TAILSCALE"] ? new Tailscale({ findCli: () => "/Applications/Tailscale.app/Contents/MacOS/Tailscale", spawn: fakeSpawner() }) : undefined
     });
     workshop = setupWorkshop({
         getConfig: () => config,
@@ -1595,6 +1615,12 @@ function exposeForTests(): void {
                 saveConfig();
             }
         },
+        phone: {
+            open: () => phone?.open(),
+            status: () => phone?.test.status(),
+            port: () => phone?.test.port(),
+            setEnabled: (on: boolean) => phone?.test.setEnabled(on)
+        },
         voiceStatus: () => voiceStatus(),
         /** As if the listening shortcut was pressed */
         listen,
@@ -1646,5 +1672,5 @@ app.on("before-quit", (e) => {
     if (quitting || !chat) return;
     quitting = true;
     e.preventDefault();
-    void chat.shutdown().finally(() => app.quit());
+    void Promise.allSettled([chat.shutdown(), phone?.shutdown()]).finally(() => app.quit());
 });

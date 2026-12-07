@@ -209,6 +209,27 @@ npm run dev
 
 **测试模式：** 用 `PHROLOVA_FAKE_CHAT=1 npm run dev` 启动，她会用写好的假回复，不调用 Claude，也不需要密钥。
 
+## 在手机上和她聊天
+
+出门时也能在 iPhone（或安卓手机）上和她打字聊天、听她说话、给她发语音。手机连回家里的 Mac，她还是同一个她：同一份记忆、同一份聊天记录、同一个每日花费上限。手机上的对话不会在桌面上冒泡或出声；在 Mac 上聊的话，手机开着时也会实时出现。
+
+**第一次设置（约 10 分钟）：**
+1. Mac 和手机都装 [Tailscale](https://tailscale.com/download)（免费的个人版就够；iPhone 在 App Store 搜 Tailscale），用同一个账号登录。手机和 Mac 之间只走你自己的 Tailscale 网络，加密，别人连不上，也不用在路由器上开端口。
+2. 右键她 →「手机…」，打开「手机能找到她」。程序会自动设置 Tailscale Serve，给这台 Mac 一个 `https://<Mac 的名字>.<一串字>.ts.net` 地址（iPhone 只在 https 地址下才允许用麦克风）。第一次会提示「还差一步：给你的 Tailscale 打开 HTTPS」：点「打开设置页」，在 Tailscale 网页上点 Enable，回来窗口会自己变好。
+3. 用手机相机扫窗口里的二维码，在 Safari 里打开。iPhone 点「分享」→「添加到主屏幕」，之后从主屏幕打开（这样才能听她说话、发语音，也不会过几天就要重新配对）。
+4. 在 Mac 的「手机…」窗口点「配对新手机」，在手机上输入显示的 6 位数字。每台手机只配一次。
+
+**在手机上：**
+- 打字聊天；按天看聊天记录（右上角「⋯」）；她每句回复下面有「▶ 听」，点了用她的声音念（需要 Mac 上开着「声音」）。右上角的喇叭按钮是「自动念」：打开后你在手机上发的话，她回答时直接念出来。
+- 麦克风按钮：点一下开始说，说完再点一下发出去；也可以按住说、松开发。识别在 Mac 上做，不经过别的服务器。
+- 她在回答时，发送键变成「■」，点一下让她停下。
+
+**Mac 不在的时候：** 手机连的是家里的 Mac，所以 Mac 睡着、关机、没联网，或者关了「手机能找到她」时，手机会显示「她现在不在」，还能看上次的消息，Mac 回来后自动连上。「手机能找到她」开着时程序会阻止 Mac 闲着时自己睡着（「Mac 闲着时不睡」可以关），但合上盖子还是会睡：出门时让 Mac 开着盖、插着电留在家里。
+
+**安全：** 手机服务只在本机 `127.0.0.1:47615` 上听，只有经过你的 Tailscale 来的请求能到；没配对的手机除了配对什么都做不了。配对码 10 分钟有效，输错 5 次作废；配对后手机拿到一把钥匙，Mac 上只存它的指纹（`phone-devices.json`）。「手机…」窗口里随时可以「解除配对」，那台手机立刻断开。关掉「手机能找到她」时，程序也会撤掉它自己设置的 Tailscale Serve（不动你别的 Serve 设置）。
+
+**开发：** 手机页面在 `src/phone/`，用 `npm run build:phone` 单独构建到 `out/phone`（`npm run dev` 和 `npm run build` 会先构建它）。`PHROLOVA_FAKE_TAILSCALE=1` 用假的 Tailscale（测试和截图用）。在电脑浏览器里打开 `http://127.0.0.1:47615` 也能试手机页面。
+
 ## 结构
 
 | 文件 | 作用 |
@@ -246,6 +267,10 @@ npm run dev
 | `src/renderer/src/voice/chatVoice.ts` | 把她的聊天回复一句一句念出来（只在她所在的窗口：桌宠或「家」） |
 | `src/renderer/src/voice/listen.ts`、`ears.ts` | 听你说话：麦克风、判断一句话什么时候说完、送去识别；麦克风按钮和快捷键 |
 | `src/shared/voice.ts`、`src/shared/lipsync.ts`、`src/shared/listen.ts` | 声音设置、数据格式、口型计算、一句话的起止判断（纯计算，有单元测试） |
+| `src/main/phone/` | 手机服务（主进程）：`server.ts` 只在本机听的小网页服务（配对、聊天、事件推送、转发她的声音和听写），`devices.ts` 配对码和已配对的手机，`tailscale.ts` 自动设置 Tailscale Serve，`index.ts` 开关、防睡眠和「手机…」窗口 |
+| `src/renderer/phonelink.html`、`src/renderer/src/phoneLink.ts` | Mac 上的「手机…」窗口：地址二维码、配对码、已配对的手机 |
+| `src/phone/` | 手机网页 App（加到主屏幕用）：配对、聊天、记录、听她说话、发语音，离线时显示上次的消息（`sw.ts`） |
+| `tests/phone/`、`scripts/smoke-phone.mjs` | 手机服务的单元测试；用 iPhone 大小的浏览器页面走一遍配对、聊天、语音、断开重连、解除配对 |
 
 测试：`npm run typecheck` 检查类型；`npm test` 跑单元测试（包括 `tests/chat/` 里对话核心的测试）；`npm run test:voice` 跑语音服务的测试（需要 uv，不下载模型）；`npm run smoke` 构建后跑一遍完整的启动测试（包括用假回复聊天、聊天记录窗口和对话设置窗口，以及用假引擎发音的声音测试和用假麦克风的听写测试；需要 Playwright，云端环境自带；Linux 没有显示器时自动用 xvfb）。每个改动合并到 main 之前都要通过。
 

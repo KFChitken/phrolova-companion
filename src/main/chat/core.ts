@@ -71,6 +71,8 @@ interface Sentence {
 interface Turn {
     id: number;
     proactive: boolean;
+    /** Where the message she answers came from; null when she speaks first */
+    source: ChatSource | null;
     abort: AbortController;
     generating: boolean;
     /** Stopped by interrupt(); late stream callbacks are ignored */
@@ -123,11 +125,11 @@ export class ChatCore {
         const now = this.now();
         this.writeLog({ t: now.toISOString(), role: "user", text, source });
         this.deps.emit({ type: "user", text, source });
-        const context = this.contextFor(text, meta.userEmotion);
+        const context = this.contextFor(text, meta.userEmotion, source);
         this.pushUser(userContent(context, text));
         this.lastChatAt = now;
         this.resetIdle();
-        return this.startTurn(false);
+        return this.startTurn(false, source);
     }
 
     /** Stops the reply being written or spoken; what was already said stays, cut where it stopped */
@@ -170,10 +172,10 @@ export class ChatCore {
         if (this.busy() || !this.deps.getProvider()) return false;
         if (this.deps.ledger.todayUsd() >= this.deps.getSettings().dailyBudgetUsd) return false;
         if (this.history[this.history.length - 1]?.role === "user") return false;
-        const context = this.contextFor("", undefined);
+        const context = this.contextFor("", undefined, null);
         this.pushUser(userContent(context, proactiveNote(reason, awayMs)));
         this.deps.memory.bumpProactive();
-        this.startTurn(true);
+        this.startTurn(true, null);
         return true;
     }
 
@@ -227,10 +229,11 @@ export class ChatCore {
 
     // ---------- one reply ----------
 
-    private startTurn(proactive: boolean): number {
+    private startTurn(proactive: boolean, source: ChatSource | null): number {
         const turn: Turn = {
             id: ++this.turnSeq,
             proactive,
+            source,
             abort: new AbortController(),
             generating: true,
             aborted: false,
@@ -249,7 +252,7 @@ export class ChatCore {
     private async run(turn: Turn): Promise<void> {
         const settings = this.deps.getSettings();
         const emit = this.deps.emit;
-        emit({ type: "start", turnId: turn.id, proactive: turn.proactive });
+        emit({ type: "start", turnId: turn.id, proactive: turn.proactive, source: turn.source });
 
         const provider = this.deps.getProvider();
         if (!provider) return this.fail(turn, "no_key");
@@ -331,7 +334,7 @@ export class ChatCore {
             turn.assistantInHistory = true;
             this.trimHistory();
             emit({ type: "end", turnId: turn.id, reason: "done" });
-            if (this.voiceActive()) {
+            if (this.voiceFor(turn)) {
                 turn.settleTimer = setTimeout(() => this.settle(turn, false), SETTLE_TIMEOUT_MS);
             } else {
                 this.settle(turn, false);
@@ -433,7 +436,7 @@ export class ChatCore {
             return { said: [...full, cutSentence], cut: true };
         }
         // With voice on, nothing is heard before playback starts; without voice, everything shown counts
-        if (this.voiceActive()) return { said: [], cut: false };
+        if (this.voiceFor(turn)) return { said: [], cut: false };
         return { said: turn.sentences, cut: false };
     }
 
@@ -453,7 +456,7 @@ export class ChatCore {
 
     // ---------- helpers ----------
 
-    private contextFor(text: string, userEmotion: string | undefined): string {
+    private contextFor(text: string, userEmotion: string | undefined, source: ChatSource | null): string {
         const now = this.now();
         const recentDays = new Set(Array.from({ length: 7 }, (_, i) => shiftDay(this.deps.memory.today(), i)));
         const oldDiaries = text ? this.deps.memory.searchDiaries(text, { exclude: recentDays, limit: 3 }) : [];
@@ -469,6 +472,7 @@ export class ChatCore {
             place: this.context.place,
             furniture: this.context.furniture,
             userEmotion,
+            viaPhone: source === "phone",
             userChars: text ? Array.from(text).length : null,
             recentReplySentences: this.recentReplySentences(3),
             oldDiaries,
@@ -507,6 +511,11 @@ export class ChatCore {
 
     private voiceActive(): boolean {
         return this.now().getTime() - this.lastPlaybackAt < VOICE_ACTIVE_MS;
+    }
+
+    /** Whether this reply waits for the Mac's voice to say it: a reply to the phone is read there, not spoken here */
+    private voiceFor(turn: Turn): boolean {
+        return turn.source !== "phone" && this.voiceActive();
     }
 
     private writeLog(entry: LogEntry): void {

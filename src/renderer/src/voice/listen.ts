@@ -2,7 +2,7 @@
 //
 // How a sentence ends is up to the caller (see EndBy): a second press, a pause, or letting go of the
 // held mic button. Audio never leaves the computer.
-import { type EndBy, FRAME_SAMPLES, type Heard, LISTEN_RATE, rms, toPcm16, Vad, type VadOptions } from "../../../shared/listen";
+import { Downsampler, type EndBy, FRAME_SAMPLES, type Heard, LISTEN_RATE, rms, toPcm16, Vad, type VadOptions } from "../../../shared/listen";
 
 export type ListenPhase = "idle" | "opening" | "waiting" | "speech" | "thinking";
 
@@ -31,6 +31,10 @@ export class Listener {
     private stream: MediaStream | null = null;
     private ctx: AudioContext | null = null;
     private node: ScriptProcessorNode | null = null;
+    /** How the sentence ends, when that was decided before the microphone opened (a tap) */
+    private endLater: EndBy | null = null;
+    /** Only when the audio context could not run at 16 kHz */
+    private down: Downsampler | null = null;
     private settle: ((o: ListenOutcome) => void) | null = null;
     private abort: AbortController | null = null;
     /** Bumped on every start and end, so a slow microphone that opens after a cancel is let go */
@@ -58,12 +62,13 @@ export class Listener {
 
     /** How the sentence being heard ends (null when not listening) */
     get endBy(): EndBy | null {
-        return this.vad?.endBy ?? null;
+        return this.vad?.endBy ?? (this.active ? this.endLater : null);
     }
 
     /** Listen for one sentence, until it ends the way `endBy` says */
     async listen(endBy: EndBy = "pause", vad: Partial<VadOptions> = {}): Promise<ListenOutcome> {
         if (this.active) this.cancel();
+        this.endLater = null;
         const ep = this.opts.endpoint();
         if (!ep) return { kind: "error", message: "voice service not ready" };
         // the recognizer is loaded on first use: start loading it while you speak
@@ -86,15 +91,26 @@ export class Listener {
                 return done;
             }
             this.stream = stream;
-            // the context runs at 16 kHz: the browser resamples the microphone for us
-            this.ctx = new AudioContext({ sampleRate: LISTEN_RATE });
-            const source = this.ctx.createMediaStreamSource(this.stream);
+            // the context runs at 16 kHz: the browser resamples the microphone for us. Where it can't
+            // (some phone browsers only run at the hardware rate), we bring it down ourselves.
+            let source: MediaStreamAudioSourceNode;
+            try {
+                this.ctx = new AudioContext({ sampleRate: LISTEN_RATE });
+                source = this.ctx.createMediaStreamSource(this.stream);
+            } catch {
+                void this.ctx?.close().catch(() => undefined);
+                this.ctx = new AudioContext();
+                source = this.ctx.createMediaStreamSource(this.stream);
+            }
+            this.down = this.ctx.sampleRate === LISTEN_RATE ? null : new Downsampler(this.ctx.sampleRate);
+            if (this.ctx.state !== "running") void this.ctx.resume().catch(() => undefined);
             // a ScriptProcessor needs no worklet module (which the page's security policy would have to allow)
             this.node = this.ctx.createScriptProcessor(1024, 1, 1);
             this.node.onaudioprocess = (e) => this.onAudio(e.inputBuffer.getChannelData(0));
             source.connect(this.node);
             this.node.connect(this.ctx.destination); // silent: we never write to the output
-            this.vad = new Vad(endBy, vad);
+            this.vad = new Vad(this.endLater ?? endBy, vad);
+            this.endLater = null;
             this.frames = [];
             this.pending = new Float32Array(0);
             this.setPhase("waiting");
@@ -115,7 +131,9 @@ export class Listener {
 
     /** It was a tap on the button, not a hold: end the sentence like that instead */
     endOn(by: EndBy): void {
-        this.vad?.endOn(by);
+        // the button can be let go before the microphone has opened: remember it for then
+        if (this.vad) this.vad.endOn(by);
+        else if (this.active) this.endLater = by;
     }
 
     /** Stop without asking what was said */
@@ -124,8 +142,9 @@ export class Listener {
         this.end({ kind: "cancelled" });
     }
 
-    private onAudio(input: Float32Array): void {
+    private onAudio(raw: Float32Array): void {
         if (!this.vad || (this.phase !== "waiting" && this.phase !== "speech")) return;
+        const input = this.down ? this.down.push(raw) : raw;
         // cut into 20 ms frames
         const buf = new Float32Array(this.pending.length + input.length);
         buf.set(this.pending);
@@ -188,6 +207,7 @@ export class Listener {
         this.stream = null;
         void this.ctx?.close().catch(() => undefined);
         this.ctx = null;
+        this.down = null;
         this.vad = null;
         this.opts.onLevel?.(0);
     }
