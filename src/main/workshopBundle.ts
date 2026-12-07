@@ -18,6 +18,7 @@ import {
 } from "../shared/bundle.ts";
 import { MAX_CAST } from "../shared/cast.ts";
 import { type FolderPart, type FolderParts, guessParts, matchFaces } from "../shared/dancers.ts";
+import { IDLE_FOLDER_NAME } from "../shared/idle.ts";
 import { decodeSjis } from "../shared/sjis.ts";
 import { AUDIO_EXTS, LIBRARY_DEPTH, LIBRARY_LIST_EXT, type LibraryKind, safeFileName, THUMB_EXT } from "../shared/workshop.ts";
 import {
@@ -223,7 +224,7 @@ function folderThumb(dir: string, rel: string, s: Sorted): string | null {
  * dancers, dancers' motions of very different lengths (several separate dances), more than one song.
  */
 export function bundleOf(root: string, kind: LibraryKind, rel: string): BundleInfo | null {
-    if ((kind !== "pose" && kind !== "motion") || !rel) return null;
+    if ((kind !== "pose" && kind !== "motion") || !rel || idleFolder(kind, rel)) return null;
     const dir = libraryFolder(root, kind, rel);
     if (!dir || !existsSync(dir)) return null;
     const manifest = readManifest(dir);
@@ -262,9 +263,14 @@ function looksLikeOne(kind: "pose" | "motion", s: Sorted): boolean {
     return sameLength(s.bodies.map((b) => b.frames));
 }
 
+/** Her idle folder (待机动作) and the folders in it hold her own motions one by one, never one dance */
+function idleFolder(kind: LibraryKind, rel: string): boolean {
+    return kind === "motion" && rel.split("/")[0] === IDLE_FOLDER_NAME;
+}
+
 /** Whether a folder could be one dance (no folders of poses / motions in it, a few of them right in it) */
 export function couldBeBundle(root: string, kind: LibraryKind, rel: string): boolean {
-    if ((kind !== "pose" && kind !== "motion") || !rel) return false;
+    if ((kind !== "pose" && kind !== "motion") || !rel || idleFolder(kind, rel)) return false;
     const dir = libraryFolder(root, kind, rel);
     if (!dir || !existsSync(dir) || hasPartsFolders(dir, LIBRARY_LIST_EXT[kind], 6)) return false;
     const s = sortFiles(dir, kind, null);

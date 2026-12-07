@@ -113,8 +113,11 @@ test("a folder with one dance's files is one dance; a collection, a folder of fo
     put(join(motions, "合集", "第二支", "舞.vmd"), dancer(900));
     assert.equal(bundleOf(root, "motion", "合集"), null);
     assert.ok(bundleOf(root, "motion", "合集/第二支"));
-    // the kind's own folder never is
+    // the kind's own folder never is, nor her idle folder's (her own motions, one by one)
     assert.equal(bundleOf(root, "motion", ""), null);
+    put(join(motions, "待机动作", "挥手", "挥手.vmd"), dancer(300));
+    assert.equal(bundleOf(root, "motion", "待机动作/挥手"), null);
+    assert.equal(couldBeBundle(root, "motion", "待机动作/挥手"), false);
 });
 
 test("poses: one pose, or a pose for a few people named 1P / 2P; variants (A / B, L / R, numbers) are a folder of poses", () => {
