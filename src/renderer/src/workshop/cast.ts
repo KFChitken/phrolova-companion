@@ -8,6 +8,7 @@ import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation
 import type { MmdRuntimeAnimationHandle } from "babylon-mmd/esm/Runtime/mmdRuntimeAnimationHandle";
 
 import { facing, lineUp, type LineUp, MAX_CAST, nextSpot, type Placement, wrapYaw, yawToward } from "../../../shared/cast";
+import type { ChestMode, ChestStrength } from "../../../shared/chest";
 import type { ArmPose } from "../../../shared/config";
 import { clonePose, emptyPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
@@ -62,6 +63,8 @@ export interface CastDeps {
     models: () => ModelList;
     /** The pet's arm pose for a model (a new person starts with her arms down, as on the desktop) */
     petArmPose: (path: string) => ArmPose | null;
+    /** What moves a model's chest (shared with the pet) */
+    petChest: (path: string) => { mode: ChestMode; strength: ChestStrength };
     /** 「打开其他 PMX…」: a model from anywhere (null: cancelled) */
     pickModel: () => Promise<string | null>;
     /** Before her model goes: stop whatever plays on her */
@@ -297,7 +300,7 @@ export class Cast {
         const s = this.deps.settings;
         this.deps.busy(busyText);
         try {
-            const loaded = await this.deps.scene.addModel(path);
+            const loaded = await this.deps.scene.addModel(path, this.deps.petChest(path));
             if (!this.actors.includes(a)) {
                 this.deps.scene.removeModel(loaded);
                 return false;

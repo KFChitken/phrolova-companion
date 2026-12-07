@@ -1,13 +1,15 @@
 // Drives a loaded model from the workshop's pose: every frame each bone gets the pose's rotation and offset (rest
 // where the pose leaves it alone: without an animation nothing resets the bones), expressions get their weights, the
-// leg IK is on or off per bone, and the live extras go on top (blinking, looking at the camera or the mouse).
-// While a motion plays, the motion moves the bones and only the extras are added.
+// leg IK is on or off per bone, and the live extras go on top (blinking, looking at the camera or the mouse, the
+// chest spring when the model's own chest physics is not used). While a motion plays, the motion moves the bones and
+// only the extras are added.
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import { type HandleNames, handleNames, isMainBone } from "../../../shared/bones";
 import { emptyPose, type PoseData, type Quat, type Vec3 } from "../../../shared/pose";
 import type { Gaze } from "../../../shared/workshop";
+import { ChestDriver } from "../chest";
 import { shareTurn, turnBetween, turnChain } from "./poseMath";
 import type { LoadedModel } from "./scene";
 
@@ -65,6 +67,10 @@ export class Rig {
     private gazeTurn = Quaternion.Identity();
     /** What the look wrote last frame, per bone: a motion that leaves the bone alone must not get it added twice */
     private lookWritten = new Map<RigBone, { base: Quaternion; out: Quaternion }>();
+    /** The simulated chest spring (see chest.ts), when the chest is not left to the model's own physics */
+    private readonly chest: ChestDriver | null;
+    private chestWritten = new Map<IMmdRuntimeBone, { base: Quaternion; out: Quaternion }>();
+    private lastTick = -1;
     private readonly morphIndex = new Map<string, number>();
     private readonly tmp = new Matrix();
     private readonly tmp2 = new Matrix();
@@ -116,6 +122,18 @@ export class Rig {
             this.tick();
             original();
         };
+
+        const c = loaded.chest;
+        const sides = c.mode === "spring" ? [c.left, c.right].map((n) => (n ? this.byName.get(n)?.rt : undefined)) : [];
+        this.chest = sides.length === 2 && sides.every((b) => b) ? new ChestDriver(loaded.mesh, sides as IMmdRuntimeBone[], c.gain, Math.max(1, this.height)) : null;
+        // the spring moves these bones as physics would: they are not posed by hand and never go into a saved pose
+        if (this.chest) {
+            for (const n of [c.left, c.right]) {
+                const b = this.byName.get(n!)!;
+                b.physics = true;
+                b.posable = false;
+            }
+        }
     }
 
     bone(name: string | null | undefined): RigBone | null {
@@ -221,6 +239,26 @@ export class Rig {
         }
         this.blink();
         this.look();
+        this.swayChest();
+    }
+
+    /** The chest spring's turn on top of what the pose or the motion gave the chest bones this frame */
+    private swayChest(): void {
+        if (!this.chest) return;
+        const now = performance.now();
+        const dt = this.lastTick < 0 ? 1 / 60 : (now - this.lastTick) / 1000;
+        this.lastTick = now;
+        const written = new Map<IMmdRuntimeBone, { base: Quaternion; out: Quaternion }>();
+        for (const c of this.chest.update(dt)) {
+            const cur = c.bone.linkedBone.rotationQuaternion;
+            const prev = this.chestWritten.get(c.bone);
+            // a motion that does not key the chest leaves last frame's result in place: start from its base again
+            const base = prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur.clone();
+            const out = base.multiply(c.turn);
+            c.bone.linkedBone.rotationQuaternion = out;
+            written.set(c.bone, { base, out: out.clone() });
+        }
+        this.chestWritten = written;
     }
 
     private blink(): void {

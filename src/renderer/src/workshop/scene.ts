@@ -48,7 +48,9 @@ import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdB
 
 import type { Placement } from "../../../shared/cast";
 import type { ModelParts } from "../../../shared/parts";
+import type { ChestMode, ChestStrength } from "../../../shared/chest";
 import { describeRepair, repairPhysics } from "../../../shared/physicsRepair";
+import { type ChestSetup, prepareChest } from "../chest";
 import type { LightSettings, RenderSettings } from "../../../shared/workshop";
 import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
 import { partsOf, toLocalUrl } from "../stage";
@@ -106,6 +108,8 @@ export interface LoadedModel {
     container: AssetContainer;
     /** Her height at rest (from the vertices: bounding boxes of skinned meshes can be far too big) */
     height: number;
+    /** What moves her chest: her own physics, the simulated spring (driven by the rig), or nothing */
+    chest: ChestSetup;
 }
 
 const hex = (c: string): Color3 => Color3.FromHexString(c);
@@ -278,7 +282,7 @@ export class WorkshopScene {
     // ---------- model ----------
 
     /** One more model on the stage (the others stay) */
-    async addModel(path: string): Promise<LoadedModel> {
+    async addModel(path: string, chestChoice: { mode: ChestMode; strength: ChestStrength } = { mode: "auto", strength: "mid" }): Promise<LoadedModel> {
         // the PMX material flags say which shadows each part takes part in (eyes and faces are often kept out)
         const builder = new MmdStandardMaterialBuilder();
         const flags = new Map<unknown, number>();
@@ -305,6 +309,10 @@ export class WorkshopScene {
         }));
         const morphs: MorphMeta[] = meta.morphs.map((m) => ({ name: m.name, category: m.category, type: m.type }));
         const { parts, partMeshes } = partsOf(mesh);
+        // the chest, as on the pet (same setting): a rig that rattles gets the spring instead of its own physics. The
+        // chest bones stay marked as physics bones above, so poses never hold them and the spring is never saved.
+        const chest = prepareChest(meta, chestChoice, true);
+        console.info(`[工坊] 胸部：${chest.why}`);
 
         const allMeshes = [mesh, ...mesh.getChildMeshes(false)];
         const geometries = new Set<unknown>();
@@ -362,7 +370,7 @@ export class WorkshopScene {
             }
         }
         const height = maxY > minY ? maxY - minY : 20;
-        const loaded: LoadedModel = { path, mesh, model, bones, morphs, parts, partMeshes, info, materials, container, height };
+        const loaded: LoadedModel = { path, mesh, model, bones, morphs, parts, partMeshes, info, materials, container, height, chest };
         this.models.push(loaded);
         this.physicsOf(loaded, this.physicsOn);
         if (this.renderSettings) this.applyRender(this.renderSettings, true);

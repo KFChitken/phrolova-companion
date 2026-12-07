@@ -902,19 +902,23 @@ function setParts(raw: unknown): void {
 // ---------- 右键菜单 ----------
 
 /** 胸部晃动: what moves the current model's chest, and how far the spring swings (saved per model) */
+/** Save what moves one model's chest (the pet's menu and the workshop share it); the pet reloads if she wears it */
+function saveChest(path: string, change: Pick<ModelSettings, "chest" | "chestStrength">): void {
+    const own: ModelSettings = { ...(config.modelSettings[path] ?? {}), ...change };
+    // the defaults are not stored
+    if (own.chest === "auto") delete own.chest;
+    if (own.chestStrength === "mid") delete own.chestStrength;
+    config.modelSettings[path] = own;
+    pruneModelSettings();
+    saveConfig();
+    if (path === config.currentModel) reloadPet();
+}
+
 function chestMenu(): Electron.MenuItemConstructorOptions[] {
     const path = config.currentModel;
     const now = chestFor(config, path);
     const save = (change: Pick<ModelSettings, "chest" | "chestStrength">): void => {
-        if (!path) return;
-        const own: ModelSettings = { ...(config.modelSettings[path] ?? {}), ...change };
-        // the defaults are not stored
-        if (own.chest === "auto") delete own.chest;
-        if (own.chestStrength === "mid") delete own.chestStrength;
-        config.modelSettings[path] = own;
-        pruneModelSettings();
-        saveConfig();
-        reloadPet();
+        if (path) saveChest(path, change);
     };
     return [
         // what the pet says is moving the chest right now (auto tells which one it picked)
@@ -1450,7 +1454,12 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
-    workshop = setupWorkshop({ getConfig: () => config, preload: join(here, "../preload/index.cjs"), loadPage });
+    workshop = setupWorkshop({
+        getConfig: () => config,
+        setChest: (path, choice) => saveChest(path, { chest: choice.mode, chestStrength: choice.strength }),
+        preload: join(here, "../preload/index.cjs"),
+        loadPage
+    });
     createPetWindow();
     createTray();
     registerShortcut();

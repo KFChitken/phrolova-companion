@@ -50,6 +50,7 @@ async function start(): Promise<void> {
     const settings = state.settings;
     let models = state.models;
     let petArmPose = state.petArmPose;
+    let petChest = state.petChest;
     let framedOnce = false;
 
     let saveTimer = 0;
@@ -135,11 +136,12 @@ async function start(): Promise<void> {
         save,
         models: () => models,
         petArmPose: (path) => petArmPose[path] ?? null,
+        petChest: (path) => petChest[path] ?? { mode: "auto", strength: "mid" },
         pickModel: async () => {
             const r = await api.pickModel();
             if (!r) return null;
             models = r.models;
-            petArmPose = (await api.getState()).petArmPose;
+            ({ petArmPose, petChest } = await api.getState());
             fillModels();
             return r.path;
         },
@@ -261,6 +263,22 @@ async function start(): Promise<void> {
             panels?.rebuild();
         },
         petArmPose: () => (cast.selected ? (petArmPose[cast.selected.member.path] ?? null) : null),
+        chest: () => {
+            const a = cast.selected;
+            if (!a?.rig) return null;
+            return { ...(petChest[a.member.path] ?? { mode: "auto", strength: "mid" }), why: a.rig.loaded.chest.why };
+        },
+        setChest: async (mode, strength) => {
+            const a = cast.selected;
+            if (!a?.rig) return;
+            const path = a.member.path;
+            const saved = await api.setChest(path, mode, strength);
+            if (!saved) return;
+            petChest = { ...petChest, [path]: saved };
+            // the chest is set up before the physics is built: her model loads again (pose and spot stay)
+            await cast.setModel(a, path);
+            panels?.rebuild();
+        },
         armPoseToPose: (arm) => {
             const r = cast.rig;
             if (!r) return {};
@@ -386,6 +404,10 @@ async function start(): Promise<void> {
         fillModels();
         cast.renderBar();
     });
+    // the pet's right-click menu may have changed a chest setting meanwhile: the 物理 rows show it when she comes back
+    window.addEventListener("focus", async () => {
+        ({ petArmPose, petChest } = await api.getState());
+    });
 
     /** The model of the one being edited (or the first one on an empty stage) */
     const openModel = async (path: string): Promise<boolean> => {
@@ -400,7 +422,7 @@ async function start(): Promise<void> {
         const r = await api.pickModel();
         if (!r) return;
         models = r.models;
-        petArmPose = (await api.getState()).petArmPose;
+        ({ petArmPose, petChest } = await api.getState());
         fillModels();
         await openModel(r.path);
     });

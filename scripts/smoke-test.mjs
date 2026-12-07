@@ -1391,10 +1391,11 @@ try {
     const workshopDir = join(work, "workshop");
     run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir });
     const petConfig = JSON.stringify({ ...readConfig(), windowPos: undefined });
-    await workshopSmoke({ run, check, sleep, workshopDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle });
+    await workshopSmoke({ run, check, sleep, workshopDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle, readConfig });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
-    check(JSON.stringify({ ...readConfig(), windowPos: undefined }) === petConfig, "the pet's config.json is not touched by the workshop");
+    // (胸部晃动 in the workshop is the pet's own per-model setting: the smoke sets it and puts it back to auto)
+    check(JSON.stringify({ ...readConfig(), windowPos: undefined }) === petConfig, "the pet's config.json is not touched by the workshop (beyond the shared chest setting, put back)");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 } catch (err) {

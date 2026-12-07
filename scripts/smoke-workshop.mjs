@@ -101,7 +101,7 @@ function wav(seconds) {
     return out;
 }
 
-/** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, settingsFile: string, modelPath: string, litePath: string, shots?: string, armAngle: (pet: any) => Promise<number> }} t */
+/** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, settingsFile: string, modelPath: string, litePath: string, shots?: string, armAngle: (pet: any) => Promise<number>, readConfig: () => any }} t */
 export async function workshopSmoke(t) {
     const { run, check, sleep, workshopDir, settingsFile, modelPath, litePath, shots } = t;
     const petArm = await t.armAngle(run.pet);
@@ -451,6 +451,42 @@ export async function workshopSmoke(t) {
     check(mmd.receive === 0 && !mmd.post.includes("ssao") && mmd.outlines > 0, `…and takes self-shadow and ambient occlusion away (${mmd.post.join(" → ")})`);
     await click(ws.locator("#look-soft-real"));
     await sleep(2000);
+
+    // ---- 物理 → 胸部晃动: the pet's per-model chest setting, here too ----
+    const chestState = () =>
+        ws.evaluate(() => {
+            const w = window.__workshop;
+            const r = w.rig;
+            const c = r.loaded.chest;
+            const row = [...document.querySelectorAll("#panel-body .row")].find((x) => x.textContent.startsWith("胸部晃动"));
+            return {
+                mode: c.mode,
+                why: c.why,
+                spring: !!r.chest,
+                posable: c.left ? r.bone(c.left).posable : null,
+                select: row?.querySelector("select")?.value ?? null,
+                text: document.querySelector("#panel-body").textContent,
+                arm: w.editor.pose.bones["左腕"]?.r ?? null
+            };
+        });
+    const chest0 = await chestState();
+    check(chest0.mode === "spring" && chest0.spring && chest0.select === "auto", `物理 has 胸部晃动, set to auto; the test model (no chest physics) gets the spring (${chest0.mode}, ${chest0.select})`);
+    check(chest0.text.includes("现在：自动：模型没有胸部物理，用自然晃动"), "it says what moves her chest now");
+    check(chest0.posable === false, "the chest bones the spring moves are not posed by hand (and stay out of saved poses)");
+    const chestRow = ws.locator("#panel-body .row", { hasText: "胸部晃动" }).locator("select");
+    await chestRow.scrollIntoViewIfNeeded();
+    await chestRow.selectOption("off");
+    await ws.waitForFunction(() => window.__workshop.rig?.loaded.chest.mode === "off", null, { timeout: 60_000 });
+    await sleep(1500);
+    const chestOff = await chestState();
+    const petChest = t.readConfig().modelSettings ?? {};
+    check(!chestOff.spring && chestOff.select === "off", "choosing 不晃 loads her again without the spring");
+    check(petChest?.[modelPath]?.chest === "off", `…and saves it for the pet too (${JSON.stringify(petChest)})`);
+    check(qAngle(chestOff.arm ?? REST, chest0.arm ?? REST) < 0.01, "her pose stays when she loads again");
+    await ws.locator("#panel-body .row", { hasText: "胸部晃动" }).locator("select").selectOption("auto");
+    await ws.waitForFunction(() => window.__workshop.rig?.loaded.chest.mode === "spring", null, { timeout: 60_000 });
+    await sleep(1500);
+    check((await chestState()).spring, "back to auto: the spring again");
 
     // ---- another model ----
     await click(ws.locator('#panel-tabs button[data-tab="face"]'));

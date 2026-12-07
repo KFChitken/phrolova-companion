@@ -5,7 +5,8 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, screen, 
 import { existsSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 
-import { type AppConfig, type ArmPose, armPoseFor } from "../shared/config";
+import { isChestMode, isChestStrength, type ChestMode, type ChestStrength } from "../shared/chest";
+import { type AppConfig, type ArmPose, armPoseFor, chestFor } from "../shared/config";
 import {
     AUDIO_EXTS,
     isLibraryKind,
@@ -34,6 +35,8 @@ import {
 
 export interface WorkshopDeps {
     getConfig: () => AppConfig;
+    /** Save what moves a model's chest (shared with the pet, which reloads if it wears that model) */
+    setChest: (path: string, choice: { mode: ChestMode; strength: ChestStrength }) => void;
     preload: string;
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
 }
@@ -122,13 +125,18 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     function state(): WorkshopState {
         const config = deps.getConfig();
         const petArmPose: Record<string, ArmPose> = {};
-        for (const m of models()) petArmPose[m.path] = armPoseFor(config, m.inWardrobe ? m.path : null);
+        const petChest: WorkshopState["petChest"] = {};
+        for (const m of models()) {
+            petArmPose[m.path] = armPoseFor(config, m.inWardrobe ? m.path : null);
+            petChest[m.path] = chestFor(config, m.path);
+        }
         return {
             settings,
             models: models(),
             petModel: config.currentModel,
             libraryDir: libraryDir(),
             petArmPose,
+            petChest,
             debug: !!process.env["PHROLOVA_DEBUG"]
         };
     }
@@ -262,6 +270,12 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     }
 
     ipcMain.handle("workshop:get", () => state());
+    // 渲染 → 物理 → 胸部晃动: the same per-model setting as the pet's right-click menu
+    ipcMain.handle("workshop:set-chest", (_e, path: unknown, mode: unknown, strength: unknown) => {
+        if (typeof path !== "string" || !path || !isChestMode(mode) || !isChestStrength(strength)) return null;
+        deps.setChest(path, { mode, strength });
+        return chestFor(deps.getConfig(), path);
+    });
     ipcMain.on("workshop:settings", (_e, raw: unknown) => {
         const next = normalizeWorkshop(raw);
         // the window cannot add folders the model loader may read: keep the main process's own list
