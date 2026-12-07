@@ -37,6 +37,9 @@ export interface FileMotion {
     faceRefs?: string[];
 }
 
+/** What tells one opened motion from another (the file's ref, else its name) */
+export const motionKey = (m: { ref?: string | null; name: string }): string => m.ref || m.name;
+
 export interface Actor {
     readonly id: number;
     /** What is kept between sessions (the same object as in settings.cast) */
