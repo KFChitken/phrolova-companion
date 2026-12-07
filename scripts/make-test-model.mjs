@@ -11,12 +11,15 @@
 // round = a smooth, rounded mannequin (tubes, balls and ellipsoids with smooth normals, skin-coloured, with a chest
 // and a nose) instead of flat quads, so render presets with soft shading, self-shadow and ambient occlusion have curved
 // surfaces to show on. Same bones as the other options; best with legs.
+// sheer = with round: two last materials over her, like real outfits: 薄纱, a see-through top (alpha 0.3) lying just
+// over her torso and chest, and 裙, a double-sided skirt open at the bottom, so its inside shows from below. Ambient
+// occlusion must not turn either into dark patches.
 // wings = a last material 翼 with wings far wider than her and a crown standing tall above her head (the pet window
 // must grow around them, see shared/fit.ts); not with round.
 // chestRig = chest physics like the Snowbreak template: 左胸 / 右胸 simulated, each joined to a body that follows
 // 上半身 with ±45° and no springs, and locked to each other (so "auto" keeps the model's own chest physics); the arms
 // carry bodies the chest ignores (so the app adds the arms pushing the chest).
-// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--wings] [--chestRig]
+// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--sheer] [--wings] [--chestRig]
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -257,6 +260,10 @@ export function makeTestModel(outPath, opts = {}) {
               ...(opts.face ? [{ name: "目", diffuse: [0.12, 0.1, 0.16, 1], eye: true }] : [])
           ];
     if (opts.wings && !opts.round) materials.push({ name: "翼", diffuse: [0.2, 0.2, 0.35, 1] });
+    if (opts.sheer && opts.round) {
+        materials.push({ name: "薄纱", diffuse: [0.86, 0.86, 0.96, 0.3], specular: [0.1, 0.1, 0.1, 12] });
+        materials.push({ name: "裙", diffuse: [0.55, 0.5, 0.68, 1], specular: [0.1, 0.1, 0.1, 12] });
+    }
     // like real models: the body casts and takes shadows, the eyes take none (so the workshop keeps their own shading)
     const shadowFlags = (m) => (opts.face || opts.round) && !m.eye ? 0x02 | 0x04 | 0x08 : 0;
     w.i32(materials.length);
@@ -629,6 +636,41 @@ function roundParts(bones, segs, opts, verts, indicesByMat) {
             ellipsoid(ankle, BODY, [an[0], 0.36, -0.4], [0.8, 0.32, 0.36], V, I, [0, -0.15, -1].map((v) => v / Math.hypot(0.15, 1)), 12, 18);
         }
     }
+
+    if (opts.sheer) {
+        // 薄纱: the torso and chest again, a hair's breadth outside them (as sheer layers sit on real models), and
+        // facing inward (its normals and winding turned round), as layers modelled as the lining of a shell are: the
+        // camera sees its hidden side
+        const SHEER = I.push([]) - 1;
+        const SKIRT = I.push([]) - 1;
+        const over = 0.004;
+        const firstSheerVertex = V.length;
+        lathe(bi("上半身"), SHEER, 10.5, 15.2, [
+            [10.5, 0.97 + over, 0.69 + over, 0],
+            [11, 0.98 + over, 0.7 + over, 0],
+            [11.7, 0.93 + over, 0.68 + over, 0],
+            [12.5, 1.1 + over, 0.76 + over, -0.02],
+            [13.3, 1.24 + over, 0.8 + over, -0.02],
+            [14.0, 1.36 + over, 0.78 + over, 0],
+            [14.55, 1.15 + over, 0.66 + over, 0.02],
+            [14.95, 0.55 + over, 0.42 + over, 0.02],
+            [15.2, 0, 0, 0.02]
+        ]);
+        for (const name of ["左胸", "右胸"]) {
+            const [x] = P(name);
+            ellipsoid(bi(name), SHEER, [x * 0.92, 13.05, -0.52], [0.46 + over, 0.5 + over, 0.42 + over], V, I, [0.08 * Math.sign(x), 0.94, -0.33].map((v, _, arr) => v / Math.hypot(...arr)));
+        }
+        for (let i = firstSheerVertex; i < V.length; i++) V[i].normal = mul(V[i].normal, -1);
+        for (let t = 0; t < I[SHEER].length; t += 3) [I[SHEER][t + 1], I[SHEER][t + 2]] = [I[SHEER][t + 2], I[SHEER][t + 1]];
+        // 裙: a flared tube from the waist down, open at the hem (no radius 0 at either end)
+        const skirtBone = opts.legs ? bi("下半身") : bi("センター");
+        tube(skirtBone, SKIRT, [0, 10.4, 0], [0, 6.6, 0], [
+            [0, 1.12, 0.84, 0.04],
+            [0.25, 1.5, 1.1, 0.1],
+            [0.6, 1.95, 1.55, 0.12],
+            [1, 2.4, 2.0, 0.12]
+        ], V, I, 32);
+    }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
@@ -639,6 +681,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     }
     const flag = (f) => process.argv.includes(`--${f}`);
     console.log(
-        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), wings: flag("wings"), chestRig: flag("chestRig") })
+        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), sheer: flag("sheer"), wings: flag("wings"), chestRig: flag("chestRig") })
     );
 }
