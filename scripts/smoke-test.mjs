@@ -1475,11 +1475,14 @@ try {
         JSON.stringify({ models: [{ name: "工坊测试模型", path: wsModel }, { name: "测试模型二号", path: litePath }], currentModel: wsModel }, null, 2)
     );
     const workshopDir = join(work, "workshop");
-    run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir });
+    // 找回镜头和音乐 looks here instead of 下载 / 桌面 / 文稿
+    const searchDir = join(work, "downloads");
+    mkdirSync(searchDir, { recursive: true });
+    run = await launch({ PHROLOVA_WORKSHOP_DIR: workshopDir, PHROLOVA_SEARCH_DIRS: searchDir });
     // where the pet stands and how big its models measure are the pet's own doing
     const petState = (c) => JSON.stringify({ ...c, windowPos: undefined, modelExtents: undefined });
     const petConfig = petState(readConfig());
-    await workshopSmoke({ run, check, sleep, workshopDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle, readConfig });
+    await workshopSmoke({ run, check, sleep, workshopDir, searchDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle, readConfig });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
     // (胸部晃动 in the workshop is the pet's own per-model setting: the smoke sets it and puts it back to auto)

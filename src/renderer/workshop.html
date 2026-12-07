@@ -93,6 +93,18 @@
       #lib-filter { margin: 6px 6px 0; }
       #lib-assign { margin: 6px 6px 0; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); color: var(--text); font-size: 12px; text-align: left; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
       #lib-assign:hover { filter: brightness(1.08); }
+      #lib-report { margin: 6px 6px 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); font-size: 12px; line-height: 1.4; max-height: 45%; overflow-y: auto; flex: none; }
+      #lib-report .head { display: flex; align-items: flex-start; gap: 6px; font-weight: 600; }
+      #lib-report .head span { flex: 1; }
+      #lib-report .head button { border: 0; background: none; padding: 0 4px; color: var(--dim); font-size: 14px; line-height: 1; }
+      #lib-report ul { list-style: none; margin: 4px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+      #lib-report li button { width: 100%; border: 0; background: none; padding: 3px 4px; border-radius: 5px; text-align: left; display: flex; flex-direction: column; gap: 0; white-space: normal; overflow-wrap: anywhere; }
+      #lib-report li button:hover { background: var(--accent-soft); }
+      #lib-report li .ok { color: var(--ok); }
+      #lib-report .from { color: var(--dim); font-size: 11px; }
+      #lib-report .miss { margin-top: 4px; color: var(--warn); overflow-wrap: anywhere; }
+      #lib-report .tip { margin-top: 4px; color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+      #lib-recover { flex: 1; }
       .lib-empty { grid-column: 1 / -1; color: var(--dim); padding: 12px 4px; font-size: 12px; }
       #lib-save { border-top: 1px solid var(--line); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
       #lib-save .row { display: flex; gap: 6px; }
@@ -267,10 +279,12 @@
         <div id="lib-path" hidden></div>
         <input id="lib-filter" type="search" placeholder="在这个文件夹里按名字找" hidden />
         <button id="lib-assign" hidden></button>
+        <div id="lib-report" hidden></div>
         <div id="lib-items"></div>
         <div id="lib-save">
           <div class="row"><input id="lib-name" type="text" placeholder="名字" /><button id="lib-save-btn" class="primary">存</button></div>
           <div class="row"><button id="lib-import" style="flex: 1">打开 .vpd / .vmd…</button><button id="lib-reveal" title="在访达中打开这个文件夹">文件夹</button></div>
+          <div class="row" id="lib-recover-row" hidden><button id="lib-recover" title="只留了动作、镜头和音乐拿掉了的舞蹈：在原来下载的地方找回它们，复制到动作旁边（原文件不动）">🔎 找回镜头和音乐…</button></div>
         </div>
       </aside>
 
