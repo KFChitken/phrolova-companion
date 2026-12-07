@@ -1,0 +1,305 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+    AUTO_BIG_MAX_SEC,
+    BIG_AFTER_IDLE_SEC,
+    clipForAction,
+    CONDUCT,
+    CONDUCT_SHORT,
+    cursorNear,
+    danceExtent,
+    DEFAULT_IDLE,
+    highestLift,
+    type IdleClip,
+    idleClipsFrom,
+    type IdleCommand,
+    type IdleEnv,
+    IdlePlanner,
+    isLipMorph,
+    isNight,
+    keepInPlace,
+    lookWeight,
+    rootWander,
+    normalizeIdle,
+    PACE,
+    type PositionTrack
+} from "../src/shared/idle.ts";
+
+/** A fixed sequence of "random" numbers, repeating */
+const seq = (...xs: number[]) => {
+    let i = 0;
+    return () => xs[i++ % xs.length]!;
+};
+
+const files = [
+    "站着/静かに立つ.vmd",
+    "站着/重心移动.vmd",
+    "小动作/看手.vmd",
+    "小动作/叹气.vmd",
+    "小动作/打哈欠.vmd",
+    "小动作/抱臂ループ.vmd",
+    "小动作/行礼.vmd",
+    "跳舞/Ballet/芭蕾.vmd",
+    "跳舞/Ballet/芭蕾.mp3",
+    "跳舞/华尔兹.vmd",
+    "随手.vmd",
+    "说明.txt"
+];
+const clips = idleClipsFrom(files, (r) => `/idle/${r}`);
+const byName = (n: string) => clips.find((c) => c.name === n)!;
+
+test("settings: missing or bad values fall back to the defaults", () => {
+    assert.deepEqual(normalizeIdle(undefined), DEFAULT_IDLE);
+    assert.deepEqual(normalizeIdle({ look: "sometimes", pace: "lively", big: "manual", music: 3, folder: "  " }), {
+        ...DEFAULT_IDLE,
+        pace: "lively",
+        big: "manual"
+    });
+    assert.equal(normalizeIdle({ folder: "/Users/b/动作" }).folder, "/Users/b/动作");
+});
+
+test("motions: the folder decides the kind, songs and yawns are found", () => {
+    assert.equal(clips.length, 10, "only .vmd files");
+    assert.deepEqual(
+        clips
+            .filter((c) => c.kind === "stand")
+            .map((c) => c.name)
+            .sort(),
+        ["重心移动", "静かに立つ"].sort()
+    );
+    assert.ok(clips.filter((c) => c.kind === "stand").every((c) => c.loop));
+    assert.equal(byName("随手").kind, "gesture", "a file at the top is a gesture");
+    assert.equal(byName("芭蕾").kind, "big", "deeper folders count for the folder they are in");
+    assert.equal(byName("芭蕾").music, "/idle/跳舞/Ballet/芭蕾.mp3");
+    assert.equal(byName("华尔兹").music, null);
+    assert.equal(byName("打哈欠").night, true);
+    assert.equal(byName("看手").night, false);
+    assert.equal(byName("抱臂ループ").loop, true);
+    assert.equal(byName("看手").loop, false);
+    assert.equal(byName("看手").path, "/idle/小动作/看手.vmd");
+    assert.equal(byName("看手").id, "gesture:小动作/看手.vmd");
+    // English folder names work too
+    const en = idleClipsFrom(["Stand/a.vmd", "dances/b.vmd", "Gestures/c.vmd"]);
+    assert.deepEqual(
+        en.map((c) => c.kind),
+        ["big", "gesture", "stand"]
+    );
+});
+
+test("actions in her replies find their motion; conducting has a built-in one", () => {
+    assert.equal(clipForAction("抱臂", clips)?.name, "抱臂ループ");
+    assert.equal(clipForAction("行礼", clips)?.name, "行礼");
+    assert.equal(clipForAction("抬手指挥", clips), CONDUCT_SHORT, "a few bars, not the whole piece");
+    assert.equal(clipForAction("抱臂", []), null);
+    assert.equal(clipForAction("点头", clips), null, "head actions are done in code");
+    const withConduct = idleClipsFrom(["跳舞/指挥 第九.vmd", "小动作/指挥.vmd"]);
+    assert.equal(clipForAction("抬手指挥", withConduct)?.kind, "gesture", "a short one first");
+});
+
+const env = (now: number, o: Partial<IdleEnv> = {}): IdleEnv => ({ now, hour: 15, userIdleSec: 300, quiet: false, busy: false, ...o });
+const plays = (cmds: IdleCommand[]) => cmds.filter((c): c is Extract<IdleCommand, { type: "play" }> => c.type === "play");
+
+/** Runs the planner second by second and returns what it played */
+function run(p: IdlePlanner, fromSec: number, toSec: number, o: Partial<IdleEnv> = {}) {
+    const out: { at: number; clip: IdleClip; music: boolean; seconds: number }[] = [];
+    for (let s = fromSec; s <= toSec; s++) for (const c of plays(p.tick(env(s * 1000, o)))) out.push({ at: s, ...c });
+    return out;
+}
+
+test("gestures come every 40–90 seconds by default, never the same twice in a row", () => {
+    const p = new IdlePlanner(clips, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.1, 0.7, 0.4, 0.9, 0.2));
+    for (const c of clips) p.setSeconds(c.id, 3);
+    const played = run(p, 0, 1200);
+    assert.ok(played.length >= 1200 / (90 + 10) - 1 && played.length <= 1200 / 40 + 1, `${played.length} gestures in 20 minutes`);
+    for (let i = 1; i < played.length; i++) {
+        assert.ok(played[i]!.at - played[i - 1]!.at >= PACE.normal.gesture[0], "at least 40 s apart");
+        assert.notEqual(played[i]!.clip.id, played[i - 1]!.clip.id);
+    }
+    assert.ok(played.every((x) => x.clip.kind === "gesture"));
+    assert.ok(!played.some((x) => x.clip.night), "no yawning in the afternoon");
+});
+
+test("she yawns only late at night, and does no big pieces then", () => {
+    const p = new IdlePlanner(clips, DEFAULT_IDLE, 0, seq(0.3, 0.6, 0.1, 0.8));
+    const played = run(p, 0, 3 * 3600, { hour: 1 });
+    assert.ok(played.some((x) => x.clip.night));
+    assert.ok(!played.some((x) => x.clip.kind === "big"));
+});
+
+test("big pieces: on her own only when you have been away a minute, not in meetings, at most a minute long", () => {
+    const p = new IdlePlanner(clips, DEFAULT_IDLE, 0, seq(0.5));
+    p.setSeconds(byName("华尔兹").id, 240);
+    p.setSeconds(byName("芭蕾").id, 30);
+    p.setSeconds(CONDUCT.id, 18);
+    // you are typing the whole time: no big piece
+    assert.ok(!run(p, 0, 3600, { userIdleSec: 5 }).some((x) => x.clip.kind === "big"));
+    // in a meeting: none either
+    assert.ok(!run(p, 3601, 7200, { quiet: true }).some((x) => x.clip.kind === "big"));
+    // you step away: it comes at once (it was due long ago), cut to a minute, without its song
+    const away = run(p, 7201, 7300, { userIdleSec: BIG_AFTER_IDLE_SEC });
+    const big = away.find((x) => x.clip.kind === "big");
+    assert.ok(big && big.at === 7201, "starts as soon as you step away");
+    assert.ok(big.seconds <= AUTO_BIG_MAX_SEC);
+    assert.equal(big.music, false, "no song when she dances on her own");
+    // and the next one waits 15–25 minutes
+    const later = run(p, 7301, 7201 + 14 * 60).filter((x) => x.clip.kind === "big");
+    assert.equal(later.length, 0);
+});
+
+test("manual big pieces never start on their own", () => {
+    const p = new IdlePlanner(clips, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.5));
+    assert.ok(!run(p, 0, 4 * 3600).some((x) => x.clip.kind === "big"));
+});
+
+test("asking for a dance: plays it whole, with its song when you asked", () => {
+    const p = new IdlePlanner(clips, DEFAULT_IDLE, 0, seq(0.5));
+    p.setSeconds(byName("芭蕾").id, 200);
+    const c = p.request(byName("芭蕾"), 1000);
+    assert.ok(c?.type === "play");
+    assert.equal(c.seconds, 200);
+    assert.equal(c.music, true);
+    // nothing else starts while it plays, then it stops by itself
+    assert.equal(plays(p.tick(env(100_000))).length, 0);
+    const end = p.tick(env(201_000 + 1));
+    assert.deepEqual(end[0], { type: "stop" });
+    // music never: no song even when asked
+    const q = new IdlePlanner(clips, { ...DEFAULT_IDLE, music: "never" }, 0);
+    assert.equal((q.request(byName("芭蕾"), 0) as { music: boolean }).music, false);
+    // music always: also when she dances on her own
+    const r = new IdlePlanner(clips, { ...DEFAULT_IDLE, music: "always" }, 0);
+    assert.equal((r.request(byName("芭蕾"), 0, { asked: false }) as { music: boolean }).music, true);
+    // the length is known only once the file is loaded: the one playing ends at its real end
+    const late = new IdlePlanner(clips, DEFAULT_IDLE, 0);
+    late.request(byName("华尔兹"), 5000);
+    assert.equal(late.action!.until, 5000 + 20_000, "a guess first");
+    late.setSeconds(byName("华尔兹").id, 95);
+    assert.equal(late.action!.until, 5000 + 95_000);
+        // a random dance can be conducting even with no dance files
+    const none = new IdlePlanner([], DEFAULT_IDLE, 0);
+    assert.equal((none.request("big", 0) as { clip: IdleClip }).clip, CONDUCT);
+    assert.equal(none.request("gesture", 0), null);
+});
+
+test("busy (carried, talking) pauses her; a click stops what she is doing", () => {
+    const p = new IdlePlanner(clips, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.5));
+    assert.equal(run(p, 0, 600, { busy: true }).length, 0, "nothing while busy");
+    const first = run(p, 601, 700);
+    assert.ok(first.length && first[0]!.at >= 603, "starts again a few seconds after");
+    // replay up to the moment it started: it is playing
+    const q = new IdlePlanner(clips, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.5));
+    run(q, 0, 600, { busy: true });
+    run(q, 601, first[0]!.at);
+    assert.equal(q.action?.clip.id, first[0]!.clip.id);
+    assert.equal(q.interrupt(first[0]!.at * 1000 + 100), true);
+    assert.equal(q.action, null);
+    assert.equal(q.interrupt(first[0]!.at * 1000 + 200), false);
+});
+
+test("looping gestures last 6–10 seconds; standing loops change every few minutes", () => {
+    const p = new IdlePlanner(clips, DEFAULT_IDLE, 0, seq(0.5));
+    const c = p.request(byName("抱臂ループ"), 0);
+    assert.ok(c?.type === "play" && c.seconds >= 6 && c.seconds <= 10);
+    const q = new IdlePlanner(clips, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.2, 0.8));
+    assert.ok(q.stand?.kind === "stand");
+    const stands: string[] = [];
+    for (let s = 0; s <= 1800; s++) for (const cmd of q.tick(env(s * 1000))) if (cmd.type === "stand") stands.push(cmd.clip.name);
+    assert.ok(stands.length >= 5 && stands.length <= 10, `${stands.length} changes in 30 minutes`);
+    // with a single standing loop there is nothing to change to
+    const one = new IdlePlanner(idleClipsFrom(["站着/a.vmd"]), { ...DEFAULT_IDLE, big: "manual" }, 0);
+    assert.equal(one.stand?.name, "a");
+    assert.ok(!run(one, 0, 1800).length);
+});
+
+test("new motions or settings take effect without starting over", () => {
+    const p = new IdlePlanner([], DEFAULT_IDLE, 0);
+    assert.equal(p.stand, null);
+    p.update(DEFAULT_IDLE, clips);
+    assert.equal(p.all.length, clips.length);
+    p.update({ ...DEFAULT_IDLE, pace: "quiet" });
+    const played = run(p, 0, 1800).filter((x) => x.clip.kind === "gesture");
+    for (let i = 1; i < played.length; i++) assert.ok(played[i]!.at - played[i - 1]!.at >= PACE.quiet.gesture[0]);
+});
+
+test("she looks at the mouse only when it is near, or you talk to her", () => {
+    assert.equal(lookWeight("near", { near: false, attention: false, acting: false }), 0);
+    assert.equal(lookWeight("near", { near: true, attention: false, acting: false }), 1);
+    assert.equal(lookWeight("near", { near: true, attention: false, acting: true }), 0, "her own motion wins");
+    assert.equal(lookWeight("near", { near: false, attention: true, acting: true }), 1, "you talking to her wins");
+    assert.equal(lookWeight("always", { near: false, attention: false, acting: false }), 1);
+    assert.equal(lookWeight("never", { near: true, attention: true, acting: false }), 0);
+    const win = { width: 340, height: 600 };
+    assert.ok(cursorNear({ x: 100, y: 100 }, win));
+    assert.ok(cursorNear({ x: -150, y: 300 }, win));
+    assert.ok(!cursorNear({ x: -200, y: 300 }, win));
+    assert.ok(!cursorNear({ x: 600, y: 300 }, win));
+});
+
+test("night is 23:00 to 7:00", () => {
+    assert.deepEqual(
+        [22, 23, 0, 6, 7].map(isNight),
+        [false, true, true, true, false]
+    );
+});
+
+const track = (name: string, frames: number[], xyz: number[][]): PositionTrack => ({
+    name,
+    frameNumbers: Uint32Array.from(frames),
+    positions: Float32Array.from(xyz.flat())
+});
+
+test("dances stay in place: steps across the floor are taken out, the feet follow", () => {
+    const center = track("センター", [0, 30, 60], [
+        [0, 0, 0],
+        [4, -1, 2],
+        [-3, 0.5, 0]
+    ]);
+    const foot = track("左足ＩＫ", [0, 15, 30], [
+        [1, 0, 0],
+        [3, 0, 1],
+        [5, 0, 2]
+    ]);
+    const arm = track("右腕", [0], [[0.3, 0.3, 0.3]]);
+    assert.ok(Math.abs(rootWander([center, foot, arm]) - Math.hypot(4, 2)) < 1e-6, "only the centre counts");
+    const wander = keepInPlace([center, foot, arm], new Set(["左足ＩＫ"]));
+    assert.ok(Math.abs(wander - Math.hypot(4, 2)) < 1e-6);
+    assert.deepEqual(Array.from(center.positions), [0, 0, 0, 0, -1, 0, 0, 0.5, 0], "up and down stays");
+    // the foot loses what the centre moved at each of its keys (frame 15 is halfway: 2, 1)
+    assert.deepEqual(Array.from(foot.positions), [1, 0, 0, 1, 0, 0, 1, 0, 0]);
+    assert.deepEqual(Array.from(arm.positions), [0.3, 0.3, 0.3].map(Math.fround), "other bones untouched");
+    assert.equal(highestLift([center, foot]), 0.5);
+});
+
+test("the window makes room for her arms before a dance", () => {
+    const standing = { top: 18.3, bottom: 0, radius: 4.5, body: 18 };
+    const e = danceExtent(standing, { shoulderY: 14.5, shoulderX: 1.6, reach: 6 }, 1);
+    assert.ok(Math.abs(e.top - (14.5 + 6 * 1.08 + 1)) < 1e-9);
+    assert.ok(Math.abs(e.radius - (1.6 + 6 * 1.08)) < 1e-9);
+    assert.equal(e.bottom, 0);
+    // a tall crown already reaching higher stays
+    assert.equal(danceExtent({ ...standing, top: 30 }, { shoulderY: 14.5, shoulderX: 1.6, reach: 6 }, 0).top, 30);
+});
+
+test("lip-sync mouth shapes are recognised", () => {
+    assert.ok(isLipMorph("あ") && isLipMorph("ω□") && isLipMorph("a"));
+    assert.ok(!isLipMorph("まばたき") && !isLipMorph("笑い"));
+});
+
+test("room for a dance never makes her smaller: it stops where the screen does", async () => {
+    const { fitPetWindow, withRoom } = await import("../src/shared/fit.ts");
+    const preset = { width: 340, height: 600 };
+    const screen = { width: 1440, height: 875 };
+    const own = { top: 18.3, bottom: 0, radius: 4.5, body: 18 };
+    const scale = (e: typeof own | null) => {
+        const f = fitPetWindow(e, preset, screen);
+        return f.height / (f.frame!.top - f.frame!.bottom);
+    };
+    // a little more room: all of it
+    const some = withRoom(own, { top: 21, bottom: 0, radius: 7, body: 18 }, preset, screen);
+    assert.deepEqual(some, { top: 21, bottom: 0, radius: 7, body: 18 });
+    // arms up higher than the screen allows: as much as fits, at the same scale
+    const lots = withRoom(own, { top: 40, bottom: 0, radius: 9, body: 18 }, preset, screen);
+    assert.ok(lots.top > 21 && lots.top < 40);
+    assert.ok(Math.abs(scale(lots) - scale(own)) / scale(own) < 0.004, "drawn the same size");
+    assert.ok(fitPetWindow(lots, preset, screen).height <= 875 * 0.92 + 1);
+});

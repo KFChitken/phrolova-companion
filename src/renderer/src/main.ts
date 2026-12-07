@@ -4,9 +4,11 @@ import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
 import { attachParts } from "./modelParts";
 import { attachFit, startFrame } from "./fit";
+import { attachIdle, type IdleDirector } from "./idle";
 import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
-import { createStage, loadIdleMotion, loadModel, type Stage } from "./stage";
+import { createStage, loadModel, type Stage } from "./stage";
+import type { Motion as MotionT } from "./motion";
 import { revealedLength, type VoiceStatus } from "../../shared/voice";
 import { attachChatVoice } from "./voice/chatVoice";
 import { setupEars } from "./voice/ears";
@@ -25,6 +27,8 @@ const bubble = document.getElementById("bubble") as HTMLDivElement;
 const empty = document.getElementById("empty") as HTMLDivElement;
 
 let currentBehavior: Behavior | null = null;
+/** What she does on her own (gestures, conducting, dances); null before she has loaded */
+let currentIdle: IdleDirector | null = null;
 const chatUi = setupChatUi({
     bubble,
     form: document.getElementById("chat-input") as HTMLFormElement,
@@ -166,6 +170,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             upMoves = 0;
             if (!moved && downAt && Math.hypot(e.screenX - downAt.x, e.screenY - downAt.y) > 4) {
                 moved = true;
+                currentIdle?.interrupt();
                 motion?.lift();
                 if (!busy() && Math.random() < 0.6) speak(pick(DRAG_LINES));
             }
@@ -222,6 +227,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             } else {
                 clickTimer = window.setTimeout(() => {
                     clickTimer = undefined;
+                    currentIdle?.interrupt(); // a click stops a gesture or a dance
                     behavior.poke();
                     api.chat.notePoke();
                     speak(pick(POKE_LINES));
@@ -288,6 +294,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
 /** Hide (fade out, then the main process hides the window) and come back */
 function setupHideShow(stage: Stage | null): void {
     api.onHide(({ quiet }) => {
+        currentIdle?.pause();
         if (!quiet) speak(pick(HIDE_LINES));
         window.setTimeout(() => {
             document.body.classList.add("faded");
@@ -353,18 +360,29 @@ async function boot(): Promise<void> {
             console.error("尘白禁区游戏风出错，部分材质可能还是 MMD 原版的样子", err);
         }
     }
-    if (config.idleMotion) {
-        try {
-            await loadIdleMotion(stage, config.idleMotion);
-        } catch (err) {
-            console.error("待机动作加载失败", err);
-        }
-    }
+    // her standing motions, gestures, conducting and dances (the single standing VMD from the menu is one of them)
+    let motionRef: MotionT | null = null;
+    const moving = (): boolean => !!motionRef && (motionRef.held > 0.01 || motionRef.air > 0.01 || motionRef.squat > 0.01);
+    const idle = await attachIdle(stage, {
+        armPose: armPoseFor(config, config.currentModel),
+        busy: () => moving() || chatUi.talking() || chatUi.input.isOpen() || atHome,
+        attention: () => chatUi.talking() || chatUi.input.isOpen() || voice.speaking || moving()
+    }).catch((err: unknown) => {
+        console.error("待机动作出错，她只会站着", err);
+        return null;
+    });
+    currentIdle = idle;
     // the size the window had for this model last time (wings, crowns, long hair), so she starts at the right size
     await startFrame(stage);
     const motion = attachMotion(stage, config.rotation);
-    fit = attachFit(stage, motion);
-    const behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel), motion });
+    motionRef = motion;
+    fit = attachFit(stage, motion, () => idle?.acting ?? false);
+    const behavior = attachBehavior(stage, {
+        armPose: armPoseFor(config, config.currentModel),
+        motion,
+        lookWeight: idle ? () => idle.lookWeight() : undefined,
+        bodyAction: (a) => idle?.bodyAction(a)
+    });
     currentBehavior = behavior;
     const mouth = attachMouth(stage, behavior, voice);
     setupPointer(stage, behavior, motion);
@@ -387,7 +405,10 @@ async function boot(): Promise<void> {
     api.onPetFrame(() => window.setTimeout(sendMetrics, 50));
 
     // Tuning panel: apply slider changes live, and report status once a second
-    api.onArmPose((pose) => behavior.setArmPose(pose));
+    api.onArmPose((pose) => {
+        behavior.setArmPose(pose);
+        idle?.setArmPose(pose);
+    });
     const report = (): void =>
         api.reportStatus({
             fps: Math.round(stage.engine.getFps()),
@@ -401,17 +422,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears };
-
-    if (api.debug && stage.hasIdleMotion) {
-        // 调试：确认待机动作在循环（时间一直增加，头的转动来回变化）
-        let n = 0;
-        const timer = window.setInterval(() => {
-            const head = stage.model?.runtimeBones.find((b) => b.name === "頭");
-            console.info(`[循环] t=${stage.runtime.currentTime.toFixed(1)} 头 y=${head?.linkedBone.rotationQuaternion.y.toFixed(3)}`);
-            if (++n >= 12) window.clearInterval(timer);
-        }, 500);
-    }
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle };
 }
 
 void boot();

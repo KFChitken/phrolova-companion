@@ -17,6 +17,7 @@ import type {
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
+import type { IdleState } from "../shared/idle";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
 import type { SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState } from "../main/home";
@@ -254,6 +255,26 @@ const home = {
     }
 };
 
+/** What she does on her own on the desktop (pet window) */
+const idle = {
+    /** Her settings and every motion in her idle folder */
+    get: (): Promise<IdleState> => ipcRenderer.invoke("idle:get"),
+    /** Settings changed in the menu, or files were added to / removed from the folder */
+    onState: (cb: (s: IdleState) => void): void => {
+        ipcRenderer.on("idle:state", (_e, s: IdleState) => cb(s));
+    },
+    /** Every few seconds: how long the keyboard and mouse have been still, and whether to keep quiet */
+    onEnv: (cb: (e: { idleSec: number; quiet: boolean }) => void): void => {
+        ipcRenderer.on("idle:env", (_e, e: { idleSec: number; quiet: boolean }) => cb(e));
+    },
+    /** The menu asks for a motion: "gesture", "big" or a motion's id */
+    onDo: (cb: (what: string) => void): void => {
+        ipcRenderer.on("idle:do", (_e, what: string) => cb(what));
+    },
+    /** Room she needs while conducting or dancing (null = done) */
+    reportExtent: (e: ModelExtent | null): void => ipcRenderer.send("idle:extent", e)
+};
+
 // One API shared by the pet window and the tuning panel
 const api = {
     /** PHROLOVA_DEBUG=1 启动时为 true */
@@ -324,6 +345,8 @@ const api = {
     onPartsBlink: (cb: (target: PartTarget) => void): void => {
         ipcRenderer.on("pet:parts-blink", (_e, target: PartTarget) => cb(target));
     },
+
+    idle,
 
     // ---- her voice and her ears (pet, home, chat settings) ----
     voice: {

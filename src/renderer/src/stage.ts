@@ -19,7 +19,6 @@ import { OUTFIT_FRAME, readOutfitWardrobe } from "../../shared/outfits";
 import { PmxObject } from "babylon-mmd/esm/Loader/Parser/pmxObject";
 import { RegisterPmxLoader } from "babylon-mmd/esm/Loader/pmxLoader";
 import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeModelAnimation";
-import { VmdLoader } from "babylon-mmd/esm/Loader/vmdLoader";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { MmdMesh } from "babylon-mmd/esm/Runtime/mmdMesh";
 import type { MmdModel } from "babylon-mmd/esm/Runtime/mmdModel";
@@ -237,26 +236,6 @@ export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<str
             unseen: keys.filter((k, i) => partMeshes.has(k) && materials[i]!.alpha === 0)
         }
     };
-}
-
-export async function loadIdleMotion(stage: Stage, vmdPath: string): Promise<void> {
-    if (!stage.model) return;
-    const loader = new VmdLoader(stage.scene);
-    const animation = await loader.loadAsync("idle", toLocalUrl(vmdPath));
-    const handle = stage.model.createRuntimeAnimation(animation);
-    stage.model.setRuntimeAnimation(handle);
-    stage.hasIdleMotion = true;
-
-    // 循环播放：运行时的时间一直往前走，只让这段动作按时长取余。
-    // 不用“播完再跳回开头”，那样会触发物理重置，头发和裙摆每一轮都会抖一下
-    const duration = animation.endFrame;
-    const runtimeAnimation = stage.model.runtimeAnimations.get(handle);
-    if (runtimeAnimation && duration > 0) {
-        const animate = runtimeAnimation.animate.bind(runtimeAnimation);
-        runtimeAnimation.animate = (frameTime: number): void => animate(frameTime % duration);
-        stage.runtime.setManualAnimationDuration(Number.MAX_SAFE_INTEGER);
-    }
-    await stage.runtime.playAnimation();
 }
 
 /**
