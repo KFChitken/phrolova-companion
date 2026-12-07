@@ -1,0 +1,7 @@
+.outfit-controls { display: grid; gap: 8px; padding-block: 4px; }
+.outfit-controls > label { display: grid; grid-template-columns: 3.5em minmax(0, 1fr); align-items: center; gap: 8px; }
+.outfit-controls select { min-width: 0; width: 100%; font: inherit; color: inherit; background: var(--card, #282431); border: 1px solid var(--line, #53475a); border-radius: 6px; padding: 3px 5px; }
+.outfit-controls fieldset { min-width: 0; margin: 0; border: 1px solid var(--line, #53475a); border-radius: 7px; padding: 5px 9px; }
+.outfit-controls fieldset > div { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 5px; }
+.outfit-controls fieldset label { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.outfit-controls fieldset input { margin: 0; }

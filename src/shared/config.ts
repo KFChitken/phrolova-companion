@@ -1,3 +1,5 @@
+import type { OutfitChoice } from "./outfits.ts";
+import type { PartChoice } from "./parts.ts";
 // .ts extensions: the Node test runner loads these files directly
 import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, MEMORY_MODELS } from "./chat.ts";
 import { type ChestMode, type ChestStrength, isChestMode, isChestStrength } from "./chest.ts";
@@ -20,6 +22,8 @@ export interface AppConfig {
     /** 待机 VMD 动作；为空时用程序自带的呼吸/放下手臂 */
     idleMotion: string | null;
     physics: boolean;
+    /** Push her forearms and hands back out when a motion puts them through her body (needs physics on) */
+    bodyContact: boolean;
     size: SizePreset;
     windowPos: { x: number; y: number } | null;
     /** 没有待机动作时的手臂姿势（有 VMD 待机动作时由动作决定，这里不起作用） */
@@ -44,11 +48,13 @@ export interface AppConfig {
     home: HomeSettings;
 }
 
+
 /** Settings that belong to one model */
 export interface ModelSettings {
     armPose?: ArmPose;
     /** Parts (material keys, see shared/parts.ts) hidden from the "隐藏部件" window */
     hiddenParts?: string[];
+    outfit?: OutfitChoice;
     /** The model's own switches (material morphs such as "隐藏鞋子") that are turned on */
     switchesOn?: string[];
     /** What moves her chest (right-click → 胸部晃动); missing = auto */
@@ -72,9 +78,9 @@ export function armPoseFor(config: AppConfig, modelPath: string | null): ArmPose
 }
 
 /** Which parts a model hides and which of its own switches are on */
-export function partChoiceFor(config: AppConfig, modelPath: string | null): { hidden: string[]; switchesOn: string[] } {
+export function partChoiceFor(config: AppConfig, modelPath: string | null): PartChoice {
     const own = modelPath ? config.modelSettings[modelPath] : undefined;
-    return { hidden: own?.hiddenParts ?? [], switchesOn: own?.switchesOn ?? [] };
+    return { hidden: own?.hiddenParts ?? [], switchesOn: own?.switchesOn ?? [], ...(own?.outfit ? { outfit: own.outfit } : {}) };
 }
 
 /** Wrap an angle in degrees into [-180, 180) */
@@ -137,6 +143,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     currentModel: null,
     idleMotion: null,
     physics: true,
+    bodyContact: true,
     size: "M",
     windowPos: null,
     armPose: { ...ARM_PRESETS[0]!.pose },

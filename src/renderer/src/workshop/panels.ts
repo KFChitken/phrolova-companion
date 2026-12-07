@@ -8,6 +8,8 @@ import { CHEST_MODES, CHEST_STRENGTHS, type ChestMode, type ChestStrength } from
 import type { ArmPose } from "../../../shared/config";
 import { FACE_GROUPS, FACE_PRESETS, resolvePreset } from "../../../shared/faces";
 import { CURL_DEGREES, curlAngles, FINGER_LABEL, FINGERS, fingerBones, HAND_SHAPES, type Finger } from "../../../shared/hands";
+import { outfitControls } from "../outfitControls";
+import type { OutfitChoice } from "../../../shared/outfits";
 import { cleanPartChoice } from "../../../shared/parts";
 import { nameKey } from "../../../shared/poseMap";
 import {
@@ -74,7 +76,7 @@ export interface PanelCtx {
     /** What the last model switch could not carry over */
     missing: () => { bones: string[]; morphs: string[] } | null;
     setPartsHidden: (hidden: string[]) => void;
-    setSwitches: (on: string[]) => void;
+    setSwitches: (on: string[], outfit?: OutfitChoice) => void;
     setAutoBlink: (on: boolean) => void;
     stage: StageCtl;
 }
@@ -383,6 +385,7 @@ function renderTab(ctx: PanelCtx): Tab {
     const outlineColorInput = outlineColorRow.querySelector("input") as HTMLInputElement;
     const dof = checkbox("景深（拍脸时背景虚化）", r().dof, (on) => { r().dof = on; apply(); });
     const physics = checkbox("物理（头发、裙摆；取消勾选 = 暂停）", r().physics, (on) => { r().physics = on; apply(); });
+    const bodyContact = checkbox("手臂不穿进身体（物理开着时；存下的姿势不变）", r().bodyContact, (on) => { r().bodyContact = on; apply(); });
     // her chest: the same per-model choice as the pet's right-click 胸部晃动 (changing it loads her model again)
     const chestNow = ctx.chest();
     const chestRows: (HTMLElement | null)[] = chestNow
@@ -445,7 +448,7 @@ function renderTab(ctx: PanelCtx): Tab {
             ),
             add("画质倍数", () => r().scale, (v) => (r().scale = v), 0.5, 2, 0.25, times)
         ),
-        section("物理", physics, ...chestRows, buttons([{ label: "重置物理", title: "头发、裙摆回到自然垂下的样子", click: () => ctx.scene.resetPhysics() }])),
+        section("物理", physics, bodyContact, ...chestRows, buttons([{ label: "重置物理", title: "头发、裙摆回到自然垂下的样子", click: () => ctx.scene.resetPhysics() }])),
         section("调试显示", wire, bones)
     );
     const sync = (): void => {
@@ -462,6 +465,7 @@ function renderTab(ctx: PanelCtx): Tab {
             [outlineOwn, r().outlineColor !== null],
             [dof, r().dof],
             [physics, r().physics],
+            [bodyContact, r().bodyContact],
             [wire, r().wireframe],
             [bones, r().bones]
         ] as [HTMLElement, boolean][]) {
@@ -920,15 +924,30 @@ function modelTab(ctx: PanelCtx): Tab {
         parts.append(box);
     });
     const switches = el("div");
-    for (const s of loaded.parts.switches) {
+    const w = loaded.parts.outfitWardrobe;
+    const saved = cleanPartChoice(loaded.parts, { switchesOn: ctx.settings.switchesOn[path], outfit: ctx.settings.outfits?.[path] });
+    const drawOutfit = (outfit?: OutfitChoice): void => {
+        if (!w) return;
+        switches.replaceChildren(outfitControls(w, outfit, next => {
+            const selected = cleanPartChoice(loaded.parts, { outfit: next });
+            on = new Set(selected.switchesOn);
+            ctx.setSwitches(selected.switchesOn, selected.outfit);
+            drawOutfit(selected.outfit);
+        }));
+    };
+    drawOutfit(saved.outfit);
+    const managed = new Set(w?.rules.map(r => r.morph));
+    for (const s of loaded.parts.switches.filter(s => !(w && saved.outfit) && !managed.has(s.name))) {
         const box = checkbox(s.name, on.has(s.name), (yes) => {
             if (yes) on.add(s.name);
             else on.delete(s.name);
-            on = new Set(cleanPartChoice(loaded.parts, { switchesOn: [...on] }).switchesOn);
+            const next = cleanPartChoice(loaded.parts, { switchesOn: [...on] });
+            on = new Set(next.switchesOn);
+            if (next.outfit) drawOutfit(next.outfit);
             for (const row of Array.from(switches.querySelectorAll<HTMLElement>("[data-switch]"))) {
                 row.querySelector("input")!.checked = on.has(row.dataset["switch"]!);
             }
-            ctx.setSwitches([...on]);
+            ctx.setSwitches([...on], next.outfit);
         });
         box.dataset["switch"] = s.name;
         switches.append(box);
@@ -962,13 +981,14 @@ function modelTab(ctx: PanelCtx): Tab {
     const root = el(
         "div",
         {},
+        w ? section("模型自带的开关", switches) : null,
         section(
             "隐藏部件",
             note("只在工坊里生效，不影响桌宠。"),
             parts,
             buttons([{ label: "全部显示", click: () => { hidden.clear(); ctx.setPartsHidden([]); for (const i of Array.from(parts.querySelectorAll("input"))) i.checked = true; } }])
         ),
-        loaded.parts.switches.length ? section("模型自带的开关", switches) : null,
+        !w && loaded.parts.switches.length ? section("模型自带的开关", switches) : null,
         missingBox,
         section("模型信息", grid, info.physicsFix ? note(`物理：${info.physicsFix}`) : null),
         info.textures.length ? section("贴图", el("div", { cls: "list-box" }, ...info.textures.map((t) => el("div", { textContent: t })))) : null,

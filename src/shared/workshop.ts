@@ -1,3 +1,4 @@
+import { readOutfitChoice, type OutfitChoice } from "./outfits.ts";
 // The workshop (工坊): a window for trying out a model: lights, rendering, expressions, poses and short motions.
 // Its settings live in userData/workshop.json, apart from config.json; nothing here changes the pet.
 // Pure data and checks (no Electron / Babylon) so the main process, the window and the tests share them.
@@ -96,6 +97,8 @@ export interface RenderSettings {
     /** Render resolution as a multiple of the window's */
     scale: number;
     physics: boolean;
+    /** Push forearms and hands back out of the body (with physics on); what is saved is never pushed */
+    bodyContact: boolean;
     wireframe: boolean;
     bones: boolean;
 }
@@ -145,6 +148,7 @@ export interface WorkshopSettings {
     hiddenParts: Record<string, string[]>;
     /** The model's own hide / show switches turned on in the workshop, per model path */
     switchesOn: Record<string, string[]>;
+    outfits?: Record<string, OutfitChoice>;
 }
 
 export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettings, "background" | "backgroundColor" | "floor"> }[] = [
@@ -271,6 +275,7 @@ export const DEFAULT_RENDER: RenderSettings = {
     antialias: "msaa",
     scale: 1,
     physics: true,
+    bodyContact: true,
     wireframe: false,
     bones: false
 };
@@ -531,6 +536,7 @@ export function normalizeRender(raw: unknown): RenderSettings {
         antialias: oneOf(r.antialias, ["off", "fxaa", "msaa"] as const, d.antialias),
         scale: num(r.scale, 0.5, 2, d.scale),
         physics: bool(r.physics, d.physics),
+        bodyContact: bool(r.bodyContact, d.bodyContact),
         wireframe: bool(r.wireframe, d.wireframe),
         bones: bool(r.bones, d.bones)
     };
@@ -548,6 +554,11 @@ export function normalizeWorkshop(raw: unknown): WorkshopSettings {
         }
         return out;
     };
+    const outfits: Record<string, OutfitChoice> = {};
+    for (const [path, value] of Object.entries(obj(r.outfits))) {
+        const choice = readOutfitChoice(value);
+        if (choice) outfits[path] = choice;
+    }
     const member = (raw: unknown): CastMember | null => {
         const m = obj(raw);
         if (typeof m.path !== "string" || !m.path) return null;
@@ -584,7 +595,8 @@ export function normalizeWorkshop(raw: unknown): WorkshopSettings {
         localAxes: bool(r.localAxes, d.localAxes),
         screenshotScale: oneOf(r.screenshotScale, [1, 2, 4] as const, d.screenshotScale),
         hiddenParts: perModel(r.hiddenParts),
-        switchesOn: perModel(r.switchesOn)
+        switchesOn: perModel(r.switchesOn),
+        ...(Object.keys(outfits).length ? { outfits } : {})
     };
 }
 

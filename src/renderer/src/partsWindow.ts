@@ -2,6 +2,8 @@
 // Unticking a part hides it on the pet right away; hovering a row makes that part blink on the pet.
 import { cleanPartChoice, type PartChoice, type PartsWindowState } from "../../shared/parts";
 
+import { outfitControls } from "./outfitControls";
+
 const api = window.companion;
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -92,10 +94,24 @@ function render(): void {
 
     const hidden = new Set(choice.hidden);
     const on = new Set(choice.switchesOn);
-    showAllButton.disabled = hidden.size === 0 && on.size === 0;
+    const w = model.outfitWardrobe;
+    $<HTMLSpanElement>("switches-kind").textContent = w ? "按造型" : "作者做好的";
+    $<HTMLDivElement>("switches-hint").textContent = w ? "先选造型，再勾选要穿的部件。胸衣和底裤可以分别搭配。" : "打开开关会应用名称所写的效果。";
+    const initial = w ? cleanPartChoice(model, {}).outfit : undefined;
+    const original = choice.outfit && initial
+        ? choice.outfit.look === initial.look && choice.outfit.bra === initial.bra && choice.outfit.briefs === initial.briefs && !Object.keys(choice.outfit.changed).length
+        : on.size === 0;
+    showAllButton.disabled = !hidden.size && original;
+    const managed = new Set(w?.rules.map(r => r.morph));
+    const named = w && choice.outfit ? [] : model.switches.filter(s => !managed.has(s.name));
 
     switchesBox.replaceChildren(
-        ...model.switches.map((s) =>
+        ...(w ? [outfitControls(w, choice.outfit, outfit => {
+            choice = cleanPartChoice(model, { ...choice, outfit });
+            api.partsBlink(null);
+            send();
+        })] : []),
+        ...named.map((s) =>
             row({
                 name: s.name,
                 checked: on.has(s.name),
@@ -140,7 +156,7 @@ function render(): void {
 
 async function refresh(): Promise<void> {
     state = await api.partsGet();
-    choice = { hidden: [...state.choice.hidden], switchesOn: [...state.choice.switchesOn] };
+    choice = state.choice;
     render();
 }
 
@@ -154,7 +170,7 @@ for (const box of [switchesBox, partsBox]) {
 window.addEventListener("blur", () => api.partsBlink(null));
 
 showAllButton.addEventListener("click", () => {
-    choice = { hidden: [], switchesOn: [] };
+    choice = state?.model ? cleanPartChoice(state.model, {}) : { hidden: [], switchesOn: [] };
     send();
 });
 $<HTMLButtonElement>("done").addEventListener("click", () => window.close());

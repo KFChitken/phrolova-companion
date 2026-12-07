@@ -338,7 +338,7 @@ export class Cast {
             const r = new Rig(loaded);
             r.autoBlink = s.autoBlink;
             r.gaze = a.member.gaze;
-            const choice = cleanPartChoice(loaded.parts, { switchesOn: s.switchesOn[path], hidden: s.hiddenParts[path] });
+            const choice = cleanPartChoice(loaded.parts, { switchesOn: s.switchesOn[path], hidden: s.hiddenParts[path], outfit: s.outfits?.[path] });
             r.switchesOn = new Set(choice.switchesOn);
             this.deps.scene.place(loaded, a.member.place);
             if (a.member.hidden) loaded.mesh.setEnabled(false);

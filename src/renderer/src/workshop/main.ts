@@ -287,10 +287,12 @@ async function start(): Promise<void> {
         },
         missing: () => cast.selected?.missing ?? null,
         setPartsHidden,
-        setSwitches: (on) => {
+        setSwitches: (on, outfit) => {
             const path = cast.selected?.member.path;
             if (!path) return;
             settings.switchesOn[path] = on;
+            if (outfit) (settings.outfits ??= {})[path] = outfit;
+            else if (settings.outfits) delete settings.outfits[path];
             for (const a of cast.actors) if (a.rig && a.member.path === path) a.rig.switchesOn = new Set(on);
             save();
         },

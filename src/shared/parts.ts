@@ -1,6 +1,8 @@
 // Parts of a model that can be hidden, and which model folders are safe to move to the Trash.
 // Pure functions (no Electron / Babylon imports) so they can be unit-tested with plain Node.
 
+import { outfitChoice, outfitMorphs, readOutfitChoice, type OutfitChoice, type OutfitWardrobe } from "./outfits.ts";
+
 /** A switch built into the model, such as a material change or a grouped outfit change */
 export interface PartSwitch {
     name: string;
@@ -17,6 +19,7 @@ export interface ModelParts {
     switches: PartSwitch[];
     /** Mutually exclusive choices declared by the model, such as alternative stockings. */
     variantGroups?: string[][];
+    outfitWardrobe?: OutfitWardrobe;
     /** Parts whose material is fully transparent until a switch shows them */
     unseen: string[];
 }
@@ -25,6 +28,7 @@ export interface ModelParts {
 export interface PartChoice {
     hidden: string[];
     switchesOn: string[];
+    outfit?: OutfitChoice;
 }
 
 /** What the hide-parts window shows */
@@ -102,7 +106,7 @@ export function findPartSwitches(morphs: readonly MorphInfo[], parts: readonly s
 }
 
 /** Keep only parts and switches the model really has, without duplicates, in model order */
-export function cleanPartChoice(model: ModelParts, raw: { hidden?: unknown; switchesOn?: unknown }): PartChoice {
+export function cleanPartChoice(model: ModelParts, raw: { hidden?: unknown; switchesOn?: unknown; outfit?: unknown }): PartChoice {
     const pick = (list: unknown, known: readonly string[]): string[] => {
         const wanted = new Set(Array.isArray(list) ? list.filter((v): v is string => typeof v === "string") : []);
         return known.filter((k) => wanted.has(k));
@@ -115,10 +119,15 @@ export function cleanPartChoice(model: ModelParts, raw: { hidden?: unknown; swit
             if (name !== selected.at(-1)) wanted.delete(name);
         }
     }
-    return {
-        hidden: pick(raw.hidden, model.parts),
-        switchesOn: model.switches.map((s) => s.name).filter((name) => wanted.has(name))
-    };
+    const hidden = pick(raw.hidden, model.parts);
+    const switchesOn = model.switches.map(s => s.name).filter(name => wanted.has(name));
+    const wardrobe = model.outfitWardrobe;
+    const saved = readOutfitChoice(raw.outfit);
+    if (wardrobe && (saved || !switchesOn.length)) {
+        const outfit = outfitChoice(wardrobe, saved);
+        return { hidden, switchesOn: outfitMorphs(wardrobe, outfit), outfit };
+    }
+    return { hidden, switchesOn };
 }
 
 /** Folder separator handling without node:path, so this also runs in the renderer */

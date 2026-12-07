@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
   <head>
+    <link rel="stylesheet" href="./outfitControls.css">
     <meta charset="UTF-8" />
     <meta http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:" />
@@ -53,9 +54,9 @@
     <div class="card" id="switches-card" hidden>
       <div class="row">
         <h2>模型自带的开关</h2>
-        <span class="badge">作者做好的</span>
+        <span class="badge" id="switches-kind">作者做好的</span>
       </div>
-      <div class="hint">作者在模型里做好的，比如「隐藏鞋子」。打开就按名字说的那样生效。</div>
+      <div class="hint" id="switches-hint">作者在模型里做好的，比如「隐藏鞋子」。打开就按名字说的那样生效。</div>
       <div class="list" id="switches"></div>
     </div>
 
