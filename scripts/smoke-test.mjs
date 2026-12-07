@@ -1470,10 +1470,11 @@ try {
     // where the pet stands and how big its models measure are the pet's own doing
     const petState = (c) => JSON.stringify({ ...c, windowPos: undefined, modelExtents: undefined });
     const petConfig = petState(readConfig());
-    await workshopSmoke({ run, check, sleep, workshopDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle });
+    await workshopSmoke({ run, check, sleep, workshopDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle, readConfig });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
-    check(petState(readConfig()) === petConfig, "the pet's config.json is not touched by the workshop");
+    // (胸部晃动 in the workshop is the pet's own per-model setting: the smoke sets it and puts it back to auto)
+    check(petState(readConfig()) === petConfig, "the pet's config.json is not touched by the workshop (beyond the shared chest setting, put back)");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 } catch (err) {

@@ -3,6 +3,7 @@
 // Pure data and checks (no Electron / Babylon) so the main process, the window and the tests share them.
 
 import { HOME_PLACE, MAX_CAST, normalizePlacement, type Placement } from "./cast.ts";
+import type { ChestMode, ChestStrength } from "./chest.ts";
 import type { ArmPose } from "./config.ts";
 import { cleanPose, type PoseData } from "./pose.ts";
 import { emptyTimeline, normalizeTimeline, type TimelineData } from "./timeline.ts";
@@ -730,5 +731,7 @@ export interface WorkshopState {
     libraryDir: string;
     /** The pet's arm pose for the model the workshop opens with (「从桌宠的手臂姿势开始」) */
     petArmPose: Record<string, ArmPose>;
+    /** What moves each model's chest (right-click → 胸部晃動 on the pet, or 渲染 → 物理 here): one setting for both */
+    petChest: Record<string, { mode: ChestMode; strength: ChestStrength }>;
     debug: boolean;
 }

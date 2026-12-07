@@ -20,6 +20,7 @@ import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
+import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
 import type { LibraryKind, LibraryListing, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
@@ -92,6 +93,9 @@ interface WorkshopFile {
 /** The workshop window (工坊). Its files live in ~/Documents/弗洛洛工坊/; the main process keeps them inside it. */
 const workshop = {
     getState: (): Promise<WorkshopState> => ipcRenderer.invoke("workshop:get"),
+    /** What moves a model's chest (shared with the pet); the saved choice comes back, or null if refused */
+    setChest: (path: string, mode: ChestMode, strength: ChestStrength): Promise<WorkshopState["petChest"][string] | null> =>
+        ipcRenderer.invoke("workshop:set-chest", path, mode, strength),
     saveSettings: (settings: WorkshopSettings): void => ipcRenderer.send("workshop:settings", settings),
     /** 「打开其他 PMX…」: resolves to the picked path and the new model list, or null */
     pickModel: (): Promise<{ path: string; models: WorkshopState["models"] } | null> => ipcRenderer.invoke("workshop:pick-model"),

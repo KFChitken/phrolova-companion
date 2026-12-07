@@ -4,6 +4,7 @@ import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 
 import { boneLabel, type Side } from "../../../shared/bones";
 import type { LineUp, Placement } from "../../../shared/cast";
+import { CHEST_MODES, CHEST_STRENGTHS, type ChestMode, type ChestStrength } from "../../../shared/chest";
 import type { ArmPose } from "../../../shared/config";
 import { FACE_GROUPS, FACE_PRESETS, resolvePreset } from "../../../shared/faces";
 import { CURL_DEGREES, curlAngles, FINGER_LABEL, FINGERS, fingerBones, HAND_SHAPES, type Finger } from "../../../shared/hands";
@@ -63,6 +64,10 @@ export interface PanelCtx {
     lookChanged: () => void;
     /** The pet's arm pose for the open model (「从桌宠的手臂姿势开始」) */
     petArmPose: () => ArmPose | null;
+    /** What moves the selected person's chest (shared with the pet), and what it does now in words */
+    chest: () => { mode: ChestMode; strength: ChestStrength; why: string } | null;
+    /** Pick it for her model: saved for the pet too, and her model loads again */
+    setChest: (mode: ChestMode, strength: ChestStrength) => Promise<void>;
     /** Pose from the pet's arm settings (worked out with the open model's own rest pose) */
     armPoseToPose: (arm: ArmPose) => Record<string, [number, number, number, number]>;
     /** What the last model switch could not carry over */
@@ -377,6 +382,27 @@ function renderTab(ctx: PanelCtx): Tab {
     const outlineColorInput = outlineColorRow.querySelector("input") as HTMLInputElement;
     const dof = checkbox("景深（拍脸时背景虚化）", r().dof, (on) => { r().dof = on; apply(); });
     const physics = checkbox("物理（头发、裙摆；取消勾选 = 暂停）", r().physics, (on) => { r().physics = on; apply(); });
+    // her chest: the same per-model choice as the pet's right-click 胸部晃动 (changing it loads her model again)
+    const chestNow = ctx.chest();
+    const chestRows: (HTMLElement | null)[] = chestNow
+        ? [
+              choice<ChestMode>(
+                  "胸部晃动",
+                  chestNow.mode,
+                  CHEST_MODES.map((m) => ({ value: m.id, label: m.label })),
+                  (mode) => void ctx.setChest(mode, chestNow.strength)
+              ),
+              chestNow.mode === "model" || chestNow.mode === "off"
+                  ? null
+                  : choice<ChestStrength>(
+                        "幅度",
+                        chestNow.strength,
+                        CHEST_STRENGTHS.map((s) => ({ value: s.id, label: s.label.replace("幅度：", "") })),
+                        (strength) => void ctx.setChest(chestNow.mode, strength)
+                    ),
+              note(`现在：${chestNow.why}。和桌宠右键「胸部晃动」是同一个设置；站着也乱跳就选「自然晃动」。`)
+          ]
+        : [];
     const wire = checkbox("线框", r().wireframe, (on) => { r().wireframe = on; apply(); });
     const bones = checkbox("骨骼", r().bones, (on) => { r().bones = on; apply(); });
 
@@ -418,7 +444,7 @@ function renderTab(ctx: PanelCtx): Tab {
             ),
             add("画质倍数", () => r().scale, (v) => (r().scale = v), 0.5, 2, 0.25, times)
         ),
-        section("物理", physics, buttons([{ label: "重置物理", title: "头发、裙摆回到自然垂下的样子", click: () => ctx.scene.resetPhysics() }])),
+        section("物理", physics, ...chestRows, buttons([{ label: "重置物理", title: "头发、裙摆回到自然垂下的样子", click: () => ctx.scene.resetPhysics() }])),
         section("调试显示", wire, bones)
     );
     const sync = (): void => {
