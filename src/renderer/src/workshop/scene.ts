@@ -50,7 +50,7 @@ import type { Placement } from "../../../shared/cast";
 import type { ModelParts } from "../../../shared/parts";
 import type { ChestMode, ChestStrength } from "../../../shared/chest";
 import { describeRepair, repairPhysics } from "../../../shared/physicsRepair";
-import { type ChestSetup, prepareChest } from "../chest";
+import { type ChestSetup, prepareChest, useMmdChestJoints } from "../chest";
 import type { LightSettings, RenderSettings } from "../../../shared/workshop";
 import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
 import { partsOf, toLocalUrl } from "../stage";
@@ -358,6 +358,8 @@ export class WorkshopScene {
             materialProxyConstructor: MmdStandardMaterialProxy,
             buildPhysics: true
         });
+        // the chest's own physics, built MMD's way, as on the pet
+        if (useMmdChestJoints(model, chest) > 0) console.info(`[工坊] 胸部：${chest.mmdJoints} 个胸部关节按 MMD 原版方式算`);
         // her height at rest, from the vertices themselves (bounding boxes of skinned meshes can be far too big)
         let minY = Number.POSITIVE_INFINITY;
         let maxY = Number.NEGATIVE_INFINITY;
