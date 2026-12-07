@@ -18,6 +18,7 @@ import {
     sortLibrary,
     THUMB_EXT
 } from "../shared/workshop.ts";
+import type { FolderParts } from "../shared/dancers.ts";
 
 /** The folder of one kind of file (姿势 / 动作 / 预设 / 截图) */
 export function kindFolder(root: string, kind: LibraryKind): string {
@@ -422,5 +423,41 @@ export function findCompanions(file: string, top?: string): CompanionFile[] {
         for (const o of others.filter((x) => isFaceVmd(x.c)).slice(0, 3)) add("face", o.file);
     }
     if (music) add("audio", music);
+    return out;
+}
+
+// ---------- a dance for several people ----------
+
+/** A folder with more pose / motion files than this is a collection, not one dance's (or one pair pose's) files */
+export const PARTS_MAX_FILES = 16;
+
+/**
+ * The files of one folder of 姿势 / 动作 that could go to several people at once (「一键分给大家」): what moves
+ * someone, the face files, and whether a camera or music came with them. Null for the kind's own folder (the user's
+ * own files) and for a collection.
+ */
+export function folderParts(root: string, kind: "pose" | "motion", rel: string): FolderParts | null {
+    if (!rel) return null;
+    const dir = libraryFolder(root, kind, rel);
+    if (!dir || !existsSync(dir)) return null;
+    const names = filesIn(dir);
+    if (!names) return null;
+    const ext = (n: string): string => extname(n).toLowerCase();
+    const exts = LIBRARY_LIST_EXT[kind];
+    const mine = names.filter((n) => exts.includes(ext(n))).sort(byName);
+    if (mine.length > PARTS_MAX_FILES) return null;
+    const out: FolderParts = { bodies: [], faces: [], set: names.some((n) => AUDIO_EXTS.includes(ext(n))) };
+    for (const n of mine) {
+        const part = { name: n.slice(0, n.length - extname(n).length), file: `${rel}/${n}` };
+        if (ext(n) === ".vpd") {
+            out.bodies.push(part);
+            continue;
+        }
+        const c = vmdCounts(join(dir, n));
+        if (!c) continue;
+        if (isCameraVmd(c)) out.set = true;
+        else if (isFaceVmd(c)) out.faces.push(part);
+        else if (c.bones > 0) out.bodies.push(part);
+    }
     return out;
 }

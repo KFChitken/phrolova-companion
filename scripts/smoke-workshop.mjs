@@ -19,6 +19,11 @@
 //   camera and the music plays with the playhead; dragging the view lets go of the camera, 跟镜头 takes it again;
 //   the music moves earlier / later (◀ ▶, dragging its bar) and switches off; a face file opened on its own goes on
 //   top of the motion playing; × takes the camera and the music away
+//   a dance for two (dance_A / dance_B + lip_A + camera + music): 「一键分给大家」 gives A to the first person and B
+//   to the second, A's lip-sync goes on hers, the camera and music come along, and both go to the stage's centre (the
+//   motions put them at their sides); 存组合 writes the combo, each one's pose beside it, and points at the dance in
+//   动作; opening it after the stage changed brings everyone and everything back, and keeps the stage before as
+//   「换组合之前」, which goes back
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -76,6 +81,32 @@ function faceVmd() {
         out.writeUInt32LE(frame, at + 15);
         out.writeFloatLE(weight, at + 19);
         at += 23;
+    }
+    return out;
+}
+
+const SJIS = { センター: [0x83, 0x5a, 0x83, 0x93, 0x83, 0x5e, 0x81, 0x5b], 左腕: [0x8d, 0xb6, 0x98, 0x72] };
+
+/** One dancer's .vmd of a dance for two: センター keeps her at her side (x), 左腕 comes down over two seconds */
+function dancerVmd(x) {
+    const keys = [
+        ["センター", 0, [x, 0, 0], REST],
+        ["センター", 60, [x, 0, 0], REST],
+        ["左腕", 0, [0, 0, 0], ARM_TURN],
+        ["左腕", 60, [0, 0, 0], REST]
+    ];
+    const out = Buffer.alloc(30 + 20 + 4 + keys.length * 111 + 4 * 5);
+    out.write("Vocaloid Motion Data 0002", 0, "latin1");
+    let at = 50;
+    out.writeUInt32LE(keys.length, at);
+    at += 4;
+    for (const [name, frame, p, q] of keys) {
+        Buffer.from(SJIS[name]).copy(out, at);
+        out.writeUInt32LE(frame, at + 15);
+        p.forEach((v, i) => out.writeFloatLE(v, at + 19 + i * 4));
+        q.forEach((v, i) => out.writeFloatLE(v, at + 31 + i * 4));
+        for (let i = 0; i < 64; i++) out[at + 47 + i] = i % 8 < 4 ? 20 : 107;
+        at += 111;
     }
     return out;
 }
@@ -481,6 +512,7 @@ export async function workshopSmoke(t) {
 
     await castSmoke(t, ws, { click, clickAt, drag, sleep });
     await danceSmoke(t, ws, { click, drag, sleep });
+    await groupSmoke(t, ws, { click, sleep });
     return ws;
 }
 
@@ -751,4 +783,125 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     m = await media();
     check(!m.camera && !m.music && m.active === "camera" && (await ws.locator("#tl-labels .tl-label[data-media]").count()) === 0, "× takes the camera and the music away (their rows go)");
     if (m.playing) await click(ws.locator("#tl-play"));
+}
+
+async function groupSmoke(t, ws, { click, sleep }) {
+    const { check, workshopDir, modelPath, shots } = t;
+    // a dance for two as it comes from the internet: one file per dancer, a lip-sync file for A, the camera, the song
+    const dir = join(workshopDir, "动作", "双人舞");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "dance_A.vmd"), dancerVmd(-6));
+    writeFileSync(join(dir, "dance_B.vmd"), dancerVmd(6));
+    writeFileSync(join(dir, "lip_A.vmd"), faceVmd());
+    writeFileSync(join(dir, "camera.vmd"), cameraVmd([[0, -75], [240, -40]]));
+    writeFileSync(join(dir, "music.wav"), wav(3));
+    const stage = () =>
+        ws.evaluate(() => {
+            const w = window.__workshop;
+            return {
+                people: w.cast.actors.map((a) => ({
+                    path: a.member.path,
+                    loaded: !!a.rig,
+                    file: a.fileMotion?.name ?? null,
+                    faces: a.fileMotion?.faces ?? [],
+                    place: { ...a.member.place },
+                    hidden: a.member.hidden
+                })),
+                selected: w.cast.actors.indexOf(w.cast.selected),
+                camera: w.media.camera?.name ?? null,
+                following: w.media.following,
+                music: w.media.music?.name ?? null,
+                offset: w.media.offset,
+                playing: w.timeline.playing,
+                toast: document.getElementById("toast").textContent
+            };
+        });
+    const assignBar = ws.locator("#lib-assign");
+
+    // the one dance's folder (one dancer) offers nothing
+    check(!(await assignBar.isVisible()), "a folder with one dancer's motion does not offer 「一键分给大家」");
+
+    // two people on the stage, side by side
+    await click(ws.locator("#cast-add"));
+    await sleep(400);
+    await click(ws.locator(`#cast-menu button[data-path=${JSON.stringify(modelPath)}]`));
+    await ws.waitForFunction(() => window.__workshop.cast.actors.length === 2 && window.__workshop.cast.actors.every((a) => a.rig), null, { timeout: 60_000 });
+    await sleep(2500);
+    await click(ws.getByRole("button", { name: "并排站" }));
+    await sleep(800);
+    await click(ws.locator('#lib-path .crumb[title="回到「动作」"]'));
+    await sleep(800);
+    await click(ws.locator('.lib-folder[data-path="双人舞"]'));
+    await sleep(1200);
+    check((await assignBar.isVisible()) && (await assignBar.innerText()).includes("2 个人的动作"), `a folder of a dance for two offers 「一键分给大家」 (${await assignBar.innerText()})`);
+    await click(assignBar);
+    await ws.waitForFunction(() => window.__workshop.cast.actors.every((a) => a.fileMotion), null, { timeout: 30_000 });
+    await sleep(2500);
+    let s = await stage();
+    check(s.people[0].file === "dance_A" && s.people[1].file === "dance_B", `「一键分给大家」 gives A to the first and B to the second (${s.people.map((p) => p.file).join(", ")})`);
+    check(s.people[0].faces.join() === "lip_A" && s.people[1].faces.length === 0, "A's lip-sync file goes on top of hers only");
+    check(s.camera === "camera" && s.music === "music" && s.playing, "the dance's camera and music come along, and it plays");
+    check(s.people.every((p) => p.place.x === 0 && p.place.z === 0), "the motions put each one at her side, so both stand at the stage's centre");
+    check(s.toast.includes("分好了") && s.toast.includes("A / B") && s.selected === 1, `it says who got what and keeps the one being edited (${s.toast.slice(0, 60)}…)`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-assign.png") });
+
+    // ---- 存组合 ----
+    await ws.evaluate(() => window.__workshop.media.setOffset(-4));
+    await click(ws.locator('#lib-tabs button[data-kind="combo"]'));
+    await sleep(800);
+    check((await ws.locator("#lib-save-btn").innerText()) === "存组合" && !(await assignBar.isVisible()), "the 组合 tab saves the stage");
+    await ws.locator("#lib-name").fill("双人测试");
+    await click(ws.locator("#lib-save-btn"));
+    await sleep(2500);
+    const comboDir = join(workshopDir, "组合");
+    const json = join(comboDir, "双人测试.json");
+    const saved = existsSync(json) ? JSON.parse(readFileSync(json, "utf8")) : null;
+    const own = existsSync(join(comboDir, "双人测试")) ? readdirSync(join(comboDir, "双人测试")).sort() : [];
+    check(!!saved && existsSync(join(comboDir, "双人测试.png")), "存组合 writes the combo and a picture of it");
+    check(own.filter((n) => n.endsWith(" 姿势.vpd")).length === 2, `each one's pose is saved beside it as a .vpd (${own.join(", ")})`);
+    check(
+        saved?.people[0]?.dance?.at?.library === "motion" && saved.people[0].dance.at.file === "双人舞/dance_A.vmd" && saved.people[1].dance.at.file === "双人舞/dance_B.vmd",
+        "it points at the dancers' files where they are in 动作 (not copied)"
+    );
+    check(saved?.stage?.music?.at?.file === "双人舞/music.wav" && saved.stage.camera?.name === "camera" && saved.stage.offset === -4, "…and at the camera and music, with the music's offset");
+    check((await ws.locator('.lib-item[data-name="双人测试"]').count()) === 1, "it shows in the 组合 tab");
+
+    // ---- the stage changes; opening the combo brings it all back ----
+    const second = await ws.evaluate(() => window.__workshop.cast.actors[1].id);
+    await click(ws.locator(`.cast-chip[data-actor="${second}"] .x`));
+    await sleep(300);
+    await click(ws.locator(`.cast-chip[data-actor="${second}"] .x`));
+    await sleep(800);
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        w.timeline.pause();
+        w.media.clearMusic();
+        w.media.clearCamera();
+        w.timeline.stopFileMotion(w.cast.actors[0]);
+        w.cast.setPlace(w.cast.actors[0], { x: 3, z: 2, yaw: 30 }, true);
+    });
+    await sleep(800);
+    await click(ws.locator('.lib-item[data-name="双人测试"]'));
+    await ws.waitForFunction(
+        () => window.__workshop.cast.actors.length === 2 && window.__workshop.cast.actors.every((a) => a.rig && a.fileMotion) && !!window.__workshop.media.music,
+        null,
+        { timeout: 90_000 }
+    );
+    await sleep(2500);
+    s = await stage();
+    check(s.people.map((p) => p.file).join() === "dance_A,dance_B" && s.people[0].faces.join() === "lip_A", "opening the combo puts both back, each with her dance (and A's lip-sync)");
+    const colours = await ws.evaluate(() => window.__workshop.cast.actors.map((a) => a.color));
+    check(new Set(colours).size === 2, `…each in a colour of her own (${colours.join(", ")})`);
+    check(s.people.every((p) => p.path === modelPath || p.path === t.litePath) && s.people.every((p) => p.place.x === 0 && p.place.z === 0), "…in their models, on their spots");
+    check(s.camera === "camera" && s.music === "music" && s.offset === -4 && s.playing, `…with the camera and the music where it was moved (${s.offset} frames), playing`);
+    check(existsSync(join(comboDir, "换组合之前.json")) && s.toast.includes("换组合之前"), "the stage before is kept as 「换组合之前」, and it says so");
+    await sleep(1000);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-combo.png") });
+
+    await click(ws.locator('.lib-item[data-name="换组合之前"]'));
+    await ws.waitForFunction(() => window.__workshop.cast.actors.length === 1 && window.__workshop.cast.actors[0].rig, null, { timeout: 60_000 });
+    await sleep(1500);
+    s = await stage();
+    check(s.people.length === 1 && s.people[0].place.x === 3 && Math.abs(s.people[0].place.yaw - 30) < 0.01 && !s.camera && !s.music, "opening 「换组合之前」 goes back to the stage as it was");
+    if (s.playing) await click(ws.locator("#tl-play"));
 }

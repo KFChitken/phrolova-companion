@@ -4,9 +4,12 @@
 // a downloaded folder dropped into 姿势 / 动作 shows up as it is: browsed folder by folder (a pack of 30,000 poses
 // sorted into 80 kinds), with a path bar to go back up, a box to find by name, and pictures loaded as they scroll in.
 // A dance opens with what came with it in its folder: the camera, a face / lip-sync file (played on top) and the music.
+// A folder holding a dance for several people (one file per dancer: A / B, 1P / 2P, 左 / 右) offers 「一键分给大家」;
+// the 组合 tab keeps whole stages (see combo.ts).
 import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 
 import type { CompanionApi } from "../../../preload/index";
+import { type FolderPart, type FolderParts, guessParts, matchFaces, MAX_PARTS, type PartGuess, SCHEME_LABEL } from "../../../shared/dancers";
 import { clonePose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
@@ -21,6 +24,8 @@ import {
     type StageCompanion,
     type WorkshopSettings
 } from "../../../shared/workshop";
+import type { Actor, Cast } from "./cast";
+import type { Combos } from "./combo";
 import type { PoseEditor } from "./editor";
 import { animationPose, faceOnly, motionContent, motionFile, poseFile, readMotion, readPose, sidecarTimeline, withFaces } from "./files";
 import type { StageMedia } from "./media";
@@ -30,7 +35,7 @@ import type { TimelineUi } from "./timelineUi";
 import { el, toast } from "./ui";
 
 type WorkshopApi = CompanionApi["workshop"];
-type FileData = { kind: "pose" | "motion"; name: string; data: Uint8Array; sidecar: Record<string, unknown> | null; companions?: StageCompanion[] };
+type FileData = { kind: "pose" | "motion"; name: string; data: Uint8Array; sidecar: Record<string, unknown> | null; companions?: StageCompanion[]; ref?: string };
 
 export interface LibraryDeps {
     api: WorkshopApi;
@@ -52,17 +57,22 @@ export interface LibraryDeps {
     media: StageMedia;
     showTimeline: () => void;
     screenshot: () => Promise<void>;
+    /** Everyone on the stage (「一键分给大家」) */
+    cast: Cast;
+    /** The 组合 tab */
+    combos: Combos;
 }
 
 const SAVE_LABEL: Record<LibraryKind, { placeholder: string; button: string; empty: string }> = {
     pose: { placeholder: "姿势名字", button: "存姿势", empty: "还没有存过姿势。摆好之后在下面起个名字点「存姿势」。" },
     motion: { placeholder: "动作名字", button: "存动作", empty: "还没有存过动作。在底部时间轴打几个关键帧，再在下面点「存动作」。" },
+    combo: { placeholder: "组合名字", button: "存组合", empty: "还没有存过组合。把台上的人摆好（谁站哪、什么姿势、跳什么），在下面起个名字点「存组合」，以后点一下就全回来。" },
     preset: { placeholder: "预设名字", button: "存灯光+渲染", empty: "还没有自己的预设。调好灯光和渲染后在下面存一个。" },
     shot: { placeholder: "", button: "截图", empty: "还没有截图。" }
 };
-const ICON: Record<LibraryKind, string> = { pose: "🧍", motion: "🎞", preset: "💡", shot: "🖼" };
+const ICON: Record<LibraryKind, string> = { pose: "🧍", motion: "🎞", combo: "👥", preset: "💡", shot: "🖼" };
 /** Tabs whose files may sit in folders (browsed one folder at a time) */
-const HAS_FOLDERS: Record<LibraryKind, boolean> = { pose: true, motion: true, preset: false, shot: false };
+const HAS_FOLDERS: Record<LibraryKind, boolean> = { pose: true, motion: true, combo: false, preset: false, shot: false };
 /** The find box shows once a folder holds this many things */
 const FILTER_FROM = 24;
 /** Pictures kept in memory (each is a small data: URL) */
@@ -80,7 +90,7 @@ export class Library {
     items: LibraryItem[] = [];
     folders: LibraryFolder[] = [];
     /** The folder each tab is in ("" = its top), kept across restarts */
-    folder: Record<LibraryKind, string> = { pose: "", motion: "", preset: "", shot: "" };
+    folder: Record<LibraryKind, string> = { pose: "", motion: "", combo: "", preset: "", shot: "" };
     private list = document.getElementById("lib-items")!;
     private pathBar = document.getElementById("lib-path")!;
     private filterBox = document.getElementById("lib-filter") as HTMLInputElement;
@@ -95,6 +105,11 @@ export class Library {
     private armed: { kind: LibraryKind; name: string; until: number } | null = null;
     private refreshTimer = 0;
     private busy = false;
+    private assignBar = document.getElementById("lib-assign")!;
+    /** The folder shown holds a dance for several people: its files, in the order they go to the people */
+    private dancers: { kind: "pose" | "motion"; folder: string; bodies: FolderPart[]; faces: FolderPart[]; guess: PartGuess } | null = null;
+    /** What openFile would have said (quiet: several files are being opened at once) */
+    private note = "";
 
     constructor(private deps: LibraryDeps) {
         for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>("#lib-tabs button"))) {
@@ -106,6 +121,7 @@ export class Library {
         });
         this.nameBox.addEventListener("input", () => this.disarm());
         document.getElementById("lib-import")!.addEventListener("click", () => void this.importFile());
+        this.assignBar.addEventListener("click", () => void this.assign());
         document.getElementById("lib-reveal")!.addEventListener("click", () => deps.api.reveal(this.kind, this.folder[this.kind] || undefined));
         this.filterBox.addEventListener("input", () => this.render());
         this.filterBox.addEventListener("keydown", (e) => {
@@ -177,6 +193,125 @@ export class Library {
         this.folders = r?.folders ?? [];
         this.truncated = !!r?.truncated;
         this.render();
+        await this.findDancers(kind, this.folder[kind]);
+    }
+
+    // ---------- a dance for several people: 「一键分给大家」 ----------
+
+    /** Whether the folder shown holds one file per dancer (the bar above the list offers to hand them out) */
+    private async findDancers(kind: LibraryKind, folder: string): Promise<void> {
+        let found: FolderParts | null = null;
+        if ((kind === "pose" || kind === "motion") && folder) found = await this.deps.api.parts(kind, folder);
+        if (kind !== this.kind || folder !== this.folder[kind]) return;
+        this.dancers = null;
+        if (found && found.bodies.length >= 2 && found.bodies.length <= MAX_PARTS && (kind === "pose" || kind === "motion")) {
+            const guess = guessParts(found.bodies.map((b) => b.name));
+            // names that say nothing: only a dance's set (with its camera or music) is taken for one dance
+            if (guess.scheme !== "order" || (kind === "motion" && found.set)) this.dancers = { kind, folder, bodies: found.bodies, faces: found.faces, guess };
+        }
+        const d = this.dancers;
+        this.assignBar.hidden = !d;
+        if (!d) return;
+        const what = d.kind === "pose" ? "姿势" : "动作";
+        this.assignBar.textContent = `👥 一键分给大家（${d.bodies.length} 个人的${what}）`;
+        this.assignBar.title = `按${SCHEME_LABEL[d.guess.scheme]}分：${d.guess.order.map((i, n) => `「${d.bodies[i]!.name}」给第 ${n + 1} 个人`).join("，")}。分错了就点人、再点${what}换。`;
+    }
+
+    /**
+     * 「一键分给大家」: the folder's dancers' files go to the people on the stage, one each, in the order their names
+     * say (左 / 右 by where the people stand, as seen from the front); each one's face file goes on top of hers. The
+     * camera and music come with the first. When the motions put the dancers at their own spots, everyone goes to the
+     * stage's centre and lets them.
+     */
+    async assign(): Promise<void> {
+        const d = this.dancers;
+        const cast = this.deps.cast;
+        // someone hidden is left out (she would dance unseen)
+        const people = cast.actors.filter((a) => a.rig && !a.member.hidden);
+        if (!d) return;
+        if (!people.length) {
+            toast("先打开一个模型");
+            return;
+        }
+        const parts = d.guess.order.map((i) => d.bodies[i]!);
+        const order = d.guess.scheme === "side" ? [...people].sort((a, b) => a.member.place.x - b.member.place.x) : people;
+        const n = Math.min(order.length, parts.length);
+        const faceFor = matchFaces(d.guess.scheme, d.bodies.map((b) => b.name), d.faces.map((f) => f.name));
+        const back = cast.selected;
+        const given: string[] = [];
+        const failed: string[] = [];
+        const notes: string[] = [];
+        const read = async (file: string): Promise<FileData | null> => {
+            const f = await this.deps.api.read(d.kind, file);
+            return f && !("preset" in f) ? (f as FileData) : null;
+        };
+        for (let i = 0; i < n; i++) {
+            const a = order[i]!;
+            const part = parts[i]!;
+            cast.select(a);
+            const f = await read(part.file);
+            if (!f || (await this.openFile(f, true)) !== true) {
+                failed.push(part.name);
+                continue;
+            }
+            if (i === 0 && this.note) notes.push(this.note);
+            given.push(`${cast.nameOf(a)}「${part.name}」`);
+            const mine = d.bodies.indexOf(part);
+            for (const [k, body] of faceFor.entries()) {
+                if (body !== mine) continue;
+                const face = await read(d.faces[k]!.file);
+                if (face) await this.openFile(face, true);
+            }
+        }
+        if (back && cast.actors.includes(back)) cast.select(back);
+        const spread = this.ownSpots(order.slice(0, n));
+        if (spread) cast.lineUp("motion", true);
+        const left = parts.slice(n).map((p) => p.name);
+        const msg = [`分好了（按${SCHEME_LABEL[d.guess.scheme]}）：${given.join("，")}`];
+        if (notes.length) msg.push(notes.join(""));
+        if (spread) msg.push("动作里写好了各自的站位，大家站回了台子中间");
+        if (left.length) msg.push(`还有 ${nameList(left.map((x) => `「${x}」`))} 没人跳：先「＋ 加角色」再点一次`);
+        if (failed.length) msg.push(`${nameList(failed.map((x) => `「${x}」`))} 打不开`);
+        msg.push(`分错了就点人、再点${d.kind === "pose" ? "姿势" : "动作"}换`);
+        toast(msg.join("；"), 8000);
+    }
+
+    /**
+     * The dancers' files put them at spots of their own (a dance for two starts with each at her side): where each
+     * one's centre is at the start, compared.
+     */
+    private ownSpots(people: Actor[]): boolean {
+        const spots = people.map((a) => {
+            const fm = a.fileMotion;
+            let x = 0;
+            let z = 0;
+            if (fm) {
+                for (const t of fm.animation.movableBoneTracks) {
+                    if ((t.name === "センター" || t.name === "全ての親") && t.positions.length >= 3) {
+                        x += t.positions[0]!;
+                        z += t.positions[2]!;
+                    }
+                }
+            } else {
+                const pose = a === this.deps.cast.selected ? this.deps.editor.pose : a.member.pose;
+                for (const name of ["センター", "全ての親"]) {
+                    const t = pose?.bones[name]?.t;
+                    if (t) {
+                        x += t[0];
+                        z += t[2];
+                    }
+                }
+            }
+            return { x, z, h: a.rig?.height ?? 18 };
+        });
+        for (let i = 0; i < spots.length; i++) {
+            for (let j = i + 1; j < spots.length; j++) {
+                const p = spots[i]!;
+                const q = spots[j]!;
+                if (Math.hypot(p.x - q.x, p.z - q.z) > 0.1 * Math.max(p.h, q.h)) return true;
+            }
+        }
+        return false;
     }
 
     /** The path bar, the find box and the grid, from what was last listed */
@@ -366,6 +501,18 @@ export class Library {
             this.deps.api.reveal("shot", item.file);
             return;
         }
+        if (item.kind === "combo") {
+            if (this.busy) return;
+            this.busy = true;
+            try {
+                await this.deps.combos.open(item.file, item.name);
+                this.nameBox.value = item.name;
+            } finally {
+                this.busy = false;
+            }
+            void this.refresh();
+            return;
+        }
         const r = await this.deps.api.read(item.kind, item.file);
         if (!r) {
             toast(`「${item.name}」打不开（文件可能被移走了）`);
@@ -404,18 +551,29 @@ export class Library {
     }
 
     /** A pose put into the editor (from a .vpd, or a .vmd that is one frame) */
-    private openPose(name: string, pose: PoseData, note = ""): void {
+    private openPose(name: string, pose: PoseData, note = "", quiet = false): void {
         const fitted = this.fit(pose);
         if (this.deps.timeline.fileMotion) this.deps.timeline.stopFileMotion();
         if (this.deps.timeline.playing) this.deps.timeline.pause();
         this.deps.editor.replace(fitted.pose, "file");
         if (this.kind === "pose") this.nameBox.value = name;
-        toast(`打开了姿势「${name}」${note}${this.missingNote(fitted.missingBones, fitted.missingMorphs)}`, 4200);
+        this.say(`打开了姿势「${name}」${note}${this.missingNote(fitted.missingBones, fitted.missingMorphs)}`, 4200, quiet);
     }
 
-    /** A pose or motion file, from the library or from anywhere (import). True when it was opened ("camera": a dance's camera). */
-    async openFile(f: FileData): Promise<boolean | "camera"> {
+    /** A toast, or (quiet) kept for whoever opens several files at once */
+    private say(text: string, ms: number, quiet: boolean): void {
+        if (quiet) this.note = text;
+        else toast(text, ms);
+    }
+
+    /**
+     * A pose or motion file, from the library or from anywhere (import), onto the selected person. True when it was
+     * opened ("camera": a dance's camera). `quiet`: no toast (several files are opened at once; the camera and music
+     * that came along are kept in `note`).
+     */
+    async openFile(f: FileData, quiet = false): Promise<boolean | "camera"> {
         const rig = this.deps.rig();
+        this.note = "";
         if (!rig) {
             toast("先打开一个模型");
             return false;
@@ -424,7 +582,7 @@ export class Library {
         this.busy = true;
         try {
             if (f.kind === "pose") {
-                this.openPose(f.name, readPose(f.data, f.sidecar));
+                this.openPose(f.name, readPose(f.data, f.sidecar), "", quiet);
                 return true;
             }
             const own = sidecarTimeline(f.sidecar);
@@ -446,7 +604,7 @@ export class Library {
                 this.deps.showTimeline();
                 this.deps.timeline.selected = null;
                 this.deps.timeline.seek(keys[0]!.frame);
-                toast(`打开了动作「${f.name}」，关键帧都在下面的时间轴上，可以接着改${this.missingNote([...missingB], [...missingM])}`, 4200);
+                this.say(`打开了动作「${f.name}」，关键帧都在下面的时间轴上，可以接着改${this.missingNote([...missingB], [...missingM])}`, 4200, quiet);
                 return true;
             }
             // made elsewhere (or edited elsewhere since): play it, scrub it, take a frame out of it
@@ -459,33 +617,44 @@ export class Library {
             if (content === "camera") return await this.openCamera(f, animation);
             if (content === "pose") {
                 // poses are often shared as a .vmd of one frame: it goes to the editor like a .vpd
-                this.openPose(f.name, animationPose(animation), "（这个 .vmd 只有一帧，是个姿势，可以直接改）");
+                this.openPose(f.name, animationPose(animation), "（这个 .vmd 只有一帧，是个姿势，可以直接改）", quiet);
                 return true;
             }
             // only expressions while a body motion plays on her: they go on top of it
             const body = this.deps.timeline.fileMotion;
             if (faceOnly(animation) && body && !faceOnly(body.animation)) {
-                const faces = [...(body.faces ?? []).filter((n) => n !== f.name), f.name];
+                const names = body.faces ?? [];
+                const refs = body.faceRefs ?? [];
+                const keep = names.map((n, i) => ({ n, ref: refs[i] })).filter((x) => x.n !== f.name);
                 const merged = withFaces(body.name, body.animation, [animation]);
-                await this.deps.timeline.openFileMotion(body.name, merged, faces);
-                toast(`「${f.name}」只有表情：叠在「${body.name}」上一起播${this.missingNote([], this.lacking(animation).morphs)}`, 4200);
+                await this.deps.timeline.openFileMotion({
+                    ...body,
+                    animation: merged,
+                    faces: [...keep.map((x) => x.n), f.name],
+                    faceRefs: [...keep.map((x) => x.ref ?? ""), f.ref ?? ""].filter((r) => r)
+                });
+                this.say(`「${f.name}」只有表情：叠在「${body.name}」上一起播${this.missingNote([], this.lacking(animation).morphs)}`, 4200, quiet);
                 return true;
             }
             const set = await this.openSet(f, animation);
             const played = set.faces.length ? withFaces(f.name, animation, set.faces.map((x) => x.animation)) : animation;
             this.deps.showTimeline();
-            await this.deps.timeline.openFileMotion(
-                f.name,
-                played,
-                set.faces.map((x) => x.name)
-            );
+            await this.deps.timeline.openFileMotion({
+                name: f.name,
+                animation: played,
+                faces: set.faces.map((x) => x.name),
+                ref: f.ref ?? null,
+                faceRefs: set.faces.map((x) => x.ref)
+            });
             const lack = this.lacking(played);
             const came = set.opened.length ? `，一起打开了同一文件夹里的${set.opened.join("、")}（时间轴上可以关掉）` : "";
             const failed = set.failed.length ? `；${set.failed.join("、")}打不开，没放` : "";
-            toast(
-                `正在播放「${f.name}」${came}${failed}${set.stale}：这是别处做的动作，可以播放、拖动进度、「取出这一帧」来改${this.missingNote(lack.bones, lack.morphs)}`,
-                set.opened.length || set.stale ? 7000 : 5200
-            );
+            if (quiet) this.note = set.opened.length ? `一起打开了${set.opened.join("、")}` : "";
+            else
+                toast(
+                    `正在播放「${f.name}」${came}${failed}${set.stale}：这是别处做的动作，可以播放、拖动进度、「取出这一帧」来改${this.missingNote(lack.bones, lack.morphs)}`,
+                    set.opened.length || set.stale ? 7000 : 5200
+                );
             return true;
         } catch (e) {
             console.error("[工坊] 打开文件失败", e);
@@ -527,11 +696,11 @@ export class Library {
     private async openSet(
         f: FileData,
         motion: MmdAnimation | null
-    ): Promise<{ faces: { name: string; animation: MmdAnimation }[]; opened: string[]; failed: string[]; stale: string }> {
+    ): Promise<{ faces: { name: string; ref: string; animation: MmdAnimation }[]; opened: string[]; failed: string[]; stale: string }> {
         const media = this.deps.media;
         const api = this.deps.api;
         const list = f.companions ?? [];
-        const faces: { name: string; animation: MmdAnimation }[] = [];
+        const faces: { name: string; ref: string; animation: MmdAnimation }[] = [];
         const opened: string[] = [];
         const failed: string[] = [];
         const read = async (c: StageCompanion): Promise<MmdAnimation | null> => {
@@ -546,7 +715,7 @@ export class Library {
         for (const c of list.filter((x) => x.kind === "face")) {
             const a = await read(c);
             if (a && faceOnly(a)) {
-                faces.push({ name: c.name, animation: a });
+                faces.push({ name: c.name, ref: c.ref, animation: a });
                 opened.push(`表情「${c.name}」`);
             } else failed.push(`表情「${c.name}」`);
         }
@@ -627,7 +796,12 @@ export class Library {
         const modelName = rig?.loaded.info.name ?? "";
         let result: { name: string } | { error: string };
         let skipped: string[] = [];
-        if (kind === "preset") {
+        let note = "";
+        if (kind === "combo") {
+            const r = await this.deps.combos.save(typed, !!confirmed, await this.thumbnail());
+            if ("note" in r) note = r.note;
+            result = r;
+        } else if (kind === "preset") {
             const preset: PresetFile = { app: "phrolova-workshop", version: 1, kind: "preset", light: { ...this.deps.settings.light }, render: structuredClone(this.deps.settings.render) };
             result = await this.deps.api.write("preset", typed, new TextEncoder().encode(JSON.stringify(preset, null, 2)), { overwrite: !!confirmed });
         } else {
@@ -648,7 +822,7 @@ export class Library {
             return;
         }
         this.nameBox.value = result.name;
-        const extra = skipped.length ? `（${nameList(skipped)} 的名字 MMD 文件存不下，记在旁边的 .json 里，在工坊里打开不会丢）` : "";
+        const extra = skipped.length ? `（${nameList(skipped)} 的名字 MMD 文件存不下，记在旁边的 .json 里，在工坊里打开不会丢）` : note;
         toast(`存好了：${SAVE_LABEL_SHORT[kind]}「${result.name}」${extra}`, extra ? 5200 : 2600);
         // saved right in 姿势 / 动作: show that folder so the new one is in view, on top
         if (this.folder[kind]) await this.goTo("");
@@ -656,7 +830,7 @@ export class Library {
     }
 
     /** A small picture of the view for the library */
-    private async thumbnail(): Promise<Uint8Array | undefined> {
+    async thumbnail(): Promise<Uint8Array | undefined> {
         try {
             const blob = await this.deps.scene.screenshot(1, 320);
             return new Uint8Array(await blob.arrayBuffer());
@@ -666,4 +840,4 @@ export class Library {
     }
 }
 
-const SAVE_LABEL_SHORT: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", preset: "预设", shot: "截图" };
+const SAVE_LABEL_SHORT: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", combo: "组合", preset: "预设", shot: "截图" };
