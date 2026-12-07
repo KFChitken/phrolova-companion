@@ -8,6 +8,7 @@ import { CHEST_MODES, CHEST_STRENGTHS, type ChestMode, type ChestStrength } from
 import type { ArmPose } from "../../../shared/config";
 import { FACE_GROUPS, FACE_PRESETS, resolvePreset } from "../../../shared/faces";
 import { CURL_DEGREES, curlAngles, FINGER_LABEL, FINGERS, fingerBones, HAND_SHAPES, type Finger } from "../../../shared/hands";
+import { cleanPartChoice } from "../../../shared/parts";
 import { nameKey } from "../../../shared/poseMap";
 import {
     currentLook,
@@ -906,7 +907,7 @@ function modelTab(ctx: PanelCtx): Tab {
     const loaded = rig.loaded;
     const path = loaded.path;
     const hidden = new Set(ctx.settings.hiddenParts[path] ?? []);
-    const on = new Set(ctx.settings.switchesOn[path] ?? []);
+    let on = new Set(rig.switchesOn);
     const parts = el("div");
     loaded.parts.parts.forEach((part, i) => {
         const box = checkbox(`${part}`, !hidden.has(part), (show) => {
@@ -923,6 +924,10 @@ function modelTab(ctx: PanelCtx): Tab {
         const box = checkbox(s.name, on.has(s.name), (yes) => {
             if (yes) on.add(s.name);
             else on.delete(s.name);
+            on = new Set(cleanPartChoice(loaded.parts, { switchesOn: [...on] }).switchesOn);
+            for (const row of Array.from(switches.querySelectorAll<HTMLElement>("[data-switch]"))) {
+                row.querySelector("input")!.checked = on.has(row.dataset["switch"]!);
+            }
             ctx.setSwitches([...on]);
         });
         box.dataset["switch"] = s.name;

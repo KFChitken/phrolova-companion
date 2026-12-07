@@ -1,7 +1,7 @@
 // Parts of a model that can be hidden, and which model folders are safe to move to the Trash.
 // Pure functions (no Electron / Babylon imports) so they can be unit-tested with plain Node.
 
-/** A switch the model's author built in: a material morph that hides (or shows) specific parts */
+/** A switch built into the model, such as a material change or a grouped outfit change */
 export interface PartSwitch {
     name: string;
     /** Materials it changes, for highlighting them in the pet */
@@ -15,6 +15,8 @@ export interface ModelParts {
     /** A rough guess of what each part is (头发, 脸, 衣服/饰品...), same order as parts */
     kinds: string[];
     switches: PartSwitch[];
+    /** Mutually exclusive choices declared by the model, such as alternative stockings. */
+    variantGroups?: string[][];
     /** Parts whose material is fully transparent until a switch shows them */
     unseen: string[];
 }
@@ -36,6 +38,7 @@ export interface PartsWindowState {
 /** The subset of a PMX morph this needs (babylon-mmd's metadata has this shape) */
 export interface MorphInfo {
     name: string;
+    category?: number;
     /** 0 = group morph, 8 = material morph */
     type: number;
     elements?: readonly { index: number; type: number; diffuse: ArrayLike<number> }[];
@@ -72,21 +75,29 @@ function switchedMaterials(m: MorphInfo, materialCount: number): number[] | null
 }
 
 /**
- * Switches the model's author built in: material morphs that make specific parts disappear or appear (they multiply
- * a material's opacity below 1, or add to it), and group morphs made only of such switches.
+ * Automatically detect visibility switches and their groups. A model's wardrobe display frame can also name
+ * switches that change geometry or bones, such as taking off stockings or changing from heels to flat feet.
  * `parts` is partKeys() of the model's materials.
  */
-export function findPartSwitches(morphs: readonly MorphInfo[], parts: readonly string[]): PartSwitch[] {
+export function findPartSwitches(morphs: readonly MorphInfo[], parts: readonly string[], wardrobe: readonly number[] = []): PartSwitch[] {
     const direct = morphs.map((m) => switchedMaterials(m, parts.length));
+    const explicit = new Set(wardrobe);
     const out: PartSwitch[] = [];
-    morphs.forEach((m, i) => {
+    const order = new Set([...wardrobe, ...morphs.keys()]);
+    for (const i of order) {
+        const m = morphs[i];
+        if (!m || (wardrobe.length && m.category === 0 && !explicit.has(i))) continue;
         let indices = direct[i];
         if (!indices && m.type === GROUP_MORPH && m.indices && m.indices.length > 0) {
             const used = Array.from(m.indices).filter((_, k) => (m.ratios?.[k] ?? 1) > 0);
-            if (used.length > 0 && used.every((j) => direct[j])) indices = used.flatMap((j) => direct[j]!);
+            if (explicit.has(i) || (used.length > 0 && used.every((j) => direct[j]))) {
+                indices = used.flatMap((j) => direct[j] ?? []);
+            }
         }
-        if (indices) out.push({ name: m.name, materials: [...new Set(indices.map((k) => parts[k]!))] });
-    });
+        if (indices || explicit.has(i)) {
+            out.push({ name: m.name, materials: [...new Set((indices ?? []).map((k) => parts[k]!))] });
+        }
+    }
     return out;
 }
 
@@ -96,12 +107,17 @@ export function cleanPartChoice(model: ModelParts, raw: { hidden?: unknown; swit
         const wanted = new Set(Array.isArray(list) ? list.filter((v): v is string => typeof v === "string") : []);
         return known.filter((k) => wanted.has(k));
     };
+    const requested = Array.isArray(raw.switchesOn) ? raw.switchesOn : [];
+    const wanted = new Set(requested);
+    for (const group of model.variantGroups ?? []) {
+        const selected = requested.filter((name) => group.includes(name));
+        for (const name of selected) {
+            if (name !== selected.at(-1)) wanted.delete(name);
+        }
+    }
     return {
         hidden: pick(raw.hidden, model.parts),
-        switchesOn: pick(
-            raw.switchesOn,
-            model.switches.map((s) => s.name)
-        )
+        switchesOn: model.switches.map((s) => s.name).filter((name) => wanted.has(name))
     };
 }
 

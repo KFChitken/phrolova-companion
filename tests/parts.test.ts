@@ -29,8 +29,40 @@ test("material morphs that hide or show specific parts are switches", () => {
     ]);
 });
 
+test("a wardrobe group exposes the outfit switch and keeps its system material morph internal", () => {
+    const morphs = [
+        { name: "内部", type: 8, category: 0, elements: [mul(0, 0)] },
+        { name: "衣摆", type: 1 },
+        { name: "换裙型", type: 0, indices: [0, 1] }
+    ];
+    assert.deepEqual(findPartSwitches(morphs, ["裙子"], [2]), [{ name: "换裙型", materials: ["裙子"] }]);
+});
+
+test("the latest skirt choice replaces the previous one and preserves other accessories", () => {
+    const model = {
+        parts: [], kinds: [], unseen: [], variantGroups: [["长裙", "短裙"]],
+        switches: ["帽子", "长裙", "短裙"].map((name) => ({ name, materials: [] }))
+    };
+    assert.deepEqual(cleanPartChoice(model, { switchesOn: ["短裙", "帽子", "长裙"] }).switchesOn, ["帽子", "长裙"]);
+});
+
 test("every material gets a unique key", () => {
     assert.deepEqual(partKeys(["髪", "服", "髪", "", "髪"]), ["髪", "服", "髪 #2", "部件 4", "髪 #3"]);
+});
+
+test("wardrobe display entries expose mixed groups and flat-foot changes in the author's order", () => {
+    const morphs = [
+        { name: "丝袜消", type: 8, elements: [mul(0, 0)] },
+        { name: "勒肉消", type: 1 },
+        { name: "平足骨骼", type: 2 },
+        { name: "丝袜 OFF", type: 0, indices: [0, 1], ratios: [1, 1] },
+        { name: "[Flatfoot]", type: 0, indices: [1, 2], ratios: [1, 1] }
+    ];
+    assert.deepEqual(findPartSwitches(morphs, ["丝袜"], [4, 3, 4, 99]), [
+        { name: "[Flatfoot]", materials: [] },
+        { name: "丝袜 OFF", materials: ["丝袜"] },
+        { name: "丝袜消", materials: ["丝袜"] }
+    ]);
 });
 
 test("only parts and switches the model has are kept", () => {
