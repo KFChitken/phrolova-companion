@@ -224,10 +224,8 @@ async function start(): Promise<void> {
         settings.hiddenParts[path] = hidden;
         save();
         // the same model may stand there twice: both follow
-        const off = new Set(hidden);
         for (const a of cast.actors) {
-            if (!a.rig || a.member.path !== path) continue;
-            for (const [key, meshes] of a.rig.loaded.partMeshes) for (const m of meshes) m.isVisible = !off.has(key);
+            if (a.member.path === path) a.rig?.setHiddenParts(hidden);
         }
     };
 

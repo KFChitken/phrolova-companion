@@ -1,6 +1,6 @@
 // Hide-parts window: lists every part of the current model (one per material) and the model's own switches.
 // Unticking a part hides it on the pet right away; hovering a row makes that part blink on the pet.
-import type { PartChoice, PartsWindowState } from "../../shared/parts";
+import { cleanPartChoice, type PartChoice, type PartsWindowState } from "../../shared/parts";
 
 const api = window.companion;
 
@@ -101,11 +101,13 @@ function render(): void {
                 checked: on.has(s.name),
                 off: false,
                 tag: s.materials.length <= 2 ? s.materials.join("、") : `${s.materials.length} 个部件`,
-                title: "会改到：" + s.materials.join("、"),
+                title: s.materials.length ? "会改到：" + s.materials.join("、") : undefined,
                 onHover: () => hover("switch", s.name),
                 onChange: (checked) => {
                     toggled("switch", s.name);
-                    choice.switchesOn = model.switches.map((x) => x.name).filter((n) => (n === s.name ? checked : on.has(n)));
+                    choice.switchesOn = choice.switchesOn.filter((name) => name !== s.name);
+                    if (checked) choice.switchesOn.push(s.name);
+                    choice = cleanPartChoice(model, choice);
                     send();
                 }
             })

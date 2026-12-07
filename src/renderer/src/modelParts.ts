@@ -1,6 +1,6 @@
 // Hiding parts of the model: whole materials (mesh.isVisible) and the model's own switches (material morphs).
 // While the "隐藏部件" window hovers a row, the matching part blinks so it is easy to tell which one it is.
-import type { PartChoice } from "../../shared/parts";
+import { cleanPartChoice, type PartChoice } from "../../shared/parts";
 import type { Stage } from "./stage";
 
 /** What blinks: a part (material key) or one of the model's switches */
@@ -26,26 +26,28 @@ export function attachParts(stage: Stage, initial: PartChoice): PartsControl {
 
     const showParts = (): void => {
         for (const [key, meshes] of stage.partMeshes) {
-            const visible = !hidden.has(key);
-            for (const m of meshes) m.isVisible = visible;
+            const visible = blinking?.kind === "part" && blinking.name === key
+                ? Math.floor(performance.now() / BLINK_MS) % 2 === 0
+                : !hidden.has(key);
+            // A fully transparent PMX material can still write depth and cut holes in the clothes behind it.
+            for (const m of meshes) m.isVisible = visible && (m.material?.alpha ?? 1) > 0;
         }
     };
 
     const apply = (choice: PartChoice): void => {
-        hidden = new Set(choice.hidden.filter((k) => stage.partMeshes.has(k)));
-        switchesOn = new Set(choice.switchesOn.filter((n) => switchNames.has(n)));
+        const saved = cleanPartChoice(stage.parts, choice);
+        hidden = new Set(saved.hidden);
+        switchesOn = new Set(saved.switchesOn);
         showParts();
     };
     apply(initial);
+    stage.scene.onBeforeActiveMeshesEvaluationObservable.add(showParts);
 
     // Switch weights are written every frame: a model reset (e.g. after reloading physics) would clear them.
     // An idle motion that animates the same morph still wins, because it writes later in the frame.
     stage.scene.onBeforeRenderObservable.add(() => {
         const model = stage.model;
         const on = Math.floor(performance.now() / BLINK_MS) % 2 === 0;
-        if (blinking?.kind === "part") {
-            for (const m of stage.partMeshes.get(blinking.name) ?? []) m.isVisible = on;
-        }
         if (!model) return;
         for (const name of switchNames) {
             const weight = blinking?.kind === "switch" && blinking.name === name ? (on ? 1 : 0) : switchesOn.has(name) ? 1 : 0;
@@ -56,10 +58,9 @@ export function attachParts(stage: Stage, initial: PartChoice): PartsControl {
     return {
         apply,
         blink(target: PartTarget | null): void {
-            // put back whatever was blinking before
-            showParts();
             const known = target && (target.kind === "switch" ? switchNames.has(target.name) : stage.partMeshes.has(target.name));
             blinking = known ? target : null;
+            showParts();
         },
         get choice(): PartChoice {
             return { hidden: [...hidden], switchesOn: [...switchesOn] };

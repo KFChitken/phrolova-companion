@@ -288,7 +288,7 @@ export class WorkshopScene {
         const flags = new Map<unknown, number>();
         builder.afterBuildSingleMaterial = (material, _index, info) => flags.set(material, info.flag);
         const container = await LoadAssetContainerAsync(toLocalUrl(path), this.scene, {
-            pluginOptions: { mmdmodel: { materialBuilder: builder, loggingEnabled: true } }
+            pluginOptions: { mmdmodel: { materialBuilder: builder, loggingEnabled: true, preserveSerializationData: true } }
         });
         container.addAllToScene();
         const mesh = container.meshes[0] as MmdMesh;
