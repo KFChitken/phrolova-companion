@@ -52,7 +52,8 @@ export interface IdleFeature {
         /** As if a menu item asked for it */
         ask: (what: string) => void;
         /** Pretend how long you have been away / whether it is quiet (null = the real values) */
-        setEnv: (env: { idleSec?: number; quiet?: boolean } | null) => void;
+        /** Tests: pretend you have been away this long, are in a meeting, or that it is this hour of the day */
+        setEnv: (env: { idleSec?: number; quiet?: boolean; hour?: number } | null) => void;
         rescan: () => void;
     };
 }
@@ -168,11 +169,12 @@ export function setupIdle(host: IdleHost): IdleFeature {
     });
 
     // how long you have been away from the keyboard and mouse, and whether to keep quiet
-    let fakeEnv: { idleSec?: number; quiet?: boolean } | null = null;
+    let fakeEnv: { idleSec?: number; quiet?: boolean; hour?: number } | null = null;
     const env = (): void => {
         send("idle:env", {
             idleSec: fakeEnv?.idleSec ?? powerMonitor.getSystemIdleTime(),
-            quiet: fakeEnv?.quiet ?? host.quiet()
+            quiet: fakeEnv?.quiet ?? host.quiet(),
+            ...(fakeEnv?.hour !== undefined ? { hour: fakeEnv.hour } : {})
         });
     };
     const envTimer = setInterval(env, ENV_MS);
