@@ -25,7 +25,7 @@ interface Fake {
     listeners: Set<(e: ChatEvent) => void>;
 }
 
-async function setup(opts: { staticDir?: string | null } = {}) {
+async function setup(opts: { staticDir?: string | null; avatar?: { key: () => string | null; picture: (what: "avatar" | number) => Buffer | null } } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "phrolova-phone-"));
     const devices = new DeviceStore(join(dir, "phone-devices.json"));
     const pairing = new Pairing();
@@ -50,7 +50,9 @@ async function setup(opts: { staticDir?: string | null } = {}) {
             historyDay: (day) => (day === "2026-12-06" ? log : []),
             chatStatus: () => ({ hasKey: true, todayUsd: 0.12, dailyBudgetUsd: 5 }),
             voice: () => fake.voice,
-            sttReady: () => fake.stt
+            sttReady: () => fake.stt,
+            avatarKey: opts.avatar?.key,
+            picture: opts.avatar?.picture
         },
         devices,
         pairing,
@@ -117,7 +119,7 @@ describe("the phone service", () => {
     it("only listens on this Mac, and turns away other host names", async () => {
         const t = await setup();
         expect(t.server.listening).toBe(true);
-        expect((await t.call("/api/ping")).json).toEqual({ ok: true, app: "phrolova", authorized: false });
+        expect((await t.call("/api/ping")).json).toEqual({ ok: true, app: "phrolova", authorized: false, avatar: null });
         const evil = await t.call("/api/ping", { headers: { Host: "evil.example.com" } }).catch(() => null);
         // fetch won't let a page set Host; check the rule itself, and the server with a raw request
         expect(evil?.status === 421 || evil?.status === 200).toBe(true);
@@ -169,7 +171,8 @@ describe("the phone service", () => {
             dailyBudgetUsd: 5,
             voice: false,
             stt: false,
-            device: "iPhone"
+            device: "iPhone",
+            avatar: null
         });
         // the token itself is never written down, only its hash
         const saved = readFileSync(join(t.dir, "phone-devices.json"), "utf8");
@@ -364,6 +367,45 @@ describe("the phone page's files", () => {
         expect((await t.call("/%2e%2e/secret.txt")).status).toBe(404);
         expect((await t.call("/..%2fsecret.txt")).status).toBe(404);
         expect((await t.call("/", { method: "POST", body: {} })).status).toBe(405);
+    });
+
+    it("her avatar and the home-screen icons come from the picture she picked, without a token", async () => {
+        const root = mkdtempSync(join(tmpdir(), "phrolova-phone-web-"));
+        mkdirSync(join(root, "icons"), { recursive: true });
+        writeFileSync(join(root, "index.html"), "<!doctype html>");
+        writeFileSync(join(root, "icons", "icon-180.png"), "fu");
+        let key: string | null = null;
+        const asked: (string | number)[] = [];
+        const t = await setup({
+            staticDir: root,
+            avatar: {
+                key: () => key,
+                picture: (what) => {
+                    asked.push(what);
+                    return Buffer.from(`png-${what}`);
+                }
+            }
+        });
+        // none picked yet: the page's own 「弗」 icon, and no avatar
+        expect((await t.call("/icons/icon-180.png")).text).toBe("fu");
+        expect((await t.call("/avatar.png")).status).toBe(404);
+        expect((await t.call("/api/ping")).json["avatar"]).toBeNull();
+        expect(asked).toEqual([]);
+
+        key = "abc123";
+        const icon = await t.call("/icons/icon-180.png");
+        expect(icon.text).toBe("png-180");
+        expect(icon.headers.get("content-type")).toBe("image/png");
+        expect(icon.headers.get("cache-control")).toBe("no-cache");
+        expect((await t.call("/icons/icon-512.png")).text).toBe("png-512");
+        expect((await t.call("/avatar.png?v=abc123")).text).toBe("png-avatar");
+        expect((await t.call("/icons/icon-64.png")).status).toBe(404); // not a size the page uses
+        expect((await t.call("/api/ping")).json["avatar"]).toBe("abc123");
+        const token = await t.pair();
+        expect((await t.call("/api/status", { token })).json["avatar"]).toBe("abc123");
+        // asked again with the same version: nothing to send
+        const again = await t.call("/avatar.png", { headers: { "If-None-Match": icon.headers.get("etag")!.replace("180", "avatar") } });
+        expect(again.status).toBe(304);
     });
 
     it("says how to build it when it isn't built", async () => {

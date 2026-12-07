@@ -1606,6 +1606,8 @@ app.whenReady().then(() => {
         staticDir: join(here, "../phone"),
         preload: join(here, "../preload/index.cjs"),
         loadPage,
+        profile: () => chat?.life.profile() ?? null,
+        onProfile: (cb) => chat?.life.onProfile(cb) ?? (() => undefined),
         tailscale: process.env["PHROLOVA_FAKE_TAILSCALE"] ? new Tailscale({ findCli: () => "/Applications/Tailscale.app/Contents/MacOS/Tailscale", spawn: fakeSpawner() }) : undefined
     });
     workshop = setupWorkshop({

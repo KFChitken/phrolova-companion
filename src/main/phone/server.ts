@@ -14,6 +14,8 @@
 //   POST /api/voice/stt?rate=16000    passed on to the voice service (raw 16-bit PCM in, what was heard out)
 //   POST /api/voice/stt/warm
 //   POST /api/unpair                  forgets this phone
+//   GET  /avatar.png                  her avatar (404 until she has picked one)        no token needed
+//   GET  /icons/icon-SIZE.png         the home-screen icon, made from her avatar       no token needed
 //   GET  anything else                the phone page's files
 //
 // Every /api call except ping and pair needs the phone's token: `Authorization: Bearer <token>`, or
@@ -25,7 +27,7 @@ import { Readable } from "node:stream";
 
 import type { ChatEvent, LogEntry, SendMeta } from "../../shared/chat";
 import { dayKey } from "../chat/memory";
-import type { PairRequest, PhoneEvent, PhoneStatus } from "../../shared/phone";
+import { type PairRequest, type PhoneEvent, type PhoneStatus, pictureFor } from "../../shared/phone";
 import type { Device, DeviceStore, Pairing } from "./devices";
 
 export interface PhoneBackend {
@@ -39,6 +41,10 @@ export interface PhoneBackend {
     voice: () => { url: string; token: string } | null;
     /** Listening is ready too */
     sttReady: () => boolean;
+    /** Her avatar's version, or null while she has none (the page shows 「弗」) */
+    avatarKey?: () => string | null;
+    /** PNG of her avatar as it is, or a home-screen icon of that size made from it; null: the page's own file */
+    picture?: (what: "avatar" | number) => Buffer | null;
 }
 
 export interface PhoneServerOptions {
@@ -179,7 +185,8 @@ export class PhoneServer {
             dailyBudgetUsd: chat.dailyBudgetUsd,
             voice: !!this.o.backend.voice(),
             stt: !!this.o.backend.voice() && this.o.backend.sttReady(),
-            device: device.name
+            device: device.name,
+            avatar: this.o.backend.avatarKey?.() ?? null
         };
     }
 
@@ -189,7 +196,10 @@ export class PhoneServer {
             if (!hostAllowed(req.headers.host)) throw new HttpError(421, "wrong-host");
             const url = new URL(req.url ?? "/", "http://phone.local");
             const path = url.pathname;
-            if (!path.startsWith("/api/")) return this.serveFile(req, res, path);
+            if (!path.startsWith("/api/")) {
+                if (!this.servePicture(req, res, path)) this.serveFile(req, res, path);
+                return;
+            }
             return await this.api(req, res, url);
         } catch (err) {
             if (err instanceof HttpError) return this.json(res, err.status, { error: err.code });
@@ -205,7 +215,7 @@ export class PhoneServer {
         res.setHeader("Cache-Control", "no-store");
 
         if (path === "/api/ping" && method === "GET") {
-            return this.json(res, 200, { ok: true, app: "phrolova", authorized: !!this.device(req) });
+            return this.json(res, 200, { ok: true, app: "phrolova", authorized: !!this.device(req), avatar: this.o.backend.avatarKey?.() ?? null });
         }
         if (path === "/api/pair" && method === "POST") return this.pair(req, res);
 
@@ -331,6 +341,31 @@ export class PhoneServer {
         const stream = Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream);
         stream.on("error", () => res.end());
         stream.pipe(res);
+    }
+
+    /**
+     * Her avatar, and the home-screen icons made from it. Public like the page itself: the iPhone fetches the icon
+     * without the phone's token, and only the owner's own devices reach this server. Returns false when the page's
+     * own file should answer (the 「弗」 icons while she has no avatar).
+     */
+    private servePicture(req: IncomingMessage, res: ServerResponse, path: string): boolean {
+        const what = pictureFor(path);
+        if (what === null || (req.method !== "GET" && req.method !== "HEAD")) return false;
+        const key = this.o.backend.avatarKey?.() ?? null;
+        const png = key ? (this.o.backend.picture?.(what) ?? null) : null;
+        if (!png) {
+            if (what === "avatar") throw new HttpError(404, "no-avatar");
+            return false;
+        }
+        const etag = `"${key}-${what}"`;
+        if (req.headers["if-none-match"] === etag) {
+            res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+            res.end();
+            return true;
+        }
+        res.writeHead(200, { "Content-Type": "image/png", "Content-Length": png.length, "Cache-Control": "no-cache", ETag: etag });
+        res.end(req.method === "HEAD" ? undefined : png);
+        return true;
     }
 
     private serveFile(req: IncomingMessage, res: ServerResponse, path: string): void {
