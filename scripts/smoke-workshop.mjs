@@ -1471,6 +1471,7 @@ export async function playEditSmoke(t, ws, { click, sleep }) {
     s = await live();
     check(Math.abs((s.tweak["惊"] ?? 0) - 0.7) < 0.05 && Math.abs(s.surprise - (s.tweak["惊"] ?? 0)) < 0.02, `「惊」 set while she dances shows on her (${s.surprise.toFixed(2)})`);
     check(s.file === "边播边调", "…and the dance keeps playing");
+    if (t.shots) await ws.screenshot({ path: join(t.shots, "workshop-play-edit-face.png") });
     // an expression the dance itself moves (あ, from its face file): the slider wins
     await ws.evaluate(() => {
         const w = window.__workshop;
