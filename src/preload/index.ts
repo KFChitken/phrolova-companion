@@ -27,7 +27,7 @@ import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
-import type { AttachReply, LibraryKind, LibraryListing, RecoverReport, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { AttachReply, LibraryKind, LibraryListing, RecoverReport, SavedTweak, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -159,6 +159,8 @@ interface WorkshopFile {
     companions: StageCompanion[];
     /** The file itself, for a combo to point at */
     ref: string;
+    /** A motion: what 「存进这个动作」 kept for it */
+    tweak?: SavedTweak | null;
 }
 
 /** The workshop window (工坊). Its files live in ~/Documents/弗洛洛工坊/; the main process keeps them inside it. */
@@ -179,6 +181,8 @@ const workshop = {
      * (`ref`), or the stage (neither). Null when nothing was picked.
      */
     attach: (target: { rel?: string; ref?: string | null } = {}): Promise<AttachReply | { error: string } | null> => ipcRenderer.invoke("workshop:attach", target),
+    /** 「存进这个动作」: keep what was changed while a motion of 动作 (by its ref) played; nothing changed: take it away */
+    saveTweak: (ref: string, tweak: SavedTweak): Promise<{ saved: boolean } | { error: "gone" | "outside" }> => ipcRenderer.invoke("workshop:save-tweak", ref, tweak),
     /** One folder of a tab ("" for the top): its folders and its own files; pictures come from thumbs() */
     list: (kind: LibraryKind, folder = ""): Promise<LibraryListing | null> => ipcRenderer.invoke("workshop:list", kind, folder),
     /** Small pictures (data: URLs) for listed files, null where there is none */

@@ -144,10 +144,20 @@ export function buttons(items: { label: string; title?: string; on?: boolean; cl
 }
 
 let toastTimer = 0;
-export function toast(text: string, ms = 2600): void {
+/** A note over the view for a while; `action` adds a button to it (「撤销」), which closes it */
+export function toast(text: string, ms = 2600, action?: { label: string; run: () => void }): void {
     const t = document.getElementById("toast");
     if (!t) return;
     t.textContent = text;
+    t.classList.toggle("act", !!action);
+    if (action) {
+        const b = el("button", { textContent: action.label });
+        b.addEventListener("click", () => {
+            t.classList.remove("show");
+            action.run();
+        });
+        t.append(b);
+    }
     t.classList.add("show");
     window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => t.classList.remove("show"), ms);

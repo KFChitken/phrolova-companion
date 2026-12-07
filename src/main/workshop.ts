@@ -11,12 +11,15 @@ import { type AppConfig, type ArmPose, armPoseFor, chestFor } from "../shared/co
 import type { FolderParts } from "../shared/dancers";
 import {
     AUDIO_EXTS,
+    emptyTweak,
     isLibraryKind,
     type LibraryKind,
     type LibraryListing,
     LIBRARY_KINDS,
+    normalizeTweak,
     normalizeWorkshop,
     type RecoverReport,
+    type SavedTweak,
     type StageCompanion,
     type WorkshopSettings,
     type WorkshopState
@@ -38,8 +41,11 @@ import {
     namedCompanions,
     newFileName,
     readSidecar,
+    readTweak,
     shotName,
-    thumbBeside
+    thumbBeside,
+    tweakFile,
+    writeTweak
 } from "./workshopFiles";
 import type { RecoverSummary } from "./workshopRecover";
 import type { AttachReply } from "../shared/workshop";
@@ -82,6 +88,8 @@ export interface WorkshopFile {
     companions: StageCompanion[];
     /** The file itself, for a combo to point at (read back with workshop:companion) */
     ref: string;
+    /** A motion: what 「存进这个动作」 kept for it */
+    tweak?: SavedTweak | null;
 }
 
 /** Music can be long (a WAV of a whole song): this much at most */
@@ -279,7 +287,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
             // loose in 动作 itself: only what was copied for it, or is named like it (「来一次 动作」 / 「来一次 镜头」)
             const found = kind !== "motion" ? [] : pair ? findCompanions(file, top) : namedCompanions(file);
             const companions = found.map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) }));
-            return { kind, name, data, sidecar: readSidecar(file, kind), companions, ref: companionRef(file) };
+            return { kind, name, data, sidecar: readSidecar(file, kind), companions, ref: companionRef(file), tweak: kind === "motion" ? readTweak(file) : null };
         } catch {
             return null;
         }
@@ -370,6 +378,24 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         } catch (e) {
             return { error: e instanceof Error ? e.message : String(e) };
         }
+    });
+    /**
+     * 「存进这个动作」: what was changed while a motion of 动作 played (by its ref) is kept beside it and comes back
+     * whenever it is opened; nothing changed takes away what was kept. Motions from elsewhere keep nothing.
+     */
+    ipcMain.handle("workshop:save-tweak", async (_e, ref: unknown, raw: unknown): Promise<{ saved: boolean } | { error: "gone" | "outside" }> => {
+        const file = typeof ref === "string" ? companionFiles.get(ref) : undefined;
+        if (!file || !existsSync(file) || extname(file).toLowerCase() !== ".vmd") return { error: "gone" };
+        const motions = resolve(kindFolder(libraryDir(), "motion"));
+        if (!resolve(file).startsWith(motions + sep)) return { error: "outside" };
+        const t = normalizeTweak(raw);
+        if (!t || emptyTweak(t)) {
+            const kept = tweakFile(file);
+            if (existsSync(kept)) await shell.trashItem(kept);
+            return { saved: false };
+        }
+        writeTweak(file, t);
+        return { saved: true };
     });
     /** One folder of a tab (`folder` from the kind's folder, "" for the top): its folders, then its own files */
     ipcMain.handle("workshop:list", (_e, kind: unknown, folder: unknown = ""): LibraryListing | null => {

@@ -22,6 +22,7 @@ import {
     normalizeRender,
     type PresetFile,
     type RecoverReport,
+    type SavedTweak,
     type StageCompanion,
     type WorkshopSettings
 } from "../../../shared/workshop";
@@ -36,7 +37,16 @@ import type { TimelineUi } from "./timelineUi";
 import { el, toast } from "./ui";
 
 type WorkshopApi = CompanionApi["workshop"];
-type FileData = { kind: "pose" | "motion"; name: string; data: Uint8Array; sidecar: Record<string, unknown> | null; companions?: StageCompanion[]; ref?: string };
+type FileData = {
+    kind: "pose" | "motion";
+    name: string;
+    data: Uint8Array;
+    sidecar: Record<string, unknown> | null;
+    companions?: StageCompanion[];
+    ref?: string;
+    /** What 「存进这个动作」 kept for a motion */
+    tweak?: SavedTweak | null;
+};
 
 export interface LibraryDeps {
     api: WorkshopApi;
@@ -789,7 +799,8 @@ export class Library {
                 animation: played,
                 faces: set.faces.map((x) => x.name),
                 ref: f.ref ?? null,
-                faceRefs: set.faces.map((x) => x.ref)
+                faceRefs: set.faces.map((x) => x.ref),
+                tweak: f.tweak ?? null
             });
             const lack = this.lacking(played);
             const came = set.opened.length ? `，一起打开了同一文件夹里的${set.opened.join("、")}（时间轴上可以关掉）` : "";

@@ -644,6 +644,7 @@ export async function workshopSmoke(t) {
     await groupSmoke(t, ws, { click, sleep });
     await recoverSmoke(t, ws, { click, sleep });
     await pairSmoke(t, ws, { click, sleep });
+    await playEditSmoke(t, ws, { click, sleep });
     await aoSmoke(t, ws, { click, sleep });
     return ws;
 }
@@ -1379,4 +1380,140 @@ async function aoSmoke(t, ws, { click, sleep }) {
     const skirt = await darkened([-Math.PI / 2, 2.25, 10, 8.3]);
     check(skirt < 0.02, `nor does the inside of her skirt, seen from below (${(skirt * 100).toFixed(1)} %)`);
     if (shots) await ws.screenshot({ path: join(shots, "workshop-ao-skirt.png") });
+}
+
+/**
+ * 边播边调 and 还原: while a dance is on her, the face tab and her ring still work, on top of the dance; 存进这个动作
+ * keeps it beside the file and it comes back next time; 还原 takes everyone back to standing still, 撤销 brings it all back
+ */
+export async function playEditSmoke(t, ws, { click, sleep }) {
+    const { check, workshopDir, shots } = t;
+    const motions = join(workshopDir, "动作");
+    writeFileSync(join(motions, "边播边调.vmd"), dancerVmd(0));
+    writeFileSync(join(motions, "边播边调 表情.vmd"), faceVmd());
+    writeFileSync(join(motions, "边播边调 镜头.vmd"), cameraVmd([[0, -50], [60, -30]]));
+    const live = () =>
+        ws.evaluate(() => {
+            const w = window.__workshop;
+            const a = w.cast.selected;
+            const morph = w.rig.loaded.model.morph;
+            return {
+                file: a.fileMotion?.name ?? null,
+                tweak: { ...a.tweak.morphs },
+                moved: a.tweak.moved,
+                place: { ...a.member.place },
+                surprise: morph.getMorphWeight("惊"),
+                ah: morph.getMorphWeight("あ"),
+                camera: w.media.camera?.name ?? null,
+                keys: a.member.timeline.keys.length,
+                poseBones: Object.keys(w.editor.pose.bones).length,
+                banner: document.querySelector("#panel-body .tweak-banner:not([hidden])")?.textContent ?? "",
+                dots: document.querySelectorAll("#overlay circle.dot, #overlay .handle").length,
+                toast: document.getElementById("toast").textContent
+            };
+        });
+    const slide = async (morph, at) => {
+        const input = ws.locator(`.morph-row[data-morph="${morph}"] input[type=range]`);
+        await input.scrollIntoViewIfNeeded();
+        const b = await input.boundingBox();
+        await ws.mouse.click(b.x + b.width * at, b.y + b.height / 2);
+        await sleep(500);
+    };
+
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await ws.evaluate(() => window.__workshop.library.refresh());
+    await sleep(800);
+    await click(ws.locator('.lib-item[data-file="边播边调.vmd"]'));
+    await sleep(2500);
+    await click(ws.locator('#panel-tabs button[data-tab="face"]'));
+    await sleep(600);
+    let s = await live();
+    check(s.file === "边播边调" && s.banner.includes("正在播「边播边调」"), `a dance on her: the face tab says changes go on top of it (${s.banner.slice(0, 30)}…)`);
+
+    // a face slider while it plays: on top of the dance, not into her pose
+    await slide("惊", 0.7);
+    await sleep(800);
+    s = await live();
+    check(Math.abs((s.tweak["惊"] ?? 0) - 0.7) < 0.05 && Math.abs(s.surprise - (s.tweak["惊"] ?? 0)) < 0.02, `「惊」 set while she dances shows on her (${s.surprise.toFixed(2)})`);
+    check(s.file === "边播边调", "…and the dance keeps playing");
+    // an expression the dance itself moves (あ, from its face file): the slider wins
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+        w.timeline.seek(30);
+    });
+    await sleep(800);
+    const ahDance = (await live()).ah;
+    await slide("あ", 0.3);
+    await sleep(800);
+    s = await live();
+    check(ahDance > 0.9 && Math.abs(s.ah - 0.3) < 0.05, `paused, 「あ」 set by hand takes the place of the dance's own (${ahDance.toFixed(2)} → ${s.ah.toFixed(2)})`);
+    // ⌘Z goes back through the face changes made on top of it
+    await click(ws.locator("#undo"));
+    await sleep(800);
+    s = await live();
+    check(s.tweak["あ"] === undefined && s.ah > 0.9, `undo: 「あ」 follows the dance again (${s.ah.toFixed(2)})`);
+
+    // her ring moves her while she dances; no bone dots (her pose does not show)
+    await click(ws.locator('#panel-tabs button[data-tab="pose"]'));
+    await sleep(600);
+    s = await live();
+    check(s.banner.includes("拖脚下的圈") && s.dots === 0, `the pose tab says how to move her while she dances, without bone dots (${s.dots})`);
+    await ws.evaluate(() => window.__workshop.cast.setPlace(window.__workshop.cast.selected, { x: 6, z: -2, yaw: 30 }, true));
+    await sleep(500);
+    s = await live();
+    check(s.moved && s.file === "边播边调", "moving her keeps the dance and counts as a change on top of it");
+    if (t.shots) await ws.screenshot({ path: join(shots, "workshop-play-edit.png") });
+
+    // 存进这个动作
+    await click(ws.locator('#panel-tabs button[data-tab="face"]'));
+    await sleep(500);
+    await click(ws.locator("#panel-body .tweak-banner button", { hasText: "存进这个动作" }));
+    await sleep(1200);
+    const keptFile = join(motions, "边播边调 调整.json");
+    const kept = existsSync(keptFile) ? JSON.parse(readFileSync(keptFile, "utf8")) : null;
+    check(kept?.kind === "tweak" && Math.abs((kept.morphs?.["惊"] ?? 0) - 0.7) < 0.05 && kept.place?.x === 6 && kept.place?.yaw === 30, `「存进这个动作」 keeps it beside the file (${JSON.stringify(kept?.morphs)})`);
+    check(readFileSync(join(motions, "边播边调.vmd")).equals(dancerVmd(0)), "…the motion's file is not changed");
+    check((await ws.locator('.lib-item[data-file="边播边调 调整.json"]').count()) === 0, "…and the kept file is not listed");
+
+    // opened again (from somewhere else on the stage): it comes back, and she goes where she was
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        w.timeline.stopFileMotion(w.cast.selected);
+        w.cast.setPlace(w.cast.selected, { x: 0, z: 0, yaw: 0 }, true);
+    });
+    await sleep(500);
+    s = await live();
+    check(s.file === null && Object.keys(s.tweak).length === 0 && s.surprise < 0.01, "stopping the dance takes the changes off her");
+    await click(ws.locator('.lib-item[data-file="边播边调.vmd"]'));
+    await sleep(2500);
+    s = await live();
+    check(Math.abs((s.tweak["惊"] ?? 0) - 0.7) < 0.05 && s.place.x === 6 && s.place.yaw === 30, `opened again, what was kept comes back (惊 ${s.tweak["惊"]}, x ${s.place.x})`);
+
+    // ---- 还原 ----
+    await click(ws.locator("#reset-all"));
+    await sleep(1200);
+    s = await live();
+    check(s.file === null && s.camera === null && s.keys === 0 && s.poseBones === 0 && s.surprise < 0.01, `还原: the dance, its camera and her pose are gone (${s.file}, ${s.camera})`);
+    check(s.place.x === 6 && s.toast.includes("都还原了"), "…where she stands stays, and it says so with 撤销");
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-reset.png") });
+    await click(ws.locator("#toast button", { hasText: "撤销" }));
+    await sleep(2500);
+    s = await live();
+    check(s.file === "边播边调" && s.camera === "边播边调 镜头" && Math.abs((s.tweak["惊"] ?? 0) - 0.7) < 0.05, `撤销「还原」: the dance, its camera and the changes on top come back (${s.file}, ${s.camera})`);
+    // ⌘Z right after 还原 undoes it too
+    await click(ws.locator("#reset-all"));
+    await sleep(1200);
+    await ws.keyboard.press("Meta+z");
+    await sleep(2500);
+    s = await live();
+    check(s.file === "边播边调", "⌘Z right after 还原 brings it back too");
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+        w.media.clearCamera();
+        w.timeline.stopFileMotion(w.cast.selected);
+        w.cast.setPlace(w.cast.selected, { x: 0, z: 0, yaw: 0 }, true);
+    });
+    await sleep(500);
 }

@@ -146,6 +146,12 @@
         background: rgba(20, 22, 28, 0.9); color: #fff; font-size: 12px; pointer-events: none; transition: opacity 0.3s; opacity: 0;
       }
       #toast.show { opacity: 1; }
+      #toast.act.show { pointer-events: auto; }
+      .tweak-banner { margin: 0 0 10px; padding: 7px 9px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); font-size: 12px; line-height: 1.45; display: flex; flex-direction: column; gap: 6px; }
+      .tweak-banner .row { display: flex; gap: 6px; }
+      .tweak-banner .row button { flex: 1; }
+      #toast button { margin-left: 10px; padding: 1px 9px; border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 5px; background: none; color: #fff; font-size: 12px; }
+      #toast button:hover { background: rgba(255, 255, 255, 0.15); }
       #busy { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: 14px; pointer-events: none; }
       #view-hint { position: absolute; left: 10px; bottom: 8px; color: rgba(255, 255, 255, 0.55); font-size: 11px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
 
@@ -253,6 +259,7 @@
         <span class="sep"></span>
         <button id="undo" class="icon" title="撤销（⌘Z）">↶</button>
         <button id="redo" class="icon" title="重做（⇧⌘Z）">↷</button>
+        <button id="reset-all" title="所有人停下动作和姿势、表情清零，回到默认站姿（站的位置不变）。点错了可以撤销">还原</button>
         <span class="sep"></span>
         <span class="dim">镜头</span>
         <button id="frame-all" data-frame="all" title="台上所有人都拍进来（⇧F）" hidden>全员</button>

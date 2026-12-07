@@ -4,7 +4,7 @@
 // which MMD opens too; dances, cameras and music are not copied: the combo points at them where they are.
 
 import { normalizePlacement, type Placement } from "./cast.ts";
-import { GAZES, type Gaze } from "./workshop.ts";
+import { emptyTweak, GAZES, type Gaze, normalizeTweak, type SavedTweak } from "./workshop.ts";
 
 /**
  * Where a file the combo points at is: in the library (姿势 / 动作, path from that folder), anywhere else (a whole
@@ -35,6 +35,8 @@ export interface ComboPerson {
     /** A motion from a file playing on her, with the face files played on top of it */
     dance: ComboLink | null;
     faces: ComboLink[];
+    /** What was changed on top of her dance while it played (边播边调) */
+    tweak?: SavedTweak;
 }
 
 export interface ComboStage {
@@ -109,6 +111,8 @@ export function normalizeCombo(raw: unknown): ComboFile | null {
             dance: normalizeLink(m.dance),
             faces: Array.isArray(m.faces) ? m.faces.map(normalizeLink).filter((x): x is ComboLink => !!x).slice(0, 4) : []
         });
+        const tweak = normalizeTweak(m.tweak);
+        if (tweak && !emptyTweak(tweak)) people[people.length - 1]!.tweak = { morphs: tweak.morphs };
     }
     if (!people.length) return null;
     const s = obj(r.stage);

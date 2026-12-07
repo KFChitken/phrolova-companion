@@ -15,12 +15,13 @@ import { clonePose, emptyPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
 import { displayName, groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
-import { type CastMember, newCastMember, type WorkshopSettings, type WorkshopState } from "../../../shared/workshop";
+import { type CastMember, newCastMember, type SavedTweak, type WorkshopSettings, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
 import type { EditorState, PoseEditor } from "./editor";
 import { nameList } from "./library";
 import { Rig, toQuat } from "./rig";
 import type { WorkshopScene } from "./scene";
+import { newTweak, type TweakState } from "./tweak";
 import { el, toast } from "./ui";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -35,6 +36,8 @@ export interface FileMotion {
     /** The files, for a combo to point at (the main process's refs; null: not known) */
     ref?: string | null;
     faceRefs?: string[];
+    /** What 「存进这个动作」 kept for it (comes back when it is opened) */
+    tweak?: SavedTweak | null;
 }
 
 /** What tells one opened motion from another (the file's ref, else its name) */
@@ -58,6 +61,8 @@ export interface Actor {
     history: EditorState | null;
     /** What her last model change could not carry over */
     missing: { bones: string[]; morphs: string[] } | null;
+    /** 边播边调: what was changed on top of her file motion */
+    tweak: TweakState;
 }
 
 type ModelList = WorkshopState["models"];
@@ -185,7 +190,7 @@ export class Cast {
     private makeActor(member: CastMember): Actor {
         const used = new Set(this.actors.map((a) => a.color));
         const color = CAST_COLORS.find((c) => !used.has(c)) ?? CAST_COLORS[this.actors.length % CAST_COLORS.length]!;
-        return { id: this.nextId++, member, rig: null, color, fileMotion: null, handle: null, duration: 0, loop: true, history: null, missing: null };
+        return { id: this.nextId++, member, rig: null, color, fileMotion: null, handle: null, duration: 0, loop: true, history: null, missing: null, tweak: newTweak() };
     }
 
     private enqueue<T>(job: () => Promise<T>): Promise<T> {
@@ -613,7 +618,10 @@ export class Cast {
             const parts = this.rings.get(a.id);
             if (parts) {
                 const R = 0.2 * r.height;
-                const c = new Vector3(p.x, 0.02, p.z);
+                // a dance takes her away from her spot: the ring goes with her (dragging it still moves her spot)
+                const center = a.fileMotion ? r.bone(r.handles.center) : null;
+                const now = center ? r.worldPosition(center) : null;
+                const c = now ? new Vector3(now.x, 0.02, now.z) : new Vector3(p.x, 0.02, p.z);
                 const pts: string[] = [];
                 let anyVisible = false;
                 for (let k = 0; k <= 48; k++) {

@@ -54,6 +54,15 @@ export interface StageMusic {
     owner: MediaOwner | null;
 }
 
+/** The camera and music 「还原」 took off the stage, as they were */
+export interface ParkedMedia {
+    camera: StageCamera | null;
+    follow: boolean;
+    music: StageMusic | null;
+    musicOn: boolean;
+    offset: number;
+}
+
 /** Music further off the playhead than this (seconds) jumps to it; closer, it catches up by playing a little faster or slower */
 const JUMP = 0.15;
 const CLOSE = 0.025;
@@ -114,6 +123,57 @@ export class StageMedia {
             gone.push("music");
         }
         return gone;
+    }
+
+    // ---------- 还原 and its undo ----------
+
+    /**
+     * 「还原」: the camera and music come off the stage but are kept as they are, so 撤销 can put them back (a parked
+     * song keeps its bytes until it is put back or let go)
+     */
+    park(): ParkedMedia {
+        const parked: ParkedMedia = { camera: this.camera, follow: this.follow, music: this.music, musicOn: this.musicOn, offset: this.offset };
+        if (this.camera) {
+            if (this.following) this.handBack();
+            this.dropHandle();
+            this.camera = null;
+            this.follow = true;
+        }
+        if (this.music) {
+            this.music.audio.pause();
+            this.music = null;
+        }
+        this.apply();
+        this.changed();
+        return parked;
+    }
+
+    /** 撤销「还原」: what was parked comes back (in place of anything put on the stage since) */
+    unpark(p: ParkedMedia): void {
+        if (p.camera) {
+            this.setCamera(p.camera.name, p.camera.animation, p.camera.ref, p.camera.owner);
+            if (!p.follow) {
+                this.follow = false;
+                this.apply();
+            }
+        }
+        if (p.music && p.music !== this.music) {
+            this.dropMusic();
+            this.music = p.music;
+            this.musicOn = p.musicOn;
+            this.offset = p.offset;
+        }
+        this.changed();
+    }
+
+    /** What was parked is not coming back: its song lets go of its bytes */
+    letGo(p: ParkedMedia): void {
+        const m = p.music;
+        if (!m || m === this.music) return;
+        m.audio.pause();
+        m.audio.removeAttribute("src");
+        m.audio.load();
+        URL.revokeObjectURL(m.url);
     }
 
     // ---------- camera ----------
