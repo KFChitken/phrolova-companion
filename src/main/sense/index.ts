@@ -201,17 +201,35 @@ export function setupSense(host: SenseHost): SenseFeature {
 
     /** Takes the picture of the window in front (after the checks); a note on why not otherwise */
     async function takeShot(): Promise<{ ok: true; shot: Shot } | { ok: false; why: string }> {
+        // what is in front is read again now (it is otherwise read every few seconds): a private window
+        // opened a moment ago must not slip through
+        await watcher.recheck();
         const target = watcher.lookTarget();
         if (!target.ok) return { ok: false, why: target.why };
         if (watcher.visionRoom() < LOOK_EST_USD) return { ok: false, why: `今天看画面的花费到上限了（$${settings().visionCapUsd}）` };
         flash();
         // the eye blinks before the picture is taken
         await new Promise((r) => setTimeout(r, host.fake ? 50 : 350));
+        /** The same app is in front and may still be looked at (read afresh) */
+        const stillOk = async (): Promise<{ ok: true } | { ok: false; why: string }> => {
+            await watcher.recheck();
+            const t = watcher.lookTarget();
+            if (!t.ok) return { ok: false, why: t.why };
+            if (t.pid !== target.pid) return { ok: false, why: "你刚换了窗口，这次没看" };
+            return { ok: true };
+        };
+        const before = await stillOk();
+        if (!before.ok) return before;
         let c: Capture;
         try {
             c = host.fake ? fakeCapture(target.what) : await captureWindow(target.pid, target.what);
         } catch (err) {
             c = { ok: false, reason: "failed", note: (err as Error).message };
+        }
+        if (c.ok) {
+            // and once more after: if a private window came to the front while the picture was taken, it is dropped
+            const after = await stillOk();
+            if (!after.ok) return { ok: false, why: after.why + "（截到的那张已经丢掉，没给她）" };
         }
         if (!c.ok) {
             lastCaptureNote = c.note;

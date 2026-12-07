@@ -337,6 +337,9 @@ export class SenseWatcher {
                 await Promise.all([this.pollSpotify(s, nowMs), this.pollNowPlaying(s, nowMs), this.pollTab(s, nowMs)]);
                 this.notePlayed(s, nowMs);
                 this.noteContent(s, nowMs, idleSec);
+            } else if (s.hear && s.browser) {
+                // while listening, a new private window is noticed within a few seconds
+                await this.pollTab(s, nowMs);
             }
         } catch (err) {
             this.deps.log?.(`[眼睛] 读取出错：${(err as Error).message}`);
@@ -578,20 +581,49 @@ export class SenseWatcher {
         return quiet.some((q) => q.toLowerCase() === this.app!.name.toLowerCase());
     }
 
-    /** The apps whose sound she may hear: browsers only with the tab layer on (so private windows can be told) */
+    /**
+     * The apps whose sound she may hear. Browsers need the tab layer on, and only the browser whose windows were
+     * just read counts (the one in front, or the last one used). A browser plays the sound of all its windows from
+     * one process, so it is left out while any of its windows is private (Safari, which can't tell, only when you
+     * allowed Safari).
+     */
     hearTargets(): { bundle: string; name: string }[] {
         const s = this.deps.settings();
         const out: { bundle: string; name: string }[] = [];
-        if (s.browser) {
-            for (const b of BROWSERS) {
-                if (b.kind === "safari" && !s.safari) continue;
-                if (matchesApp({ name: b.app, bundleId: b.bundleId }, s.neverApps) || matchesApp({ name: b.name, bundleId: null }, s.neverApps)) continue;
+        const b = s.browser ? this.tab?.browser : undefined;
+        if (b && !this.privateWindowsIn() && !(b.kind === "safari" && !s.safari)) {
+            if (!matchesApp({ name: b.app, bundleId: b.bundleId }, s.neverApps) && !matchesApp({ name: b.name, bundleId: null }, s.neverApps)) {
                 out.push({ bundle: b.kind === "safari" ? SAFARI_AUDIO : b.bundleId, name: b.name });
             }
         }
         const editorsOff = EDITORS.some((e) => [e.name, ...e.aliases].some((n) => matchesApp({ name: n, bundleId: e.bundle }, s.neverApps)));
         if (!editorsOff) for (const e of EDITORS) out.push({ bundle: e.bundle, name: e.name });
         return out;
+    }
+
+    /** Why the current browser isn't listened to because of its private windows, or null */
+    private privateWindowsIn(): string | null {
+        if (!this.tab) return null;
+        const { browser, info } = this.tab;
+        if (browser.kind === "safari") return null; // allowed by you knowing Safari can't tell
+        const any = info.anyPrivate ?? info.private;
+        if (any === "yes") return `${browser.name} 开着无痕窗口，先不听它的声音（所有窗口的声音混在一起，分不开）`;
+        if (any === "unknown") return `认不出 ${browser.name} 有没有无痕窗口，先不听它的声音`;
+        return null;
+    }
+
+    /** Fresh front app and tab, right before a picture is taken */
+    async recheck(): Promise<void> {
+        if (!this.deps.supported || this.paused()) return;
+        const s = this.deps.settings();
+        const nowMs = this.now().getTime();
+        try {
+            await this.pollFront(s, nowMs);
+            await this.pollTab(s, nowMs);
+        } catch (err) {
+            this.tab = null;
+            this.deps.log?.(`[眼睛] 截图前确认出错：${(err as Error).message}`);
+        }
     }
 
     /** Whether what is heard right now may be kept */
@@ -856,7 +888,8 @@ export class SenseWatcher {
                 unsupported: "unsupported"
             };
             const value = v.state === "listening" ? `在听：${v.apps.join("、") || "…"}${v.last && this.hearGate().ok ? ` ·「${clip(v.last, 40)}」` : ""}` : null;
-            return { state: map[v.state], value, note: v.note };
+            const priv = v.state === "listening" || v.state === "waiting" ? this.privateWindowsIn() : null;
+            return { state: map[v.state], value, note: priv ?? v.note };
         })();
 
         const lookView = ((): LayerView => {

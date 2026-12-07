@@ -12,11 +12,11 @@ import { MemoryStore } from "../../src/main/chat/memory";
 import { lifeRules, mustSpeak, proactiveNote } from "../../src/main/chat/prompt";
 import { apiMessages, FakeProvider } from "../../src/main/chat/provider";
 import { UsageLedger } from "../../src/main/chat/usage";
-import { HEARD_MS, Hearing, type HearHelper, keepHeard, type Recognised, rms, Segmenter, type TapHandlers } from "../../src/main/sense/hear";
+import { HEARD_MS, Hearing, PRIVACY_CUT_MS, type HearHelper, keepHeard, type Recognised, rms, Segmenter, type TapHandlers } from "../../src/main/sense/hear";
 import { parseTapLine } from "../../src/main/sense/hearHelper";
 import { BROWSERS, fakeProbes } from "../../src/main/sense/probes";
 import { asksToLook, frontWindowOf, LOOK_EST_USD, parseWindows, type Shot, WATCH_AFTER_SPEAKING_MS, WatchClock } from "../../src/main/sense/vision";
-import { SenseWatcher, SLOW_MS } from "../../src/main/sense/watcher";
+import { FAST_MS, SenseWatcher, SLOW_MS } from "../../src/main/sense/watcher";
 
 const MIN = 60_000;
 const SELF = 4242;
@@ -160,6 +160,7 @@ describe("listening", () => {
         t.setGate({ ok: false, why: "无痕窗口" });
         // the panel shows it at once, before any sound comes through
         expect(t.hearing.view()).toMatchObject({ state: "held", note: "无痕窗口" });
+        await t.hearing.update(true);
         t.procs[0]!.on.audio(Buffer.concat([pcm(1200, true), pcm(900, false)]));
         await settle();
         expect(t.heardPcm).toEqual([]);
@@ -169,6 +170,32 @@ describe("listening", () => {
         await settle();
         expect(t.heardPcm).toHaveLength(1);
         expect(t.hearing.view().state).toBe("listening");
+    });
+
+    it("drops the last 15 seconds when a private window or a meeting shuts the gate, or a browser is left out", async () => {
+        const t = hearingSetup();
+        await t.hearing.update(true);
+        t.procs[0]!.on.event({ event: "tapping", pids: [9], bundles: ["com.google.Chrome.helper"] });
+        t.hearing.addHeard("早一点的话");
+        t.clock.now += PRIVACY_CUT_MS + 1000;
+        t.hearing.addHeard("刚才的话");
+        t.setGate({ ok: false, why: "无痕窗口" });
+        await t.hearing.update(true);
+        expect(t.hearing.recent()).toBe("早一点的话");
+        // a line being recognised when the door shuts is dropped too
+        t.setGate({ ok: true });
+        await t.hearing.update(true);
+        let release: (v: Recognised) => void = () => undefined;
+        const slow = hearingSetup({ recognise: () => new Promise<Recognised>((r) => (release = r)) });
+        await slow.hearing.update(true);
+        slow.procs[0]!.on.event({ event: "tapping", pids: [9], bundles: ["com.google.Chrome.helper"] });
+        slow.procs[0]!.on.audio(Buffer.concat([pcm(1200, true), pcm(900, false)]));
+        await settle();
+        slow.setTargets([{ bundle: "com.lemon.lvoverseas", name: "CapCut" }]);
+        await slow.hearing.update(true);
+        release({ text: "无痕窗口里的话", lang: "zh", event: "Speech" });
+        await settle();
+        expect(slow.hearing.recent()).toBeNull();
     });
 
     it("says what is missing: the command line tools, the voice service, the permission", async () => {
@@ -278,12 +305,29 @@ function watcherSetup(over: Partial<SenseSettings> = {}, quiet: string[] = []) {
 const chrome = BROWSERS[0]!;
 
 describe("what she may hear and look at", () => {
-    it("listens to browsers only with the tab layer on (Safari only when allowed), and to CapCut", () => {
+    it("listens to the browser you use only with the tab layer on (Safari only when allowed), and to CapCut", async () => {
         expect(watcherSetup({ hear: true }).w.hearTargets().map((t) => t.name)).toEqual(["CapCut", "CapCut"]);
         const t = watcherSetup({ hear: true, browser: true });
-        expect(t.w.hearTargets().map((x) => x.name)).toEqual(["Chrome", "Edge", "Brave", "Arc", "CapCut", "CapCut"]);
+        // no browser read yet: none
+        expect(t.w.hearTargets().map((x) => x.name)).toEqual(["CapCut", "CapCut"]);
+        t.state.front = { name: "Google Chrome", bundleId: chrome.bundleId, pid: 7 };
+        t.state.running = [chrome.bundleId, "com.microsoft.edgemac"];
+        t.state.tabs[chrome.bundleId] = { ok: true, value: { title: "视频", url: "https://www.bilibili.com/video/BV1x", private: "no", anyPrivate: "no" } };
+        await t.tick();
+        // only the browser being read, not every browser that is open
+        expect(t.w.hearTargets().map((x) => x.name)).toEqual(["Chrome", "CapCut", "CapCut"]);
+        const safari = BROWSERS.find((b) => b.kind === "safari")!;
+        t.state.front = { name: "Safari", bundleId: safari.bundleId, pid: 9 };
+        t.state.running = [safari.bundleId];
+        t.state.tabs[safari.bundleId] = { ok: true, value: { title: "x", url: "https://a.com", private: "unknown", anyPrivate: "unknown" } };
+        await t.tick();
+        expect(t.w.hearTargets().map((x) => x.name)).toEqual(["CapCut", "CapCut"]);
         t.settings.safari = true;
+        await t.tick();
         expect(t.w.hearTargets().find((x) => x.name === "Safari")?.bundle).toBe("com.apple.WebKit.GPU");
+        t.state.front = { name: "Google Chrome", bundleId: chrome.bundleId, pid: 7 };
+        t.state.running = [chrome.bundleId];
+        await t.tick();
         t.settings.neverApps = [...t.settings.neverApps, "Chrome", "CapCut"];
         expect(t.w.hearTargets().map((x) => x.name)).not.toContain("Chrome");
         expect(t.w.hearTargets().map((x) => x.name)).not.toContain("CapCut");
@@ -291,6 +335,55 @@ describe("what she may hear and look at", () => {
         const u = watcherSetup({ hear: true });
         u.settings.neverApps = [...u.settings.neverApps, "剪映"];
         expect(u.w.hearTargets()).toEqual([]);
+    });
+
+    it("doesn't listen to a browser while any of its windows is private (its sound can't be told apart)", async () => {
+        const t = watcherSetup({ hear: true, browser: true });
+        t.state.front = { name: "Google Chrome", bundleId: chrome.bundleId, pid: 7 };
+        t.state.running = [chrome.bundleId];
+        t.state.tabs[chrome.bundleId] = { ok: true, value: { title: "视频", url: "https://www.bilibili.com/video/BV1x", private: "no", anyPrivate: "yes" } };
+        await t.tick();
+        // the window in front is an ordinary one, so looking at it is fine, but its sound is not heard
+        expect(t.w.hearGate()).toEqual({ ok: true });
+        expect(t.w.hearTargets().map((x) => x.name)).toEqual(["CapCut", "CapCut"]);
+        // can't tell (Arc, an old script): not heard either
+        t.state.tabs[chrome.bundleId] = { ok: true, value: { title: "视频", url: "https://www.bilibili.com/video/BV1x", private: "no", anyPrivate: "unknown" } };
+        await t.tick();
+        expect(t.w.hearTargets().map((x) => x.name)).not.toContain("Chrome");
+        // the panel says why
+        const h = drivenHelper();
+        const hearing = new Hearing({ helper: h.helper, recognise: async () => "not_ready", gate: () => t.w.hearGate(), targets: () => t.w.hearTargets(), changed: () => undefined, now: () => t.clock.now.getTime() });
+        t.w.attachHearing(hearing);
+        await hearing.update(true);
+        h.procs[0]!.on.event({ event: "tapping", pids: [3], bundles: ["com.lemon.lvoverseas"] });
+        expect(t.w.status().layers.hear.note).toBe("认不出 Chrome 有没有无痕窗口，先不听它的声音");
+        // closed: heard again, and the new private window is noticed on the fast poll, without waiting for the slow one
+        t.state.tabs[chrome.bundleId] = { ok: true, value: { title: "视频", url: "https://www.bilibili.com/video/BV1x", private: "no", anyPrivate: "no" } };
+        await t.tick();
+        expect(t.w.hearTargets().map((x) => x.name)).toContain("Chrome");
+        t.state.tabs[chrome.bundleId] = { ok: true, value: { title: "视频", url: "https://www.bilibili.com/video/BV1x", private: "no", anyPrivate: "yes" } };
+        await t.tick(FAST_MS);
+        expect(t.w.hearTargets().map((x) => x.name)).not.toContain("Chrome");
+        expect(t.w.status().layers.hear.note).toBe("Chrome 开着无痕窗口，先不听它的声音（所有窗口的声音混在一起，分不开）");
+        hearing.dispose();
+    });
+
+    it("reads the window in front again right before a picture, so a private window opened a moment ago is caught", async () => {
+        const t = watcherSetup({ look: true, browser: true });
+        t.state.front = { name: "Google Chrome", bundleId: chrome.bundleId, pid: 7 };
+        t.state.running = [chrome.bundleId];
+        t.state.tabs[chrome.bundleId] = { ok: true, value: { title: "视频", url: "https://www.bilibili.com/video/BV1x", private: "no" } };
+        await t.tick();
+        expect(t.w.lookTarget().ok).toBe(true);
+        // a private window comes to the front; the slow poll hasn't run yet
+        t.state.tabs[chrome.bundleId] = { ok: true, value: { title: "x", url: "https://a.com", private: "yes" } };
+        expect(t.w.lookTarget().ok).toBe(true);
+        await t.w.recheck();
+        expect(t.w.lookTarget()).toEqual({ ok: false, why: "无痕窗口，不看" });
+        // the script fails: no picture
+        t.state.tabs[chrome.bundleId] = { ok: false, reason: "broken", message: "x" };
+        await t.w.recheck();
+        expect(t.w.lookTarget().ok).toBe(false);
     });
 
     it("stops listening in a meeting, in a private window and on call sites", async () => {

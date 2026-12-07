@@ -201,6 +201,11 @@ export interface HearingDeps {
 }
 
 const RESTART_MS = [2_000, 10_000, 30_000];
+/**
+ * When listening has to stop for privacy (a private window, a meeting, an app left out), the lines of the last
+ * this-long are dropped too: the browser's windows are read every few seconds and a line can be up to 12 s long.
+ */
+export const PRIVACY_CUT_MS = 15_000;
 
 export class Hearing {
     private active = false;
@@ -216,6 +221,8 @@ export class Hearing {
     private recognising = false;
     private recogniserMissing = false;
     private held: string | null = null;
+    /** Bumped when recent lines are dropped, so a line being recognised at that moment is dropped too */
+    private generation = 0;
     private heard: { at: number; text: string }[] = [];
     private crashes: number[] = [];
     private restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -259,8 +266,11 @@ export class Hearing {
             if (!this.built.ok || !this.active) return;
         }
         if (this.broken) return;
+        this.checkGate();
         const targets = this.deps.targets();
         const key = targets.map((t) => t.bundle).sort().join(" ");
+        const now = new Set(key.split(" ").filter(Boolean));
+        if (this.procKey.split(" ").some((b) => b && !now.has(b))) this.cutRecent();
         if (!targets.length) {
             if (this.proc) {
                 this.stopProc();
@@ -356,22 +366,37 @@ export class Hearing {
     }
 
     private onAudio(pcm: Buffer): void {
+        if (!this.checkGate()) return;
+        for (const seg of this.segmenter.push(pcm)) this.enqueue(seg);
+    }
+
+    /** Whether what is heard now may be kept; when the gate shuts, the last few seconds go too */
+    private checkGate(): boolean {
         const gate = this.deps.gate();
         if (!gate.ok) {
-            // nothing heard now is kept; what was heard before the private part stays
             if (this.held !== gate.why) {
+                if (!this.held) this.cutRecent();
                 this.held = gate.why;
-                this.segmenter = new Segmenter();
-                this.queue = [];
                 this.deps.changed();
             }
-            return;
+            return false;
         }
         if (this.held) {
             this.held = null;
             this.deps.changed();
         }
-        for (const seg of this.segmenter.push(pcm)) this.enqueue(seg);
+        return true;
+    }
+
+    /** Drops the lines of the last PRIVACY_CUT_MS and anything not yet recognised */
+    private cutRecent(): void {
+        const now = this.now();
+        const before = this.heard.length;
+        this.heard = this.heard.filter((h) => now - h.at > PRIVACY_CUT_MS);
+        this.queue = [];
+        this.segmenter = new Segmenter();
+        this.generation++;
+        if (this.heard.length !== before) this.deps.changed();
     }
 
     private enqueue(seg: Buffer): void {
@@ -386,6 +411,7 @@ export class Hearing {
         try {
             while (this.queue.length && this.active) {
                 const seg = this.queue.shift()!;
+                const generation = this.generation;
                 let r: Recognised | "not_ready";
                 try {
                     r = await this.deps.recognise(seg);
@@ -403,7 +429,7 @@ export class Hearing {
                     break;
                 }
                 const text = keepHeard(r);
-                if (text && this.active && this.deps.gate().ok) this.addHeard(text);
+                if (text && this.active && generation === this.generation && this.deps.gate().ok) this.addHeard(text);
             }
         } finally {
             this.recognising = false;
