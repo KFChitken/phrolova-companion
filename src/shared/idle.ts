@@ -64,7 +64,7 @@ export function normalizeIdle(raw: unknown): IdleSettings {
 export type IdleKind = "stand" | "gesture" | "big";
 
 export interface IdleClip {
-    /** Unique: "<kind>:<path in the folder>", "legacy:<path>" for the old single idle motion, or "builtin:conduct" */
+    /** Unique: "<kind>:<path in the folder>", "single:<path>" for the standing motion picked from the menu, or "builtin:conduct" */
     id: string;
     /** Shown in the menu: the file name without .vmd */
     name: string;
