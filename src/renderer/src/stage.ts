@@ -27,6 +27,7 @@ import { MultiPhysicsRuntime } from "babylon-mmd/esm/Runtime/Optimized/Physics/B
 import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdBulletPhysics";
 
 import type { ChestMode, ChestStrength } from "../../shared/chest";
+import type { PetFrame } from "../../shared/fit";
 import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
 import { describeRepair, repairPhysics } from "../../shared/physicsRepair";
 import { type ChestSetup, NO_CHEST, prepareChest } from "./chest";
@@ -59,8 +60,8 @@ export interface Stage {
     chest: ChestSetup;
     /** Broken physics values of the model that were repaired when it loaded, in words ("" = none) */
     physicsFix: string;
-    /** How the camera frames her: visible scene height at her depth, its centre, and the camera target */
-    view: { height: number; centerY: number; target: Vector3 } | null;
+    /** How the camera frames her: visible scene height at her depth, its centre, the camera position and target */
+    view: { height: number; centerY: number; position: Vector3; target: Vector3 } | null;
     /** Parts that can be hidden (one per material) and the model's own hide/show switches */
     parts: ModelParts;
     /** The meshes that draw each part */
@@ -266,8 +267,30 @@ function frameCamera(stage: Stage): void {
     const aspect = stage.engine.getRenderWidth() / stage.engine.getRenderHeight();
     const tan = Math.tan(stage.camera.fov / 2);
     const dist = Math.max((height * 1.06) / 2 / tan, (halfWidth * 1.1) / (tan * aspect));
-    stage.camera.position.set(0, centerY, -dist);
+    lookAt(stage, centerY, dist);
+}
+
+function lookAt(stage: Stage, centerY: number, dist: number): void {
+    const position = new Vector3(0, centerY, -dist);
     const target = new Vector3(0, centerY, 0);
+    stage.camera.position.copyFrom(position);
     stage.camera.setTarget(target);
-    stage.view = { height: 2 * dist * tan, centerY, target };
+    stage.view = { height: 2 * dist * Math.tan(stage.camera.fov / 2), centerY, position, target };
+}
+
+/**
+ * The pet: show exactly this part of the scene (see shared/fit.ts), or the plain framing for null. Call again after
+ * the window changes size. The motion module moves the camera from here (see motion.ts reframe).
+ */
+export function framePet(stage: Stage, frame: PetFrame | null): void {
+    if (!frame) {
+        frameCamera(stage);
+        return;
+    }
+    const height = frame.top - frame.bottom;
+    const aspect = stage.engine.getRenderWidth() / Math.max(1, stage.engine.getRenderHeight());
+    const tan = Math.tan(stage.camera.fov / 2);
+    // the window has the frame's shape, give or take a pixel of rounding: fit both ways
+    const dist = Math.max(height / 2 / tan, frame.half / (tan * aspect));
+    lookAt(stage, frame.bottom + height / 2, dist);
 }

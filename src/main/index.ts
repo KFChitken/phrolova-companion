@@ -27,6 +27,7 @@ import {
     type SizePreset,
     wrapDegrees
 } from "../shared/config";
+import { extentChanged, fitPetWindow, footRatioOf, isModelExtent, type ModelExtent, type PetFrame } from "../shared/fit";
 import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
@@ -75,11 +76,14 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
         if (!isChestStrength(clean.chestStrength) || clean.chestStrength === "mid") delete clean.chestStrength;
         modelSettings[path] = clean;
     }
+    const modelExtents: Record<string, ModelExtent> = {};
+    for (const [path, extent] of Object.entries(raw.modelExtents ?? {})) if (isModelExtent(extent)) modelExtents[path] = extent;
     const merged = {
         ...DEFAULT_CONFIG,
         ...rest,
         armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) },
         modelSettings,
+        modelExtents,
         chat: normalizeChatSettings(raw.chat)
     } as AppConfig;
     if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
@@ -257,7 +261,10 @@ const cursorPoint = (): Electron.Point => fakeCursor ?? screen.getCursorScreenPo
 let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
 
 function createPetWindow(): void {
-    const size = SIZE_PRESETS[config.size];
+    // sized to the model as last measured (wings, crowns, long hair), else the plain preset
+    const fit = fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], screen.getPrimaryDisplay().workArea);
+    petFrame = fit.frame;
+    const size = { width: fit.width, height: fit.height };
     let { x, y } = defaultPetPosition(size, screen.getPrimaryDisplay().workArea);
     // the saved spot, unless it was on a screen that is no longer connected
     const saved = config.windowPos;
@@ -302,7 +309,8 @@ function createPetWindow(): void {
     pet.on("move", () => {
         if (!pet) return;
         const [mx, my] = pet.getPosition() as [number, number];
-        pet.webContents.send("pet:pos", { x: mx, y: my });
+        // the window resized around her (applyFit): she has not moved, the physics should not feel it
+        pet.webContents.send("pet:pos", { x: mx, y: my, ...(Date.now() < fitJumpUntil ? { jump: true } : {}) });
     });
     let moveTimer: NodeJS.Timeout | null = null;
     pet.on("moved", () => {
@@ -365,12 +373,69 @@ function createPetWindow(): void {
     }
 }
 
+// ---------- sizing the window to the model (shared/fit.ts) ----------
+
+/** The part of the scene the pet window shows (null = the plain preset framing) */
+let petFrame: PetFrame | null = null;
+/** Window moves until then come from resizing around her, not from carrying her */
+let fitJumpUntil = 0;
+let fitRetry: NodeJS.Timeout | null = null;
+
+function currentExtent(): ModelExtent | null {
+    const path = config.currentModel;
+    return (path && config.modelExtents[path]) || null;
+}
+
+/**
+ * Size the pet window to the model she wears (as last measured) and the size preset, keeping her feet where they
+ * are, and tell her what part of the scene to show. Waits while she is carried or falling.
+ */
+function applyFit(): void {
+    if (!pet) return;
+    if (fitRetry) clearTimeout(fitRetry);
+    fitRetry = null;
+    if (dragging || fall || glide) {
+        fitRetry = setTimeout(applyFit, 400);
+        return;
+    }
+    const b = pet.getBounds();
+    const workArea = screen.getDisplayMatching(b).workArea;
+    const fit = fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], workArea);
+    const sameFrame = JSON.stringify(fit.frame) === JSON.stringify(petFrame);
+    petFrame = fit.frame;
+    if (fit.width === b.width && fit.height === b.height) {
+        if (!sameFrame) pet.webContents.send("pet:frame", petFrame);
+        return;
+    }
+    console.log(`[fit] window ${b.width}x${b.height} → ${fit.width}x${fit.height} to show the whole model`);
+    const footX = b.x + b.width / 2;
+    const footY = b.y + b.height * metrics.footRatio;
+    fitJumpUntil = Date.now() + 500;
+    pet.webContents.send("pet:frame", petFrame);
+    // a window grown around wide wings near the edge of the screen moves in, so the screen does not cut them off
+    let x = Math.round(footX - fit.width / 2);
+    if (fit.width <= workArea.width) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
+    pet.setBounds({ x, y: Math.round(footY - fit.height * footRatioOf(petFrame)), width: fit.width, height: fit.height });
+}
+
+/** The pet measured the model she wears (posed, with what is hidden left out) */
+function noteExtent(raw: unknown): void {
+    const path = config.currentModel;
+    if (!path || !isModelExtent(raw)) return;
+    if (extentChanged(config.modelExtents[path] ?? null, raw)) {
+        config.modelExtents[path] = { top: raw.top, bottom: raw.bottom, radius: raw.radius, body: raw.body };
+        saveConfigSoon();
+    }
+    applyFit();
+}
+
 function reloadPet(): void {
     lastStatus = null;
     settledOnce = false;
     lastParts = null;
     panel?.webContents.send("status", null);
     partsWin?.webContents.send("parts:refresh");
+    applyFit(); // another model: the size it had last time (or the preset)
     pet?.webContents.reload();
     // the home shows the same her (clothes, render style, physics)
     home?.reloadModel();
@@ -1010,12 +1075,10 @@ async function pickIdleMotion(): Promise<void> {
 
 function setSize(preset: SizePreset): void {
     if (!pet) return;
-    const old = pet.getBounds();
-    const s = SIZE_PRESETS[preset];
-    // 以脚底为基准缩放，人不会“跳”
-    pet.setBounds({ x: old.x + Math.round((old.width - s.width) / 2), y: old.y + old.height - s.height, width: s.width, height: s.height });
     config.size = preset;
     saveConfig();
+    // 以脚底为基准缩放，人不会“跳”; the window keeps room for wings and the like (applyFit)
+    applyFit();
 }
 
 function wear(path: string): void {
@@ -1342,6 +1405,8 @@ function registerIpc(): void {
     ipcMain.on("drag:end", (_e, moved: boolean, how: unknown) => finishDrag(moved, `page: ${typeof how === "string" ? how : "release"}`));
 
     // Falling, turning, hiding
+    ipcMain.on("pet:extent", (_e, extent: unknown) => noteExtent(extent));
+    ipcMain.handle("pet:get-frame", () => petFrame);
     ipcMain.on("pet:metrics", (_e, m: { footRatio: number; worldPerPx: number }) => {
         if (!(m.footRatio > 0.5 && m.footRatio <= 1 && m.worldPerPx > 0)) return;
         metrics = m;
@@ -1512,6 +1577,8 @@ function exposeForTests(): void {
         listen,
         updateVoice,
         setFakeWindows: (windows: ScreenWindow[] | null) => watcher.setFake(windows),
+        /** As if parts were ticked / unticked in the "隐藏部件" window */
+        setParts,
         noteMouseButton,
         setFakeCursor: (p: { x: number; y: number } | null) => {
             fakeCursor = p;
