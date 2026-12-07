@@ -89,6 +89,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
     merged.rotation = Number.isFinite(Number(merged.rotation)) ? wrapDegrees(Number(merged.rotation)) : 0;
     merged.dropToSurface = merged.dropToSurface !== false;
+    merged.bodyContact = merged.bodyContact !== false;
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
     merged.voice = normalizeVoice(raw.voice);
     merged.home = normalizeHome(raw.home);
@@ -1327,6 +1328,17 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
             checked: config.physics,
             click: (item) => {
                 config.physics = item.checked;
+                saveConfig();
+                reloadPet();
+            }
+        },
+        {
+            label: "手臂不穿进身体",
+            type: "checkbox",
+            checked: config.bodyContact,
+            enabled: config.physics,
+            click: (item) => {
+                config.bodyContact = item.checked;
                 saveConfig();
                 reloadPet();
             }

@@ -353,8 +353,16 @@ export class BodyContact {
     }
 }
 
-/** Pose corrections last one evaluation. An unkeyed upper arm, a scrub or a saved pose never inherits the last correction. */
-export function installBodyContact(model: MmdModel, enabled: () => boolean = () => true, secondary = false): BodyContact {
+/**
+ * Pose corrections last one evaluation. An unkeyed upper arm, a scrub or a saved pose never inherits the last correction.
+ * `enabled` is the physics switch (arms and strands); `arms` is the user's own switch for keeping the arms out of the body.
+ */
+export function installBodyContact(
+    model: MmdModel,
+    enabled: () => boolean = () => true,
+    secondary = false,
+    arms: () => boolean = () => true
+): BodyContact {
     const contacts = new BodyContact(model);
     const strands = secondary ? new StrandContact(model, contacts) : null;
     const init = model.initializePhysics.bind(model);
@@ -371,7 +379,7 @@ export function installBodyContact(model: MmdModel, enabled: () => boolean = () 
     };
     model.morph.update = () => {
         morph();
-        if (enabled()) contacts.update();
+        if (enabled() && arms()) contacts.update();
     };
     model.afterPhysics = () => {
         after();

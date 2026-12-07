@@ -155,7 +155,9 @@ export async function loadModel(
     stage: Stage,
     pmxPath: string,
     physics: boolean,
-    chest: { mode: ChestMode; strength: ChestStrength } = { mode: "auto", strength: "mid" }
+    chest: { mode: ChestMode; strength: ChestStrength } = { mode: "auto", strength: "mid" },
+    /** Keep her forearms and hands out of her body (right-click → 手臂不穿进身体) */
+    bodyContact = true
 ): Promise<void> {
     const materialBuilder = new MmdStandardMaterialBuilder();
     const container = await LoadAssetContainerAsync(toLocalUrl(pmxPath), stage.scene, {
@@ -176,7 +178,7 @@ export async function loadModel(
         materialProxyConstructor: MmdStandardMaterialProxy,
         buildPhysics: physics
     });
-    installBodyContact(model, () => physics, needsStrands);
+    installBodyContact(model, () => physics, needsStrands, () => bodyContact);
     // the chest's own physics, built MMD's way (otherwise a wide chest rig sits lifted while she stands still)
     if (useMmdChestJoints(model, stage.chest) > 0) console.info(`[弗洛洛] 胸部：${stage.chest.mmdJoints} 个胸部关节按 MMD 原版方式算`);
     stage.mesh = mesh;

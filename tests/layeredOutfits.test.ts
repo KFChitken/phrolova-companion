@@ -30,3 +30,9 @@ test("a manifest must reference existing PMX morphs and clothing IDs", () => {
     assert.equal(read({ ...wardrobe, rules: [{ morph: "showTop", all: ["unknown"] }] }), undefined);
     assert.equal(read({ ...wardrobe, defaultLook: "missing" }), undefined);
 });
+
+test("keeping the arms out of the body is on unless the workshop settings turned it off", () => {
+    assert.equal(normalizeWorkshop({}).render.bodyContact, true);
+    assert.equal(normalizeWorkshop({ render: { bodyContact: false } }).render.bodyContact, false);
+    assert.equal(normalizeWorkshop({ render: { bodyContact: "no" } }).render.bodyContact, true);
+});

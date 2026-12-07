@@ -97,6 +97,8 @@ export interface RenderSettings {
     /** Render resolution as a multiple of the window's */
     scale: number;
     physics: boolean;
+    /** Push forearms and hands back out of the body (with physics on); what is saved is never pushed */
+    bodyContact: boolean;
     wireframe: boolean;
     bones: boolean;
 }
@@ -273,6 +275,7 @@ export const DEFAULT_RENDER: RenderSettings = {
     antialias: "msaa",
     scale: 1,
     physics: true,
+    bodyContact: true,
     wireframe: false,
     bones: false
 };
@@ -533,6 +536,7 @@ export function normalizeRender(raw: unknown): RenderSettings {
         antialias: oneOf(r.antialias, ["off", "fxaa", "msaa"] as const, d.antialias),
         scale: num(r.scale, 0.5, 2, d.scale),
         physics: bool(r.physics, d.physics),
+        bodyContact: bool(r.bodyContact, d.bodyContact),
         wireframe: bool(r.wireframe, d.wireframe),
         bones: bool(r.bones, d.bones)
     };

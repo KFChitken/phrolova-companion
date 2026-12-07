@@ -106,7 +106,7 @@ async function boot(): Promise<void> {
     // ---------- her ----------
     if (!config.currentModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
     try {
-        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel));
+        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel), config.bodyContact);
     } catch (err) {
         console.error(err);
         return message(`她的模型读不了：<br />${String(err)}`);

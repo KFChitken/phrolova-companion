@@ -325,7 +325,7 @@ async function boot(): Promise<void> {
 
     const stage = await createStage(canvas, { physics: config.physics });
     try {
-        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel));
+        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel), config.bodyContact);
     } catch (err) {
         console.error(err);
         empty.innerHTML = "模型加载失败：<br />" + String(err) + "<br />右键 →「添加模型」换一个文件";

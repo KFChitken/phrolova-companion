@@ -22,6 +22,8 @@ export interface AppConfig {
     /** 待机 VMD 动作；为空时用程序自带的呼吸/放下手臂 */
     idleMotion: string | null;
     physics: boolean;
+    /** Push her forearms and hands back out when a motion puts them through her body (needs physics on) */
+    bodyContact: boolean;
     size: SizePreset;
     windowPos: { x: number; y: number } | null;
     /** 没有待机动作时的手臂姿势（有 VMD 待机动作时由动作决定，这里不起作用） */
@@ -141,6 +143,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     currentModel: null,
     idleMotion: null,
     physics: true,
+    bodyContact: true,
     size: "M",
     windowPos: null,
     armPose: { ...ARM_PRESETS[0]!.pose },

@@ -385,6 +385,7 @@ function renderTab(ctx: PanelCtx): Tab {
     const outlineColorInput = outlineColorRow.querySelector("input") as HTMLInputElement;
     const dof = checkbox("景深（拍脸时背景虚化）", r().dof, (on) => { r().dof = on; apply(); });
     const physics = checkbox("物理（头发、裙摆；取消勾选 = 暂停）", r().physics, (on) => { r().physics = on; apply(); });
+    const bodyContact = checkbox("手臂不穿进身体（物理开着时；存下的姿势不变）", r().bodyContact, (on) => { r().bodyContact = on; apply(); });
     // her chest: the same per-model choice as the pet's right-click 胸部晃动 (changing it loads her model again)
     const chestNow = ctx.chest();
     const chestRows: (HTMLElement | null)[] = chestNow
@@ -447,7 +448,7 @@ function renderTab(ctx: PanelCtx): Tab {
             ),
             add("画质倍数", () => r().scale, (v) => (r().scale = v), 0.5, 2, 0.25, times)
         ),
-        section("物理", physics, ...chestRows, buttons([{ label: "重置物理", title: "头发、裙摆回到自然垂下的样子", click: () => ctx.scene.resetPhysics() }])),
+        section("物理", physics, bodyContact, ...chestRows, buttons([{ label: "重置物理", title: "头发、裙摆回到自然垂下的样子", click: () => ctx.scene.resetPhysics() }])),
         section("调试显示", wire, bones)
     );
     const sync = (): void => {
@@ -464,6 +465,7 @@ function renderTab(ctx: PanelCtx): Tab {
             [outlineOwn, r().outlineColor !== null],
             [dof, r().dof],
             [physics, r().physics],
+            [bodyContact, r().bodyContact],
             [wire, r().wireframe],
             [bones, r().bones]
         ] as [HTMLElement, boolean][]) {

@@ -149,6 +149,8 @@ export class WorkshopScene {
     private ssao: SSAO2RenderingPipeline | null = null;
     /** Physics: rigid bodies move the bones (true) or follow them (false) */
     physicsOn = true;
+    /** Arms kept out of the body (render settings → 手臂不穿进身体) */
+    bodyContactOn = true;
     private rendering = true;
 
     private constructor(readonly canvas: HTMLCanvasElement) {
@@ -360,7 +362,7 @@ export class WorkshopScene {
             materialProxyConstructor: MmdStandardMaterialProxy,
             buildPhysics: true
         });
-        installBodyContact(model, () => this.physicsOn, needsStrands);
+        installBodyContact(model, () => this.physicsOn, needsStrands, () => this.bodyContactOn);
         // the chest's own physics, built MMD's way, as on the pet
         if (useMmdChestJoints(model, chest) > 0) console.info(`[工坊] 胸部：${chest.mmdJoints} 个胸部关节按 MMD 原版方式算`);
         // her height at rest, from the vertices themselves (bounding boxes of skinned meshes can be far too big)
@@ -552,6 +554,7 @@ export class WorkshopScene {
         this.engine.setHardwareScalingLevel(1 / (Math.min(window.devicePixelRatio || 1, 2) * r.scale));
         this.scene.forceWireframe = r.wireframe;
         if (!prev || prev.physics !== r.physics || modelChanged) this.setPhysics(r.physics);
+        this.bodyContactOn = r.bodyContact;
     }
 
     /**
