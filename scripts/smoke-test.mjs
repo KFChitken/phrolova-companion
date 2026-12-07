@@ -1207,6 +1207,20 @@ try {
     check(noLook === null && (await mainHooks("return h.chat.requests()")).length === reqBefore, "she doesn't look during a meeting");
     const meetingStatus = await eyes.evaluate((st) => window.companion.sense.testSet(st), meetingMac);
     check(meetingStatus?.layers.hear.state === "hidden", `she stops listening during a meeting (${meetingStatus?.layers.hear.note ?? meetingStatus?.layers.hear.state})`);
+
+    // private windows: one in front is never looked at; one open anywhere stops the browser's sound
+    const privateFront = { ...fakeMac, front: { name: "Google Chrome", bundleId: "com.google.Chrome", pid: 2 }, tabs: { "com.google.Chrome": { ok: true, value: { title: "私人", url: "https://example.com/", private: "yes", anyPrivate: "yes" } } } };
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), privateFront);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    const noPrivateLook = await eyes.evaluate(() => window.companion.sense.look());
+    await sleep(300);
+    check(noPrivateLook === null && (await mainHooks("return h.chat.requests()")).length === reqBefore, "she doesn't look at a private window");
+    const privateBehind = { ...fakeMac, tabs: { "com.google.Chrome": { ok: true, value: { ...fakeMac.tabs["com.google.Chrome"].value, anyPrivate: "yes" } } } };
+    const behindStatus = await eyes.evaluate((st) => window.companion.sense.testSet(st), privateBehind);
+    check(
+        !String(behindStatus?.layers.hear.value ?? "").includes("Chrome") && String(behindStatus?.layers.hear.note ?? "").includes("无痕窗口"),
+        `a private window open behind: Chrome's sound is not heard (${behindStatus?.layers.hear.value ?? ""} / ${behindStatus?.layers.hear.note ?? ""})`
+    );
     await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
 
     // 陪你看: the eye above her head, a look that may stay silent

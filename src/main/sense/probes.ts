@@ -39,6 +39,11 @@ export interface TabInfo {
     url: string;
     /** "yes" = an incognito / private window; "unknown" = the browser can't tell us */
     private: "no" | "yes" | "unknown";
+    /**
+     * Whether any of the browser's windows is private. Its sound comes out of one process for all windows, so
+     * she only listens to a browser with no private window open. Missing (tests): the same as `private`.
+     */
+    anyPrivate?: "no" | "yes" | "unknown";
 }
 
 export type Probe<T> = { ok: true; value: T } | { ok: false; reason: "no_permission" | "not_running" | "broken"; message: string };
@@ -109,14 +114,13 @@ export function parseSpotify(out: string): SpotifyTrack | null {
 export function parseTab(out: string): TabInfo | null {
     const text = out.replace(/\r?\n$/, "");
     if (!text) return null;
-    const [mode, title, url] = text.split(SEP);
+    const [mode, title, url, any] = text.split(SEP);
     if (url === undefined) return null;
     const m = (mode ?? "").trim().toLowerCase();
-    return {
-        title: (title ?? "").trim(),
-        url: url.trim(),
-        private: m === "incognito" || m === "true" ? "yes" : m === "unknown" ? "unknown" : "no"
-    };
+    const priv: TabInfo["private"] = m === "incognito" || m === "true" ? "yes" : m === "unknown" ? "unknown" : "no";
+    const a = (any ?? "").trim().toLowerCase();
+    const anyPrivate: TabInfo["private"] = priv === "yes" || a === "yes" ? "yes" : a === "no" ? priv : "unknown";
+    return { title: (title ?? "").trim(), url: url.trim(), private: priv, anyPrivate };
 }
 
 export function parseNowPlaying(out: string): Probe<NowPlaying | null> {
@@ -158,21 +162,23 @@ export function scriptFailure(message: string): Probe<never> {
 
 // ---------- the scripts ----------
 
-const SPOTIFY_SCRIPT = `tell application "Spotify"
-    set st to player state as string
-    if st is "stopped" then return "stopped"
-    set t to current track
+// Variable names: AppleScript reads "st", "nd", "rd" and "th" as parts of ordinals (1st, 2nd…), so `set st to`
+// doesn't even compile (-2741, seen on a Mac). Spelled-out names only.
+export const SPOTIFY_SCRIPT = `tell application "Spotify"
+    set playerState to player state as string
+    if playerState is "stopped" then return "stopped"
+    set theTrack to current track
     set sep to ASCII character 31
-    return st & sep & (name of t) & sep & (artist of t) & sep & (album of t) & sep & ((duration of t) as string) & sep & ((player position) as string) & sep & (id of t)
+    return playerState & sep & (name of theTrack) & sep & (artist of theTrack) & sep & (album of theTrack) & sep & ((duration of theTrack) as string) & sep & ((player position) as string) & sep & (id of theTrack)
 end tell`;
 
-function tabScript(b: BrowserInfo): string {
+export function tabScript(b: BrowserInfo): string {
     if (b.kind === "safari") {
         return `tell application "Safari"
     if (count of windows) is 0 then return ""
     set w to front window
     set sep to ASCII character 31
-    return "unknown" & sep & (name of current tab of w) & sep & (URL of current tab of w)
+    return "unknown" & sep & (name of current tab of w) & sep & (URL of current tab of w) & sep & "unknown"
 end tell`;
     }
     if (b.kind === "arc") {
@@ -188,14 +194,30 @@ end tell`;
             set m to "normal"
         end if
     end try
-    return m & sep & (title of active tab of w) & sep & (URL of active tab of w)
+    set anyInc to "no"
+    try
+        repeat with x in windows
+            if incognito of x then set anyInc to "yes"
+        end repeat
+    on error
+        set anyInc to "unknown"
+    end try
+    return m & sep & (title of active tab of w) & sep & (URL of active tab of w) & sep & anyInc
 end tell`;
     }
     return `tell application "${b.app}"
     if (count of windows) is 0 then return ""
     set w to front window
     set sep to ASCII character 31
-    return (mode of w) & sep & (title of active tab of w) & sep & (URL of active tab of w)
+    set anyInc to "no"
+    try
+        repeat with x in windows
+            if (mode of x) is "incognito" then set anyInc to "yes"
+        end repeat
+    on error
+        set anyInc to "unknown"
+    end try
+    return (mode of w) & sep & (title of active tab of w) & sep & (URL of active tab of w) & sep & anyInc
 end tell`;
 }
 

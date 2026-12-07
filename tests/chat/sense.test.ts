@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_LIFE } from "../../src/shared/life";
 import { DEFAULT_SENSE, normalizeSense, type SenseSettings } from "../../src/shared/sense";
 import { findLyrics, lyricAt, parseLrc } from "../../src/main/sense/lyrics";
-import { BROWSERS, fakeProbes, parseAppInfo, parseNowPlaying, parseSpotify, parseTab, scriptFailure, SEP, SPOTIFY_ID } from "../../src/main/sense/probes";
+import { BROWSERS, fakeProbes, parseAppInfo, parseNowPlaying, parseSpotify, parseTab, scriptFailure, SEP, SPOTIFY_ID, SPOTIFY_SCRIPT, tabScript } from "../../src/main/sense/probes";
 import { cleanTitle, CUE_GAP_MS, howLong, matchesApp, matchesSite, SenseWatcher, SLOW_MS, videoUrl } from "../../src/main/sense/watcher";
 import { lifeRules, proactiveNote } from "../../src/main/chat/prompt";
 import { ProactiveScheduler } from "../../src/main/chat/proactive";
@@ -64,7 +64,17 @@ describe("reading the Mac's answers", () => {
         const out = ["playing", "Lacrimosa", "Mozart", "Requiem", "190000", "12,5", "spotify:track:1"].join(SEP) + "\n";
         expect(parseSpotify(out)).toEqual({ title: "Lacrimosa", artist: "Mozart", album: "Requiem", durationSec: 190, positionSec: 12.5, playing: true, id: "spotify:track:1" });
         expect(parseSpotify("stopped\n")).toBeNull();
-        expect(parseTab(["incognito", "x", "https://a.com"].join(SEP))).toEqual({ title: "x", url: "https://a.com", private: "yes" });
+        // AppleScript won't compile a variable named like an ordinal suffix (`set st to` → -2741 on a Mac)
+        const reserved = new Set(["st", "nd", "rd", "th", "it", "me", "of", "in", "to", "is", "on", "end"]);
+        for (const script of [SPOTIFY_SCRIPT, ...BROWSERS.map(tabScript)]) {
+            for (const m of script.matchAll(/\b(?:set|repeat with) (\w+) (?:to|in)\b/g)) expect(reserved.has(m[1]!.toLowerCase()), `${m[1]} in ${script.split("\n")[0]}`).toBe(false);
+        }
+        expect(parseTab(["incognito", "x", "https://a.com"].join(SEP))).toEqual({ title: "x", url: "https://a.com", private: "yes", anyPrivate: "yes" });
+        // any private window, even behind the one in front
+        expect(parseTab(["normal", "x", "https://a.com", "yes"].join(SEP))).toMatchObject({ private: "no", anyPrivate: "yes" });
+        expect(parseTab(["normal", "x", "https://a.com", "no"].join(SEP))).toMatchObject({ private: "no", anyPrivate: "no" });
+        // an old answer without the field: can't tell
+        expect(parseTab(["normal", "x", "https://a.com"].join(SEP))?.anyPrivate).toBe("unknown");
         expect(parseTab(["normal", "Title, with comma", "https://a.com/?q=1"].join(SEP))?.private).toBe("no");
         expect(parseTab("")).toBeNull();
         expect(scriptFailure("execution error: Not authorized to send Apple events to Spotify. (-1743)").ok).toBe(false);
