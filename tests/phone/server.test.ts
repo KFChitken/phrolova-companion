@@ -301,6 +301,26 @@ describe("her voice through the phone service", () => {
         expect(v.seen.length).toBe(1);
     });
 
+    it("switching off doesn't wait for a request still running", async () => {
+        const t = await setup();
+        const token = await t.pair();
+        // a voice service that starts answering and never finishes
+        const hang = createServer((_req, res) => {
+            res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+            res.write("{}\n");
+        });
+        await new Promise<void>((r) => hang.listen(0, "127.0.0.1", () => r()));
+        servers.push({ stop: () => void hang.closeAllConnections() });
+        servers.push({ stop: () => void hang.close() });
+        t.fake.voice = { url: `http://127.0.0.1:${(hang.address() as { port: number }).port}`, token: "v" };
+        const res = await fetch(`${t.base}/api/voice/tts/stream`, { method: "POST", headers: { "X-Voice-Token": token }, body: "{}" });
+        expect(res.status).toBe(200);
+        const t0 = Date.now();
+        await t.server.stop();
+        expect(Date.now() - t0).toBeLessThan(2000);
+        expect(t.server.listening).toBe(false);
+    });
+
     it("passes a voice message on once listening is ready", async () => {
         const t = await setup();
         const token = await t.pair();

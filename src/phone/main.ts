@@ -130,6 +130,10 @@ function setupChat(): { start: () => void; stop: () => void } {
     let toastTimer: number | undefined;
     let speakingEl: HTMLElement | null = null;
     let cacheTimer: number | undefined;
+    /** Today's conversation as the phone knows it, kept for when the Mac can't be reached */
+    let todayEntries: LogEntry[] = [];
+    /** Her replies being written, for that copy (whatever day is shown) */
+    const replies = new Map<number, { text: string; proactive: boolean }>();
 
     // ---- her voice ----
     const voice = new VoicePlayer();
@@ -253,10 +257,36 @@ function setupChat(): { start: () => void; stop: () => void } {
     }
 
     function saveCache(entries: LogEntry[]): void {
+        todayEntries = entries;
         try {
             localStorage.setItem(CACHE_KEY, JSON.stringify({ day: today, entries: entries.slice(-200) } satisfies Cache));
         } catch {
             // storage full: fine, the cache is only for when the Mac can't be reached
+        }
+    }
+
+    /** Adds what just happened to the saved copy of today straight away (the Mac may be gone a moment later) */
+    function rememberForLater(e: ChatEvent): void {
+        const t = new Date().toISOString();
+        if (e.type === "user") {
+            saveCache([...todayEntries, { t, role: "user", text: e.text, source: e.source }]);
+        } else if (e.type === "start") {
+            replies.set(e.turnId, { text: "", proactive: e.proactive });
+        } else if (e.type === "sentence") {
+            const r = replies.get(e.turnId) ?? { text: "", proactive: false };
+            r.text += e.display;
+            replies.set(e.turnId, r);
+        } else if (e.type === "end") {
+            const r = replies.get(e.turnId);
+            replies.delete(e.turnId);
+            if (r?.text) {
+                const entry: LogEntry = { t, role: "assistant", text: r.text };
+                if (r.proactive) entry.proactive = true;
+                if (e.reason === "interrupted") entry.interrupted = true;
+                saveCache([...todayEntries, entry]);
+            }
+            // then take the Mac's own record of it (cut where her voice stopped, and so on)
+            refreshCacheSoon();
         }
     }
 
@@ -276,7 +306,8 @@ function setupChat(): { start: () => void; stop: () => void } {
             const c = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null") as Cache | null;
             if (c?.day) {
                 today = today || c.day;
-                renderDay(c.day, c.entries ?? []);
+                todayEntries = c.entries ?? [];
+                renderDay(c.day, todayEntries);
             }
         } catch {
             // nothing cached
@@ -346,10 +377,8 @@ function setupChat(): { start: () => void; stop: () => void } {
             voice.enqueue(e.speak, { emotion: e.emotion });
         }
         if (e.type === "end" && e.reason === "interrupted" && phoneTurns.has(e.turnId)) voice.stop();
-        if (e.type === "end") {
-            phoneTurns.delete(e.turnId);
-            refreshCacheSoon();
-        }
+        rememberForLater(e);
+        if (e.type === "end") phoneTurns.delete(e.turnId);
         if (viewing) return;
 
         const follow = atBottom();

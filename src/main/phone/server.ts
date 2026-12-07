@@ -138,8 +138,12 @@ export class PhoneServer {
         for (const res of this.streams) res.end();
         this.streams.clear();
         if (!server) return;
-        await new Promise<void>((r) => server.close(() => r()));
-        server.closeAllConnections?.();
+        const closed = new Promise<void>((r) => server.close(() => r()));
+        server.closeIdleConnections();
+        // a request still running (her voice being streamed, say) is cut after a moment rather than waited for
+        const force = setTimeout(() => server.closeAllConnections(), 500);
+        await closed;
+        clearTimeout(force);
     }
 
     /** Tells every connected phone something changed (e.g. her voice became ready) */
