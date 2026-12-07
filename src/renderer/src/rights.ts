@@ -1,6 +1,17 @@
 // The 「她的权利」 page (chat.html#rights) and the snooze bar shown while the screen dims at bedtime (#snooze).
 import type { CompanionApi } from "../../preload/index";
-import { BEDTIME_LEVELS, type BedtimeLevel, type LifeStatus, prettyAt, SIT_CHOICES, type TeasingMode } from "../../shared/life";
+import {
+    BEDTIME_LEVELS,
+    type BedtimeLevel,
+    type LifeStatus,
+    OUTING_CAPS,
+    OUTING_MODELS,
+    type OutingModel,
+    prettyAt,
+    type ProfileView,
+    SIT_CHOICES,
+    type TeasingMode
+} from "../../shared/life";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const short = (t: string): string => t.replace(/^0(\d)/, "$1");
@@ -14,6 +25,24 @@ function describe(p: { weekday: string | null; weekend: string | null }): string
     if (p.weekday && p.weekend && p.weekday === p.weekend) return `每天 ${short(p.weekday)}`;
     return [p.weekday ? `工作日 ${short(p.weekday)}` : null, p.weekend ? `周末 ${short(p.weekend)}` : null].filter(Boolean).join("、");
 }
+
+/** Puts her avatar into an `.avatar` circle, or the 「弗」 placeholder */
+export function showAvatar(el: HTMLElement, p: ProfileView | null): void {
+    el.textContent = "";
+    el.classList.toggle("has-img", !!p?.avatar);
+    if (p?.avatar) {
+        const img = document.createElement("img");
+        img.src = p.avatar;
+        img.alt = p.info?.title ?? "头像";
+        el.appendChild(img);
+    } else el.textContent = "弗";
+}
+
+const hhmm = (iso: string): string => {
+    const d = new Date(iso);
+    return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const usd = (v: number): string => "$" + v.toFixed(2);
 
 const splitApps = (v: string): string[] =>
     v
@@ -41,8 +70,14 @@ export function setupRights(): void {
         sit.appendChild(o);
     }
 
+    const outModel = $<HTMLSelectElement>("out-model");
+    for (const m of OUTING_MODELS) outModel.append(new Option(m.label, m.id));
+    const outCap = $<HTMLSelectElement>("out-cap");
+    for (const c of OUTING_CAPS) outCap.append(new Option("$" + c + (c === 0.6 ? "（推荐）" : ""), String(c)));
+
     let st: LifeStatus | null = null;
     let focusTimer: number | undefined;
+    let outingNote = "";
 
     function render(s: LifeStatus): void {
         st = s;
@@ -71,6 +106,96 @@ export function setupRights(): void {
         renderFocus();
         sit.value = String(SIT_CHOICES.includes(s.settings.sitMinutes) ? s.settings.sitMinutes : 90);
         $<HTMLSelectElement>("teasing").value = s.settings.teasing;
+        renderOutings(s);
+    }
+
+    function renderOutings(s: LifeStatus): void {
+        const o = s.settings.outings;
+        $<HTMLSelectElement>("out-per-day").value = String(o.perDay);
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>(".out-detail"))) el.hidden = o.perDay === 0;
+        $<HTMLSelectElement>("out-when").value = o.when;
+        $("out-when-note").textContent =
+            o.when === "away"
+                ? o.perDay === 2
+                    ? "白天你离开电脑 20 分钟以上时（上午一次、下午一次），到 13 点、18 点还没等到就在后台去"
+                    : "白天 9 点后你离开电脑 20 分钟以上时去，回来正好能说；到 18 点还没等到就在后台去"
+                : "到点就去；Mac 睡着错过了，醒来 5 小时内补上";
+        $("out-times-row").hidden = o.perDay === 0 || o.when !== "fixed";
+        const t1 = $<HTMLInputElement>("out-time-1");
+        const t2 = $<HTMLInputElement>("out-time-2");
+        if (document.activeElement !== t1) t1.value = o.times[0] ?? "18:00";
+        if (document.activeElement !== t2) t2.value = o.times[1] ?? "12:00";
+        t2.hidden = o.perDay < 2;
+        outModel.value = o.model;
+        $("out-model-note").textContent = (OUTING_MODELS.find((m) => m.id === o.model)?.note ?? "") + "；她的感想用聊天的模型写";
+        if (!OUTING_CAPS.includes(o.dailyCapUsd) && !outCap.querySelector(`option[value="${o.dailyCapUsd}"]`)) outCap.append(new Option("$" + o.dailyCapUsd, String(o.dailyCapUsd)));
+        outCap.value = String(o.dailyCapUsd);
+        const forYou = $<HTMLInputElement>("for-you");
+        if (document.activeElement !== forYou) forYou.value = o.forYou;
+
+        const os = s.outings;
+        const state = $("out-state");
+        state.textContent = "";
+        const lines: string[] = [];
+        if (os.running) lines.push("正在外面逛……");
+        else if (outingNote) lines.push(outingNote);
+        else if (os.last) {
+            const last = os.last;
+            lines.push(last.error ? `上次（${hhmm(last.at)}）没逛成：${last.error}` : `上次 ${hhmm(last.at)} 回来，记下 ${last.items} 件，花了 ${usd(last.costUsd)}`);
+        } else lines.push("还没出过门");
+        if (os.today || os.spentToday) lines.push(`今天出门 ${os.today} 次，共 ${usd(os.spentToday)}`);
+        state.append(lines.join(" · "));
+        if (os.share) {
+            const share = document.createElement("span");
+            share.className = "share";
+            share.textContent = `想告诉你：${os.share.title}`;
+            state.appendChild(share);
+        }
+        const go = $<HTMLButtonElement>("go-out");
+        go.disabled = os.running;
+        go.textContent = os.running ? "在外面…" : "现在去逛一圈";
+    }
+
+    // ---- her avatar and signature ----
+    let profile: ProfileView | null = null;
+    let avatarNote = "";
+    function renderProfile(p: ProfileView): void {
+        profile = p;
+        showAvatar($("me-avatar"), p);
+        const about = $("me-about");
+        about.textContent = "";
+        const sig = document.createElement("div");
+        sig.className = "sig-line";
+        sig.textContent = p.signature ? `「${p.signature}」` : "还没有签名";
+        about.appendChild(sig);
+        const credit = document.createElement("span");
+        credit.className = "credit";
+        if (p.info) {
+            const from =
+                p.info.pool === "official"
+                    ? "她自己的官方图"
+                    : [p.info.title, p.info.author, p.info.license].filter(Boolean).join(" · ");
+            credit.textContent = from + (p.info.reason ? `。她说：${p.info.reason}` : "");
+        } else credit.textContent = "头像还是「弗」字：她有密钥后会自己挑一个。";
+        about.appendChild(credit);
+        $<HTMLInputElement>("avatar-free").checked = !p.locked;
+        const btn = $<HTMLButtonElement>("new-avatar");
+        btn.disabled = p.locked || p.picking;
+        btn.textContent = p.picking ? "在挑…" : "现在换一个";
+        $("avatar-msg").textContent = p.locked ? "头像锁住了，她不会换" : avatarNote || "请她现在换一个（每天最多 3 次）";
+        const old = $("old-avatars");
+        old.textContent = "";
+        for (const h of p.previous) {
+            const b = document.createElement("button");
+            b.title = `${h.title}（${h.at.slice(0, 10)}）`;
+            const img = document.createElement("img");
+            img.src = h.src;
+            img.alt = h.title;
+            b.appendChild(img);
+            b.addEventListener("click", () => void life.useAvatar(h.file).then(() => life.profile().then(renderProfile)));
+            old.appendChild(b);
+        }
+        $("old-row").hidden = p.previous.length === 0;
     }
 
     function renderReminders(s: LifeStatus): void {
@@ -151,8 +276,46 @@ export function setupRights(): void {
     sit.addEventListener("change", () => void life.setSettings({ sitMinutes: Number(sit.value) }).then(render));
     $<HTMLSelectElement>("teasing").addEventListener("change", (e) => void life.setSettings({ teasing: (e.target as HTMLSelectElement).value as TeasingMode }).then(render));
 
+    // ---- outings ----
+    const setOut = (patch: Partial<LifeStatus["settings"]["outings"]>): void => void life.setSettings({ outings: patch }).then(render);
+    $<HTMLSelectElement>("out-per-day").addEventListener("change", (e) => setOut({ perDay: Number((e.target as HTMLSelectElement).value) as 0 | 1 | 2 }));
+    $<HTMLSelectElement>("out-when").addEventListener("change", (e) => setOut({ when: (e.target as HTMLSelectElement).value === "fixed" ? "fixed" : "away" }));
+    for (const id of ["out-time-1", "out-time-2"]) {
+        $<HTMLInputElement>(id).addEventListener("change", () => {
+            const times = [$<HTMLInputElement>("out-time-1").value, $<HTMLInputElement>("out-time-2").value];
+            if (times.every((t) => /^\d{2}:\d{2}$/.test(t))) setOut({ times });
+        });
+    }
+    outModel.addEventListener("change", () => setOut({ model: outModel.value as OutingModel }));
+    outCap.addEventListener("change", () => setOut({ dailyCapUsd: Number(outCap.value) }));
+    $<HTMLInputElement>("for-you").addEventListener("change", (e) => setOut({ forYou: (e.target as HTMLInputElement).value }));
+    $("go-out").addEventListener("click", () => {
+        outingNote = "";
+        void life.goOut().then((r) => {
+            outingNote = r.ok ? `刚回来：${r.note}，花了 ${usd(r.costUsd)}` : r.note;
+            return life.status().then(render);
+        });
+    });
+    $("open-hobbies").addEventListener("click", () => life.open("hobbies"));
+    $("open-seen").addEventListener("click", () => life.open("seen"));
+
+    // ---- avatar ----
+    $<HTMLInputElement>("avatar-free").addEventListener("change", (e) => {
+        void life.setSettings({ avatarLocked: !(e.target as HTMLInputElement).checked }).then(() => life.profile().then(renderProfile));
+    });
+    $("new-avatar").addEventListener("click", () => {
+        avatarNote = "";
+        void life.newAvatar().then((note) => {
+            avatarNote = note;
+            return life.profile().then(renderProfile);
+        });
+        if (profile) renderProfile({ ...profile, picking: true });
+    });
+
     life.onStatus(render);
     void life.status().then(render);
+    life.onProfile(renderProfile);
+    void life.profile().then(renderProfile);
 }
 
 export function setupSnooze(): void {

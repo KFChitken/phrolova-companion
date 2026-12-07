@@ -19,6 +19,7 @@ import { type LifeFeature, setupLife } from "../life";
 import { setupBubble } from "./bubble";
 import { ChatCore } from "./core";
 import { MemoryStore } from "./memory";
+import defaultHobbies from "../life/hobbies-default.md?raw";
 import defaultPersona from "./persona-default.md?raw";
 import { MAX_PER_DAY, ProactiveScheduler } from "./proactive";
 import { AnthropicProvider, type ChatProvider, FakeProvider, testKey } from "./provider";
@@ -86,7 +87,7 @@ const PAST: Record<string, string> = Object.fromEntries(
 export function setupChat(host: ChatHost): ChatFeature {
     const userData = app.getPath("userData");
     const memoryDir = join(userData, "弗洛洛的记忆");
-    const memory = new MemoryStore(memoryDir, defaultPersona, undefined, { past: PAST });
+    const memory = new MemoryStore(memoryDir, defaultPersona, undefined, { past: PAST, hobbies: defaultHobbies });
     const ledger = new UsageLedger(join(userData, "chat-usage.json"), () => memory.today());
     const keys = new KeyStore(join(userData, "api-key.bin"));
     const fake = process.env["PHROLOVA_FAKE_CHAT"] === "1";
@@ -149,8 +150,11 @@ export function setupChat(host: ChatHost): ChatFeature {
         getSettings: settings,
         emit,
         getLife: () => host.getConfig().life,
-        lifeContext: () => life?.context() ?? [],
+        lifeContext: (cue) => life?.context(cue) ?? [],
         onCommands: (commands) => life?.onCommands(commands),
+        takeShare: () => life?.takeShare() ?? null,
+        onConsolidated: (extras) => life?.onConsolidated(extras),
+        signature: () => life?.signature() ?? null,
         log: (m) => console.log(m)
     });
     core.init();
@@ -177,6 +181,11 @@ export function setupChat(host: ChatHost): ChatFeature {
         showPet: host.showPet,
         comeOver: () => host.comeOver?.(),
         memoryDir,
+        memory,
+        ledger,
+        getProvider,
+        chatSettings: settings,
+        fakeWeb: fake,
         userData,
         preload: host.preload,
         loadPage: host.loadPage
@@ -293,6 +302,13 @@ export function setupChat(host: ChatHost): ChatFeature {
         const decision = scheduler.startup(proactiveInput());
         return decision ? core.proactive(decision) !== null : false;
     });
+    ipcMain.handle("life:test-outing", (_e, script: { browse?: unknown[]; json?: unknown[] }) => {
+        // tests only: what the fake model "finds" on its next outing, and what it thinks of it
+        if (!fakeProvider) return false;
+        fakeProvider.browseReplies.push(...((script?.browse ?? []) as FakeProvider["browseReplies"]));
+        fakeProvider.jsonReplies.push(...(script?.json ?? []));
+        return true;
+    });
     ipcMain.handle("chat:status", () => status());
     ipcMain.handle("chat:set-settings", (_e, patch: Partial<ChatSettings>) => updateSettings(patch ?? {}));
     ipcMain.handle("chat:set-key", async (_e, key: string) => {
@@ -333,12 +349,14 @@ export function setupChat(host: ChatHost): ChatFeature {
         lastChatAt: core.lastChat(),
         // bedtime does the 1 AM line's job when it is on; focus time keeps her quiet
         lateNight: !host.getConfig().life.bedtime.enabled,
-        quiet: life?.focusing() ?? false
+        quiet: life?.focusing() ?? false,
+        shareReady: (life?.shareReady() ?? false) && status().hasKey && !host.isHidden()
     });
     let lastDay = memory.today();
     const timer = setInterval(() => {
         const decision = scheduler.tick(proactiveInput());
-        if (decision) core.proactive(decision);
+        // telling you what she saw doesn't count toward her daily limit
+        if (decision) core.proactive(decision, { count: decision.reason !== "share" });
         // A new day (4 AM): fold yesterday's talk into memory
         const today = memory.today();
         if (today !== lastDay) {

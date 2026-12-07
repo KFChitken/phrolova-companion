@@ -4,7 +4,8 @@ import type { CompanionApi } from "../../preload/index";
 import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry, MEMORY_MODELS } from "../../shared/chat";
 import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
-import { setupRights, setupSnooze } from "./rights";
+import type { ProfileView, SeenLink } from "../../shared/life";
+import { setupRights, setupSnooze, showAvatar } from "./rights";
 
 declare global {
     interface Window {
@@ -40,6 +41,47 @@ const clock = (iso: string): string => {
     const d = new Date(iso);
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+
+/** Her avatar in every window's header, and her signature beside her name in the chat history */
+function setupProfile(): void {
+    const life = window.companion.life;
+    const apply = (p: ProfileView): void => {
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>("header .avatar"))) showAvatar(el, p);
+        const sig = document.getElementById("signature");
+        if (sig) sig.textContent = p.signature ?? "";
+    };
+    life.onProfile(apply);
+    void life.profile().then(apply);
+}
+
+/** A card under her words for a link she shared: title and site; opens in the browser */
+function linkCard(link: SeenLink): HTMLElement {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "link-card";
+    card.title = link.url;
+    const icon = document.createElement("span");
+    icon.className = "lc-icon";
+    icon.textContent = "↗";
+    const body = document.createElement("span");
+    body.className = "lc-body";
+    const title = document.createElement("span");
+    title.className = "lc-title";
+    title.textContent = link.title;
+    const source = document.createElement("span");
+    source.className = "lc-source";
+    let host = "";
+    try {
+        host = new URL(link.url).hostname.replace(/^www\./, "");
+    } catch {
+        host = "";
+    }
+    source.textContent = [link.source, host].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
+    body.append(title, source);
+    card.append(icon, body);
+    card.addEventListener("click", () => window.companion.life.openLink(link.url));
+    return card;
+}
 
 // ---------- chat history ----------
 
@@ -98,7 +140,8 @@ function setupHistory(): void {
         if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source));
         else if (e.role === "assistant") {
             const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : ""].filter(Boolean);
-            addMessage("her", e.text, notes.join(" · "));
+            const el = addMessage("her", e.text, notes.join(" · "));
+            for (const link of e.links ?? []) el.insertBefore(linkCard(link), el.querySelector(".meta"));
         } else addEvent(`${clock(e.t)} ${e.text}`);
     }
 
@@ -168,6 +211,9 @@ function setupHistory(): void {
                 el.querySelector(".text")!.textContent = "";
             }
             el.querySelector(".text")!.textContent += e.display;
+        } else if (e.type === "share") {
+            const el = live.get(e.turnId);
+            if (el) el.insertBefore(linkCard({ title: e.title, url: e.url, source: e.source }), el.querySelector(".meta"));
         } else if (e.type === "end") {
             const el = live.get(e.turnId);
             // She stayed silent: take the typing bubble away
@@ -386,6 +432,7 @@ function setupSettings(): void {
     void voice.getStatus().then(renderListen);
 }
 
+if (location.hash !== "#snooze") setupProfile();
 if (location.hash === "#settings") setupSettings();
 else if (location.hash === "#rights") setupRights();
 else if (location.hash === "#snooze") setupSnooze();

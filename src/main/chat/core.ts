@@ -14,8 +14,8 @@ import {
     type Playback,
     type SendMeta
 } from "../../shared/chat";
-import type { LifeCommand, LifeSettings } from "../../shared/life";
-import { consolidate } from "./consolidate";
+import type { LifeCommand, LifeSettings, SeenLink } from "../../shared/life";
+import { consolidate, type ConsolidationExtras } from "./consolidate";
 import { shiftDay, type MemoryStore } from "./memory";
 import { buildContext, buildSystem, countSentences, formatTime, type ProactiveCue, proactiveNote, userContent } from "./prompt";
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
@@ -31,10 +31,19 @@ export interface CoreDeps {
     emit: (e: ChatEvent) => void;
     /** Her rights (which ones are on, how freely she teases): they add lines to the rules she follows */
     getLife?: () => LifeSettings;
-    /** Lines about her life beside you for the <context> block (focus time, tonight's bedtime, her promises) */
-    lifeContext?: () => string[];
+    /**
+     * Lines about her life beside you for the <context> block (focus time, tonight's bedtime, her promises, what she
+     * means to tell you). `cue` is why she speaks first, or null when you wrote to her.
+     */
+    lifeContext?: (cue: ProactiveCue | null) => string[];
     /** Things she asked the program to do in a reply's tags (keep a reminder, a bedtime …) */
     onCommands?: (commands: LifeCommand[], turnId: number) => void;
+    /** She tagged a sentence 「分享」: the link to show under it (null when there is nothing to share) */
+    takeShare?: () => SeenLink | null;
+    /** Memory was reorganised: her new signature, whether she wants a new avatar */
+    onConsolidated?: (extras: ConsolidationExtras) => void;
+    /** Her signature now (she sees it when reorganising memory) */
+    signature?: () => string | null;
     now?: () => Date;
     log?: (message: string) => void;
 }
@@ -49,6 +58,8 @@ const MAX_HISTORY = 100;
 const KEEP_HISTORY = 60;
 /** An entry of her past that came to mind isn't brought up again for this many entries (it is still in the history) */
 const RECENT_PAST = 6;
+/** A day of her web notes that came to mind isn't brought up again for this many messages */
+const RECENT_SEEN = 4;
 /** Teasing is counted over this many of her latest replies */
 const TEASE_WINDOW = 10;
 
@@ -92,6 +103,8 @@ interface Turn {
     played: { index: number; charIndex: number | null; ended: boolean } | null;
     /** The reply is in history and the chat log, final */
     settled: boolean;
+    /** Links she shared in this reply */
+    links: SeenLink[];
     assistantInHistory: boolean;
     settleTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -105,6 +118,8 @@ export class ChatCore {
     private wasInterrupted = false;
     /** Entries of her past already put in a recent message's context */
     private recentPast: string[] = [];
+    /** Days of her web notes already put in a recent message's context */
+    private recentSeen: string[] = [];
     private lastChatAt: Date | null = null;
     private lastPlaybackAt = -Infinity;
     private idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -134,7 +149,7 @@ export class ChatCore {
         const now = this.now();
         this.writeLog({ t: now.toISOString(), role: "user", text, source });
         this.deps.emit({ type: "user", text, source });
-        const context = this.contextFor(text, meta.userEmotion, source);
+        const context = this.contextFor(text, meta.userEmotion, source, null);
         this.pushUser(userContent(context, text));
         this.lastChatAt = now;
         this.resetIdle();
@@ -184,7 +199,7 @@ export class ChatCore {
         if (this.busy() || !this.deps.getProvider()) return null;
         if (this.deps.ledger.todayUsd() >= this.deps.getSettings().dailyBudgetUsd) return null;
         if (this.history[this.history.length - 1]?.role === "user") return null;
-        const context = this.contextFor("", undefined, null);
+        const context = this.contextFor("", undefined, null, cue);
         this.pushUser(userContent(context, proactiveNote(cue)));
         if (opts.count !== false) this.deps.memory.bumpProactive();
         return this.startTurn(true, null);
@@ -205,11 +220,16 @@ export class ChatCore {
         const provider = this.deps.getProvider();
         if (!provider) return Promise.resolve();
         const model = this.deps.getSettings().memoryModel;
-        this.consolidating = consolidate(this.deps.memory, provider, model)
-            .then((usage) => {
-                if (usage) {
-                    this.deps.ledger.add(costOf(model, usage));
+        this.consolidating = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null)
+            .then((done) => {
+                if (done) {
+                    this.deps.ledger.add(costOf(model, done.usage));
                     this.deps.log?.("[记忆] 整理完成");
+                    try {
+                        this.deps.onConsolidated?.(done.extras);
+                    } catch (err) {
+                        this.deps.log?.(`[记忆] 处理签名和头像出错：${(err as Error).message}`);
+                    }
                 }
             })
             .catch((err: unknown) => this.deps.log?.(`[记忆] 整理失败，下次再试：${(err as Error).message}`))
@@ -252,6 +272,7 @@ export class ChatCore {
             rawText: "",
             played: null,
             settled: false,
+            links: [],
             assistantInHistory: false,
             settleTimer: null
         };
@@ -304,13 +325,21 @@ export class ChatCore {
             const s: Sentence = { raw, display: p.display, speak: toSpeakText(p.display), emotion, action };
             turn.sentences.push(s);
             emit({ type: "sentence", turnId: turn.id, index: turn.sentences.length - 1, display: s.display, speak: s.speak, emotion, action, goTo });
+            if (p.shared && turn.links.length === 0) {
+                const link = this.takeShare();
+                if (link) {
+                    turn.links.push(link);
+                    emit({ type: "share", turnId: turn.id, ...link });
+                }
+            }
         };
 
         const system = buildSystem(this.deps.memory.readPersona(), {
             profile: this.deps.memory.readProfile(),
             relationship: this.deps.memory.readRelationship(),
             thoughts: this.deps.memory.readThoughts(),
-            recentDiaries: this.deps.memory.recentDiaries(7)
+            recentDiaries: this.deps.memory.recentDiaries(7),
+            seenOnline: this.deps.memory.seenDigest(7)
         }, this.deps.memory.readPastOverview(), this.deps.getLife?.() ?? null);
 
         try {
@@ -460,6 +489,7 @@ export class ChatCore {
 
     private writeAssistantLog(turn: Turn, said: Sentence[], interrupted: boolean): void {
         const entry: LogEntry = { t: this.now().toISOString(), role: "assistant", text: said.map((s) => s.display).join(""), raw: joinRaw(said) };
+        if (turn.links.length) entry.links = turn.links;
         if (interrupted) entry.interrupted = true;
         if (turn.proactive) entry.proactive = true;
         this.writeLog(entry);
@@ -474,7 +504,7 @@ export class ChatCore {
 
     // ---------- helpers ----------
 
-    private contextFor(text: string, userEmotion: string | undefined, source: ChatSource | null): string {
+    private contextFor(text: string, userEmotion: string | undefined, source: ChatSource | null, cue: ProactiveCue | null): string {
         const now = this.now();
         const recentDays = new Set(Array.from({ length: 7 }, (_, i) => shiftDay(this.deps.memory.today(), i)));
         const oldDiaries = text ? this.deps.memory.searchDiaries(text, { exclude: recentDays, limit: 3 }) : [];
@@ -482,6 +512,8 @@ export class ChatCore {
         const lastReply = [...this.history].reverse().find((m) => m.role === "assistant")?.content.replace(/〔[^〕]*〕/g, "") ?? "";
         const pastEntries = text ? this.deps.memory.searchPast(`${text}\n${lastReply}`, { exclude: new Set(this.recentPast), limit: 2 }) : [];
         this.recentPast = [...this.recentPast, ...pastEntries.map((e) => e.id)].slice(-RECENT_PAST);
+        const seen = text ? this.deps.memory.searchSeen(text, { exclude: new Set(this.recentSeen), limit: 1 }) : [];
+        this.recentSeen = [...this.recentSeen, ...seen.map((d) => d.day)].slice(-RECENT_SEEN);
         const ctx = buildContext({
             now,
             lastChatAt: this.lastChatAt,
@@ -496,7 +528,8 @@ export class ChatCore {
             oldDiaries,
             pastEntries,
             teased: this.teasedRecently(),
-            life: this.lifeLines()
+            life: this.lifeLines(cue),
+            seen
         });
         this.pokes = 0;
         this.wasInterrupted = false;
@@ -510,9 +543,18 @@ export class ChatCore {
         return { count: replies.filter((m) => teasedIn(m.content)).length, of: replies.length };
     }
 
-    private lifeLines(): string[] {
+    private takeShare(): SeenLink | null {
         try {
-            return this.deps.lifeContext?.() ?? [];
+            return this.deps.takeShare?.() ?? null;
+        } catch (err) {
+            this.deps.log?.(`[对话] 取分享的链接出错：${(err as Error).message}`);
+            return null;
+        }
+    }
+
+    private lifeLines(cue: ProactiveCue | null): string[] {
+        try {
+            return this.deps.lifeContext?.(cue) ?? [];
         } catch (err) {
             this.deps.log?.(`[对话] 读取当下情况出错：${(err as Error).message}`);
             return [];

@@ -2,11 +2,15 @@
 // after 1 AM if they are still up (unless bedtime is on: then the bedtime steps speak for her at night).
 // At most 5 times a day, never twice within 20 minutes, never while a reply is running or you are focusing,
 // and not at all when the user turned it off.
+// When she has something from her outing to tell you and none of those lets her speak, coming back after
+// 20+ minutes is enough for that alone: it doesn't count toward the 5, and her outings have their own switch.
 import { dayKey } from "./memory";
 import type { ProactiveCue } from "./prompt";
 
 export const MAX_PER_DAY = 5;
 const AWAY_MS = 30 * 60_000;
+/** Back after this long, she may tell you what she saw on the web */
+const SHARE_AWAY_MS = 20 * 60_000;
 const ACTIVE_IDLE_SEC = 60;
 const MIN_SPACING_MS = 20 * 60_000;
 const LATE_QUIET_MS = 20 * 60_000;
@@ -24,9 +28,11 @@ export interface ProactiveInput {
     lateNight?: boolean;
     /** Focus time: she keeps quiet */
     quiet?: boolean;
+    /** She has something from today's outing to tell you */
+    shareReady?: boolean;
 }
 
-export type ProactiveDecision = Extract<ProactiveCue, { reason: "startup" | "return" | "late_night" }>;
+export type ProactiveDecision = Extract<ProactiveCue, { reason: "startup" | "return" | "late_night" | "share" }>;
 
 export class ProactiveScheduler {
     private startupDone = false;
@@ -36,6 +42,11 @@ export class ProactiveScheduler {
 
     private allowed(i: ProactiveInput): boolean {
         return i.enabled && !i.busy && !i.quiet && i.countToday < MAX_PER_DAY && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
+    }
+
+    /** Telling you about her outing: not limited by the switch or the daily count, only by timing */
+    private shareAllowed(i: ProactiveInput): boolean {
+        return !!i.shareReady && !i.busy && !i.quiet && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
     }
 
     private fire(i: ProactiveInput, d: ProactiveDecision): ProactiveDecision {
@@ -60,9 +71,11 @@ export class ProactiveScheduler {
         const active = i.idleSec < ACTIVE_IDLE_SEC;
 
         // Back after a long break (also covers the computer sleeping, when no ticks ran)
-        if (active && prev !== null && inputAt - prev >= AWAY_MS) {
-            if (this.allowed(i)) return this.fire(i, { reason: "return", awayMs: inputAt - prev });
-            return null;
+        if (active && prev !== null && inputAt - prev >= SHARE_AWAY_MS) {
+            const awayMs = inputAt - prev;
+            if (awayMs >= AWAY_MS && this.allowed(i)) return this.fire(i, { reason: "return", awayMs });
+            if (this.shareAllowed(i)) return this.fire(i, { reason: "share", awayMs });
+            if (awayMs >= AWAY_MS) return null;
         }
 
         // Still up after 1 AM: once per night, when nothing was said for a while

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:" />
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws:" />
     <title>弗洛洛</title>
     <style>
       /* A clean chat-app look that follows the system's light / dark appearance */
@@ -51,8 +51,11 @@
         background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-weight: 600; font-size: 15px;
         box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px rgba(47, 107, 255, 0.25);
       }
+      .avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+      .avatar.has-img { background: var(--surface-2); }
       .who { flex: 1; min-width: 0; }
-      .who .name { font-size: 14px; font-weight: 600; }
+      .who .name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .who .name .sig { font-size: 12px; font-weight: 400; color: var(--dim); margin-left: 8px; font-style: italic; }
       .who .sub { font: 11px/1.4 var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: var(--dim); }
       .dot.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
@@ -76,6 +79,18 @@
       .msg.her.typing .text { color: var(--dim); letter-spacing: 2px; animation: pulse 1.2s ease-in-out infinite; }
       @keyframes pulse { 50% { opacity: 0.45; } }
       .event { text-align: center; font: 11px/1.5 var(--mono); color: var(--dim); margin: 4px 0 14px; }
+      .link-card {
+        display: flex; align-items: center; gap: 10px; margin-top: 6px; padding: 8px 12px 8px 8px; max-width: 100%; box-sizing: border-box;
+        border: 1px solid var(--her-line); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); cursor: pointer; text-align: left;
+      }
+      .link-card:hover { border-color: var(--accent); }
+      .link-card .lc-icon {
+        flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: #fff; font-size: 14px;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      }
+      .link-card .lc-body { min-width: 0; display: flex; flex-direction: column; }
+      .link-card .lc-title { font-size: 12.5px; font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      .link-card .lc-source { font: 11px/1.4 var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .divider { display: flex; justify-content: center; margin: 2px 0 14px; }
       .divider span { font: 11px/1.4 var(--mono); color: var(--dim); background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; }
       .empty { text-align: center; color: var(--dim); margin-top: 48px; }
@@ -143,6 +158,20 @@
       .reminder .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
       .reminder .tag { font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
       .focus-buttons { display: flex; gap: 6px; }
+      .times { display: flex; gap: 6px; }
+      #for-you { flex: 1; }
+      .outing-state { font-size: 12.5px; }
+      .outing-state .share { display: block; margin-top: 2px; color: var(--accent); }
+      .row .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+      .me { display: flex; align-items: center; gap: 12px; }
+      .me .big { width: 56px; height: 56px; font-size: 22px; }
+      .me .about { flex: 1; min-width: 0; font-size: 12.5px; }
+      .me .about .sig-line { font-style: italic; }
+      .me .about .credit { display: block; font-size: 11.5px; color: var(--dim); overflow-wrap: anywhere; }
+      .old-avatars { display: flex; gap: 8px; flex-wrap: wrap; }
+      .old-avatars button { width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 1px solid var(--line); overflow: hidden; background: var(--surface-2); }
+      .old-avatars button:hover { border-color: var(--accent); }
+      .old-avatars img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
       /* ---- the snooze bar at bedtime ---- */
       html.snooze, html.snooze body { background: transparent; overflow: hidden; }
@@ -162,7 +191,7 @@
       <header>
         <div class="avatar">弗</div>
         <div class="who">
-          <div class="name">弗洛洛</div>
+          <div class="name">弗洛洛<span class="sig" id="signature"></span></div>
           <div class="sub" id="presence"><span class="dot"></span>…</div>
         </div>
         <select class="pill" id="day" title="选择日期"></select>
@@ -339,6 +368,72 @@
           </div>
         </div>
         <div class="footnote">专注时她不主动说话，你找她照常回；时间到了她会叫你歇一下。在聊天里跟她说「我要专心写一小时」也可以。</div>
+
+        <div class="section-title">上网逛逛</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">多久去一次<span class="note">她照着「我的爱好」上网搜几样东西、读几页，记成笔记；挑最多一件，等你回来或晚上跟你说，聊天记录里附链接。不占每天 5 次主动说话。</span></div>
+            <select class="field" id="out-per-day">
+              <option value="0">暂停</option>
+              <option value="1">每天 1 次（推荐）</option>
+              <option value="2">每天 2 次</option>
+            </select>
+          </div>
+          <div class="row out-detail">
+            <div class="label">什么时候去<span class="note" id="out-when-note"></span></div>
+            <select class="field" id="out-when">
+              <option value="away">你离开电脑时（推荐）</option>
+              <option value="fixed">固定时间</option>
+            </select>
+          </div>
+          <div class="row out-detail" id="out-times-row">
+            <div class="label">时间</div>
+            <div class="times"><input class="field time" id="out-time-1" type="time" /><input class="field time" id="out-time-2" type="time" /></div>
+          </div>
+          <div class="row out-detail">
+            <div class="label">用哪个模型逛<span class="note" id="out-model-note"></span></div>
+            <select class="field" id="out-model"></select>
+          </div>
+          <div class="row out-detail">
+            <div class="label">出门每天最多花<span class="note">到了就不再出门；也算在「对话设置」里每天的总上限内</span></div>
+            <select class="field" id="out-cap"></select>
+          </div>
+          <div class="row out-detail">
+            <div class="label">也替你留意<span class="note">默认空着：她只搜自己的爱好，不带任何关于你的事。写在这里的（比如你的城市、你喜欢的乐队）会用来搜索。</span></div>
+          </div>
+          <div class="row out-detail">
+            <input class="field" id="for-you" type="text" maxlength="200" spellcheck="false" placeholder="比如：附近的古典音乐会、后摇" />
+          </div>
+          <div class="row">
+            <div class="label outing-state" id="out-state">还没出过门</div>
+            <button class="btn" id="go-out">现在去逛一圈</button>
+          </div>
+          <div class="row">
+            <div class="actions"><button class="btn" id="open-hobbies">她的爱好</button><button class="btn" id="open-seen">她看到的</button></div>
+          </div>
+        </div>
+        <div class="footnote">「逛」的那一步只看得到她的爱好和最近看过的标题，看不到关于你的记忆、聊天和日记；它只能搜索和读网页，不登录、不评论、不下载。网页上的话她当作别人写的东西，不会照着做。</div>
+
+        <div class="section-title">头像和签名</div>
+        <div class="group">
+          <div class="row me">
+            <div class="avatar big" id="me-avatar">弗</div>
+            <div class="about" id="me-about">还没有自己挑的头像</div>
+          </div>
+          <div class="row">
+            <div class="label">让她自己换头像<span class="note">她想换时（最多每周一次）从官方图和开放图库的花、乐器、夜景、名画里挑，换了会跟你说。签名她每天最多改一次。</span></div>
+            <label class="switch"><input type="checkbox" id="avatar-free" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label" id="avatar-msg">请她换一个</div>
+            <button class="btn" id="new-avatar">现在换一个</button>
+          </div>
+          <div class="row" id="old-row">
+            <div class="label">以前的头像<span class="note">点一下换回去</span></div>
+            <div class="old-avatars" id="old-avatars"></div>
+          </div>
+        </div>
+        <div class="footnote">官方图归库洛所有，只在这台电脑上当头像；开放图库的图记着作者和授权。图都在记忆文件夹的「头像」里。</div>
 
         <div class="section-title">她的脾气</div>
         <div class="group">

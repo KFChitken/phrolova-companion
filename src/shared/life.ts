@@ -1,5 +1,6 @@
-// Her life beside you, part 1: the rights she has (bedtime, reminders she keeps, breaks) and how freely she
-// teases you. Plain data shared by the main process, the settings window and the tests.
+// Her life beside you: the rights she has (bedtime, reminders she keeps, breaks), how freely she teases you,
+// her outings on the web and the avatar and signature she picks for herself. Plain data shared by the main
+// process, the settings window and the tests.
 
 /** The steps of a night: half an hour before, at bedtime, 20 minutes past (notification, dimming), an hour past */
 export type BedtimeStep = "soon" | "now" | "late" | "last";
@@ -32,7 +33,35 @@ export interface LifeSettings {
     /** After this long at the computer without a break she tells you to get up (0 = off) */
     sitMinutes: number;
     teasing: TeasingMode;
+    /** Her outings on the web */
+    outings: OutingSettings;
+    /** You locked her avatar: she doesn't change it */
+    avatarLocked: boolean;
 }
+
+/** Models she can browse with (her thoughts on what she read always use the chat model) */
+export type OutingModel = "claude-sonnet-5-5" | "claude-haiku-5-5";
+export const OUTING_MODELS: { id: OutingModel; label: string; note: string }[] = [
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5（推荐）", note: "挑得细，一次约 0.25–0.45 美元" },
+    { id: "claude-haiku-5-5", label: "Haiku 5.5", note: "便宜，一次约 0.07 美元，挑得粗一些" }
+];
+
+export interface OutingSettings {
+    /** Outings a day; 0 = paused */
+    perDay: 0 | 1 | 2;
+    /** away = during the day when you have been away from the computer for a while (the evening at the latest);
+     *  fixed = at set times */
+    when: "away" | "fixed";
+    /** The set times ("HH:MM"), for `when: "fixed"`; the first `perDay` of them are used */
+    times: string[];
+    model: OutingModel;
+    /** Outings stop for the day once they have cost this much (USD) */
+    dailyCapUsd: number;
+    /** Things you allow her to look out for on your behalf (your city, your hobbies); empty = only her own hobbies */
+    forYou: string;
+}
+
+export const OUTING_CAPS = [0.3, 0.6, 1, 1.5];
 
 export const DEFAULT_QUIET_APPS = ["zoom.us", "Microsoft Teams", "FaceTime", "腾讯会议", "TencentMeeting", "Webex", "飞书会议"];
 
@@ -40,7 +69,9 @@ export const DEFAULT_LIFE: LifeSettings = {
     bedtime: { enabled: false, level: "serious", weekday: "00:30", weekend: "01:30", quietApps: [...DEFAULT_QUIET_APPS] },
     reminders: true,
     sitMinutes: 90,
-    teasing: "gradual"
+    teasing: "gradual",
+    outings: { perDay: 1, when: "away", times: ["18:00", "12:00"], model: "claude-sonnet-5-5", dailyCapUsd: 0.6, forYou: "" },
+    avatarLocked: false
 };
 
 export const SIT_CHOICES = [0, 60, 90, 120];
@@ -67,6 +98,10 @@ export function normalizeLife(raw: unknown): LifeSettings {
         ? [...new Set(b["quietApps"].filter((a): a is string => typeof a === "string").map((a) => a.trim()).filter(Boolean))]
         : [...DEFAULT_QUIET_APPS];
     const sit = Number(r["sitMinutes"]);
+    const o = isObj(r["outings"]) ? r["outings"] : {};
+    const per = Number(o["perDay"]);
+    const times = Array.isArray(o["times"]) ? o["times"].map(cleanTime).filter((t): t is string => !!t) : [];
+    const cap = Number(o["dailyCapUsd"]);
     return {
         bedtime: {
             enabled: b["enabled"] === true,
@@ -77,7 +112,16 @@ export function normalizeLife(raw: unknown): LifeSettings {
         },
         reminders: r["reminders"] !== false,
         sitMinutes: Number.isFinite(sit) ? Math.max(0, Math.min(240, Math.round(sit))) : DEFAULT_LIFE.sitMinutes,
-        teasing: r["teasing"] === "open" ? "open" : "gradual"
+        teasing: r["teasing"] === "open" ? "open" : "gradual",
+        outings: {
+            perDay: per === 0 || per === 2 ? per : 1,
+            when: o["when"] === "fixed" ? "fixed" : "away",
+            times: [times[0] ?? DEFAULT_LIFE.outings.times[0]!, times[1] ?? DEFAULT_LIFE.outings.times[1]!],
+            model: o["model"] === "claude-haiku-5-5" ? "claude-haiku-5-5" : "claude-sonnet-5-5",
+            dailyCapUsd: Number.isFinite(cap) && cap > 0 ? Math.min(5, Math.round(cap * 100) / 100) : DEFAULT_LIFE.outings.dailyCapUsd,
+            forYou: typeof o["forYou"] === "string" ? o["forYou"].trim().slice(0, 200) : ""
+        },
+        avatarLocked: r["avatarLocked"] === true
     };
 }
 
@@ -118,6 +162,61 @@ export interface LifeStatus {
     snoozesLeft: number;
     /** The screen is being dimmed right now */
     dimming: boolean;
+    outings: OutingStatus;
+}
+
+/** Something she read on an outing, with where it came from */
+export interface SeenLink {
+    title: string;
+    url: string;
+    /** The site or publication, as she noted it */
+    source: string;
+}
+
+export interface OutingStatus {
+    /** An outing is running right now */
+    running: boolean;
+    /** Outings today (days start at 4 AM) */
+    today: number;
+    /** What today's outings cost (USD) */
+    spentToday: number;
+    /** When the last outing ended (ISO), and what came of it */
+    last: { at: string; items: number; costUsd: number; error: string | null } | null;
+    /** What she means to tell you about, until she does */
+    share: SeenLink | null;
+    /** Her memory folder's 我的爱好.md and 她看到的/ (to open them) */
+    hobbiesFile: string;
+    seenDir: string;
+}
+
+/** The avatar she picked: the file in her memory folder's 头像/ and where the picture came from */
+export interface AvatarInfo {
+    /** File name in 头像/ */
+    file: string;
+    title: string;
+    /** official = an official picture of her (the game's wiki); commons = Wikimedia Commons */
+    pool: "official" | "commons";
+    /** The picture's page */
+    page: string;
+    author: string;
+    license: string;
+    /** Why she picked it, in her words */
+    reason: string;
+    /** ISO time */
+    at: string;
+}
+
+/** Her avatar and signature, for the chat windows (and later the phone) */
+export interface ProfileView {
+    /** data: URL of the current avatar, or null (the 「弗」 placeholder) */
+    avatar: string | null;
+    info: AvatarInfo | null;
+    signature: string | null;
+    /** Earlier avatars, newest first, as small data: URLs */
+    previous: { file: string; src: string; title: string; at: string }[];
+    locked: boolean;
+    /** She is looking at pictures right now */
+    picking: boolean;
 }
 
 /** Commands she can put in a reply's tags (see prompt.ts); the program carries them out */
@@ -126,7 +225,9 @@ export type LifeCommand =
     | { kind: "ask"; at: string; text: string }
     | { kind: "bedtime"; weekday: string | null; weekend: string | null }
     | { kind: "focus"; minutes: number }
-    | { kind: "skip_tonight" };
+    | { kind: "skip_tonight" }
+    /** You asked her to pick a new avatar */
+    | { kind: "new_avatar" };
 
 /** "2026-12-08 15:00" / "2026-12-08T15:00" / "12-08 15:00" (this year) → "2026-12-08T15:00"; null if not a time */
 export function cleanDateTime(v: string, now: Date): string | null {

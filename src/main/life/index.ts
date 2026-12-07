@@ -1,16 +1,24 @@
-// Wires her rights into the app: a 30-second tick, the screen dimmer and the snooze bar at bedtime, system
-// notifications, turning the display off (strict bedtime only), the rights page's IPC, and her menu items.
-// The chat feature sets this up (it owns the conversation she speaks through).
+// Wires her life beside you into the app: a 30-second tick, the screen dimmer and the snooze bar at bedtime, system
+// notifications, turning the display off (strict bedtime only), her outings on the web and the avatar she picks,
+// the rights page's IPC, and her menu items. The chat feature sets this up (it owns the conversation she speaks
+// through, her memory and the model).
 import { execFile } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, Notification, powerMonitor, screen } from "electron";
+import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, Notification, powerMonitor, screen, shell } from "electron";
 
-import type { ChatEvent } from "../../shared/chat";
+import type { ChatEvent, ChatSettings } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
-import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, normalizeLife } from "../../shared/life";
+import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
+import type { MemoryStore } from "../chat/memory";
 import type { ProactiveCue } from "../chat/prompt";
+import type { ChatProvider } from "../chat/provider";
+import type { UsageLedger } from "../chat/usage";
+import { AVATAR_DIR, AvatarKeeper } from "./avatar";
 import { LifeEngine } from "./engine";
+import { electronFetcher, electronImages, fakeFetcher } from "./images";
+import { Outings } from "./outings";
 
 export interface LifeHost {
     getConfig: () => AppConfig;
@@ -28,16 +36,32 @@ export interface LifeHost {
     comeOver: () => void;
     /** Her memory folder (提醒.json lives there) */
     memoryDir: string;
+    /** Her memory: her notes from the web, her hobbies, the character card that thinks about what she read */
+    memory: MemoryStore;
+    ledger: UsageLedger;
+    getProvider: () => ChatProvider | null;
+    chatSettings: () => ChatSettings;
+    /** Tests: no network (pictures are drawn) */
+    fakeWeb: boolean;
     userData: string;
     preload: string;
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
 }
 
 export interface LifeFeature {
-    /** Lines for the <context> block */
-    context: () => string[];
+    /** Lines for the <context> block (`cue`: why she speaks first, or null when you wrote) */
+    context: (cue: ProactiveCue | null) => string[];
     onCommands: (commands: LifeCommand[]) => void;
     onChatEvent: (e: ChatEvent) => void;
+    /** She has something from today's outing to tell you */
+    shareReady: () => boolean;
+    /** She tagged a sentence 「分享」: the link for the card under it */
+    takeShare: () => SeenLink | null;
+    /** Memory was reorganised: her signature, whether she wants a new avatar */
+    onConsolidated: (extras: { signature: string; avatarWish: string }) => void;
+    signature: () => string | null;
+    /** Her avatar and signature (the phone shows them too) */
+    profile: () => ProfileView;
     settings: () => LifeSettings;
     /** Focus time: she doesn't speak first on her own */
     focusing: () => boolean;
@@ -45,8 +69,8 @@ export interface LifeFeature {
     /** Everything she tells you outside the bubble (the phone listens here too) */
     onNotice: (listener: (n: LifeNotice) => void) => () => void;
     dispose: () => void;
-    /** Tests (PHROLOVA_DEBUG): dim the screen as at bedtime */
-    test: { dim: (level: number) => void };
+    /** Tests (PHROLOVA_DEBUG): dim the screen as at bedtime; wait for an outing / an avatar pick */
+    test: { dim: (level: number) => void; settle: () => Promise<void> };
 }
 
 const TICK_MS = 30_000;
@@ -200,7 +224,7 @@ export function setupLife(host: LifeHost): LifeFeature {
     // ---------- the engine ----------
 
     const broadcast = (): void => {
-        const st = engine.status(new Date());
+        const st = status();
         for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:status", st);
     };
     const engine: LifeEngine = new LifeEngine({
@@ -223,6 +247,43 @@ export function setupLife(host: LifeHost): LifeFeature {
         log: (m) => console.log(m)
     });
 
+    // ---------- her outings and her avatar ----------
+
+    const changedProfile = (): void => {
+        broadcast();
+        const view = avatar.view();
+        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:profile", view);
+    };
+    const outings = new Outings({
+        memory: host.memory,
+        ledger: host.ledger,
+        getProvider: host.getProvider,
+        chatSettings: host.chatSettings,
+        settings: () => settings().outings,
+        statePath: join(host.userData, "outings-state.json"),
+        logEvent: host.logEvent,
+        changed: broadcast,
+        log: (m) => console.log(m)
+    });
+    const avatar: AvatarKeeper = new AvatarKeeper({
+        memory: host.memory,
+        statePath: join(host.userData, "avatar-state.json"),
+        fetcher: host.fakeWeb ? fakeFetcher() : electronFetcher,
+        images: electronImages,
+        getProvider: host.getProvider,
+        chatModel: () => host.chatSettings().model,
+        ledger: host.ledger,
+        canSpend: () => host.ledger.todayUsd() + 0.05 < host.chatSettings().dailyBudgetUsd,
+        locked: () => settings().avatarLocked,
+        logEvent: host.logEvent,
+        notice: notify,
+        changed: changedProfile,
+        log: (m) => console.log(m)
+    });
+    /** Turns in which she shared a link: her words go out as a notice with the link (the phone shows it) */
+    const shares = new Map<number, { link: SeenLink; text: string }>();
+    const turnText = new Map<number, string>();
+
     let ticking = false;
     async function tick(): Promise<void> {
         if (ticking) return;
@@ -231,7 +292,11 @@ export function setupLife(host: LifeHost): LifeFeature {
             const s = settings();
             const app = s.bedtime.quietApps.length ? await frontApp() : null;
             const meeting = !!app && s.bedtime.quietApps.some((q) => q.toLowerCase() === app.toLowerCase());
-            engine.tick({ now: new Date(), idleSec: powerMonitor.getSystemIdleTime(), meeting, busy: host.busy() });
+            const now = new Date();
+            const idleSec = powerMonitor.getSystemIdleTime();
+            engine.tick({ now, idleSec, meeting, busy: host.busy() });
+            if (!engine.focusing(now)) outings.tick({ now, idleSec });
+            avatar.tick();
         } catch (err) {
             console.warn(`[权利] 出错：${(err as Error).stack ?? (err as Error).message}`);
         } finally {
@@ -251,14 +316,15 @@ export function setupLife(host: LifeHost): LifeFeature {
 
     // ---------- IPC (the rights page and the snooze bar) ----------
 
-    const status = (): LifeStatus => engine.status(new Date());
+    const status = (): LifeStatus => ({ ...engine.status(new Date()), outings: outings.status() });
     ipcMain.handle("life:status", () => status());
-    ipcMain.handle("life:set-settings", (_e, patch: Partial<LifeSettings> & { bedtime?: Partial<LifeSettings["bedtime"]> }) => {
+    ipcMain.handle("life:set-settings", (_e, patch: Partial<LifeSettings> & { bedtime?: Partial<LifeSettings["bedtime"]>; outings?: Partial<LifeSettings["outings"]> }) => {
         const cur = settings();
         const p = patch ?? {};
-        host.getConfig().life = normalizeLife({ ...cur, ...p, bedtime: { ...cur.bedtime, ...(p.bedtime ?? {}) } });
+        host.getConfig().life = normalizeLife({ ...cur, ...p, bedtime: { ...cur.bedtime, ...(p.bedtime ?? {}) }, outings: { ...cur.outings, ...(p.outings ?? {}) } });
         host.saveConfig();
         engine.settingsChanged();
+        if (cur.avatarLocked !== settings().avatarLocked) changedProfile();
         void tick();
         return status();
     });
@@ -286,11 +352,52 @@ export function setupLife(host: LifeHost): LifeFeature {
         return status();
     });
     ipcMain.on("life:open-rights", () => host.openRights());
+    ipcMain.handle("life:go-out", () => outings.goNow());
+    ipcMain.handle("life:profile", () => avatar.view());
+    ipcMain.handle("life:new-avatar", () => (avatar.request() ? avatar.pick("asked") : Promise.resolve(settings().avatarLocked ? "头像锁着" : "今天已经换得够多了")));
+    ipcMain.handle("life:use-avatar", (_e, file: string) => avatar.useOld(String(file ?? "")));
+    ipcMain.on("life:open-link", (_e, url: string) => {
+        // links she shared: only web pages, opened in your browser
+        if (typeof url === "string" && /^https?:\/\/[^\s]+$/i.test(url)) void shell.openExternal(url);
+    });
+    ipcMain.on("life:open", (_e, what: string) => {
+        host.memory.ensure();
+        const st = outings.status();
+        const target = what === "hobbies" ? st.hobbiesFile : what === "seen" ? st.seenDir : join(host.memoryDir, AVATAR_DIR);
+        if (what === "avatars") mkdirSync(target, { recursive: true });
+        void shell.openPath(target);
+    });
 
     return {
-        context: () => engine.context(new Date()),
-        onCommands: (commands) => engine.onCommands(commands, new Date()),
-        onChatEvent: (e) => engine.onChatEvent(e),
+        context: (cue) => {
+            const now = new Date();
+            return [...engine.context(now), ...(settings().outings.perDay > 0 || cue?.reason === "share" ? outings.context(cue, now) : []), ...avatar.context()];
+        },
+        onCommands: (commands) => {
+            if (commands.some((c) => c.kind === "new_avatar") && avatar.request()) void avatar.pick("asked");
+            engine.onCommands(
+                commands.filter((c) => c.kind !== "new_avatar"),
+                new Date()
+            );
+        },
+        onChatEvent: (e) => {
+            engine.onChatEvent(e);
+            if (e.type === "start") turnText.set(e.turnId, "");
+            else if (e.type === "sentence") turnText.set(e.turnId, (turnText.get(e.turnId) ?? "") + e.display);
+            else if (e.type === "share") shares.set(e.turnId, { link: { title: e.title, url: e.url, source: e.source }, text: "" });
+            else if (e.type === "end") {
+                const sh = shares.get(e.turnId);
+                const text = turnText.get(e.turnId) ?? "";
+                if (sh) notify({ kind: "share", text: text || sh.link.title, link: sh.link.url, level: "say", turnId: e.turnId });
+                shares.delete(e.turnId);
+                turnText.delete(e.turnId);
+            }
+        },
+        shareReady: () => settings().outings.perDay > 0 && outings.shareReady(),
+        takeShare: () => outings.takeShare(),
+        onConsolidated: (extras) => avatar.applyConsolidation(extras),
+        signature: () => avatar.signature(),
+        profile: () => avatar.view(),
         settings,
         focusing: () => engine.focusing(new Date()),
         onNotice: (l) => {
@@ -320,8 +427,15 @@ export function setupLife(host: LifeHost): LifeFeature {
             items.push({ label: "她的权利…", click: () => host.openRights() });
             return items;
         },
-        test: { dim: (level) => applyDim(level) },
+        test: {
+            dim: (level) => applyDim(level),
+            settle: async () => {
+                await outings.current;
+                await avatar.current;
+            }
+        },
         dispose: () => {
+            outings.dispose();
             clearInterval(timer);
             clearTimeout(first);
             if (screenOffTimer) clearTimeout(screenOffTimer);
