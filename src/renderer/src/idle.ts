@@ -12,7 +12,6 @@ import type { ArmPose } from "../../shared/config";
 import type { ModelExtent } from "../../shared/fit";
 import {
     BUILTIN_CLIPS,
-    CENTER_BONES,
     clipForAction,
     CONDUCT_SHORT,
     cursorNear,
@@ -26,7 +25,7 @@ import {
     isLipMorph,
     keepInPlace,
     lookWeight,
-    ROOT_BONES,
+    pinFollowers,
     rootWander,
     WANDER_LIMIT
 } from "../../shared/idle";
@@ -98,23 +97,15 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     mixer.addRestPose("rest", restRotations());
     mixer.setBase("rest");
 
-    // ---- bones that follow her centre without hanging under it (the foot IK targets) ----
-    const underCenter = (b: IMmdRuntimeBone): boolean => {
-        for (let p = b.parentBone; p; p = p.parentBone) if (CENTER_BONES.includes(p.name)) return true;
-        return false;
-    };
-    const followers = new Set(
-        bones
-            .filter((b) => !ROOT_BONES.includes(b.name) && !CENTER_BONES.includes(b.name) && !underCenter(b))
-            .filter((b) => !b.parentBone || ROOT_BONES.includes(b.parentBone.name))
-            .map((b) => b.name)
-    );
+    // ---- her skeleton by name, for the bones that must follow her centre when a dance is kept in place ----
+    const skeleton = bones.map((b) => ({ name: b.name, parent: b.parentBone?.name ?? null }));
 
     /** Kept in place, without the mouth shapes of a song she isn't singing */
     const prepare = (animation: MmdAnimation, clip: IdleClip): MmdAnimation => {
         const wander = rootWander(animation.movableBoneTracks);
         if (wander > WANDER_LIMIT * body) {
-            keepInPlace(animation.movableBoneTracks, followers);
+            const keyed = new Set(animation.movableBoneTracks.map((t) => t.name));
+            keepInPlace(animation.movableBoneTracks, pinFollowers(skeleton, keyed));
             console.info(`[待机] ${clip.name}：动作会走开 ${wander.toFixed(1)}，改成原地`);
         }
         const morphs = animation.morphTracks.filter((t) => !isLipMorph(t.name));

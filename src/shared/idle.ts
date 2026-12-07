@@ -414,6 +414,30 @@ export const isLipMorph = (name: string): boolean => LIP_MORPHS.has(name.normali
 export const ROOT_BONES = ["全ての親"];
 export const CENTER_BONES = ["センター", "グルーブ"];
 
+/**
+ * The bones whose keys must lose a dance's travel too when she is kept in place: what the dance moves that hangs from
+ * the root rather than from her centre (the foot IK targets). Only the topmost of them that the dance keys, so nothing
+ * is moved twice: on a model with 足IK親 above 足ＩＫ (like hers) the dance keys 足ＩＫ, which must follow even
+ * though its parent isn't the root; つま先ＩＫ under 足ＩＫ moves with it.
+ */
+export function pinFollowers(bones: readonly { name: string; parent: string | null }[], keyed: ReadonlySet<string>): Set<string> {
+    const parentOf = new Map(bones.map((b) => [b.name, b.parent]));
+    const out = new Set<string>();
+    for (const name of keyed) {
+        if (!parentOf.has(name) || ROOT_BONES.includes(name) || CENTER_BONES.includes(name)) continue;
+        let follows = true;
+        for (let p = parentOf.get(name) ?? null; p !== null; p = parentOf.get(p) ?? null) {
+            // under her centre it moves with her already; under a keyed bone, that one carries it
+            if (CENTER_BONES.includes(p) || (!ROOT_BONES.includes(p) && keyed.has(p))) {
+                follows = false;
+                break;
+            }
+        }
+        if (follows) out.add(name);
+    }
+    return out;
+}
+
 /** A position track as babylon-mmd keeps it (positions: x, y, z per key) */
 export interface PositionTrack {
     name: string;

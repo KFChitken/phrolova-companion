@@ -16,7 +16,8 @@
 // chestRig = chest physics like the Snowbreak template: 左胸 / 右胸 simulated, each joined to a body that follows
 // 上半身 with ±45° and no springs, and locked to each other (so "auto" keeps the model's own chest physics); the arms
 // carry bodies the chest ignores (so the app adds the arms pushing the chest).
-// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--wings] [--chestRig]
+// ikParents = 全ての親 and 足IK親 bones (with legs), the way the real Phrolova model holds its foot IK.
+// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--wings] [--chestRig] [--ikParents]
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -74,7 +75,9 @@ export function makeTestModel(outPath, opts = {}) {
 
     const bones = []; // { name, pos, parent, append? }
     const add = (name, pos, parent, extra = {}) => bones.push({ name, pos, parent, ...extra }) - 1;
-    const center = add("センター", [0, 8, 0], -1);
+    // ikParents: 全ての親 at the root and 足IK親 above each 足ＩＫ, like the real Phrolova model
+    const all = opts.ikParents ? add("全ての親", [0, 0, 0], -1) : -1;
+    const center = add("センター", [0, 8, 0], all);
     const upper = add("上半身", [0, 11, 0], center);
     const neck = add("首", [0, 15, 0], upper);
     const head = add("頭", [0, 16, 0], neck);
@@ -101,7 +104,8 @@ export function makeTestModel(outPath, opts = {}) {
             segs.push({ bone: knee, a: [x, 4.6, 0], b: [x, 0.8, 0], width: 0.8, mat: 0, z: 0 });
             // foot: points forward (-Z) so a walk or a sit shows which way she faces
             segs.push({ bone: ankle, a: [x, 0.8, 0], b: [x, 0, 0], width: 0.7, mat: 0, z: -0.6, depth: 2.2 });
-            const ik = add(side + "足ＩＫ", [x, 0.8, 0], -1);
+            const ikParent = opts.ikParents ? add(side + "足IK親", [x, 0, 0], all) : -1;
+            const ik = add(side + "足ＩＫ", [x, 0.8, 0], ikParent);
             iks.push({ bone: ik, target: ankle, links: [{ bone: knee, min: [-Math.PI, 0, 0], max: [-0.0087, 0, 0] }, { bone: leg }] });
             if (opts.toes && !opts.lite) {
                 const toe = add(side + "つま先", [x, 0, -1.5], ankle);
@@ -639,6 +643,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     }
     const flag = (f) => process.argv.includes(`--${f}`);
     console.log(
-        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), wings: flag("wings"), chestRig: flag("chestRig") })
+        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), wings: flag("wings"), chestRig: flag("chestRig"), ikParents: flag("ikParents") })
     );
 }

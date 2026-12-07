@@ -415,9 +415,9 @@ try {
     // ---------- what she does on her own (synthetic motions in her idle folder) ----------
     console.log("Idle: her own motions");
     makeIdleMotions(idleDir);
-    // with legs (the dance moves the foot IK targets)
+    // with legs (the dance moves the foot IK targets), held under 足IK親 like her real model's
     const leggedPath = join(modelDir, "有腿.pmx");
-    makeTestModel(leggedPath, { legs: true });
+    makeTestModel(leggedPath, { legs: true, ikParents: true });
     writeFileSync(configPath, JSON.stringify({ models: [{ name: "有腿", path: leggedPath }], currentModel: leggedPath, renderStyle: "mmd" }, null, 2));
     run = await launch();
     {
