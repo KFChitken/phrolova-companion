@@ -102,10 +102,11 @@ export function listKind(root: string, kind: LibraryKind): LibraryEntry[] {
         } catch {
             return; // unreadable or vanished
         }
+        const names = new Set(entries.map((e) => e.name.toLowerCase()));
         for (const entry of entries) {
             if (out.length >= LIBRARY_MAX) return;
             const name = entry.name;
-            if (name.startsWith(".")) continue;
+            if (name.startsWith(".") || isCopiedCamera(name, names)) continue;
             const file = join(dir, name);
             if (entry.isDirectory()) {
                 if (depth < LIBRARY_DEPTH[kind] && !SKIP_FOLDERS.has(name)) walk(file, folder ? `${folder}/${name}` : name, depth + 1);
@@ -160,11 +161,12 @@ function countFiles(dir: string, exts: readonly string[], depthLeft: number, cap
     } catch {
         return 0;
     }
+    const names = new Set(entries.map((e) => e.name.toLowerCase()));
     for (const e of entries) {
         if (e.name.startsWith(".")) continue;
         if (e.isDirectory()) {
             if (depthLeft > 0 && !SKIP_FOLDERS.has(e.name)) n += countFiles(join(dir, e.name), exts, depthLeft - 1, cap - n);
-        } else if (exts.includes(extname(e.name).toLowerCase())) n++;
+        } else if (exts.includes(extname(e.name).toLowerCase()) && !isCopiedCamera(e.name, names)) n++;
         if (n >= cap) break;
     }
     return n;
@@ -215,7 +217,7 @@ export function listFolder(root: string, kind: LibraryKind, rel: string): Folder
             continue;
         }
         const ext = extname(name);
-        if (!exts.includes(ext.toLowerCase())) continue;
+        if (!exts.includes(ext.toLowerCase()) || isCopiedCamera(name, names)) continue;
         if (files.length >= FOLDER_MAX) {
             truncated = true;
             continue;
@@ -350,6 +352,47 @@ function filesIn(dir: string): string[] | null {
     }
 }
 
+/**
+ * What 「找回镜头和音乐」 names the camera and music it copies next to a motion: 「<motion> 镜头.vmd」 and
+ * 「<motion> 音乐.wav」. Files named so go with that motion first, wherever it is (even loose in 动作 itself).
+ */
+export const CAMERA_SUFFIX = " 镜头";
+export const MUSIC_SUFFIX = " 音乐";
+
+/**
+ * A camera copied for a motion beside it (「<motion> 镜头.vmd」 next to 「<motion>.vmd」): it opens with that motion,
+ * so the library does not list it on its own. `names`: the folder's file names, in lower case.
+ */
+export function isCopiedCamera(name: string, names: Set<string>): boolean {
+    const lower = name.toLowerCase();
+    const end = `${CAMERA_SUFFIX}.vmd`;
+    return lower.endsWith(end) && names.has(`${lower.slice(0, -end.length)}.vmd`);
+}
+
+/** What 「找回镜头和音乐」 copied next to a motion (they go to the trash with it) */
+export function copiedBeside(file: string): string[] {
+    const stem = join(dirname(file), basename(file, extname(file)));
+    return [`${stem}${CAMERA_SUFFIX}.vmd`, ...AUDIO_EXTS.map((ext) => `${stem}${MUSIC_SUFFIX}${ext}`)].filter((f) => existsSync(f));
+}
+
+/** The camera and music named after a motion (see CAMERA_SUFFIX), when they are there */
+export function namedCompanions(file: string): CompanionFile[] {
+    const dir = dirname(file);
+    const stem = basename(file, extname(file));
+    const out: CompanionFile[] = [];
+    const camera = join(dir, `${stem}${CAMERA_SUFFIX}.vmd`);
+    const counts = existsSync(camera) ? vmdCounts(camera) : null;
+    if (counts && isCameraVmd(counts)) out.push({ kind: "camera", name: `${stem}${CAMERA_SUFFIX}`, ext: ".vmd", file: camera });
+    for (const ext of AUDIO_EXTS) {
+        const music = join(dir, `${stem}${MUSIC_SUFFIX}${ext}`);
+        if (existsSync(music)) {
+            out.push({ kind: "audio", name: `${stem}${MUSIC_SUFFIX}`, ext, file: music });
+            break;
+        }
+    }
+    return out;
+}
+
 /** A pack's other folders are looked in only when there are at most this many (a downloads folder is not a pack) */
 export const COMPANION_MAX_FOLDERS = 8;
 
@@ -372,7 +415,8 @@ export function findCompanions(file: string, top?: string): CompanionFile[] {
     const vmdsOf = (list: string[]): string[] => list.filter((n) => ext(n) === ".vmd");
     const audiosOf = (list: string[]): string[] => list.filter((n) => AUDIO_EXTS.includes(ext(n)));
     const vmds = vmdsOf(names).filter((n) => n !== self);
-    if (vmds.length >= COMPANION_MAX_VMD) return [];
+    // a collection: only what was copied for this one
+    if (vmds.length >= COMPANION_MAX_VMD) return namedCompanions(file);
     const counted = (folder: string, list: string[]): { file: string; c: VmdCounts }[] =>
         list.flatMap((n) => {
             const c = vmdCounts(join(folder, n));
@@ -395,8 +439,10 @@ export function findCompanions(file: string, top?: string): CompanionFile[] {
         return found.length <= COMPANION_MAX_AUDIO ? found.map((n) => join(folder, n)) : [];
     };
 
-    let camera = own.cameras === 0 ? pick(cameras(others), CAMERA_WORDS) : null;
-    let music = pick(audios(dir, names));
+    // the camera and music copied for it by 「找回镜头和音乐」 come first
+    const named = namedCompanions(file);
+    let camera = own.cameras === 0 ? (named.find((c) => c.kind === "camera")?.file ?? pick(cameras(others), CAMERA_WORDS)) : null;
+    let music = named.find((c) => c.kind === "audio")?.file ?? pick(audios(dir, names));
     // the rest of the pack: one folder up, and the folders beside this one
     const up = dirname(dir);
     const wanted = (own.cameras === 0 && !camera) || !music;

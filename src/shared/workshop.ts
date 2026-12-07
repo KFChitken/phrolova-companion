@@ -662,6 +662,25 @@ export interface LibraryListing {
     truncated: boolean;
 }
 
+/**
+ * 找回镜头和音乐: for the motions of 动作 that lacked a camera or music, what was copied next to them from their
+ * original download, and which originals were not found. Folders are shown as the user knows them (「下载/某舞蹈」).
+ */
+export interface RecoverReport {
+    found: { name: string; motion: string; camera: boolean; music: boolean; from: string }[];
+    missing: { name: string; motion: string }[];
+    /** Motions that had a camera and music already */
+    complete: number;
+    /** Where it looked: 下载 / 桌面 / 文稿, or the folder picked */
+    searched: string[];
+    /** Of those, the ones it was not allowed to read */
+    unreadable: string[];
+    /** Too many files: it stopped before looking everywhere */
+    capped: boolean;
+    /** .rar / .7z files seen (what is in them cannot be looked at) */
+    archives: number;
+}
+
 /** The folder a path is in, and each folder above it, for the 「姿势 › 合集 › 站」 path bar */
 export function folderTrail(folder: string): { name: string; path: string }[] {
     const parts = folder.split("/").filter(Boolean);

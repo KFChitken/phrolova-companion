@@ -3,7 +3,7 @@
 // ~/Documents/弗洛洛工坊/ (姿势 / 动作 / 预设 / 截图).
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } from "electron";
 import { existsSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, extname, join, relative, resolve, sep } from "node:path";
 
 import { isChestMode, isChestStrength, type ChestMode, type ChestStrength } from "../shared/chest";
 import { type ComboOwnFile, mapLinks, normalizeCombo, type OpenedCombo } from "../shared/combo";
@@ -16,13 +16,16 @@ import {
     type LibraryListing,
     LIBRARY_KINDS,
     normalizeWorkshop,
+    type RecoverReport,
     type StageCompanion,
     type WorkshopSettings,
     type WorkshopState
 } from "../shared/workshop";
+import createRecoverWorker from "./recoverWorker.ts?nodeWorker";
 import { comboFolder, fileOfSpot, LINK_EXTS, readCombo, readOwnFile, spotOf, writeCombo } from "./workshopCombo";
 import {
     besideFile,
+    copiedBeside,
     ensureLibrary,
     findCompanions,
     folderParts,
@@ -31,11 +34,13 @@ import {
     libraryFile,
     libraryFolder,
     listFolder,
+    namedCompanions,
     newFileName,
     readSidecar,
     shotName,
     thumbBeside
 } from "./workshopFiles";
+import type { RecoverSummary } from "./workshopRecover";
 
 export interface WorkshopDeps {
     getConfig: () => AppConfig;
@@ -262,13 +267,16 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     /**
      * A pose or motion file; what it is goes by its extension (a .vmd in 姿势 is read as a motion: it may be one frame).
      * `pair`: look for the camera / face file / music that came with it in its folder (not among the loose files of
-     * the library's own folders: those are the user's own, not one dance's set), and in its pack's folders below `top`.
+     * the library's own folders: those are the user's own, not one dance's set, and get only what 「找回镜头和音乐」
+     * copied for them), and in its pack's folders below `top`.
      */
     function readFile(file: string, name: string, pair: boolean, top?: string): WorkshopFile | null {
         const kind = extname(file).toLowerCase() === ".vpd" ? "pose" : "motion";
         try {
             const data = new Uint8Array(readFileSync(file));
-            const companions = kind === "motion" && pair ? findCompanions(file, top).map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) })) : [];
+            // loose in 动作 itself: only the camera and music 「找回镜头和音乐」 copied for it
+            const found = kind !== "motion" ? [] : pair ? findCompanions(file, top) : namedCompanions(file);
+            const companions = found.map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) }));
             return { kind, name, data, sidecar: readSidecar(file, kind), companions, ref: companionRef(file) };
         } catch {
             return null;
@@ -492,6 +500,71 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const dir = typeof rel === "string" ? libraryFolder(libraryDir(), kind, rel) : null;
         void shell.openPath(dir && existsSync(dir) ? dir : kindFolder(libraryDir(), kind));
     });
+    // ---------- 找回镜头和音乐 ----------
+
+    /** Where the downloads a dance came from are looked for, with the names Finder shows them by */
+    const searchRoots = (): { dir: string; label: string }[] => {
+        const env = process.env["PHROLOVA_SEARCH_DIRS"];
+        const list = env
+            ? env.split(delimiter).filter(Boolean).map((dir) => ({ dir, label: basename(dir) }))
+            : [
+                  { dir: app.getPath("downloads"), label: "下载" },
+                  { dir: app.getPath("desktop"), label: "桌面" },
+                  { dir: app.getPath("documents"), label: "文稿" }
+              ];
+        return list.filter((r) => existsSync(r.dir));
+    };
+    /** The search, in a worker: walking folders and reading .zip files would hold up every window */
+    const runRecover = (library: string, roots: string[], only?: string): Promise<RecoverSummary> =>
+        new Promise((done, fail) => {
+            const worker = createRecoverWorker({ workerData: { library, roots, only } });
+            worker.once("message", (m: { ok: true; summary: RecoverSummary } | { ok: false; error: string }) => {
+                if (m.ok) done(m.summary);
+                else fail(new Error(m.error));
+                void worker.terminate();
+            });
+            worker.once("error", fail);
+            worker.once("exit", (code) => fail(new Error(`stopped (${code})`)));
+        });
+    let recovering = false;
+    ipcMain.handle("workshop:recover", async (_e, opts: unknown): Promise<RecoverReport | { error: string } | null> => {
+        const o = (opts && typeof opts === "object" ? opts : {}) as { only?: unknown; pick?: unknown };
+        const only = typeof o.only === "string" ? o.only : undefined;
+        if (only !== undefined && !libraryEntry(libraryDir(), "motion", only)) return { error: "这个动作找不到了" };
+        if (recovering) return { error: "上一次还没找完，等它找完再点" };
+        recovering = true;
+        try {
+            let roots = searchRoots();
+            if (o.pick === true) {
+                const r = await openDialog({ title: "在哪个文件夹里找原来下载的舞蹈", buttonLabel: "在这里找", properties: ["openDirectory"] });
+                const dir = r.canceled ? null : r.filePaths[0];
+                if (!dir) return null;
+                roots = [{ dir, label: basename(dir) || dir }];
+            }
+            const s = await runRecover(libraryDir(), roots.map((r) => r.dir), only);
+            // 「下载/某舞蹈」 rather than a full path
+            const label = (path: string): string => {
+                const root = roots.filter((r) => path === r.dir || path.startsWith(r.dir.endsWith(sep) ? r.dir : r.dir + sep)).sort((a, b) => b.dir.length - a.dir.length)[0];
+                if (!root) return basename(path);
+                const rest = relative(root.dir, path);
+                return rest ? `${root.label}/${rest.split(sep).join("/")}` : root.label;
+            };
+            return {
+                found: s.results.filter((r) => r.from).map((r) => ({ name: r.name, motion: r.motion, camera: !!r.camera, music: !!r.music, from: label(r.from!) })),
+                missing: s.results.filter((r) => !r.from).map((r) => ({ name: r.name, motion: r.motion })),
+                complete: s.complete,
+                searched: roots.map((r) => r.label),
+                unreadable: s.unreadable.map(label),
+                capped: s.capped,
+                archives: s.archives
+            };
+        } catch (e) {
+            return { error: e instanceof Error ? e.message : String(e) };
+        } finally {
+            recovering = false;
+        }
+    });
+
     ipcMain.handle("workshop:trash", async (_e, kind: unknown, rel: unknown): Promise<boolean> => {
         if (!isLibraryKind(kind) || typeof rel !== "string") return false;
         const file = libraryEntry(libraryDir(), kind, rel);
@@ -508,7 +581,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const answer = await (win ? dialog.showMessageBox(win, ask) : dialog.showMessageBox(ask));
         if (answer.response !== 0) return false;
         // the file and the workshop's own .json / .png beside it; never deleted for good
-        const extra = kind === "pose" || kind === "motion" ? ([".json", ".png", ".jpg", ".jpeg"] as const).map((ext) => besideFile(file, ext)) : [];
+        const extra = kind === "pose" || kind === "motion" ? [...([".json", ".png", ".jpg", ".jpeg"] as const).map((ext) => besideFile(file, ext)), ...copiedBeside(file)] : [];
         // a combo: its picture and the folder of its people's own files
         if (kind === "combo") extra.push(besideFile(file, ".png"), file.slice(0, file.length - ".json".length));
         for (const f of [file, ...extra]) {

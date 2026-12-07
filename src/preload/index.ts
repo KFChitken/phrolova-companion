@@ -23,7 +23,7 @@ import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
-import type { LibraryKind, LibraryListing, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { LibraryKind, LibraryListing, RecoverReport, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -132,6 +132,11 @@ const workshop = {
     ): Promise<{ name: string } | { error: string }> => ipcRenderer.invoke("workshop:save-combo", name, combo, own, opts),
     /** A combo of the library (`file` as listed), ready to put on the stage */
     readCombo: (file: string): Promise<OpenedCombo | null> => ipcRenderer.invoke("workshop:read-combo", file),
+    /**
+     * 找回镜头和音乐: the camera and music of 动作's motions (or the one `only`, as listed), copied from their original
+     * download in 下载 / 桌面 / 文稿 (`pick`: in a folder the user picks; null when they cancel)
+     */
+    recover: (opts: { only?: string; pick?: boolean } = {}): Promise<RecoverReport | { error: string } | null> => ipcRenderer.invoke("workshop:recover", opts),
     /** `file`: a listed file, or a folder being browsed (opens it in Finder) */
     reveal: (kind: LibraryKind, file?: string): void => ipcRenderer.send("workshop:reveal", kind, file),
     /** Asks first; moves the file (and its .json / .png / .jpg) to the Trash, never deletes it */

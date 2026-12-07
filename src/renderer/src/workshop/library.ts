@@ -21,6 +21,7 @@ import {
     normalizeLight,
     normalizeRender,
     type PresetFile,
+    type RecoverReport,
     type StageCompanion,
     type WorkshopSettings
 } from "../../../shared/workshop";
@@ -110,6 +111,12 @@ export class Library {
     private dancers: { kind: "pose" | "motion"; folder: string; bodies: FolderPart[]; faces: FolderPart[]; guess: PartGuess } | null = null;
     /** What openFile would have said (quiet: several files are being opened at once) */
     private note = "";
+    private recoverRow = document.getElementById("lib-recover-row")!;
+    private recoverBtn = document.getElementById("lib-recover") as HTMLButtonElement;
+    /** What 「找回镜头和音乐」 found last (shown above the 动作 list until closed) */
+    private report = document.getElementById("lib-report")!;
+    private reportOpen = false;
+    private recovering = false;
 
     constructor(private deps: LibraryDeps) {
         for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>("#lib-tabs button"))) {
@@ -122,6 +129,7 @@ export class Library {
         this.nameBox.addEventListener("input", () => this.disarm());
         document.getElementById("lib-import")!.addEventListener("click", () => void this.importFile());
         this.assignBar.addEventListener("click", () => void this.assign());
+        this.recoverBtn.addEventListener("click", () => this.recoverMenu());
         document.getElementById("lib-reveal")!.addEventListener("click", () => deps.api.reveal(this.kind, this.folder[this.kind] || undefined));
         this.filterBox.addEventListener("input", () => this.render());
         this.filterBox.addEventListener("keydown", (e) => {
@@ -150,6 +158,8 @@ export class Library {
         const label = SAVE_LABEL[kind];
         this.nameBox.placeholder = label.placeholder;
         this.nameBox.hidden = kind === "shot";
+        this.recoverRow.hidden = kind !== "motion";
+        this.report.hidden = kind !== "motion" || !this.reportOpen;
         this.disarm();
         this.filterBox.value = "";
         const motionName = this.deps.motionName();
@@ -382,7 +392,11 @@ export class Library {
         const thumb = el("div", { cls: "thumb", textContent: ICON[item.kind] });
         const node = el(
             "div",
-            { cls: "lib-item", title: `${item.file}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / 移到废纸篓`, data: { name: item.name, file: item.file } },
+            {
+                cls: "lib-item",
+                title: `${item.file}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / ${item.kind === "motion" ? "找回镜头和音乐 / " : ""}移到废纸篓`,
+                data: { name: item.name, file: item.file }
+            },
             thumb,
             el("div", { cls: "name", textContent: item.name })
         );
@@ -451,33 +465,151 @@ export class Library {
     // ---------- right-click menu ----------
 
     private openMenu(item: LibraryItem, x: number, y: number): void {
+        const entries: [string, () => void][] = [];
+        if (item.kind !== "shot") entries.push(["打开", () => void this.open(item)]);
+        entries.push(["在访达中显示", () => this.deps.api.reveal(item.kind, item.file)]);
+        if (item.kind === "motion") entries.push(["找回镜头和音乐", () => void this.recover({ only: item.file }, item.name)]);
+        entries.push([
+            "移到废纸篓…",
+            () =>
+                void this.deps.api.trash(item.kind, item.file).then((done) => {
+                    if (done) void this.refresh();
+                })
+        ]);
+        this.popMenu(entries, x, y);
+    }
+
+    /** A small menu at (x, y); `above`: its bottom there (a button's menu, near the window's bottom) */
+    private popMenu(entries: [string, () => void][], x: number, y: number, above = false): HTMLElement {
         this.closeMenu();
-        const entry = (label: string, run: () => void): HTMLElement => {
-            const b = el("button", { textContent: label });
-            b.addEventListener("click", () => {
-                this.closeMenu();
-                run();
-            });
-            return b;
-        };
         const menu = el(
             "div",
             { cls: "ctx-menu" },
-            ...(item.kind === "shot" ? [] : [entry("打开", () => void this.open(item))]),
-            entry("在访达中显示", () => this.deps.api.reveal(item.kind, item.file)),
-            entry("移到废纸篓…", () => void this.deps.api.trash(item.kind, item.file).then((done) => {
-                if (done) void this.refresh();
-            }))
+            ...entries.map(([label, run]) => {
+                const b = el("button", { textContent: label });
+                b.addEventListener("click", () => {
+                    this.closeMenu();
+                    run();
+                });
+                return b;
+            })
         );
-        menu.style.left = `${Math.min(x, window.innerWidth - 170)}px`;
-        menu.style.top = `${Math.min(y, window.innerHeight - 110)}px`;
         document.body.append(menu);
+        const top = above ? y - menu.offsetHeight - 4 : y;
+        menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 6))}px`;
+        menu.style.top = `${Math.max(4, Math.min(top, window.innerHeight - menu.offsetHeight - 6))}px`;
         this.menu = menu;
+        return menu;
     }
 
     private closeMenu(): void {
         this.menu?.remove();
         this.menu = null;
+    }
+
+    // ---------- 找回镜头和音乐 ----------
+
+    private recoverMenu(): void {
+        if (this.recovering) return;
+        const r = this.recoverBtn.getBoundingClientRect();
+        this.popMenu(
+            [
+                ["在「下载」「桌面」「文稿」里找", () => void this.recover({})],
+                ["选一个文件夹找…", () => void this.recover({ pick: true })]
+            ],
+            r.left,
+            r.top,
+            true
+        );
+    }
+
+    /**
+     * The motions of 动作 that lost their camera and music (or the one `only`): their original download is looked for in
+     * 下载 / 桌面 / 文稿 (or a folder the user picks), and its camera and music are copied next to them.
+     */
+    async recover(opts: { only?: string; pick?: boolean }, name?: string): Promise<void> {
+        if (this.recovering) {
+            toast("还在找，等它找完");
+            return;
+        }
+        this.recovering = true;
+        const label = this.recoverBtn.textContent;
+        this.recoverBtn.disabled = true;
+        this.recoverBtn.textContent = "🔎 正在找…";
+        if (!opts.pick) toast(name ? `正在找「${name}」原来的镜头和音乐…` : "正在「下载」「桌面」「文稿」里找原来下载的舞蹈…文件多的话要等一会儿", 6000);
+        let r: RecoverReport | { error: string } | null = null;
+        try {
+            r = await this.deps.api.recover(opts);
+        } catch (e) {
+            r = { error: e instanceof Error ? e.message : String(e) };
+        } finally {
+            this.recovering = false;
+            this.recoverBtn.disabled = false;
+            this.recoverBtn.textContent = label;
+        }
+        if (!r) return; // no folder picked
+        if ("error" in r) {
+            toast(`没找成：${r.error}`, 5000);
+            return;
+        }
+        toast(r.found.length ? `找回了 ${r.found.length} 个动作的镜头和音乐` : "没有找回什么，详情在左上", 3000);
+        this.showReport(r, name);
+        if (this.kind === "motion") void this.refresh();
+    }
+
+    private showReport(r: RecoverReport, single?: string): void {
+        const what = (f: { camera: boolean; music: boolean }): string => [f.camera && "镜头", f.music && "音乐"].filter(Boolean).join("和");
+        const where = r.searched.map((s) => `「${s}」`).join("");
+        let head: string;
+        if (single) head = r.found.length ? `找回了「${single}」的${what(r.found[0]!)}` : r.missing.length ? `没找到「${single}」原来的文件` : `「${single}」不用找：它已经有镜头和音乐了（或者只是一帧姿势）`;
+        else if (r.found.length) head = `找回了 ${r.found.length} 个动作的镜头和音乐`;
+        else if (r.missing.length) head = `在${where}里没找到原来的舞蹈文件`;
+        else head = r.complete ? "动作里的舞蹈都已经有镜头和音乐了" : "动作里还没有要找镜头和音乐的舞蹈（一帧的姿势不算）";
+        const close = el("button", { textContent: "×", title: "关掉" });
+        close.addEventListener("click", () => {
+            this.reportOpen = false;
+            this.report.hidden = true;
+        });
+        const parts: (HTMLElement | false)[] = [el("div", { cls: "head" }, el("span", { textContent: head }), close)];
+        if (r.found.length) {
+            parts.push(
+                el(
+                    "ul",
+                    {},
+                    ...r.found.map((f) => {
+                        const b = el(
+                            "button",
+                            { title: `点一下打开「${f.name}」，镜头和音乐一起播` },
+                            el("span", {}, el("span", { cls: "ok", textContent: "✓ " }), `「${f.name}」${what(f)}`),
+                            el("span", { cls: "from", textContent: `来自 ${f.from}` })
+                        );
+                        b.addEventListener("click", () => void this.openRecovered(f));
+                        return el("li", {}, b);
+                    })
+                )
+            );
+        }
+        if (r.missing.length && !single) parts.push(el("div", { cls: "miss", textContent: `没找到 ${r.missing.length} 个：${nameList(r.missing.map((m) => m.name), 8)}` }));
+        const tips: string[] = [];
+        if (r.found.length) tips.push(`复制到了动作旁边，点一下就带着镜头和音乐一起播；原来的文件都没动${r.complete ? `。另外 ${r.complete} 个本来就有` : ""}`);
+        if (r.unreadable.length) tips.push(`${r.unreadable.map((u) => `「${u}」`).join("")}不让读：在 系统设置 → 隐私与安全性 → 文件和文件夹 里允许这个 app 访问，再找一次`);
+        if (r.missing.length) {
+            if (r.archives) tips.push(`${where}里有 ${r.archives} 个 .rar / .7z 压缩包，看不到里面：没找到的可能在里面，先解压再找一次`);
+            tips.push("原来下载的文件可能已经删了；在别的地方的话，点下面「找回镜头和音乐…」→「选一个文件夹找…」");
+        }
+        if (r.capped) tips.push("文件太多，没找完：可以「选一个文件夹找…」只找放舞蹈的那个文件夹");
+        for (const t of tips) parts.push(el("div", { cls: "tip", textContent: t }));
+        this.report.replaceChildren(...parts.filter((p): p is HTMLElement => !!p));
+        this.reportOpen = true;
+        this.report.hidden = this.kind !== "motion";
+        this.report.scrollTop = 0;
+    }
+
+    /** A motion the report lists, opened with what was found for it */
+    private async openRecovered(f: RecoverReport["found"][number]): Promise<void> {
+        const slash = f.motion.lastIndexOf("/");
+        const listed = this.kind === "motion" ? this.items.find((i) => i.file === f.motion) : undefined;
+        await this.open(listed ?? { kind: "motion", name: f.name, file: f.motion, folder: slash < 0 ? "" : f.motion.slice(0, slash), thumb: null, hasThumb: true, mtime: 0 });
     }
 
     // ---------- opening ----------

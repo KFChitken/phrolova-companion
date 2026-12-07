@@ -26,6 +26,7 @@
 //   「换组合之前」, which goes back
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { crc32 } from "node:zlib";
 
 const center = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
 const qAngle = (a, b) => {
@@ -111,6 +112,46 @@ function dancerVmd(x) {
     return out;
 }
 
+/** A .zip of these files, stored (not compressed), names in UTF-8 */
+function zipOf(files) {
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const [name, data] of Object.entries(files)) {
+        const n = Buffer.from(name, "utf8");
+        const crc = crc32(data);
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(10, 4);
+        local.writeUInt16LE(0x800, 6);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(data.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(n.length, 26);
+        const cd = Buffer.alloc(46);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(10, 4);
+        cd.writeUInt16LE(10, 6);
+        cd.writeUInt16LE(0x800, 8);
+        cd.writeUInt32LE(crc, 16);
+        cd.writeUInt32LE(data.length, 20);
+        cd.writeUInt32LE(data.length, 24);
+        cd.writeUInt16LE(n.length, 28);
+        cd.writeUInt32LE(offset, 42);
+        parts.push(local, n, data);
+        central.push(cd, n);
+        offset += 30 + n.length + data.length;
+    }
+    const cd = Buffer.concat(central);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(central.length / 2, 8);
+    end.writeUInt16LE(central.length / 2, 10);
+    end.writeUInt32LE(cd.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...parts, cd, end]);
+}
+
 /** A few seconds of a quiet tone, as a WAV */
 function wav(seconds) {
     const rate = 8000;
@@ -132,7 +173,7 @@ function wav(seconds) {
     return out;
 }
 
-/** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, settingsFile: string, modelPath: string, litePath: string, shots?: string, armAngle: (pet: any) => Promise<number>, readConfig: () => any }} t */
+/** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, searchDir: string, settingsFile: string, modelPath: string, litePath: string, shots?: string, armAngle: (pet: any) => Promise<number>, readConfig: () => any }} t */
 export async function workshopSmoke(t) {
     const { run, check, sleep, workshopDir, settingsFile, modelPath, litePath, shots } = t;
     const petArm = await t.armAngle(run.pet);
@@ -563,6 +604,7 @@ export async function workshopSmoke(t) {
     await castSmoke(t, ws, { click, clickAt, drag, sleep });
     await danceSmoke(t, ws, { click, drag, sleep });
     await groupSmoke(t, ws, { click, sleep });
+    await recoverSmoke(t, ws, { click, sleep });
     return ws;
 }
 
@@ -961,4 +1003,84 @@ async function groupSmoke(t, ws, { click, sleep }) {
     s = await stage();
     check(s.people.length === 1 && s.people[0].place.x === 3 && Math.abs(s.people[0].place.yaw - 30) < 0.01 && !s.camera && !s.music, "opening 「换组合之前」 goes back to the stage as it was");
     if (s.playing) await click(ws.locator("#tl-play"));
+}
+
+/** 找回镜头和音乐: dances kept alone in 动作 get their camera and music back from where they were downloaded */
+async function recoverSmoke(t, ws, { click, sleep }) {
+    const { check, workshopDir, searchDir, shots } = t;
+    const motions = join(workshopDir, "动作");
+    // one download unzipped (its motion, camera and song), one still in its .zip; only the motions were kept in 动作
+    writeFileSync(join(motions, "找回测试.vmd"), dancerVmd(2));
+    writeFileSync(join(motions, "压缩包里的.vmd"), dancerVmd(3));
+    const pack = join(searchDir, "某舞蹈配布");
+    mkdirSync(pack, { recursive: true });
+    writeFileSync(join(pack, "找回测试.vmd"), dancerVmd(2));
+    writeFileSync(join(pack, "カメラ.vmd"), cameraVmd([[0, -60], [120, -30]]));
+    writeFileSync(join(pack, "曲.wav"), wav(2));
+    writeFileSync(join(searchDir, "另一个舞.zip"), zipOf({ "另一个舞/压缩包里的.vmd": dancerVmd(3), "另一个舞/cam.vmd": cameraVmd(), "另一个舞/song.wav": wav(2) }));
+    const before = readdirSync(searchDir, { recursive: true }).sort().join();
+    const report = ws.locator("#lib-report");
+    const row = ws.locator("#lib-recover-row");
+
+    await click(ws.locator('#lib-tabs button[data-kind="pose"]'));
+    await sleep(500);
+    check(!(await row.isVisible()), "「找回镜头和音乐」 is not offered on the 姿势 tab");
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await ws.evaluate(() => window.__workshop.library.goTo(""));
+    await sleep(800);
+    check(await row.isVisible(), "…but on the 动作 tab");
+    await click(ws.locator("#lib-recover"));
+    await sleep(400);
+    const entries = await ws.locator(".ctx-menu button").allInnerTexts();
+    check(entries.join() === "在「下载」「桌面」「文稿」里找,选一个文件夹找…", `it asks where to look (${entries.join(" / ")})`);
+    await click(ws.locator(".ctx-menu button").first());
+    await report.waitFor({ state: "visible", timeout: 60_000 });
+    await sleep(1500);
+    const text = await report.innerText();
+    check(text.includes("找回了 2 个动作的镜头和音乐"), `it reports what it found (${text.split("\n")[0]})`);
+    check(text.includes("「找回测试」镜头和音乐") && text.includes("来自 downloads/某舞蹈配布") && text.includes("来自 downloads/另一个舞.zip"), "…for the unzipped download and the one still zipped, with where each came from");
+    check(
+        readFileSync(join(motions, "找回测试 镜头.vmd")).equals(cameraVmd([[0, -60], [120, -30]])) &&
+            readFileSync(join(motions, "找回测试 音乐.wav")).equals(wav(2)) &&
+            readFileSync(join(motions, "压缩包里的 镜头.vmd")).equals(cameraVmd()) &&
+            existsSync(join(motions, "压缩包里的 音乐.wav")),
+        "the camera and music are copied next to each motion, named after it"
+    );
+    check(readdirSync(searchDir, { recursive: true }).sort().join() === before, "where they came from is left as it was");
+    check(!text.includes("测试动作"), "a motion made in the workshop is not looked for (it was never downloaded)");
+    check(
+        (await ws.locator('.lib-item[data-file="找回测试.vmd"]').count()) === 1 && (await ws.locator('.lib-item[data-file="找回测试 镜头.vmd"]').count()) === 0,
+        "the copied camera is not listed on its own"
+    );
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-recover.png") });
+
+    // a motion the report lists opens with what was found for it
+    await click(report.locator("li button", { hasText: "找回测试" }));
+    await ws.waitForFunction(() => !!window.__workshop.media.music, null, { timeout: 30_000 });
+    await sleep(2500);
+    const m = await ws.evaluate(() => ({
+        file: window.__workshop.timeline.fileMotion?.name ?? null,
+        camera: window.__workshop.media.camera?.name ?? null,
+        music: window.__workshop.media.music?.name ?? null,
+        playing: window.__workshop.timeline.playing
+    }));
+    check(m.file === "找回测试" && m.camera === "找回测试 镜头" && m.music === "找回测试 音乐" && m.playing, `clicking it opens the dance with its camera and music (${m.camera}, ${m.music})`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-recover-play.png") });
+
+    // one motion, from its right-click menu: it has them now
+    await ws.locator('.lib-item[data-file="找回测试.vmd"]').click({ button: "right" });
+    await sleep(400);
+    await click(ws.locator(".ctx-menu button", { hasText: "找回镜头和音乐" }));
+    await ws.waitForFunction(() => document.querySelector("#lib-report .head span")?.textContent?.includes("不用找"), null, { timeout: 30_000 });
+    check(true, "a motion's right-click menu finds just its own (and says when it has them already)");
+    await click(report.locator(".head button"));
+    await sleep(300);
+    check(!(await report.isVisible()), "the report closes");
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        w.timeline.pause();
+        w.media.clearMusic();
+        w.media.clearCamera();
+        w.timeline.stopFileMotion(w.cast.actors[0]);
+    });
 }
