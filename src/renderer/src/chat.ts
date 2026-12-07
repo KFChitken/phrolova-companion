@@ -1,8 +1,10 @@
-// The chat history window (#history) and the chat settings window (#settings).
+// The chat history window (#history), the chat settings window (#settings), her rights (#rights) and the bedtime
+// snooze bar (#snooze).
 import type { CompanionApi } from "../../preload/index";
 import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry, MEMORY_MODELS } from "../../shared/chat";
 import { LISTEN_PAUSES, type VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
+import { setupRights, setupSnooze } from "./rights";
 
 declare global {
     interface Window {
@@ -252,6 +254,8 @@ function setupSettings(): void {
         $("spend").textContent = `今天 $${s.todayUsd.toFixed(2)} · 本月 $${s.monthUsd.toFixed(2)}（按官方价格估算）`;
     }
 
+    $("open-rights").addEventListener("click", () => chat.openWindow("rights"));
+
     // ---- key ----
     const keyInput = $<HTMLInputElement>("key");
     const keyMsg = $("key-msg");
@@ -364,4 +368,6 @@ function setupSettings(): void {
 }
 
 if (location.hash === "#settings") setupSettings();
+else if (location.hash === "#rights") setupRights();
+else if (location.hash === "#snooze") setupSnooze();
 else setupHistory();

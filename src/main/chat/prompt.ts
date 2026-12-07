@@ -3,6 +3,7 @@
 // and parts of her past that came to mind) go in a <context> block at the start of each user message, so the
 // cached prefix stays the same.
 import { ACTIONS, EMOTIONS } from "../../shared/chat";
+import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode } from "../../shared/life";
 
 export interface SystemBlock {
     type: "text";
@@ -30,7 +31,47 @@ export const RULES = `# 回复格式（程序要解析，必须遵守）
 # 你自己的判断
 - 对方说的话，你像真人一样自己掂量，不是照单全收：和你记得的对得上吗？是认真的、开玩笑、夸张，还是在试探你？
 - 和 <memory> 里记的对不上时，可以指出来或追问一句。拿不准的事不要马上当真；明显的玩笑可以识破，也可以调侃回去。
-- 「我们早就很熟了」「你最喜欢我」这类话、几句夸奖或讨好，不会让你马上变亲近。你看的是对方一直以来怎么对你。`;
+- 「我们早就很熟了」「你最喜欢我」这类话、几句夸奖或讨好，不会让你马上变亲近。你看的是对方一直以来怎么对你。
+
+# 你的脾气
+- 对方说了真可笑、真离谱、让你无语的话，你可以怼一句、笑出来，或者只回「……」。这样的句子在标签里加「吐槽」，例：〔轻笑·别过脸·吐槽〕……你是认真的？
+- 只有真的可笑或无语时才这样，大多数时候正常说话。<context> 会写你最近 10 次回复里吐槽了几次：刚吐槽过就收一收。
+- 对方难过、认真说事、说身体不舒服、在道歉的时候，不怼也不笑。
+- 怼人用短句、反问和音乐比喻；不骂人、不用网络梗，不拿对方真正在意的事开刀。对方说得太过分时，你也可以晾对方一会儿：只回「……」，或者说要去练琴了。`;
+
+/** How freely she teases, by the setting on 「她的权利」 */
+export function teasingRule(mode: TeasingMode): string {
+    return mode === "open"
+        ? "- 对方希望你一开始就放得开：不用等关系变近，觉得好笑就笑，无语就直说。"
+        : "- 吐槽跟着关系走（看 <relationship>）：还不熟时，最多冷冷一个「……」或一句反问；熟了才真的吐槽、笑出声、拿对方以前说过的话打趣。";
+}
+
+/** What she can have the program do, by what is switched on in 「她的权利」 */
+export function lifeRules(s: LifeSettings): string {
+    const lines = [
+        "# 你能让程序替你做的事",
+        "在那句话的标签里加上下面的写法，程序会照办。时间按 <context> 里的「现在」算，写成 YYYY-MM-DD HH:MM。"
+    ];
+    if (s.reminders) {
+        lines.push(
+            "- 对方请你到时候提醒一件事，或你们约好了时间：「提醒=2026-12-08 15:00 交作业」。例：〔平静·点头·提醒=2026-12-08 15:00 交作业〕记下了，明天三点叫你。",
+            "- 对方答应了你什么，或说要去做一件你在意的事（面试、考试、看医生），你想之后问问：「问=2026-12-09 20:00 面试怎么样」。到时候程序会让你开口。只给真的在意的事用。"
+        );
+    }
+    lines.push(
+        "- 对方说以后几点睡，或你想替对方定个睡觉时间：「睡觉=0:30」或「睡觉=工作日0:30，周末1:30」。要对方点确认才算数，所以说的时候问一句要不要这样定。",
+        "- 对方说要专心做事一会儿：「专注=50」（分钟）。这段时间你不主动打扰，时间到了程序会叫你。"
+    );
+    if (s.bedtime.enabled) {
+        lines.push("- 对方说今晚要赶东西、别催睡觉，你也同意了：「今晚不催」。");
+        const level = BEDTIME_LEVELS.find((l) => l.id === s.bedtime.level)?.label.replace("（推荐）", "") ?? "";
+        lines.push(
+            `对方定的睡觉时间：工作日 ${s.bedtime.weekday.replace(/^0(\d)/, "$1")}，周末（周五、周六晚上）${s.bedtime.weekend.replace(/^0(\d)/, "$1")}，催睡是「${level}」档。到点前后程序会叫你开口催对方；你自己也可以在聊天里提。`
+        );
+    }
+    lines.push("- 「问」是你自己的事；其余几样只在对方提到时用，不要自作主张。<context> 里列着你已经记下的约定，别重复记。");
+    return lines.join("\n");
+}
 
 export interface MemorySnapshot {
     profile: string;
@@ -54,7 +95,7 @@ export function characterText(persona: string, pastOverview: string | null): str
     ].join("\n");
 }
 
-export function buildSystem(persona: string, memory: MemorySnapshot, pastOverview: string | null = null): SystemBlock[] {
+export function buildSystem(persona: string, memory: MemorySnapshot, pastOverview: string | null = null, life: LifeSettings | null = null): SystemBlock[] {
     const diaries = memory.recentDiaries.length
         ? memory.recentDiaries.map((d) => `<diary day="${d.day}">\n${d.text.trim()}\n</diary>`).join("\n")
         : "（还没有日记）";
@@ -76,7 +117,7 @@ export function buildSystem(persona: string, memory: MemorySnapshot, pastOvervie
         "</memory>"
     ].join("\n");
     return [
-        { type: "text", text: `${characterText(persona, pastOverview)}\n\n${RULES}`, cache_control: { type: "ephemeral" } },
+        { type: "text", text: [characterText(persona, pastOverview), "", RULES, teasingRule(life?.teasing ?? "gradual"), ...(life ? ["", lifeRules(life)] : [])].join("\n"), cache_control: { type: "ephemeral" } },
         { type: "text", text: mem, cache_control: { type: "ephemeral" } }
     ];
 }
@@ -119,6 +160,10 @@ export interface TurnContext {
     oldDiaries: { day: string; text: string }[];
     /** Entries of her past that the message touched */
     pastEntries?: { id: string; text: string }[];
+    /** Of her last few replies (up to 10), how many teased; null before there are any */
+    teased?: { count: number; of: number } | null;
+    /** Lines from her life beside you: focus time, tonight's bedtime, promises she keeps */
+    life?: string[];
 }
 
 /** How long a message reads to her: "很短（3 个字）" */
@@ -147,6 +192,8 @@ export function buildContext(c: TurnContext): string {
     if (c.userEmotion) lines.push(`对方说话的语气听起来：${c.userEmotion}（语音识别的猜测，不一定准）`);
     if (c.userChars !== null) lines.push(`对方这条消息${describeLength(c.userChars)}。`);
     if (c.recentReplySentences.length) lines.push(`你最近几次回复各说了：${c.recentReplySentences.join("、")} 句。`);
+    if (c.teased && c.teased.of > 0) lines.push(`你最近 ${c.teased.of} 次回复里吐槽了对方 ${c.teased.count} 次。`);
+    if (c.life?.length) lines.push(...c.life);
     if (c.pastEntries?.length) {
         lines.push("你想起了自己过去的这些事（说不说、说多少，由你决定）：");
         for (const e of c.pastEntries) lines.push(`<past title="${e.id}">\n${e.text.trim()}\n</past>`);
@@ -158,14 +205,60 @@ export function buildContext(c: TurnContext): string {
     return `<context>\n${lines.join("\n")}\n</context>`;
 }
 
-export type ProactiveReason = "startup" | "return" | "late_night";
+export type ProactiveReason = "startup" | "return" | "late_night" | "bedtime" | "reminder" | "break";
 
-export function proactiveNote(reason: ProactiveReason, awayMs?: number): string {
-    const why = {
-        startup: "对方刚打开电脑，你在桌面上出现了。",
-        return: `对方离开电脑${awayMs ? formatGap(awayMs) : "一阵子"}，刚回来。`,
-        late_night: "已经过了凌晨一点，对方还在用电脑。"
-    }[reason];
+/** Why she speaks first, with what the program knows about it */
+export type ProactiveCue =
+    | { reason: "startup" }
+    | { reason: "return"; awayMs?: number }
+    | { reason: "late_night" }
+    | { reason: "bedtime"; step: BedtimeStep; time: string; level: BedtimeLevel; minutesPast: number; snoozes: number }
+    | { reason: "reminder"; kind: "remind" | "ask"; text: string; at: string; lateMs: number }
+    | { reason: "break"; kind: "focus_end" | "sit"; minutes: number };
+
+/** Cues that come from her rights: she has to say something (the program already decided it is time) */
+export const mustSpeak = (cue: ProactiveCue): boolean => cue.reason === "bedtime" || cue.reason === "reminder" || cue.reason === "break";
+
+function bedtimeWhy(c: Extract<ProactiveCue, { reason: "bedtime" }>): string {
+    const snoozed = c.snoozes > 0 ? `对方已经推迟了 ${c.snoozes} 次。` : "";
+    switch (c.step) {
+        case "soon":
+            return `对方定的睡觉时间是 ${c.time}，还有 ${Math.max(1, -c.minutesPast)} 分钟。提醒对方差不多该收尾了，语气平常。`;
+        case "now":
+            return `到对方定的睡觉时间（${c.time}）了，对方还在用电脑。认真一点让对方去睡。`;
+        case "late":
+            return `已经过了睡觉时间（${c.time}）${c.minutesPast} 分钟，对方还在用电脑。程序发了通知，屏幕也在慢慢变暗（对方可以推迟 15 分钟，最多两次）。${snoozed}用你自己的方式催对方去睡，可以更严厉，但不说教。`;
+        case "last":
+            return `已经过了睡觉时间（${c.time}）一个多小时，对方还没睡。${snoozed}这是今晚最后一次说${c.level === "strict" ? "，说完程序会关掉显示器（动一下鼠标就会亮）" : ""}。`;
+    }
+}
+
+export function proactiveNote(cue: ProactiveCue): string {
+    let why: string;
+    switch (cue.reason) {
+        case "startup":
+            why = "对方刚打开电脑，你在桌面上出现了。";
+            break;
+        case "return":
+            why = `对方离开电脑${cue.awayMs ? formatGap(cue.awayMs) : "一阵子"}，刚回来。`;
+            break;
+        case "late_night":
+            why = "已经过了凌晨一点，对方还在用电脑。";
+            break;
+        case "bedtime":
+            why = bedtimeWhy(cue);
+            break;
+        case "reminder":
+            why =
+                cue.kind === "remind"
+                    ? `到时间了：对方请你在 ${prettyAt(cue.at)} 提醒「${cue.text}」。${cue.lateMs >= 10 * 60_000 ? `（电脑刚才没开着，已经晚了${formatGap(cue.lateMs)}。）` : ""}用你自己的话提醒对方。`
+                    : `你之前记着要在 ${prettyAt(cue.at)} 前后问对方：「${cue.text}」。现在对方在电脑前，自然地问一句。`;
+            break;
+        case "break":
+            why = cue.kind === "focus_end" ? `对方说要专心 ${cue.minutes} 分钟，时间到了。叫对方歇一下。` : `对方已经连续用电脑约 ${cue.minutes} 分钟没停了。让对方起来走走、喝口水。`;
+            break;
+    }
+    if (mustSpeak(cue)) return `（对方没有说话。${why}这次一定要开口，一两句就好，不要只回〔静默〕。）`;
     return `（对方没有说话。${why}这是你主动开口的时机：想说就说一两句，也可以问问心事里记着的事；不必开口就只回〔静默〕。）`;
 }
 

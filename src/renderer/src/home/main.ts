@@ -390,6 +390,17 @@ async function boot(): Promise<void> {
     let present = true;
     let leaving = false;
 
+    // you started focus time: at home she goes and practises the piano (and leaves you be)
+    let focusing = false;
+    api.life.onStatus((st) => {
+        const now = !!st.focusUntil && Date.parse(st.focusUntil) > Date.now();
+        if (now && !focusing && present) {
+            const piano = resolved.find((p) => p.kind === "piano");
+            if (piano && her.activity.at?.id !== piano.id) sendTo(piano, true);
+        }
+        focusing = now;
+    });
+
     // while she is here, this window speaks her replies and listens (the pet steps aside)
     attachChatVoice(voice, () => true, () => present);
     const ears = setupEars({

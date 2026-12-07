@@ -59,7 +59,7 @@ export const DEFAULT_THOUGHTS = [
  * Hashes of character cards that earlier versions wrote. A 人设卡.md that still matches one of them was
  * never edited, so it is safe to replace with the current default.
  */
-export const LEGACY_PERSONA_HASHES = ["4c062d191956fa54"];
+export const LEGACY_PERSONA_HASHES = ["4c062d191956fa54", "f26c580c29fee989"];
 
 /** Short hash of a text file, ignoring line endings and surrounding whitespace */
 export function contentHash(text: string): string {

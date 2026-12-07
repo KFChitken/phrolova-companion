@@ -14,11 +14,12 @@ import {
     type Playback,
     type SendMeta
 } from "../../shared/chat";
+import type { LifeCommand, LifeSettings } from "../../shared/life";
 import { consolidate } from "./consolidate";
 import { shiftDay, type MemoryStore } from "./memory";
-import { buildContext, buildSystem, countSentences, formatTime, proactiveNote, type ProactiveReason, userContent } from "./prompt";
+import { buildContext, buildSystem, countSentences, formatTime, type ProactiveCue, proactiveNote, userContent } from "./prompt";
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
-import { cutAt, parseSentence, SentenceSplitter, toSpeakText } from "./text";
+import { cutAt, parseSentence, SentenceSplitter, teasedIn, toSpeakText } from "./text";
 import { costOf, type UsageLedger } from "./usage";
 
 export interface CoreDeps {
@@ -28,6 +29,12 @@ export interface CoreDeps {
     getProvider: () => ChatProvider | null;
     getSettings: () => ChatSettings;
     emit: (e: ChatEvent) => void;
+    /** Her rights (which ones are on, how freely she teases): they add lines to the rules she follows */
+    getLife?: () => LifeSettings;
+    /** Lines about her life beside you for the <context> block (focus time, tonight's bedtime, her promises) */
+    lifeContext?: () => string[];
+    /** Things she asked the program to do in a reply's tags (keep a reminder, a bedtime …) */
+    onCommands?: (commands: LifeCommand[], turnId: number) => void;
     now?: () => Date;
     log?: (message: string) => void;
 }
@@ -42,6 +49,8 @@ const MAX_HISTORY = 100;
 const KEEP_HISTORY = 60;
 /** An entry of her past that came to mind isn't brought up again for this many entries (it is still in the history) */
 const RECENT_PAST = 6;
+/** Teasing is counted over this many of her latest replies */
+const TEASE_WINDOW = 10;
 
 export const LINES = {
     budget: "……今天说得够多了。剩下的，明天再继续吧。",
@@ -165,16 +174,18 @@ export class ChatCore {
         this.pokes++;
     }
 
-    /** She speaks first. Returns false when she can't right now (busy, no key, over budget) */
-    proactive(reason: ProactiveReason, awayMs?: number): boolean {
-        if (this.busy() || !this.deps.getProvider()) return false;
-        if (this.deps.ledger.todayUsd() >= this.deps.getSettings().dailyBudgetUsd) return false;
-        if (this.history[this.history.length - 1]?.role === "user") return false;
+    /**
+     * She speaks first. Returns the turn's id, or null when she can't right now (busy, no key, over budget).
+     * `count`: whether it counts toward the day's limit of her speaking first (her rights, like bedtime, don't)
+     */
+    proactive(cue: ProactiveCue, opts: { count?: boolean } = {}): number | null {
+        if (this.busy() || !this.deps.getProvider()) return null;
+        if (this.deps.ledger.todayUsd() >= this.deps.getSettings().dailyBudgetUsd) return null;
+        if (this.history[this.history.length - 1]?.role === "user") return null;
         const context = this.contextFor("", undefined);
-        this.pushUser(userContent(context, proactiveNote(reason, awayMs)));
-        this.deps.memory.bumpProactive();
-        this.startTurn(true);
-        return true;
+        this.pushUser(userContent(context, proactiveNote(cue)));
+        if (opts.count !== false) this.deps.memory.bumpProactive();
+        return this.startTurn(true);
     }
 
     /** A reply is being written, or is still being spoken */
@@ -268,7 +279,14 @@ export class ChatCore {
         let silent = false;
         const handle = (raw: string): void => {
             if (turn.aborted) return;
-            const p = parseSentence(raw, this.context.furniture);
+            const p = parseSentence(raw, this.context.furniture, this.now());
+            if (p.commands.length) {
+                try {
+                    this.deps.onCommands?.(p.commands, turn.id);
+                } catch (err) {
+                    this.deps.log?.(`[对话] 执行标签里的指令出错：${(err as Error).message}`);
+                }
+            }
             if (!p.display) {
                 // A tag on its own: it applies to the next sentence
                 if (p.silent) silent = true;
@@ -290,7 +308,7 @@ export class ChatCore {
             relationship: this.deps.memory.readRelationship(),
             thoughts: this.deps.memory.readThoughts(),
             recentDiaries: this.deps.memory.recentDiaries(7)
-        }, this.deps.memory.readPastOverview());
+        }, this.deps.memory.readPastOverview(), this.deps.getLife?.() ?? null);
 
         try {
             const result = await provider.stream(
@@ -472,11 +490,29 @@ export class ChatCore {
             userChars: text ? Array.from(text).length : null,
             recentReplySentences: this.recentReplySentences(3),
             oldDiaries,
-            pastEntries
+            pastEntries,
+            teased: this.teasedRecently(),
+            life: this.lifeLines()
         });
         this.pokes = 0;
         this.wasInterrupted = false;
         return ctx;
+    }
+
+    /** How many of her latest replies teased you */
+    private teasedRecently(): { count: number; of: number } | null {
+        const replies = this.history.filter((m) => m.role === "assistant").slice(-TEASE_WINDOW);
+        if (!replies.length) return null;
+        return { count: replies.filter((m) => teasedIn(m.content)).length, of: replies.length };
+    }
+
+    private lifeLines(): string[] {
+        try {
+            return this.deps.lifeContext?.() ?? [];
+        } catch (err) {
+            this.deps.log?.(`[对话] 读取当下情况出错：${(err as Error).message}`);
+            return [];
+        }
     }
 
     /** Sentences in her last `n` replies, oldest first */

@@ -32,6 +32,7 @@ import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
+import { normalizeLife } from "../shared/life";
 import { normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
@@ -93,6 +94,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
     merged.voice = normalizeVoice(raw.voice);
     merged.home = normalizeHome(raw.home);
+    merged.life = normalizeLife(raw.life);
     return merged;
 }
 
@@ -502,6 +504,36 @@ function stopFall(): void {
     fall = null;
     if (glide) clearInterval(glide.timer);
     glide = null;
+    if (walk) clearInterval(walk);
+    walk = null;
+}
+
+let walk: NodeJS.Timeout | null = null;
+/** Bedtime: she comes over to the middle of the screen she stands on (only along the bottom of the screen) */
+function comeOver(): void {
+    if (!pet || hidden || dragging || fall || walk || perch?.kind !== "ground") return;
+    const b = pet.getBounds();
+    const area = displayUnderPet().workArea;
+    const from = b.x;
+    const to = Math.round(area.x + (area.width - b.width) / 2);
+    if (Math.abs(to - from) < 40) return;
+    // an unhurried, eased slide: about 500 px a second
+    const ms = Math.min(3000, Math.max(700, (Math.abs(to - from) / 500) * 1000));
+    const start = Date.now();
+    walk = setInterval(() => {
+        if (!pet || dragging || fall) {
+            if (walk) clearInterval(walk);
+            walk = null;
+            return;
+        }
+        const t = Math.min(1, (Date.now() - start) / ms);
+        const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+        movePet(from + (to - from) * e, b.y);
+        if (t >= 1) {
+            if (walk) clearInterval(walk);
+            walk = null;
+        }
+    }, 16);
 }
 
 /** Let her fall from where she is, with an initial velocity (a throw) */
@@ -1520,6 +1552,7 @@ app.whenReady().then(() => {
         // at home she is not hidden: she can still speak first there
         isHidden: () => hidden && !home?.isPresent(),
         getInputWindow: () => (home?.isPresent() ? home.window() : null),
+        comeOver,
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
@@ -1577,6 +1610,10 @@ function exposeForTests(): void {
         chat: {
             script: (replies: string[]) => chat?.test.script(replies),
             requests: () => chat?.test.requests() ?? []
+        },
+        life: {
+            /** Dim the screen as at bedtime (0 = off): the dimmer windows and the snooze bar */
+            dim: (level: number) => chat?.life.test.dim(level)
         },
         home: {
             open: () => home?.open(),

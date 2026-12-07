@@ -1,0 +1,121 @@
+// Focus time and getting up from the computer. Pure logic: ticked every 30 seconds with how long the computer has
+// been idle. Focus = you said you need to work for a while: she keeps quiet and calls you when the time is up.
+// Sitting = at the computer this long without a five-minute break: she tells you to get up and walk a little.
+
+const MIN = 60_000;
+/** Away this long counts as a break */
+export const BREAK_MS = 5 * MIN;
+/** You count as at the computer when you touched it this recently */
+const PRESENT_SEC = 120;
+/** A focus end that has to wait (she is mid-reply, a meeting) is dropped after this long */
+const FOCUS_END_WAIT_MS = 10 * MIN;
+
+export interface Focus {
+    startedAt: number;
+    until: number;
+    minutes: number;
+}
+
+export interface BreakState {
+    focus: Focus | null;
+    /** A focus that ended and is still to be announced */
+    focusEnded: Focus | null;
+    /** When this stretch at the computer began (epoch ms), null while away */
+    sessionStart: number | null;
+    /** When she last told you to get up (or a focus ended) during this stretch */
+    nudgedAt: number | null;
+}
+
+export interface BreakInput {
+    now: Date;
+    idleSec: number;
+    /** Nudge every this many minutes of sitting (0 = off) */
+    sitMinutes: number;
+    meeting: boolean;
+    busy: boolean;
+    /** The bedtime steps are running: they speak for her at night */
+    night: boolean;
+}
+
+export interface BreakTick {
+    focusEnded: Focus | null;
+    /** Minutes you have been sitting, when she should say so */
+    sit: number | null;
+}
+
+export class BreakPlanner {
+    state: BreakState;
+    private lastInputAt: number | null = null;
+
+    constructor(saved: Partial<BreakState> | null = null) {
+        this.state = { focus: saved?.focus ?? null, focusEnded: saved?.focusEnded ?? null, sessionStart: null, nudgedAt: null };
+    }
+
+    focusing(now: Date): Focus | null {
+        const f = this.state.focus;
+        return f && now.getTime() < f.until ? f : null;
+    }
+
+    startFocus(minutes: number, now: Date): Focus {
+        minutes = Math.max(5, Math.min(240, Math.round(minutes)));
+        const t = now.getTime();
+        this.state.focus = { startedAt: t, until: t + minutes * MIN, minutes };
+        this.state.focusEnded = null;
+        return this.state.focus;
+    }
+
+    /** Ended by hand: nothing to announce */
+    endFocus(): boolean {
+        const had = !!this.state.focus;
+        this.state.focus = null;
+        this.state.focusEnded = null;
+        return had;
+    }
+
+    tick(i: BreakInput): BreakTick {
+        const now = i.now.getTime();
+        const out: BreakTick = { focusEnded: null, sit: null };
+        const inputAt = now - i.idleSec * 1000;
+        const prev = this.lastInputAt;
+        this.lastInputAt = inputAt;
+
+        // the stretch at the computer: a five-minute break (or the Mac asleep between ticks) starts a new one
+        if (i.idleSec * 1000 >= BREAK_MS || (prev !== null && inputAt - prev >= BREAK_MS)) {
+            this.state.sessionStart = null;
+            this.state.nudgedAt = null;
+        }
+        if (this.state.sessionStart === null && i.idleSec * 1000 < BREAK_MS) this.state.sessionStart = inputAt;
+
+        const present = i.idleSec < PRESENT_SEC;
+        const f = this.state.focus;
+        if (f && now >= f.until) {
+            this.state.focus = null;
+            this.state.focusEnded = f;
+        }
+        const ended = this.state.focusEnded;
+        if (ended) {
+            if (now - ended.until > FOCUS_END_WAIT_MS || i.idleSec * 1000 >= BREAK_MS) {
+                // you had already stepped away: the break is taken, nothing to say
+                this.state.focusEnded = null;
+            } else if (present && !i.busy && !i.meeting) {
+                this.state.focusEnded = null;
+                out.focusEnded = ended;
+                // she just told you to rest: the sitting reminder counts from here
+                this.state.nudgedAt = now;
+                return out;
+            }
+        }
+        if (this.state.focus || ended) return out;
+
+        const start = this.state.sessionStart;
+        if (i.sitMinutes > 0 && start !== null && present && !i.busy && !i.meeting && !i.night) {
+            // ignored: she says it again after another stretch, not every tick
+            const since = Math.max(start, this.state.nudgedAt ?? start);
+            if (now - since >= i.sitMinutes * MIN) {
+                out.sit = Math.round((now - start) / MIN);
+                this.state.nudgedAt = now;
+            }
+        }
+        return out;
+    }
+}

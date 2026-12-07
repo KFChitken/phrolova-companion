@@ -5,6 +5,7 @@ import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, MEMORY_MODELS } 
 import { type ChestMode, type ChestStrength, isChestMode, isChestStrength } from "./chest.ts";
 import type { ModelExtent } from "./fit.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
+import { DEFAULT_LIFE, type LifeSettings } from "./life.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
 export type SizePreset = "S" | "M" | "L";
@@ -46,6 +47,8 @@ export interface AppConfig {
     voice: VoiceSettings;
     /** Her home: rooms, going out, what she does on her own, picture quality (each room's layout is its own file) */
     home: HomeSettings;
+    /** Her rights beside you: bedtime, the reminders she keeps, breaks, how freely she teases you */
+    life: LifeSettings;
 }
 
 
@@ -155,7 +158,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     hideShortcut: "Control+Alt+P",
     chat: { ...DEFAULT_CHAT_SETTINGS },
     voice: { ...DEFAULT_VOICE },
-    home: { ...DEFAULT_HOME, rooms: [] }
+    home: { ...DEFAULT_HOME, rooms: [] },
+    life: { ...DEFAULT_LIFE, bedtime: { ...DEFAULT_LIFE.bedtime, quietApps: [...DEFAULT_LIFE.bedtime.quietApps] } }
 };
 
 /** Fills in missing chat settings and drops values that are not allowed */

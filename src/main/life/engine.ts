@@ -1,0 +1,447 @@
+// Her life beside you, step 1: bedtime, the promises she keeps, focus time and getting up from the computer.
+// The program decides when; she only decides what to say. Everything she does goes through `LifeOutputs`, so the
+// Electron side (notifications, the dimmer, the display) and the tests plug in the same way.
+import { readFileSync, writeFileSync } from "node:fs";
+
+import type { ChatEvent } from "../../shared/chat";
+import {
+    type BedtimeProposal,
+    type LifeCommand,
+    type LifeNotice,
+    type LifeSettings,
+    type LifeStatus,
+    localDate,
+    type NoticeKind,
+    type NoticeLevel,
+    prettyAt,
+    type Reminder
+} from "../../shared/life";
+import type { ProactiveCue } from "../chat/prompt";
+import { BedtimePlanner, MAX_SNOOZES, type NightState, type NightSummary, nightPlan } from "./bedtime";
+import { BreakPlanner, type Focus } from "./breaks";
+import { ReminderBook } from "./reminders";
+
+export interface LifeOutputs {
+    /** She speaks first: the turn's id, or null when she can't (mid-reply, no key, over budget, hidden) */
+    speak: (cue: ProactiveCue, opts: { count: boolean }) => number | null;
+    /** Something to tell you outside the bubble (the desktop shows notify / screen_off ones; the phone gets all) */
+    notice: (n: LifeNotice) => void;
+    /** How dark the screen should be, 0 = not dimmed */
+    dim: (level: number) => void;
+    /** Turn the display off once (strict bedtime) */
+    screenOff: () => void;
+    /** Come over to the middle of the screen */
+    comeOver: () => void;
+    /** A line in the chat log that her memory picks up ("last night you went to bed at …") */
+    logEvent: (text: string) => void;
+    /** What the rights page shows changed */
+    changed: () => void;
+}
+
+export interface LifeDeps {
+    /** life-state.json, or null in tests */
+    statePath: string | null;
+    /** 提醒.json in her memory folder, or null in tests */
+    remindersPath: string | null;
+    getSettings: () => LifeSettings;
+    saveSettings: (s: LifeSettings) => void;
+    out: LifeOutputs;
+    log?: (message: string) => void;
+}
+
+export interface LifeTickInput {
+    now: Date;
+    /** Seconds since the last keyboard / mouse input */
+    idleSec: number;
+    /** A meeting app is in front */
+    meeting: boolean;
+    /** A reply is being written or spoken */
+    busy: boolean;
+}
+
+interface SavedState {
+    night?: NightState | null;
+    focus?: Focus | null;
+    focusEnded?: Focus | null;
+    proposal?: BedtimeProposal | null;
+}
+
+/** A turn she was asked to speak, and what to do once it is over */
+interface PendingTurn {
+    kind: NoticeKind;
+    level: NoticeLevel;
+    /** Said when her own words are not there (she could not speak, or the reply failed) */
+    fallback: string;
+    text: string;
+    screenOff: boolean;
+}
+
+const MIN = 60_000;
+/** You count as at the computer when you touched it this recently */
+const PRESENT_SEC = 120;
+/** A reminder you asked for waits this long for her to finish talking, then it goes out as a notification */
+const REMIND_WAIT_MS = 10 * MIN;
+/** Something she meant to ask is dropped if you are not around within this long */
+const ASK_WAIT_MS = 24 * 60 * MIN;
+/** Promises listed in the <context> block */
+const CONTEXT_REMINDERS = 6;
+
+const hhmm = (t: number): string => {
+    const d = new Date(t);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const shortTime = (t: string): string => t.replace(/^0(\d)/, "$1");
+
+/** "工作日 0:30、周末 1:30" */
+export function describeProposal(p: { weekday: string | null; weekend: string | null }): string {
+    if (p.weekday && p.weekend && p.weekday === p.weekend) return `每天 ${shortTime(p.weekday)}`;
+    return [p.weekday ? `工作日 ${shortTime(p.weekday)}` : null, p.weekend ? `周末 ${shortTime(p.weekend)}` : null].filter(Boolean).join("、");
+}
+
+/** The night in a line for her memory */
+export function describeNight(n: NightSummary): string {
+    const [, m, d] = n.night.split("-").map(Number);
+    const parts = [`${m}月${d}日晚上，对方定的睡觉时间是 ${shortTime(n.time)}`];
+    if (n.skip) parts.push("对方说了那晚别催");
+    if (n.lastActive !== null && n.lastActive > n.bedAt + 5 * MIN) parts.push(`过了点还在用电脑，最后一次是 ${hhmm(n.lastActive)}`);
+    else parts.push("按时离开了电脑");
+    if (n.nudges) parts.push(`你催了 ${n.nudges} 次`);
+    if (n.snoozes) parts.push(`对方推迟了 ${n.snoozes} 次`);
+    return `${parts.join("，")}。`;
+}
+
+export class LifeEngine {
+    readonly bedtime: BedtimePlanner;
+    readonly breaks: BreakPlanner;
+    readonly reminders: ReminderBook;
+    private proposal: BedtimeProposal | null;
+    private readonly pending = new Map<number, PendingTurn>();
+    /** When each due reminder was first seen waiting */
+    private readonly waiting = new Map<string, number>();
+    private lastDim = 0;
+    private savedJson = "";
+
+    constructor(private readonly deps: LifeDeps) {
+        let saved: SavedState = {};
+        if (deps.statePath) {
+            try {
+                saved = JSON.parse(readFileSync(deps.statePath, "utf8")) as SavedState;
+            } catch {
+                saved = {};
+            }
+        }
+        this.bedtime = new BedtimePlanner(saved.night ?? null);
+        this.breaks = new BreakPlanner({ focus: saved.focus ?? null, focusEnded: saved.focusEnded ?? null });
+        this.reminders = new ReminderBook(deps.remindersPath);
+        this.proposal = saved.proposal ?? null;
+        this.savedJson = JSON.stringify(this.snapshot());
+    }
+
+    private get settings(): LifeSettings {
+        return this.deps.getSettings();
+    }
+
+    // ---------- every 30 seconds ----------
+
+    tick(i: LifeTickInput): void {
+        const s = this.settings;
+        const now = i.now;
+        let spoke = false;
+        const focusBefore = this.breaks.state.focus;
+
+        // bedtime
+        const night = this.bedtime.tick(i, s.bedtime);
+        if (night.ended) this.deps.out.logEvent(describeNight(night.ended));
+        this.setDim(night.dim);
+        if (night.step) {
+            const plan = nightPlan(now, s.bedtime);
+            const minutesPast = Math.round((now.getTime() - plan.bedAt) / MIN);
+            const cue: ProactiveCue = {
+                reason: "bedtime",
+                step: night.step,
+                time: plan.time,
+                level: s.bedtime.level,
+                minutesPast,
+                snoozes: MAX_SNOOZES - this.bedtime.snoozesLeft(now, s.bedtime)
+            };
+            if (night.comeOver) this.deps.out.comeOver();
+            const fallback =
+                minutesPast < 0 ? `还有 ${-minutesPast} 分钟就到睡觉时间（${shortTime(plan.time)}）了。` : minutesPast < 5 ? `到睡觉时间（${shortTime(plan.time)}）了，去睡吧。` : `过了睡觉时间（${shortTime(plan.time)}）${minutesPast} 分钟了，该睡了。`;
+            const level: NoticeLevel = night.screenOff ? "screen_off" : night.notify ? "notify" : "say";
+            spoke = this.say(cue, false, { kind: "bedtime", level, fallback, text: "", screenOff: night.screenOff });
+        }
+
+        // promises
+        if (!spoke) spoke = this.keepPromises(i);
+
+        // focus and sitting
+        const br = this.breaks.tick({ now, idleSec: i.idleSec, sitMinutes: s.sitMinutes, meeting: i.meeting, busy: i.busy || spoke, night: this.bedtime.inWindow(now, s.bedtime) });
+        if (br.focusEnded) {
+            this.say({ reason: "break", kind: "focus_end", minutes: br.focusEnded.minutes }, false, {
+                kind: "break",
+                level: "say",
+                fallback: `专注的 ${br.focusEnded.minutes} 分钟到了，起来歇一下吧。`,
+                text: "",
+                screenOff: false
+            });
+        } else if (br.sit !== null) {
+            // her own nudge: counts toward the day's limit, and if she can't say it nothing else happens
+            this.deps.out.speak({ reason: "break", kind: "sit", minutes: br.sit }, { count: true });
+        }
+        if (focusBefore !== this.breaks.state.focus) this.deps.out.changed();
+        this.save();
+    }
+
+    /** Due reminders: one per tick. Returns true when she started speaking */
+    private keepPromises(i: LifeTickInput): boolean {
+        const now = i.now.getTime();
+        const due = this.reminders.due(i.now);
+        for (const r of due) {
+            const late = now - localDate(r.at).getTime();
+            const first = this.waiting.get(r.id) ?? now;
+            this.waiting.set(r.id, first);
+            if (r.kind === "remind") {
+                const fallback = `提醒：${r.text}`;
+                if (i.meeting || (i.busy && now - first >= REMIND_WAIT_MS)) {
+                    // in a meeting she doesn't speak out loud; a notification is enough
+                    this.fired(r, i.now);
+                    this.deps.out.notice({ kind: "reminder", text: fallback, level: "notify" });
+                    continue;
+                }
+                if (i.busy) continue;
+                this.fired(r, i.now);
+                return this.say({ reason: "reminder", kind: "remind", text: r.text, at: r.at, lateMs: late }, false, { kind: "reminder", level: "notify", fallback, text: "", screenOff: false });
+            }
+            // something she meant to ask: only when you are here, free, and not focusing
+            if (now - first > ASK_WAIT_MS) {
+                this.fired(r, i.now);
+                this.deps.log?.(`[提醒] 「${r.text}」一直没等到你，不问了`);
+                continue;
+            }
+            if (i.idleSec >= PRESENT_SEC || i.busy || i.meeting || this.breaks.focusing(i.now)) continue;
+            const turn = this.deps.out.speak({ reason: "reminder", kind: "ask", text: r.text, at: r.at, lateMs: late }, { count: false });
+            if (turn === null) continue;
+            this.fired(r, i.now);
+            this.pending.set(turn, { kind: "reminder", level: "say", fallback: "", text: "", screenOff: false });
+            return true;
+        }
+        return false;
+    }
+
+    private fired(r: Reminder, now: Date): void {
+        this.waiting.delete(r.id);
+        this.reminders.markFired(r.id, now);
+        this.deps.out.changed();
+    }
+
+    /** She speaks for one of her rights; if she can't, the notice goes out with the program's own words */
+    private say(cue: ProactiveCue, count: boolean, p: PendingTurn): boolean {
+        const turn = this.deps.out.speak(cue, { count });
+        if (turn !== null) {
+            this.pending.set(turn, p);
+            return true;
+        }
+        this.fallback(p);
+        return false;
+    }
+
+    private fallback(p: PendingTurn): void {
+        if (!p.fallback) return;
+        this.deps.out.notice({ kind: p.kind, text: p.fallback, level: p.level === "say" ? "notify" : p.level, action: p.kind === "bedtime" && p.level !== "say" ? "snooze" : undefined });
+        if (p.screenOff) this.deps.out.screenOff();
+    }
+
+    private setDim(level: number): void {
+        const v = Math.round(level * 100) / 100;
+        if (v === this.lastDim) return;
+        const was = this.lastDim;
+        this.lastDim = v;
+        this.deps.out.dim(v);
+        if ((was === 0) !== (v === 0)) this.deps.out.changed();
+    }
+
+    // ---------- what she says ----------
+
+    /** Her replies: the words of a turn she was asked to speak go out as its notice */
+    onChatEvent(e: ChatEvent): void {
+        if (e.type === "sentence") {
+            const p = this.pending.get(e.turnId);
+            if (p) p.text += e.display;
+            return;
+        }
+        if (e.type !== "end") return;
+        const p = this.pending.get(e.turnId);
+        if (!p) return;
+        this.pending.delete(e.turnId);
+        // you started talking to her: you have seen it
+        if (e.reason === "interrupted") return;
+        if (e.reason === "done" && p.text) {
+            this.deps.out.notice({ kind: p.kind, text: p.text, level: p.level, turnId: e.turnId, action: p.kind === "bedtime" && p.level !== "say" ? "snooze" : undefined });
+            if (p.screenOff) this.deps.out.screenOff();
+            return;
+        }
+        this.fallback(p);
+    }
+
+    /** Commands from the tags of her reply */
+    onCommands(commands: LifeCommand[], now: Date): void {
+        const s = this.settings;
+        let changed = false;
+        for (const c of commands) {
+            if (c.kind === "remind" || c.kind === "ask") {
+                if (!s.reminders) {
+                    this.deps.log?.(`[提醒] 「约定和提醒」关着，没记下：${c.text}`);
+                    continue;
+                }
+                const r = this.reminders.add(c.kind, c.at, c.text, now);
+                if (r) {
+                    changed = true;
+                    this.deps.log?.(`[提醒] 记下了：${prettyAt(r.at)} ${r.kind === "remind" ? "提醒" : "问"}「${r.text}」`);
+                }
+            } else if (c.kind === "bedtime") {
+                const cur = s.bedtime;
+                if (cur.enabled && (c.weekday ?? cur.weekday) === cur.weekday && (c.weekend ?? cur.weekend) === cur.weekend) continue;
+                this.proposal = { weekday: c.weekday, weekend: c.weekend, at: now.toISOString() };
+                changed = true;
+                this.deps.out.notice({
+                    kind: "bedtime",
+                    text: `弗洛洛提议你${describeProposal(c)}睡。点这里确认，才算数。`,
+                    level: "notify",
+                    action: "rights"
+                });
+            } else if (c.kind === "focus") {
+                this.breaks.startFocus(c.minutes, now);
+                changed = true;
+            } else if (c.kind === "skip_tonight") {
+                if (!s.bedtime.enabled) continue;
+                this.bedtime.setSkip(now, s.bedtime, true);
+                this.setDim(0);
+                changed = true;
+            }
+        }
+        if (changed) {
+            this.save();
+            this.deps.out.changed();
+        }
+    }
+
+    // ---------- buttons on the rights page, the menu and the snooze bar ----------
+
+    snooze(now: Date): boolean {
+        const ok = this.bedtime.snooze(now, this.settings.bedtime);
+        if (ok) {
+            this.setDim(0);
+            this.save();
+            this.deps.out.changed();
+        }
+        return ok;
+    }
+
+    setSkipTonight(skip: boolean, now: Date): void {
+        const s = this.settings.bedtime;
+        if (!s.enabled) return;
+        this.bedtime.setSkip(now, s, skip);
+        if (skip) this.setDim(0);
+        this.save();
+        this.deps.out.changed();
+    }
+
+    startFocus(minutes: number, now: Date): void {
+        this.breaks.startFocus(minutes, now);
+        this.save();
+        this.deps.out.changed();
+    }
+
+    endFocus(): void {
+        if (!this.breaks.endFocus()) return;
+        this.save();
+        this.deps.out.changed();
+    }
+
+    removeReminder(id: string, now: Date): void {
+        if (this.reminders.remove(id, now)) this.deps.out.changed();
+    }
+
+    /** You confirmed (or turned down) the bedtime she suggested */
+    answerProposal(accept: boolean): void {
+        const p = this.proposal;
+        if (!p) return;
+        this.proposal = null;
+        if (accept) {
+            const s = this.settings;
+            const next: LifeSettings = { ...s, bedtime: { ...s.bedtime, enabled: true, weekday: p.weekday ?? s.bedtime.weekday, weekend: p.weekend ?? s.bedtime.weekend } };
+            this.deps.saveSettings(next);
+            this.deps.out.logEvent(`对方确认了你提议的睡觉时间：${describeProposal(next.bedtime)}。`);
+        } else {
+            this.deps.out.logEvent(`对方没有采用你提议的睡觉时间（${describeProposal(p)}）。`);
+        }
+        this.save();
+        this.deps.out.changed();
+    }
+
+    /** Settings changed on the rights page: bedtime switched off clears the dimming */
+    settingsChanged(): void {
+        // a new bedtime or level is picked up by the next tick (the plan reads the settings each time)
+        if (!this.settings.bedtime.enabled) this.setDim(0);
+        this.deps.out.changed();
+    }
+
+    // ---------- what she knows, and what the page shows ----------
+
+    /** Lines for the <context> block of each message */
+    context(now: Date): string[] {
+        const s = this.settings;
+        const lines: string[] = [];
+        const focus = this.breaks.focusing(now);
+        if (focus) lines.push(`对方正在专注做事，还剩约 ${Math.max(1, Math.round((focus.until - now.getTime()) / MIN))} 分钟（一共 ${focus.minutes} 分钟）。对方不找你时，不要打扰。`);
+        if (s.bedtime.enabled && this.bedtime.inWindow(now, s.bedtime)) {
+            const plan = nightPlan(now, s.bedtime);
+            const t = Math.round((now.getTime() - plan.bedAt) / MIN);
+            lines.push(`对方今晚的睡觉时间是 ${shortTime(plan.time)}（${t < 0 ? `还有 ${-t} 分钟` : t === 0 ? "就是现在" : `已经过了 ${t} 分钟`}）。`);
+            if (this.bedtime.skipped(now, s.bedtime)) lines.push("对方说过今晚别催睡觉。");
+        }
+        const pending = this.reminders.pending().slice(0, CONTEXT_REMINDERS);
+        if (pending.length) {
+            lines.push(`你记着的约定：${pending.map((r) => `${prettyAt(r.at)} ${r.kind === "remind" ? "提醒" : "想问"}「${r.text}」`).join("；")}。`);
+        }
+        if (this.proposal) lines.push(`你提议的睡觉时间（${describeProposal(this.proposal)}）还在等对方确认。`);
+        return lines;
+    }
+
+    status(now: Date): LifeStatus {
+        const s = this.settings;
+        const focus = this.breaks.focusing(now);
+        return {
+            settings: s,
+            reminders: this.reminders.pending(),
+            proposal: this.proposal,
+            focusUntil: focus ? new Date(focus.until).toISOString() : null,
+            skipTonight: this.bedtime.skipped(now, s.bedtime),
+            tonight: s.bedtime.enabled ? nightPlan(now, s.bedtime).time : null,
+            snoozesLeft: this.bedtime.snoozesLeft(now, s.bedtime),
+            dimming: this.lastDim > 0
+        };
+    }
+
+    focusing(now: Date): boolean {
+        return !!this.breaks.focusing(now);
+    }
+
+    // ---------- saving ----------
+
+    private snapshot(): SavedState {
+        return { night: this.bedtime.state, focus: this.breaks.state.focus, focusEnded: this.breaks.state.focusEnded, proposal: this.proposal };
+    }
+
+    private save(): void {
+        const json = JSON.stringify(this.snapshot());
+        if (json === this.savedJson) return;
+        this.savedJson = json;
+        if (!this.deps.statePath) return;
+        try {
+            writeFileSync(this.deps.statePath, JSON.stringify(this.snapshot(), null, 2), "utf8");
+        } catch (err) {
+            this.deps.log?.(`[权利] 保存状态失败：${(err as Error).message}`);
+        }
+    }
+}
