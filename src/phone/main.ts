@@ -10,6 +10,7 @@ import { toSpeakText } from "../main/chat/text";
 import { Listener, type ListenOutcome, type ListenPhase } from "../renderer/src/voice/listen";
 import { VoicePlayer } from "../renderer/src/voice/player";
 import { api, ApiError, auth, readEvents } from "./api";
+import { callPause, PhoneCall, setCallPause } from "./call";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const pad = (n: number): string => String(n).padStart(2, "0");
@@ -17,7 +18,8 @@ const clock = (iso: string): string => {
     const d = new Date(iso);
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
-const sourceNote = (source: string | undefined): string => (source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : "");
+const sourceNote = (source: string | undefined): string =>
+    source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : source === "call" ? " · 视频通话" : "";
 
 const READ_KEY = "phrolova.phone.readAloud";
 const AVATAR_KEY = "phrolova.phone.avatar";
@@ -132,6 +134,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     const mic = $<HTMLButtonElement>("mic");
     const readBtn = $<HTMLButtonElement>("read-aloud");
     const readToggle = $<HTMLInputElement>("read-toggle");
+    const callBtn = $<HTMLButtonElement>("call-btn");
 
     let status: PhoneStatus | null = null;
     let online = false;
@@ -493,6 +496,7 @@ function setupChat(): { start: () => void; stop: () => void } {
         readBtn.hidden = !hasVoice;
         $("read-row").hidden = !hasVoice;
         mic.hidden = !(online && status?.stt);
+        callBtn.hidden = !(online && status?.canCall);
         $("cost").textContent = status ? `$${status.todayUsd.toFixed(2)}（每天上限 $${status.dailyBudgetUsd.toFixed(2)}，和 Mac 上共用）` : "—";
         $("device-name").textContent = status?.device || auth.device() || "这台手机";
         voice.setEndpoint(voiceEndpoint());
@@ -562,6 +566,49 @@ function setupChat(): { start: () => void; stop: () => void } {
         onLevel: (level) => mic.style.setProperty("--level", level.toFixed(2))
     });
     const placeholder = input.placeholder;
+
+    // ---- the video call ----
+    let callToastTimer: number | undefined;
+    const call = new PhoneCall(
+        {
+            view: $("call"),
+            video: $<HTMLCanvasElement>("call-video"),
+            status: $("call-status"),
+            timer: $("call-timer"),
+            her: $("cap-her"),
+            me: $("cap-me"),
+            mute: $<HTMLButtonElement>("call-mute"),
+            captions: $<HTMLButtonElement>("call-cc"),
+            background: $<HTMLButtonElement>("call-bg"),
+            hangUp: $<HTMLButtonElement>("call-end"),
+            toast: (text) => {
+                const el = $("call-toast");
+                el.textContent = text;
+                el.hidden = false;
+                window.clearTimeout(callToastTimer);
+                callToastTimer = window.setTimeout(() => (el.hidden = true), 2600);
+            }
+        },
+        {
+            closed: (message) => {
+                if (message) toast(message, 4500);
+            },
+            unpaired: () => unpaired()
+        }
+    );
+    // for the smoke test (and a look into a bad call from Safari's inspector)
+    (window as unknown as { __phoneCall?: PhoneCall }).__phoneCall = call;
+    callBtn.addEventListener("click", () => {
+        if (!online) return toast("连不上 Mac，等她回来再打");
+        if (!status?.canCall) return toast("Mac 上还没有选她的模型");
+        if (!status.stt) toast("Mac 上的听写还没准备好：她暂时听不到你", 3500);
+        voice.stop();
+        listener.cancel();
+        void call.start();
+    });
+    const pauseSelect = $<HTMLSelectElement>("call-pause");
+    pauseSelect.value = String(callPause());
+    pauseSelect.addEventListener("change", () => setCallPause(Number(pauseSelect.value)));
 
     function showListening(phase: ListenPhase): void {
         mic.classList.toggle("on", phase === "opening" || phase === "waiting" || phase === "speech");
