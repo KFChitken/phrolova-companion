@@ -98,6 +98,81 @@ export function makeHomeMotions(folder) {
     makeTestVmd(join(folder, "坐着.vmd"), sit);
 }
 
+/** A quiet 220 Hz tone (a stand-in song), `seconds` long */
+function makeToneWav(outPath, seconds) {
+    const rate = 8000;
+    const n = Math.round(seconds * rate);
+    const buf = Buffer.alloc(44 + n * 2);
+    buf.write("RIFF", 0);
+    buf.writeUInt32LE(36 + n * 2, 4);
+    buf.write("WAVEfmt ", 8);
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(rate, 24);
+    buf.writeUInt32LE(rate * 2, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write("data", 36);
+    buf.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i++) buf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / rate) * 600), 44 + i * 2);
+    writeFileSync(outPath, buf);
+}
+
+const axisZ = (angle) => [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)];
+
+/**
+ * Her idle folder for tests: 站着/重心.vmd (a slow weight shift, loops), 小动作/看手.vmd (the left arm comes up and
+ * down again), 小动作/抱臂.vmd (both forearms across, for 「抱臂」 in a reply), and 跳舞/走来走去.vmd with a song
+ * (she steps far to the side with her arms wide: it must be kept in place and the window must make room)
+ */
+export function makeIdleMotions(folder) {
+    for (const sub of ["站着", "小动作", "跳舞"]) mkdirSync(join(folder, sub), { recursive: true });
+    const sway = [];
+    for (const [frame, x] of [
+        [0, 0],
+        [30, 0.4],
+        [60, 0],
+        [90, -0.4],
+        [120, 0]
+    ])
+        sway.push({ bone: "センター", frame, pos: [x, 0, 0] });
+    makeTestVmd(join(folder, "站着", "重心.vmd"), sway);
+    const look = [];
+    for (const [frame, a] of [
+        [0, -1.2],
+        [20, -0.2],
+        [45, -0.2],
+        [70, -1.2]
+    ])
+        look.push({ bone: "左腕", frame, rot: axisZ(a) });
+    makeTestVmd(join(folder, "小动作", "看手.vmd"), look);
+    const cross = [];
+    for (const frame of [0, 45]) {
+        cross.push({ bone: "左腕", frame, rot: axisZ(-1.1) });
+        cross.push({ bone: "右腕", frame, rot: axisZ(1.1) });
+        cross.push({ bone: "左ひじ", frame, rot: [0, Math.sin(-0.9), 0, Math.cos(-0.9)] });
+        cross.push({ bone: "右ひじ", frame, rot: [0, Math.sin(0.9), 0, Math.cos(0.9)] });
+    }
+    makeTestVmd(join(folder, "小动作", "抱臂.vmd"), cross);
+    const dance = [];
+    for (const [frame, x, arms] of [
+        [0, 0, 0],
+        [60, 7, 0.6],
+        [120, 0, 0],
+        [180, -7, 0.6],
+        [240, 0, 0]
+    ]) {
+        dance.push({ bone: "センター", frame, pos: [x, 0.5 * arms, 0] });
+        dance.push({ bone: "左足ＩＫ", frame, pos: [x, 0, 0] });
+        dance.push({ bone: "右足ＩＫ", frame, pos: [x, 0, 0] });
+        dance.push({ bone: "左腕", frame, rot: axisZ(arms) });
+        dance.push({ bone: "右腕", frame, rot: axisZ(-arms) });
+    }
+    makeTestVmd(join(folder, "跳舞", "走来走去.vmd"), dance);
+    makeToneWav(join(folder, "跳舞", "走来走去.wav"), 9);
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const folder = process.argv[2];
     if (!folder) {

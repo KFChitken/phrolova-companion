@@ -249,20 +249,32 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     check(await hooks("return h.phone.inCall()"), "the Mac says a call is on");
     const petDuring = await hooks("return h.state()");
     check(petBefore.visible && !petDuring.visible, `the pet steps away during the call (visible ${petBefore.visible} → ${petDuring.visible})`);
-    const drawnPicture = await phone.evaluate(() => {
-        const c = document.getElementById("call-video");
-        const g = c.getContext("2d");
-        // down the middle she stands in front of the background; at the edge, on the same lines, only the background
-        let differ = 0;
-        for (let i = 1; i <= 8; i++) {
-            const y = Math.round((c.height * i) / 9);
-            const mid = g.getImageData(c.width / 2, y, 1, 1).data;
-            const edge = g.getImageData(4, y, 1, 1).data;
-            if (Math.abs(mid[0] - edge[0]) + Math.abs(mid[1] - edge[1]) + Math.abs(mid[2] - edge[2]) > 24) differ++;
-        }
-        return differ;
-    });
-    check(drawnPicture >= 3, `the picture is her in front of a background, not a blank screen (${drawnPicture} of 8 lines differ in the middle)`);
+    // down the middle she stands in front of the background; at the edge, on the same lines, only the background.
+    // (The first pictures can come before she is all there: look again until she is, for a while.)
+    const linesDiffering = () =>
+        phone.evaluate(() => {
+            const c = document.getElementById("call-video");
+            const g = c.getContext("2d");
+            let differ = 0;
+            for (let i = 1; i <= 8; i++) {
+                const y = Math.round((c.height * i) / 9);
+                const mid = g.getImageData(c.width / 2, y, 1, 1).data;
+                const edge = g.getImageData(4, y, 1, 1).data;
+                if (Math.abs(mid[0] - edge[0]) + Math.abs(mid[1] - edge[1]) + Math.abs(mid[2] - edge[2]) > 24) differ++;
+            }
+            return differ;
+        });
+    const firstLook = await linesDiffering();
+    let drawnPicture = firstLook;
+    const lookedFrom = Date.now();
+    while (drawnPicture < 3 && Date.now() - lookedFrom < 30_000) {
+        await sleep(500);
+        drawnPicture = await linesDiffering();
+    }
+    check(
+        drawnPicture >= 3,
+        `the picture is her in front of a background, not a blank screen (${drawnPicture} of 8 lines differ in the middle; ${firstLook} at first, ${((Date.now() - lookedFrom) / 1000).toFixed(1)} s)`
+    );
     await phone.waitForSelector("#call.live", { timeout: 5000 });
     check((await phone.evaluate(() => navigator.audioSession.type)) === "play-and-record", "during the call the audio session lets the microphone open (play-and-record)");
     // the fake microphone repeats a recording: what it says once she is there is heard and sent as the call

@@ -255,7 +255,10 @@ async function boot(): Promise<void> {
                     console.error("[通话] 尘白禁区游戏风出错", err);
                 }
             }
-            if (config.idleMotion) await loadIdleMotion(stage, config.idleMotion).catch((err) => console.error("[通话] 待机动作加载失败", err));
+            // standing while you talk: one of her standing motions (the one picked from the menu first)
+            const stands = ((await api.idle.get().catch(() => null))?.clips ?? []).filter((c) => c.kind === "stand" && c.path);
+            const stand = stands.find((c) => c.id.startsWith("single:")) ?? stands[Math.floor(Math.random() * stands.length)];
+            if (stand?.path) await loadIdleMotion(stage, stand.path).catch((err: unknown) => console.error("[通话] 待机动作加载失败", err));
             frameBust(stage);
             const camera = stage.camera;
             behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel), lookAt: () => camera.position });

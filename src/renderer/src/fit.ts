@@ -58,7 +58,7 @@ export function measureModel(stage: Stage): ModelExtent | null {
  * Keep the pet window around the whole model: measure once the pose and physics have settled (and again a little
  * later, keeping the larger), after parts are hidden or shown, and follow the framing the main process sends back.
  */
-export function attachFit(stage: Stage, motion: Motion): { remeasure(): void } {
+export function attachFit(stage: Stage, motion: Motion, acting: () => boolean = () => false): { remeasure(): void } {
     const api = window.companion;
     let frame: PetFrame | null = null;
     let measured: ModelExtent | null = null;
@@ -77,8 +77,9 @@ export function attachFit(stage: Stage, motion: Motion): { remeasure(): void } {
     });
 
     const measure = (fresh: boolean): void => {
-        // carried, falling or landing she lifts her arms and bends her knees: measure her standing
-        if (motion.held > 0.01 || motion.air > 0.01 || motion.squat > 0.01) {
+        // carried, falling or landing she lifts her arms and bends her knees, and a gesture or dance takes her arms
+        // out (the window makes room for those separately): measure her standing
+        if (motion.held > 0.01 || motion.air > 0.01 || motion.squat > 0.01 || acting()) {
             timers.push(window.setTimeout(() => measure(fresh), 1000));
             return;
         }
