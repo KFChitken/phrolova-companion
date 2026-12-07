@@ -6,6 +6,7 @@ import { type ChestMode, type ChestStrength, isChestMode, isChestStrength } from
 import type { ModelExtent } from "./fit.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
 import { DEFAULT_LIFE, type LifeSettings } from "./life.ts";
+import { DEFAULT_PHONE, type PhoneSettings } from "./phone.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
 export type SizePreset = "S" | "M" | "L";
@@ -49,6 +50,8 @@ export interface AppConfig {
     home: HomeSettings;
     /** Her rights beside you: bedtime, the reminders she keeps, breaks, how freely she teases you */
     life: LifeSettings;
+    /** Talking with her from the phone (paired phones are kept in phone-devices.json, not here) */
+    phone: PhoneSettings;
 }
 
 
@@ -159,7 +162,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     chat: { ...DEFAULT_CHAT_SETTINGS },
     voice: { ...DEFAULT_VOICE },
     home: { ...DEFAULT_HOME, rooms: [] },
-    life: { ...DEFAULT_LIFE, bedtime: { ...DEFAULT_LIFE.bedtime, quietApps: [...DEFAULT_LIFE.bedtime.quietApps] } }
+    life: { ...DEFAULT_LIFE, bedtime: { ...DEFAULT_LIFE.bedtime, quietApps: [...DEFAULT_LIFE.bedtime.quietApps] } },
+    phone: { ...DEFAULT_PHONE }
 };
 
 /** Fills in missing chat settings and drops values that are not allowed */

@@ -9,7 +9,8 @@ export type Emotion = (typeof EMOTIONS)[number];
 export const ACTIONS = ["点头", "摇头", "歪头", "别过脸", "抬手指挥", "抱臂", "行礼"] as const;
 export type Action = (typeof ACTIONS)[number];
 
-export type ChatSource = "pet" | "home" | "voice";
+/** Where a message came from: the pet's input bar, her home, a voice message on the Mac, or the phone */
+export type ChatSource = "pet" | "home" | "voice" | "phone";
 export type InterruptReason = "user_speaking" | "new_message" | "manual";
 /** done = finished; interrupted; budget = daily spending cap reached (a local line was shown);
  *  silent = she chose not to speak first; error = an `error` event came right before */
@@ -38,7 +39,8 @@ export interface Playback {
 
 export type ChatEvent =
     | { type: "user"; text: string; source: ChatSource }
-    | { type: "start"; turnId: number; proactive: boolean }
+    /** `source`: where the message she is answering came from (null when she speaks first) */
+    | { type: "start"; turnId: number; proactive: boolean; source: ChatSource | null }
     | {
           type: "sentence";
           turnId: number;

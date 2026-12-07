@@ -1,0 +1,216 @@
+// Smoke test of talking with her from the phone (part of `npm run smoke`). The Mac side runs with a pretend Tailscale
+// (PHROLOVA_FAKE_TAILSCALE=1), scripted chat replies and the fake voice engine; the phone is a Chromium page the size
+// of an iPhone, with an iPhone's user agent and a fake microphone, opening the phone service at http://127.0.0.1.
+//   the 「手机…」 window: switch on, Tailscale ready, the phone's address as a QR code, a six-digit pairing code
+//   the phone: the pairing screen, a wrong code, the right code; the chat shows today's conversation
+//   typing on the phone: she answers on the phone only (the pet doesn't show or say it), logged with source phone
+//   typing at the Mac shows up on the phone live; her replies have a ▶ 听 button that plays through the phone service;
+//   自动念 reads the next reply out by itself; a voice message (tap, talk, tap) is heard and sent
+//   the sheet lists the days; the switch off: the phone says she is away and keeps the messages; on again: it
+//   reconnects by itself; 解除配对 on the Mac sends the phone back to the pairing screen
+import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+
+const require = createRequire(import.meta.url);
+
+const IPHONE_UA =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+
+export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, shots, speechWav, port }) {
+    writeConfig({ phone: { enabled: true, port } });
+    const run = await launch({
+        PHROLOVA_FAKE_CHAT: "1",
+        PHROLOVA_FAKE_TAILSCALE: "1",
+        PHROLOVA_VOICE_FAKE: "1",
+        PHROLOVA_STT_FAKE_TEXT: "我在路上了。"
+    });
+    const hooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+    const shot = async (page, name, fullPage = false) => {
+        if (shots) await page.screenshot({ path: join(shots, `phone-${name}.png`), fullPage });
+    };
+
+    // ---- the Mac side ----
+    let st = await hooks("return h.phone.status()");
+    for (let i = 0; i < 40 && st?.tailscale !== "ready"; i++) {
+        await sleep(250);
+        st = await hooks("return h.phone.status()");
+    }
+    check(st?.serving && st?.tailscale === "ready", `the phone service runs and Tailscale Serve points at it (${st?.tailscale})`);
+    check(st?.url === "https://breezes-macbook-air.tail1234.ts.net", `the phone's address is the Mac's tailnet name (${st?.url})`);
+    check(JSON.stringify(await hooks("return h.menuLabels()")).includes("手机…"), "the right-click menu has 手机…");
+
+    const winPromise = run.app.waitForEvent("window");
+    await hooks("h.phone.open()");
+    const mac = await winPromise;
+    run.watch(mac, "phonelink");
+    await mac.waitForSelector("#qr svg", { timeout: 10_000 });
+    check((await mac.locator("#url").textContent()) === st.url, "the window shows the address under a QR code");
+    await mac.locator("#pair").click();
+    await mac.waitForSelector("#pair-box:not([hidden])");
+    const code = (await mac.locator("#code").textContent()).replace(/\s/g, "");
+    check(/^\d{6}$/.test(code), `「配对新手机」 shows a six-digit code (${code})`);
+    check(/^\d+:\d\d 后失效$/.test(await mac.locator("#countdown").textContent()), "with a countdown");
+
+    // ---- the phone ----
+    const { chromium } = require("playwright");
+    const browser = await chromium.launch({
+        args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", `--use-file-for-fake-audio-capture=${speechWav}`, "--autoplay-policy=no-user-gesture-required"]
+    });
+    const base = `http://127.0.0.1:${port}`;
+    const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 2,
+        isMobile: true,
+        hasTouch: true,
+        userAgent: IPHONE_UA,
+        locale: "zh-CN",
+        permissions: ["microphone"]
+    });
+    const phone = await context.newPage();
+    const phoneErrors = [];
+    phone.on("pageerror", (e) => phoneErrors.push(e.message));
+    // (failed requests are expected here: a wrong code, the Mac switched off, the phone unpaired)
+    phone.on("console", (m) => m.type() === "error" && !m.text().startsWith("Failed to load resource") && phoneErrors.push(m.text()));
+    await phone.goto(base);
+    await phone.waitForSelector("#pair:not([hidden])");
+    check(await phone.locator("#install-hint").isVisible(), "in Safari, the pairing screen says to add it to the home screen first");
+    await shot(phone, "pair");
+    const wrong = code === "000000" ? "111111" : "000000";
+    await phone.locator("#pair-code").fill(wrong);
+    await phone.locator("#pair-btn").click();
+    await phone.waitForFunction(() => document.getElementById("pair-msg").textContent.includes("不对"));
+    check(true, "a wrong code is refused");
+    await phone.locator("#pair-code").fill(code);
+    await phone.locator("#pair-btn").click();
+    await phone.waitForSelector("#chat:not([hidden])", { timeout: 10_000 });
+    await phone.waitForFunction(() => document.getElementById("presence").textContent.includes("在线"), null, { timeout: 15_000 });
+    check(true, "the right code pairs; the phone says she is online");
+    await mac.waitForFunction(() => document.querySelector("#devices .device .name")?.textContent === "iPhone", null, { timeout: 5000 });
+    check((await mac.locator("#devices .device .note").first().textContent()).includes("现在开着"), "the Mac window lists the iPhone as open right now");
+    check(!(await mac.locator("#pair-box").isVisible()), "the code is used up once a phone pairs");
+
+    // today's conversation (her greeting, if she gave one) is loaded
+    await phone.waitForSelector("#log .divider", { timeout: 20_000 });
+    console.log(`        (phone log: ${(await phone.locator("#log").innerText()).replace(/\s+/g, " ").slice(0, 160)})`);
+
+    // ---- typing on the phone: she answers there, not on the desktop ----
+    await run.pet.evaluate(() => {
+        window.__petSeen = [];
+        window.companion.chat.onEvent((e) => window.__petSeen.push(e));
+    });
+    await hooks("h.chat.script(a)", ["〔微笑〕手机上收到了。〔平静〕路上小心。"]);
+    await phone.locator("#text").fill("我出门了");
+    await phone.locator("#send-btn").click();
+    await phone.waitForFunction(
+        () => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent === "手机上收到了。路上小心。"),
+        null,
+        { timeout: 20_000 }
+    );
+    const userMeta = await phone.evaluate(() => [...document.querySelectorAll(".msg.user")].find((m) => m.textContent.includes("我出门了"))?.querySelector(".meta")?.textContent);
+    check(userMeta?.includes("手机"), `her answer arrives on the phone, and the message is marked as from the phone (${userMeta})`);
+    await sleep(800);
+    const petSeen = await run.pet.evaluate(() => window.__petSeen);
+    check(!petSeen.some((e) => e.type === "sentence" || (e.type === "user" && e.text === "我出门了")), `the pet doesn't show or say the phone's conversation (${petSeen.map((e) => e.type).join(",")})`);
+    const logDir = join(userData, "弗洛洛的记忆", "聊天记录");
+    const logText = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
+    check(/"text":"我出门了","source":"phone"|"source":"phone"[^\n]*"text":"我出门了"/.test(logText), "the chat log has it, from the phone");
+    check(logText.includes("手机上收到了。路上小心。"), "and her answer, logged without waiting for the Mac's voice");
+    const asked = JSON.stringify((await hooks("return h.chat.requests()")).at(-1));
+    check(asked.includes("用手机发给你的"), "she is told the message came from the phone");
+
+    // ---- typing at the Mac shows up on the phone ----
+    await hooks("h.chat.script(a)", ["〔平静〕嗯，看到了。"]);
+    await run.pet.evaluate(() => window.companion.chat.send("我在电脑这边", "pet"));
+    await phone.waitForFunction(() => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent === "嗯，看到了。"), null, { timeout: 20_000 });
+    check(true, "a conversation at the Mac shows up on the phone as it happens");
+
+    // ---- her voice on the phone ----
+    let vs = await hooks("return h.voiceStatus()");
+    for (let i = 0; i < 360 && (vs?.state !== "ready" || vs?.stt !== "ready") && vs?.state !== "error"; i++) {
+        await sleep(500);
+        vs = await hooks("return h.voiceStatus()");
+    }
+    check(vs?.state === "ready" && vs?.stt === "ready", `her voice and listening are ready on the Mac (${vs?.state}/${vs?.stt})`);
+    await phone.waitForSelector("#read-aloud:not([hidden])", { timeout: 10_000 });
+    await phone.waitForSelector("#mic:not([hidden])", { timeout: 10_000 });
+    check(true, "the phone shows the read-aloud and microphone buttons once they work");
+    // the ▶ 听 buttons appear under messages already shown, once her voice works
+    await phone.waitForSelector(".msg.her .speak", { state: "visible", timeout: 15_000 });
+    const tts = phone.waitForResponse((r) => r.url().includes("/api/voice/tts/stream"), { timeout: 15_000 });
+    await phone.locator(".msg.her .speak").last().click();
+    const ttsRes = await tts;
+    const ttsBody = await ttsRes.text();
+    check(ttsRes.status() === 200 && ttsBody.includes('"type":"audio"'), `▶ 听 plays her line through the phone service (${ttsRes.status()})`);
+
+    await phone.locator("#read-aloud").click();
+    check((await phone.locator("#read-aloud").getAttribute("aria-pressed")) === "true", "自动念 switches on");
+    await hooks("h.chat.script(a)", ["〔微笑〕这句会念出来。"]);
+    const autoTts = phone.waitForRequest((r) => r.url().includes("/api/voice/tts/stream") && (r.postData() ?? "").includes("这句会念出来"), { timeout: 20_000 });
+    await phone.locator("#text").fill("念给我听");
+    await phone.locator("#send-btn").click();
+    check(!!(await autoTts.catch(() => null)), "with 自动念 on, her reply to the phone is read out by itself");
+    await phone.locator("#read-aloud").click();
+
+    // ---- a voice message: tap, talk (the fake microphone plays a recording), tap again ----
+    await hooks("h.chat.script(a)", ["〔平静〕好，我等你。"]);
+    await phone.waitForFunction(() => document.getElementById("presence").textContent === "在线", null, { timeout: 20_000 });
+    await phone.locator("#mic").click();
+    await phone.waitForFunction(() => document.getElementById("text").placeholder.startsWith("在听"), null, { timeout: 15_000 });
+    const listening = await phone.locator("#text").getAttribute("placeholder");
+    check(listening.includes("再点一下"), `a tap (not a hold) waits for the next tap, even when the microphone opens after it (${listening})`);
+    await shot(phone, "listening");
+    await sleep(1200);
+    await phone.locator("#mic").click();
+    await phone.waitForFunction(() => [...document.querySelectorAll(".msg.user .text")].some((t) => t.textContent === "我在路上了。"), null, { timeout: 20_000 });
+    check(true, "a voice message is heard on the Mac and sent from the phone");
+    await phone.waitForFunction(() => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent === "好，我等你。"), null, { timeout: 20_000 });
+    check(true, "and she answers it");
+    await shot(phone, "chat");
+    await phone.emulateMedia({ colorScheme: "dark" });
+    await shot(phone, "chat-dark");
+    await phone.emulateMedia({ colorScheme: "light" });
+
+    // ---- the sheet: past days, cost, unpair ----
+    await phone.locator("#more").click();
+    await phone.waitForSelector("#sheet:not([hidden])");
+    await sleep(400); // it slides up
+    check((await phone.locator("#days .row").count()) >= 1 && (await phone.locator("#days .row").first().textContent()).startsWith("今天"), "the sheet lists today's conversation");
+    check((await phone.locator("#device-name").textContent()) === "iPhone", "and this phone's name on the Mac");
+    await shot(phone, "sheet");
+    await phone.locator("#sheet-back").click({ position: { x: 10, y: 10 } });
+
+    // ---- the switch off: she's away, the messages stay; on again: back by itself ----
+    const before = await phone.locator(".msg").count();
+    await hooks("return h.phone.setEnabled(false)");
+    await phone.waitForFunction(() => document.getElementById("presence").textContent.includes("不在"), null, { timeout: 10_000 });
+    check((await phone.locator(".msg").count()) === before, "with the switch off the phone says she is away and keeps the messages");
+    await phone.reload();
+    await phone.waitForSelector("#chat:not([hidden])");
+    await sleep(1500);
+    check((await phone.locator(".msg").count()) >= before - 1, "reopened while the Mac can't be reached: the page and the last messages still show");
+    await shot(phone, "offline");
+    await hooks("return h.phone.setEnabled(true)");
+    await phone.waitForFunction(() => document.getElementById("presence").textContent.includes("在线"), null, { timeout: 30_000 });
+    check(true, "switched on again, the phone reconnects by itself");
+
+    // ---- the Mac window, light and dark ----
+    await mac.waitForSelector("#devices .device");
+    await mac.locator("#pair").click();
+    await mac.waitForSelector("#pair-box:not([hidden])");
+    await shot(mac, "mac", true);
+    await mac.emulateMedia({ colorScheme: "dark" });
+    await shot(mac, "mac-dark", true);
+    await mac.emulateMedia({ colorScheme: "light" });
+    await mac.locator("#pair-cancel").click();
+
+    // ---- unpaired on the Mac: the phone goes back to pairing ----
+    await mac.locator("#devices .device .btn").click();
+    await phone.waitForSelector("#pair:not([hidden])", { timeout: 20_000 });
+    check((await phone.locator("#pair-msg").textContent()).includes("解除"), "解除配对 on the Mac sends the phone back to the pairing screen");
+
+    check(phoneErrors.length === 0, `no errors on the phone page${phoneErrors.length ? ": " + phoneErrors.join(" | ") : ""}`);
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await browser.close();
+    await run.app.close();
+}

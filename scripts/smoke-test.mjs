@@ -32,6 +32,9 @@
 //      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; several
 //      people on the stage (moving, turning, line-ups, 看对方, copying poses, playing together); the pet and its
 //      config are left alone
+//  17. the phone (scripts/smoke-phone.mjs): the 「手机…」 window (pretend Tailscale, QR code, pairing code), an
+//      iPhone-sized page pairing, chatting (answers stay off the desktop), her voice and a voice message through the
+//      phone service, the Mac's own conversation showing up live, the switch off and on again, unpairing
 // Run `npm run smoke` (builds first). Needs Playwright (preinstalled in Claude cloud containers; elsewhere
 // `npm i -g playwright`). On Linux without a display it re-runs itself under xvfb-run.
 // SMOKE_SCREENSHOTS=<dir> also saves screenshots of the panel and the pet.
@@ -45,6 +48,7 @@ import { fileURLToPath } from "node:url";
 import { makeTestModel } from "./make-test-model.mjs";
 import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions } from "./make-test-vmd.mjs";
+import { phoneSmoke } from "./smoke-phone.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
@@ -1684,6 +1688,12 @@ try {
     check(petState(readConfig()) === petConfig, "the pet's config.json is not touched by the workshop (beyond the shared chest setting, put back)");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
+
+    // ---------- the phone (a pretend Tailscale; the phone is an iPhone-sized Chromium page) ----------
+    console.log("phone");
+    const phoneWav = join(work, "phone-speech.wav");
+    makeSpeechWav(phoneWav);
+    await phoneSmoke({ launch, check, sleep, writeConfig, userData, shots, speechWav: phoneWav, port: 47690 + Math.floor(Math.random() * 200) });
 } catch (err) {
     failures.push(String(err?.stack ?? err));
     console.error(err);

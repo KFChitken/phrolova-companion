@@ -159,6 +159,40 @@ export function toPcm16(samples: Float32Array): ArrayBuffer {
     return out.buffer;
 }
 
+/**
+ * Brings microphone audio down to LISTEN_RATE when the browser would not open a 16 kHz audio context
+ * (some phones only run at the hardware rate): each output sample is the average of the input samples
+ * it covers, which also takes off most of what lies above the new Nyquist frequency.
+ */
+export class Downsampler {
+    private readonly step: number;
+    private acc = 0;
+    private n = 0;
+    private pos = 0;
+
+    constructor(from: number, to: number = LISTEN_RATE) {
+        this.step = from / to;
+    }
+
+    push(input: Float32Array): Float32Array {
+        if (this.step <= 1) return input;
+        const out = new Float32Array(Math.ceil((input.length + this.pos) / this.step) + 1);
+        let k = 0;
+        for (let i = 0; i < input.length; i++) {
+            this.acc += input[i]!;
+            this.n++;
+            this.pos += 1;
+            if (this.pos >= this.step) {
+                out[k++] = this.acc / this.n;
+                this.acc = 0;
+                this.n = 0;
+                this.pos -= this.step;
+            }
+        }
+        return out.subarray(0, k);
+    }
+}
+
 /** What the voice service's /stt answers */
 export interface Heard {
     text: string;

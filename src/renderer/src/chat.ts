@@ -34,6 +34,9 @@ function presence(el: HTMLElement, s: ChatStatus, typing = false): void {
             : "未连接 · 还没有填 API 密钥";
     el.append(dot, text);
 }
+/** Where a message was sent from, after its time: typed at the Mac says nothing */
+const sourceNote = (source: string | undefined): string => (source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : "");
+
 const clock = (iso: string): string => {
     const d = new Date(iso);
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -134,7 +137,7 @@ function setupHistory(): void {
     }
 
     function renderEntry(e: LogEntry): void {
-        if (e.role === "user") addMessage("user", e.text, clock(e.t) + (e.source === "voice" ? " · 语音" : ""));
+        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source));
         else if (e.role === "assistant") {
             const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : ""].filter(Boolean);
             const el = addMessage("her", e.text, notes.join(" · "));
@@ -191,7 +194,7 @@ function setupHistory(): void {
         if (daySelect.value !== today) return;
         const follow = atBottom();
         const now = new Date().toISOString();
-        if (e.type === "user") addMessage("user", e.text, clock(now) + (e.source === "voice" ? " · 语音" : ""));
+        if (e.type === "user") addMessage("user", e.text, clock(now) + sourceNote(e.source));
         else if (e.type === "start") {
             // A "typing" bubble until her first sentence arrives
             const el = addMessage("her", "…", clock(now) + (e.proactive ? " · 她主动说的" : ""));
