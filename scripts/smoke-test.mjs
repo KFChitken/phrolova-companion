@@ -339,7 +339,8 @@ try {
     // ---------- the window fits the whole model ----------
     console.log("Fitting the window to the model");
     const wingsPath = join(modelDir, "翼模型.pmx");
-    // with chest physics of its own (wide limits, no springs), so the chest's joints are built MMD's way
+    // with chest physics of its own (wide limits, no springs), so the chest's joints are built MMD's way, and arm
+    // bodies the chest ignores, so the arms are let push it
     makeTestModel(wingsPath, { wings: true, legs: true, chestRig: true });
     const wingsConfig = { models: [{ name: "翼模型", path: wingsPath }], currentModel: wingsPath, renderStyle: "mmd" };
     writeFileSync(configPath, JSON.stringify(wingsConfig, null, 2));
@@ -357,11 +358,15 @@ try {
     let fitted = await waitForWidth((w) => w > 340);
     const ownChest = await run.pet.evaluate(() => {
         const st = window.__phrolova.stage;
-        return { mode: st.chest.mode, joints: st.chest.joints.length, mmd: st.chest.mmdJoints };
+        return { mode: st.chest.mode, joints: st.chest.joints.length, mmd: st.chest.mmdJoints, arms: st.chest.armContact, why: st.chest.why };
     });
     check(
         ownChest.mode === "model" && ownChest.joints === 3 && ownChest.mmd === 3,
         `a chest with its own physics keeps it, its 3 joints built MMD's way (${ownChest.mode}, ${ownChest.mmd}/${ownChest.joints})`
+    );
+    check(
+        /补了 [1-6] 个/.test(ownChest.arms) && ownChest.why.includes("手臂能把胸部推开"),
+        `arm bodies the chest ignored now push it aside, and the chest line says so (${ownChest.arms || "none"})`
     );
     check(fitted.bounds.width > 600 && fitted.bounds.height > 700, `the window grows around the wings and the crown (340x600 → ${fitted.bounds.width}x${fitted.bounds.height})`);
     check((await edgePixels(run.app)) === 0, "nothing is cut off at the window edges");

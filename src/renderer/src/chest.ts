@@ -6,6 +6,7 @@ import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { MmdModelMetadata } from "babylon-mmd/esm/Loader/mmdModelMetadata";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
+import { addArmChestContact, type ContactBody, describeArmChest, type Vec3 } from "../../shared/armChest";
 import { analyzeChestRig, type ChestChoice, chestGain, chestJoints, type ChestMode, ChestSpring, type ChestStrength, resolveChestMode } from "../../shared/chest";
 
 export interface ChestSetup extends ChestChoice {
@@ -18,10 +19,12 @@ export interface ChestSetup extends ChestChoice {
     joints: number[];
     /** How many of them useMmdChestJoints switched */
     mmdJoints: number;
+    /** What addArmChestContact added ("" when the arms already pushed the chest, or it was left alone) */
+    armContact: string;
 }
 
 /** What a model gets before anything is loaded (and when there is no model) */
-export const NO_CHEST: ChestSetup = { mode: "off", why: "", left: null, right: null, gain: 1, joints: [], mmdJoints: 0 };
+export const NO_CHEST: ChestSetup = { mode: "off", why: "", left: null, right: null, gain: 1, joints: [], mmdJoints: 0, armContact: "" };
 
 /** Rigid-body fields this changes (babylon-mmd reads them when it builds the physics) */
 type MutableBody = { physicsMode: number; collisionMask: number };
@@ -29,10 +32,12 @@ type MutableBody = { physicsMode: number; collisionMask: number };
 /**
  * Call after loading a model and before createMmdModel. When the chest is not left to the model's own physics, its
  * rigid bodies are made to follow their bones (the spring, or nothing, moves those bones instead) and the helper
- * bodies around them stop touching anything. Hair still rests on the chest. The model file is never changed.
+ * bodies around them stop touching anything. Hair still rests on the chest. When the model's own physics moves it,
+ * the arms are let push it aside where the model does not do that already (see shared/armChest.ts). The model file is
+ * never changed.
  */
 export function prepareChest(
-    metadata: Pick<MmdModelMetadata, "bones" | "rigidBodies" | "joints">,
+    metadata: Pick<MmdModelMetadata, "bones" | "rigidBodies" | "joints"> & Partial<Pick<MmdModelMetadata, "skeleton">>,
     requested: { mode: ChestMode; strength: ChestStrength },
     physics: boolean
 ): ChestSetup {
@@ -45,8 +50,19 @@ export function prepareChest(
         // helpers joined only to bodies that no longer move by themselves can stop being simulated as well
         for (const i of rig.anchored) bodies[i]!.physicsMode = 0;
     }
-    const joints = physics && choice.mode === "model" ? chestJoints(rig, metadata.joints) : [];
-    return { ...choice, left: rig.left, right: rig.right, gain: chestGain(requested.strength), joints, mmdJoints: 0 };
+    const own = physics && choice.mode === "model";
+    const joints = own ? chestJoints(rig, metadata.joints) : [];
+    let armContact = "";
+    const skeleton = metadata.skeleton;
+    if (own && skeleton) {
+        const rest = metadata.bones.map((_, i): Vec3 => {
+            const bone = skeleton.bones[i];
+            return bone ? (bone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation().asArray() as unknown as Vec3) : [0, 0, 0];
+        });
+        armContact = describeArmChest(addArmChestContact(metadata.bones, metadata.rigidBodies as unknown as ContactBody[], rig.bodies, rest));
+    }
+    const why = armContact ? `${choice.why}，手臂能把胸部推开（程序补的）` : choice.why;
+    return { ...choice, why, left: rig.left, right: rig.right, gain: chestGain(requested.strength), joints, mmdJoints: 0, armContact };
 }
 
 /** Where babylon-mmd 1.3 keeps a model's built joints: one per PMX joint, null where it could not build one */
