@@ -7,6 +7,10 @@ import {
     approachSpots,
     findClips,
     forward,
+    LIGHT_PRESETS,
+    musicFor,
+    normalizeLighting,
+    presetLighting,
     normalizeHome,
     normalizeLayout,
     pickAutonomous,
@@ -86,6 +90,45 @@ test("room layouts keep what is valid and drop the rest", () => {
     assert.equal(layout.lighting.preset, "moon");
     assert.equal(layout.lighting.fog, 1);
     assert.equal(layout.lighting.separate, true);
+});
+
+test("atmosphere: off in the plain presets and in layouts saved before it, on in the new presets, clamped", () => {
+    const atmosphere = ["castShadow", "ao", "selfLit", "dof", "vignette", "grain", "film", "dust"] as const;
+    for (const id of ["moon", "dusk", "candle", "day"] as const) {
+        const l = presetLighting(id);
+        for (const k of atmosphere) assert.equal(l[k], 0, `${id}.${k}`);
+    }
+    for (const id of ["city", "afternoon", "film"] as const) {
+        const l = presetLighting(id);
+        assert.ok(l.castShadow > 0 && l.ao > 0 && l.vignette > 0, id);
+    }
+    assert.equal(LIGHT_PRESETS.length, 7);
+    // a layout saved before: its custom lighting keeps its look
+    const old = normalizeLighting({ preset: "custom", brightness: 0.9, warmth: 0.2 });
+    for (const k of atmosphere) assert.equal(old[k], 0, k);
+    const wild = normalizeLighting({ preset: "custom", castShadow: 3, dust: -1, film: "x" });
+    assert.equal(wild.castShadow, 1);
+    assert.equal(wild.dust, 0);
+    assert.equal(wild.film, 0);
+});
+
+test("glowing surfaces: names kept once, anything else dropped", () => {
+    assert.deepEqual(normalizeLayout({ glowing: ["窗户", "TV", "窗户", 3, "", null, "  "] }, "/r/a.pmx").glowing, ["窗户", "TV"]);
+    assert.deepEqual(normalizeLayout({}, "/r/a.pmx").glowing, []);
+});
+
+test("music: tunes named for the violin play while she plays the violin, the rest at the piano", () => {
+    const files = ["/m/Chopin Nocturne.mp3", "/m/小提琴 - 沉思.mp3", "/m/Violin Partita.flac", "/m/Gymnopédie.mp3"];
+    assert.deepEqual(musicFor(files, "violin"), ["/m/小提琴 - 沉思.mp3", "/m/Violin Partita.flac"]);
+    assert.deepEqual(musicFor(files, "piano"), ["/m/Chopin Nocturne.mp3", "/m/Gymnopédie.mp3"]);
+    // only violin music: the piano plays it too; no violin music: the violin has none
+    assert.deepEqual(musicFor(["/m/violin.mp3"], "piano"), ["/m/violin.mp3"]);
+    assert.deepEqual(musicFor(["/m/piano.mp3"], "violin"), []);
+});
+
+test("violin motion files are found by name", () => {
+    const clips = findClips(["举起小提琴.vmd", "拉小提琴.vmd", "violin_down.vmd"]);
+    assert.deepEqual([clips.violinUp, clips.violin, clips.violinDown], ["举起小提琴.vmd", "拉小提琴.vmd", "violin_down.vmd"]);
 });
 
 test("facing directions: yaw 0 faces -Z, yaw 90 faces -X, and yawToward is the inverse", () => {

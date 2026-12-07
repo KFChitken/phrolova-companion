@@ -44,13 +44,14 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 const KIND_COLORS: Record<PointKind, Color3> = {
     sit: new Color3(0.35, 0.75, 1),
     piano: new Color3(0.75, 0.55, 1),
+    violin: new Color3(0.95, 0.5, 0.55),
     lie: new Color3(1, 0.6, 0.75),
     window: new Color3(0.5, 0.95, 0.85),
     stand: new Color3(0.95, 0.9, 0.5),
     custom: new Color3(1, 0.7, 0.4)
 };
 
-const DEFAULT_NAMES: Record<PointKind, string> = { sit: "沙发", piano: "钢琴", lie: "床", window: "窗边", stand: "这里", custom: "动作点" };
+const DEFAULT_NAMES: Record<PointKind, string> = { sit: "沙发", piano: "钢琴", violin: "小提琴", lie: "床", window: "窗边", stand: "这里", custom: "动作点" };
 
 export interface LayoutHost {
     scene: Scene;
@@ -65,9 +66,13 @@ export interface LayoutHost {
     roomMeshes: AbstractMesh[];
     furniture: Map<string, LoadedObject>;
     /** Something changed: save, and update what depends on it (points / furniture → nav mesh) */
-    changed: (what: "points" | "furniture" | "door") => void;
+    changed: (what: "points" | "furniture" | "door" | "glowing") => void;
+    /** How brightly marked surfaces glow now (Lighting.selfLit) */
+    glowStrength: () => number;
     /** Clicks go to the layout mode while it is on */
     setClicks: (click: ((x: number, y: number) => void) | null, blocked?: () => boolean) => void;
+    /** The room came with a suggested layout that is not the one in use */
+    suggested?: boolean;
 }
 
 export interface LayoutMode {
@@ -84,6 +89,8 @@ export interface LayoutMode {
         select(id: string | null): void;
         nudge(dx: number, dz: number, dy?: number, dyaw?: number): void;
         setDoor(pos: Vec3): void;
+        /** Mark / unmark a material as glowing, as a click in the "glow" mode does */
+        toggleGlow(name: string): void;
         /** Whether a gizmo arrow or ring is under the mouse */
         gizmoHovered(): boolean;
     };
@@ -93,7 +100,7 @@ export function setupLayout(host: LayoutHost): LayoutMode {
     const { scene, cam, her, layout } = host;
     let active = false;
     let selected: { type: "point"; id: string } | { type: "furniture"; id: string } | null = null;
-    let pending: "door" | { furniturePoint: string } | null = null;
+    let pending: "door" | "glow" | { furniturePoint: string } | null = null;
     let navDebug: Mesh | null = null;
 
     // ---- markers ----
@@ -221,6 +228,7 @@ export function setupLayout(host: LayoutHost): LayoutMode {
         for (const pt of layout.points) row(`${pt.name} · ${kindInfo(pt.kind).label}`, selected?.type === "point" && selected.id === pt.id, () => select({ type: "point", id: pt.id }));
         for (const fu of layout.furniture) row(`🪑 ${fu.name}`, selected?.type === "furniture" && selected.id === fu.id, () => select({ type: "furniture", id: fu.id }));
         $("layout-door").textContent = layout.door ? "重新标门口" : "标门口";
+        $("layout-glow").textContent = layout.glowing.length ? `发光的东西（${layout.glowing.length}）` : "标发光的东西";
     }
 
     function select(s: typeof selected): void {
@@ -352,6 +360,12 @@ export function setupLayout(host: LayoutHost): LayoutMode {
             if (hit) setDoor(hit);
             return;
         }
+        // marking what glows stays on until another button: click one window, the TV, the fireplace...
+        if (pending === "glow") {
+            const name = pick?.hit ? pick.pickedMesh?.material?.name : undefined;
+            if (name) toggleGlow(name);
+            return;
+        }
         if (pending && typeof pending === "object") {
             const fid = pending.furniturePoint;
             pending = null;
@@ -388,12 +402,38 @@ export function setupLayout(host: LayoutHost): LayoutMode {
         setHint("放好了一个「坐」的点：选类型、起名字，拖箭头调到刚好的位置。");
     }
 
+    /** A material of the room (or of a piece of furniture) glows, or stops glowing */
+    function toggleGlow(name: string): void {
+        const was = layout.glowing.includes(name);
+        layout.glowing = was ? layout.glowing.filter((g) => g !== name) : [...layout.glowing, name];
+        host.changed("glowing");
+        const dim = host.glowStrength() <= 0.01 ? "（设置 → 灯光里把「窗和屏幕发光」调高才看得到）" : "";
+        setHint(`${was ? "不再发光" : "会发光了"}：${name}。现在共 ${layout.glowing.length} 处${dim}。再点别的继续，点「完成」结束。`);
+        refreshPanel();
+    }
+
     // ---- panel buttons ----
     const on = (id: string, fn: () => void): void => $(id).addEventListener("click", fn);
     on("layout-done", () => toggle(false));
     on("layout-door", () => {
         pending = "door";
         setHint("点地板上门口的位置。");
+    });
+    on("layout-glow", () => {
+        select(null);
+        pending = "glow";
+        setHint("点窗户、电视、壁炉、灯罩：它们会自己发光（再点一次取消）。整块同样材质的面会一起亮。");
+    });
+    // the room's own layout replaces what is marked: asks once more first
+    $("layout-suggested-row").hidden = !host.suggested;
+    let confirmUntil = 0;
+    on("layout-suggested", () => {
+        if (performance.now() > confirmUntil) {
+            confirmUntil = performance.now() + 6000;
+            setHint("会换掉现在标的点、家具和门口（灯光不变）。确定的话再点一次。");
+            return;
+        }
+        window.companion.home.useSuggested();
     });
     /** Puts a piece of furniture in the room: where the camera looks, on the floor, unless told where */
     async function addFurniture(path: string, pos?: Vec3, yaw = 0): Promise<PlacedFurniture | null> {
@@ -594,6 +634,7 @@ export function setupLayout(host: LayoutHost): LayoutMode {
             select: (id) => select(id ? { type: "point", id } : null),
             nudge,
             setDoor,
+            toggleGlow,
             gizmoHovered: gizmoBusy
         }
     };

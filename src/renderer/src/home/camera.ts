@@ -51,6 +51,10 @@ export function setupCamera(scene: Scene, opts: { chest: () => Vector3; head: ()
     let obstacles: AbstractMesh[] = [];
     let blockAt = Infinity;
     let sinceCheck = 0;
+    /** How long the view has been squeezed against something (a wall behind the sofa she sits on) */
+    let squeezed = 0;
+    /** Time since the person last turned the camera: a turn of their own is left alone for a while */
+    let sinceDrag = Infinity;
     let focusOn: Vector3 | null = null;
     /** Where the camera is turning to by itself (to look at the selection); dragging cancels it */
     let turnTo: { alpha: number; beta: number } | null = null;
@@ -95,6 +99,7 @@ export function setupCamera(scene: Scene, opts: { chest: () => Vector3; head: ()
         },
         drag(dx, dy) {
             turnTo = null;
+            sinceDrag = 0;
             camera.alpha -= dx * 0.006;
             camera.beta = Math.min(camera.upperBetaLimit!, Math.max(camera.lowerBetaLimit!, camera.beta - dy * 0.005));
             sinceCheck = 1; // check walls right away
@@ -156,6 +161,15 @@ export function setupCamera(scene: Scene, opts: { chest: () => Vector3; head: ()
                 blockAt = freeDistance();
             }
             const allowed = Math.max(close ? 2 : 3, Math.min(wantRadius, blockAt - 1.5));
+            // squeezed against a wall for a while (she sat down on a sofa by the wall, seen from behind it): turn to
+            // the open side by itself, unless the person has just turned the camera there
+            sinceDrag += dt;
+            squeezed = !close && !turnTo && allowed < Math.min(wantRadius * 0.4, 14) ? squeezed + dt : 0;
+            if (squeezed > 1.2 && sinceDrag > 4 && obstacles.length) {
+                squeezed = 0;
+                const view = viewOf(goal);
+                if (Math.abs(view.alpha - camera.alpha) > 0.01) turnTo = view;
+            }
             shownRadius += (allowed - shownRadius) * Math.min(1, dt * (allowed < shownRadius ? 14 : 4));
             camera.radius = shownRadius;
         }
