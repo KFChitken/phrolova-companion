@@ -18,6 +18,7 @@ import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config
 import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
+import type { SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { PhoneLinkStatus } from "../shared/phone";
@@ -77,7 +78,7 @@ const chat = {
     historyDays: (): Promise<string[]> => ipcRenderer.invoke("chat:history-days"),
     historyDay: (day: string): Promise<LogEntry[]> => ipcRenderer.invoke("chat:history-day", day),
     openMemory: (): void => ipcRenderer.send("chat:open-memory"),
-    openWindow: (kind: "history" | "settings" | "rights"): void => ipcRenderer.send("chat:open-window", kind),
+    openWindow: (kind: "history" | "settings" | "rights" | "eyes"): void => ipcRenderer.send("chat:open-window", kind),
     consolidate: (): Promise<void> => ipcRenderer.invoke("chat:consolidate")
 };
 
@@ -120,6 +121,24 @@ const life = {
     open: (what: "hobbies" | "seen" | "avatars"): void => ipcRenderer.send("life:open", what),
     /** Tests (fake chat only): what her next outing "finds", and her thoughts on it */
     testOuting: (script: { browse?: unknown[]; json?: unknown[] }): Promise<boolean> => ipcRenderer.invoke("life:test-outing", script)
+};
+
+/** 「她能看到的」: what she may see of what you are doing on the Mac */
+const sense = {
+    status: (): Promise<SenseStatus> => ipcRenderer.invoke("sense:status"),
+    onStatus: (cb: (s: SenseStatus) => void): (() => void) => {
+        const listener = (_e: unknown, s: SenseStatus): void => cb(s);
+        ipcRenderer.on("sense:status", listener);
+        return () => ipcRenderer.off("sense:status", listener);
+    },
+    setSettings: (patch: Partial<SenseSettings>): Promise<SenseStatus> => ipcRenderer.invoke("sense:set-settings", patch),
+    /** Pause for this many minutes (0 = resume) */
+    pause: (minutes: number): Promise<SenseStatus> => ipcRenderer.invoke("sense:pause", minutes),
+    /** System Settings → Privacy & Security → Automation */
+    openPrivacy: (): void => ipcRenderer.send("sense:open-privacy"),
+    openPanel: (): void => ipcRenderer.send("sense:open-panel"),
+    /** Tests (fake Mac only): what the "Mac" shows now; returns the status after one look */
+    testSet: (state: Record<string, unknown>): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-set", state)
 };
 
 /** A pose / motion file for the workshop: the file's bytes and the workshop's own .json beside it */
@@ -344,6 +363,7 @@ const api = {
 
     chat,
     life,
+    sense,
     home,
     workshop,
 

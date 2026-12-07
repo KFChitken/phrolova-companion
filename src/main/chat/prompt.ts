@@ -4,6 +4,7 @@
 // cached prefix stays the same.
 import { ACTIONS, EMOTIONS } from "../../shared/chat";
 import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode } from "../../shared/life";
+import { activeLayers, type SenseLayer } from "../../shared/sense";
 
 export interface SystemBlock {
     type: "text";
@@ -74,6 +75,21 @@ export function lifeRules(s: LifeSettings): string {
     }
     if (!s.avatarLocked) lines.push("- 对方请你换个头像时，在那句的标签里加「换头像」，程序会找几张图给你挑。你自己想换，整理记忆时会有机会说。");
     lines.push("- 「问」「分享」是你自己的事；其余几样只在对方提到时用，不要自作主张。<context> 里列着你已经记下的约定，别重复记。");
+    const seen = activeLayers(s.sense);
+    if (seen.length) {
+        const what: Record<SenseLayer, string> = {
+            app: "对方在用哪个程序、用了多久",
+            spotify: s.sense.lyrics ? "Spotify 在放的歌和正唱到哪句" : "Spotify 在放的歌",
+            nowPlaying: "电脑上别的播放器在放什么",
+            browser: "浏览器当前标签的标题和网站"
+        };
+        lines.push(
+            "",
+            "# 对方允许你看到的",
+            `人设卡说你不知道屏幕上开着什么；现在对方允许你知道：${seen.map((l) => what[l]).join("、")}。这一刻的情况写在 <context> 的 <sense> 里，只有它写着的才算数，没写的别猜。`,
+            "不用每次都提。像坐在旁边的人，偶尔顺口一句；对方问「这首怎么样」「你看这个」时，你知道指的是什么。不评判对方怎么用电脑，也不借此管东管西（你的权利里写着的事除外，比如催睡）。"
+        );
+    }
     return lines.join("\n");
 }
 
@@ -223,7 +239,7 @@ export function buildContext(c: TurnContext): string {
     return `<context>\n${lines.join("\n")}\n</context>`;
 }
 
-export type ProactiveReason = "startup" | "return" | "late_night" | "bedtime" | "reminder" | "break" | "share";
+export type ProactiveReason = "startup" | "return" | "late_night" | "bedtime" | "reminder" | "break" | "share" | "sense";
 
 /** Why she speaks first, with what the program knows about it */
 export type ProactiveCue =
@@ -234,7 +250,8 @@ export type ProactiveCue =
     | { reason: "reminder"; kind: "remind" | "ask"; text: string; at: string; lateMs: number }
     | { reason: "break"; kind: "focus_end" | "sit"; minutes: number }
     /** You came back, and she has something from her outing to tell you (doesn't count toward her daily limit) */
-    | { reason: "share"; awayMs: number };
+    | { reason: "share"; awayMs: number }
+    | { reason: "sense"; what: string };
 
 /** Cues that come from her rights: she has to say something (the program already decided it is time) */
 export const mustSpeak = (cue: ProactiveCue): boolean => cue.reason === "bedtime" || cue.reason === "reminder" || cue.reason === "break";
@@ -280,6 +297,8 @@ export function proactiveNote(cue: ProactiveCue): string {
         case "share":
             why = `对方离开电脑${formatGap(cue.awayMs)}，刚回来。你今天上网时看到了一件想告诉对方的事（见上面）。`;
             break;
+        case "sense":
+            return `（对方没有说话。对方${cue.what}（见 <sense>）。你就坐在旁边：真有感而发才说一句，不评头论足，不追问；大多时候不用开口，只回〔静默〕。）`;
     }
     if (mustSpeak(cue)) return `（对方没有说话。${why}这次一定要开口，一两句就好，不要只回〔静默〕。）`;
     return `（对方没有说话。${why}这是你主动开口的时机：想说就说一两句，也可以问问心事里记着的事；不必开口就只回〔静默〕。）`;

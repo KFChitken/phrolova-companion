@@ -35,7 +35,9 @@ export interface CoreDeps {
      * Lines about her life beside you for the <context> block (focus time, tonight's bedtime, her promises, what she
      * means to tell you). `cue` is why she speaks first, or null when you wrote to her.
      */
-    lifeContext?: (cue: ProactiveCue | null) => string[];
+    lifeContext?: (cue: ProactiveCue | null, viaPhone: boolean) => string[];
+    /** Songs you played that she may remember in her diary */
+    listened?: () => string[];
     /** Things she asked the program to do in a reply's tags (keep a reminder, a bedtime …) */
     onCommands?: (commands: LifeCommand[], turnId: number) => void;
     /** She tagged a sentence 「分享」: the link to show under it (null when there is nothing to share) */
@@ -220,7 +222,13 @@ export class ChatCore {
         const provider = this.deps.getProvider();
         if (!provider) return Promise.resolve();
         const model = this.deps.getSettings().memoryModel;
-        this.consolidating = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null)
+        let listened: string[] = [];
+        try {
+            listened = this.deps.listened?.() ?? [];
+        } catch (err) {
+            this.deps.log?.(`[记忆] 读听过的歌出错：${(err as Error).message}`);
+        }
+        this.consolidating = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened)
             .then((done) => {
                 if (done) {
                     this.deps.ledger.add(costOf(model, done.usage));
@@ -528,7 +536,7 @@ export class ChatCore {
             oldDiaries,
             pastEntries,
             teased: this.teasedRecently(),
-            life: this.lifeLines(cue),
+            life: this.lifeLines(cue, source === "phone"),
             seen
         });
         this.pokes = 0;
@@ -552,9 +560,9 @@ export class ChatCore {
         }
     }
 
-    private lifeLines(cue: ProactiveCue | null): string[] {
+    private lifeLines(cue: ProactiveCue | null, viaPhone: boolean): string[] {
         try {
-            return this.deps.lifeContext?.(cue) ?? [];
+            return this.deps.lifeContext?.(cue, viaPhone) ?? [];
         } catch (err) {
             this.deps.log?.(`[对话] 读取当下情况出错：${(err as Error).message}`);
             return [];

@@ -31,8 +31,10 @@ describe("where her avatar pictures come from", () => {
     it("asks the wiki for the pictures on her page, and Commons for things she likes", () => {
         const o = new URL(officialUrl());
         expect(`${o.origin}${o.pathname}`).toBe(OFFICIAL_API);
-        expect(o.searchParams.get("titles")).toBe("弗洛洛");
-        expect(o.searchParams.get("generator")).toBe("images");
+        expect(OFFICIAL_API).toBe("https://wiki.biligame.com/wutheringwaves/api.php"); // /mc is Minecraft's
+        expect(o.searchParams.get("generator")).toBe("search");
+        expect(o.searchParams.get("gsrsearch")).toBe("弗洛洛");
+        expect(o.searchParams.get("gsrnamespace")).toBe("6");
         const c = new URL(commonsUrl("white lilies"));
         expect(`${c.origin}${c.pathname}`).toBe(COMMONS_API);
         expect(c.searchParams.get("gsrsearch")).toBe("filetype:bitmap white lilies");
@@ -65,6 +67,25 @@ describe("where her avatar pictures come from", () => {
         expect(official.map((o) => o.title)).toContain("弗洛洛-场景");
         expect(official.map((o) => o.title)).not.toContain("弗洛洛-技能图标");
         expect(chooseCommons([c("Nude study"), c("Panorama", 4000, 600), c("Violin")], 5, () => 0.5).map((o) => o.title)).toEqual(["Violin"]);
+    });
+
+    it("the 鸣潮 wiki's own files: her portrait and her avatar, not the skill icons", () => {
+        const file = (title: string, width: number, height: number) => ({ title: `文件:${title}.png`, imageinfo: [info(`https://patchwiki.biligame.com/images/wutheringwaves/${width}.png`, { width, height })] });
+        const answer = {
+            batchcomplete: true,
+            query: {
+                pages: [
+                    file("角色 弗洛洛 立绘", 1622, 2078),
+                    file("角色 弗洛洛 头像", 256, 256),
+                    file("技能 弗洛洛 共鸣解放", 128, 128),
+                    file("弗洛洛共鸣链1", 128, 128),
+                    { title: "文件:角色 弗洛洛 珍贵之物 01.png" } // not uploaded yet: no imageinfo
+                ]
+            }
+        };
+        const picked = chooseOfficial(parseImagePages(answer, "official"), 4, () => 0.5);
+        expect(picked.map((p) => p.title).sort()).toEqual(["角色 弗洛洛 头像", "角色 弗洛洛 立绘"]);
+        expect(picked[0]!.license).toBe("官方图，只在这台电脑上用");
     });
 
     it("cuts a square around the point she chose, inside the picture", () => {

@@ -36,7 +36,8 @@ export const AVATAR_DIR = "头像";
 export const AVATAR_RECORD = "记录.json";
 export const SIGNATURE_FILE = "我的签名.txt";
 
-export const OFFICIAL_API = "https://wiki.biligame.com/mc/api.php";
+/** B站's 鸣潮 wiki (/mc there is Minecraft's) */
+export const OFFICIAL_API = "https://wiki.biligame.com/wutheringwaves/api.php";
 export const COMMONS_API = "https://commons.wikimedia.org/w/api.php";
 
 /** Commons searches for things she likes (English finds far more there) */
@@ -93,9 +94,18 @@ export interface ImageTools {
 
 const query = (base: string, params: Record<string, string>): string => `${base}?${new URLSearchParams({ format: "json", formatversion: "2", ...params })}`;
 
-/** Every picture on her page of the game's wiki (a MediaWiki), with a ~640 px version */
+/** The game wiki's files with her name in them (a MediaWiki file search: 角色 弗洛洛 立绘 / 头像 …), with a ~640 px version */
 export function officialUrl(): string {
-    return query(OFFICIAL_API, { action: "query", generator: "images", titles: "弗洛洛", gimlimit: "200", prop: "imageinfo", iiprop: "url|size|mime", iiurlwidth: "640" });
+    return query(OFFICIAL_API, {
+        action: "query",
+        generator: "search",
+        gsrsearch: "弗洛洛",
+        gsrnamespace: "6",
+        gsrlimit: "50",
+        prop: "imageinfo",
+        iiprop: "url|size|mime",
+        iiurlwidth: "640"
+    });
 }
 
 export function commonsUrl(search: string): string {

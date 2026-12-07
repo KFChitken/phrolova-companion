@@ -173,6 +173,26 @@
       .old-avatars button:hover { border-color: var(--accent); }
       .old-avatars img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
+      /* ---- what she can see ---- */
+      #eyes { padding: 0 0 18px; }
+      #eyes .body { padding: 6px 16px 0; }
+      .layer-value { display: block; margin-top: 3px; font-size: 12.5px; color: var(--accent); overflow-wrap: anywhere; }
+      .layer-value.muted { color: var(--dim); }
+      .layer-value.warn { color: #d9822b; }
+      .layer-value:empty { display: none; }
+      .row.sub { padding-left: 28px; }
+      .eye-intro {
+        margin: 10px 0 0; padding: 12px; border-radius: 12px; border: 1px solid var(--accent);
+        background: linear-gradient(135deg, rgba(47, 107, 255, 0.08), rgba(25, 181, 255, 0.06)); font-size: 13px;
+      }
+      .eye-intro .proposal-actions { margin-top: 10px; }
+      .never { width: 100%; box-sizing: border-box; resize: vertical; font: 12.5px/1.5 var(--mono); }
+      .sent-item { display: flex; gap: 10px; align-items: flex-start; }
+      .sent-item .when { font: 12px/1.5 var(--mono); color: var(--dim); white-space: nowrap; }
+      .sent-item .what { flex: 1; min-width: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .listened { font-size: 12px; color: var(--dim); }
+      .listened:empty { display: none; }
+
       /* ---- the snooze bar at bedtime ---- */
       html.snooze, html.snooze body { background: transparent; overflow: hidden; }
       #snooze { padding: 8px; }
@@ -296,6 +316,92 @@
           </div>
         </div>
         <div class="msgline" id="memory-msg"></div>
+      </div>
+    </section>
+
+    <section id="eyes" hidden>
+      <header>
+        <div class="avatar">弗</div>
+        <div class="who">
+          <div class="name">她能看到的</div>
+          <div class="sub" id="eyes-sub">全部默认关；她开口时，才把这一刻的情况随那句话发给 Claude</div>
+        </div>
+      </header>
+      <div class="body">
+        <div class="footnote" id="eyes-unsupported" hidden>只有 macOS 上能用。</div>
+        <div class="group" style="margin-top: 12px">
+          <div class="row">
+            <div class="label" id="eyes-state">她现在什么都看不到</div>
+            <button class="btn" id="eyes-pause">暂停 1 小时</button>
+          </div>
+        </div>
+
+        <div class="section-title">她能知道什么</div>
+        <div class="group">
+          <div class="row" data-layer="app">
+            <div class="label">你在用哪个 App<span class="note" data-note="app"></span><span class="layer-value" id="val-app"></span></div>
+            <label class="switch"><input type="checkbox" id="layer-app" /><span></span></label>
+          </div>
+          <div class="row" data-layer="spotify">
+            <div class="label">Spotify 在放的歌<span class="note" data-note="spotify"></span><span class="layer-value" id="val-spotify"></span></div>
+            <label class="switch"><input type="checkbox" id="layer-spotify" /><span></span></label>
+          </div>
+          <div class="row sub" id="lyrics-row">
+            <div class="label">也查歌词<span class="note">知道你听到哪一句。歌名和歌手会发给免费的歌词库 LRCLIB。</span><span class="layer-value" id="val-lyric"></span></div>
+            <label class="switch"><input type="checkbox" id="sense-lyrics" /><span></span></label>
+          </div>
+          <div class="row" data-layer="nowPlaying">
+            <div class="label">别的播放器在放什么<span class="note" data-note="nowPlaying"></span><span class="layer-value" id="val-nowPlaying"></span></div>
+            <label class="switch"><input type="checkbox" id="layer-nowPlaying" /><span></span></label>
+          </div>
+          <div class="row" data-layer="browser">
+            <div class="label">浏览器当前标签<span class="note" data-note="browser"></span><span class="layer-value" id="val-browser"></span></div>
+            <label class="switch"><input type="checkbox" id="layer-browser" /><span></span></label>
+          </div>
+          <div class="row sub" id="safari-row">
+            <div class="label">也看 Safari<span class="note">Safari 的私密窗口认不出来，打开后私密窗口里的标签她也会看到。</span></div>
+            <label class="switch"><input type="checkbox" id="sense-safari" /><span></span></label>
+          </div>
+        </div>
+        <div class="eye-intro" id="eye-intro" hidden>
+          <div id="eye-intro-text"></div>
+          <div class="proposal-actions">
+            <button class="btn" id="eye-intro-no">算了</button>
+            <button class="btn primary" id="eye-intro-yes">打开</button>
+          </div>
+        </div>
+        <div class="footnote" id="eyes-permission"></div>
+        <div class="row" id="perm-row" hidden style="padding: 6px 4px 0">
+          <button class="btn" id="open-privacy">打开「自动化」设置</button>
+        </div>
+
+        <div class="section-title">她什么时候提起</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">她可以主动聊你在听、在看的<span class="note">换歌或开新视频一分钟后，她觉得有话说才说；每小时最多 1 次，算在每天 5 次主动说话里。关着时，她只在你找她聊天时知道。</span></div>
+            <label class="switch"><input type="checkbox" id="sense-proactive" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">记住我常听的歌<span class="note">放了一分钟以上的歌，她写日记时会看到，常听的可能记进「关于你」。关着时，她看到的都不进长期记忆，只有你们聊到的才会。</span><span class="listened" id="listened"></span></div>
+            <label class="switch"><input type="checkbox" id="sense-remember" /><span></span></label>
+          </div>
+        </div>
+
+        <div class="section-title">永远不看</div>
+        <div class="group">
+          <div class="row stack">
+            <div class="label">这些 App<span class="note">名字（按 macOS 显示的）或 bundle id，一行一个</span></div>
+            <textarea class="field never" id="never-apps" rows="4" spellcheck="false"></textarea>
+          </div>
+          <div class="row stack">
+            <div class="label">这些网站<span class="note">一行一个；example.com 包括它的子域名，* 代表任意字符（例如 *bank*）</span></div>
+            <textarea class="field never" id="never-sites" rows="5" spellcheck="false"></textarea>
+          </div>
+        </div>
+        <div class="footnote">无痕窗口一律不看。她只读，不切歌、不点网页、不截图。</div>
+
+        <div class="section-title">今天发给 Claude 的</div>
+        <div class="group" id="sent-list"></div>
       </div>
     </section>
 
@@ -434,6 +540,14 @@
           </div>
         </div>
         <div class="footnote">官方图归库洛所有，只在这台电脑上当头像；开放图库的图记着作者和授权。图都在记忆文件夹的「头像」里。</div>
+
+        <div class="section-title">她能看到的</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">你在用的 App、在听的歌、在看的网页<span class="note">每一层都默认关，由你一项项打开；菜单栏的眼睛随时显示她此刻能看到什么。</span></div>
+            <button class="btn" id="open-eyes">打开…</button>
+          </div>
+        </div>
 
         <div class="section-title">她的脾气</div>
         <div class="group">

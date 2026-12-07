@@ -110,7 +110,7 @@ export function setupChat(host: ChatHost): ChatFeature {
     // the speech bubble beside her head (its own window, so it never covers her face)
     const bubble = setupBubble(host);
 
-    type WindowKind = "history" | "settings" | "rights";
+    type WindowKind = "history" | "settings" | "rights" | "eyes";
     const windows = new Map<WindowKind, BrowserWindow>();
     const broadcast = (channel: string, payload: unknown): void => {
         for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload);
@@ -150,7 +150,8 @@ export function setupChat(host: ChatHost): ChatFeature {
         getSettings: settings,
         emit,
         getLife: () => host.getConfig().life,
-        lifeContext: (cue) => life?.context(cue) ?? [],
+        lifeContext: (cue, viaPhone) => life?.context(cue, viaPhone) ?? [],
+        listened: () => life?.listened() ?? [],
         onCommands: (commands) => life?.onCommands(commands),
         takeShare: () => life?.takeShare() ?? null,
         onConsolidated: (extras) => life?.onConsolidated(extras),
@@ -178,6 +179,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             }
         },
         openRights: () => openWindow("rights"),
+        openEyes: () => openWindow("eyes"),
         showPet: host.showPet,
         comeOver: () => host.comeOver?.(),
         memoryDir,
@@ -244,7 +246,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             height,
             x,
             y,
-            title: kind === "history" ? "聊天记录 · 弗洛洛" : kind === "rights" ? "她的权利 · 弗洛洛" : "对话设置 · 弗洛洛",
+            title: { history: "聊天记录 · 弗洛洛", rights: "她的权利 · 弗洛洛", eyes: "她能看到的 · 弗洛洛", settings: "对话设置 · 弗洛洛" }[kind],
             useContentSize: true,
             minWidth: 320,
             minHeight: 360,
@@ -335,7 +337,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         memory.ensure();
         void shell.openPath(memoryDir);
     });
-    ipcMain.on("chat:open-window", (_e, kind: WindowKind) => openWindow(kind === "settings" || kind === "rights" ? kind : "history"));
+    ipcMain.on("chat:open-window", (_e, kind: WindowKind) => openWindow(kind === "settings" || kind === "rights" || kind === "eyes" ? kind : "history"));
     ipcMain.handle("chat:consolidate", () => core.consolidateNow());
 
     // ---- speaking first, and the day changing ----
@@ -350,13 +352,17 @@ export function setupChat(host: ChatHost): ChatFeature {
         // bedtime does the 1 AM line's job when it is on; focus time keeps her quiet
         lateNight: !host.getConfig().life.bedtime.enabled,
         quiet: life?.focusing() ?? false,
-        shareReady: (life?.shareReady() ?? false) && status().hasKey && !host.isHidden()
+        shareReady: (life?.shareReady() ?? false) && status().hasKey && !host.isHidden(),
+        sense: life?.senseCue() ?? null
     });
     let lastDay = memory.today();
     const timer = setInterval(() => {
         const decision = scheduler.tick(proactiveInput());
         // telling you what she saw doesn't count toward her daily limit
-        if (decision) core.proactive(decision, { count: decision.reason !== "share" });
+        if (decision) {
+            const turn = core.proactive(decision, { count: decision.reason !== "share" });
+            if (turn !== null && decision.reason === "sense") life?.takeSenseCue();
+        }
         // A new day (4 AM): fold yesterday's talk into memory
         const today = memory.today();
         if (today !== lastDay) {

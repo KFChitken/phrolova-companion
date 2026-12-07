@@ -19,6 +19,8 @@ import { AVATAR_DIR, AvatarKeeper } from "./avatar";
 import { LifeEngine } from "./engine";
 import { electronFetcher, electronImages, fakeFetcher } from "./images";
 import { Outings } from "./outings";
+import { setupSense } from "../sense";
+import type { SenseCue } from "../sense/watcher";
 
 export interface LifeHost {
     getConfig: () => AppConfig;
@@ -30,6 +32,8 @@ export interface LifeHost {
     busy: () => boolean;
     logEvent: (text: string) => void;
     openRights: () => void;
+    /** The 「她能看到的」 panel */
+    openEyes: () => void;
     /** Clicking a notification with nothing else to do */
     showPet: () => void;
     /** Move over to the middle of the screen (bedtime) */
@@ -49,8 +53,15 @@ export interface LifeHost {
 }
 
 export interface LifeFeature {
-    /** Lines for the <context> block (`cue`: why she speaks first, or null when you wrote) */
-    context: (cue: ProactiveCue | null) => string[];
+    /** Lines for the <context> block (`cue`: why she speaks first, or null when you wrote; `viaPhone`: you wrote
+     *  from the phone, so what is on the Mac's screen is not yours right now) */
+    context: (cue: ProactiveCue | null, viaPhone?: boolean) => string[];
+    /** A new song or video she may bring up herself (「她能看到的」, when you let her) */
+    senseCue: () => SenseCue | null;
+    /** She was given it */
+    takeSenseCue: () => void;
+    /** Songs you played that she may remember (when 「记住我常听的歌」 is on) */
+    listened: () => string[];
     onCommands: (commands: LifeCommand[]) => void;
     onChatEvent: (e: ChatEvent) => void;
     /** She has something from today's outing to tell you */
@@ -368,11 +379,29 @@ export function setupLife(host: LifeHost): LifeFeature {
         void shell.openPath(target);
     });
 
+    // ---------- 「她能看到的」 ----------
+
+    const sense = setupSense({
+        getConfig: host.getConfig,
+        saveConfig: host.saveConfig,
+        userData: host.userData,
+        fake: host.fakeWeb,
+        openPanel: host.openEyes
+    });
+
     return {
-        context: (cue) => {
+        context: (cue, viaPhone = false) => {
             const now = new Date();
-            return [...engine.context(now), ...(settings().outings.perDay > 0 || cue?.reason === "share" ? outings.context(cue, now) : []), ...avatar.context()];
+            return [
+                ...engine.context(now),
+                ...(settings().outings.perDay > 0 || cue?.reason === "share" ? outings.context(cue, now) : []),
+                ...avatar.context(),
+                ...sense.contextLines(viaPhone)
+            ];
         },
+        senseCue: () => sense.pendingCue(),
+        takeSenseCue: () => sense.takeCue(),
+        listened: () => sense.listened(),
         onCommands: (commands) => {
             if (commands.some((c) => c.kind === "new_avatar") && avatar.request()) void avatar.pick("asked");
             engine.onCommands(
@@ -395,7 +424,10 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         shareReady: () => settings().outings.perDay > 0 && outings.shareReady(),
         takeShare: () => outings.takeShare(),
-        onConsolidated: (extras) => avatar.applyConsolidation(extras),
+        onConsolidated: (extras) => {
+            avatar.applyConsolidation(extras);
+            sense.clearListened();
+        },
         signature: () => avatar.signature(),
         profile: () => avatar.view(),
         settings,
@@ -424,7 +456,7 @@ export function setupLife(host: LifeHost): LifeFeature {
                     click: (item) => engine.setSkipTonight(item.checked, new Date())
                 });
             }
-            items.push({ label: "她的权利…", click: () => host.openRights() });
+            items.push({ label: "她的权利…", click: () => host.openRights() }, ...sense.menuItems());
             return items;
         },
         test: {
@@ -436,6 +468,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         dispose: () => {
             outings.dispose();
+            sense.dispose();
             clearInterval(timer);
             clearTimeout(first);
             if (screenOffTimer) clearTimeout(screenOffTimer);

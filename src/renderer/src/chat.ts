@@ -5,6 +5,7 @@ import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry, MEMORY_MOD
 import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
+import { setupEyes } from "./eyes";
 import { setupRights, setupSnooze, showAvatar } from "./rights";
 
 declare global {
@@ -435,5 +436,6 @@ function setupSettings(): void {
 if (location.hash !== "#snooze") setupProfile();
 if (location.hash === "#settings") setupSettings();
 else if (location.hash === "#rights") setupRights();
+else if (location.hash === "#eyes") setupEyes();
 else if (location.hash === "#snooze") setupSnooze();
 else setupHistory();
