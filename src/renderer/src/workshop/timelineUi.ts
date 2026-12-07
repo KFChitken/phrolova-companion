@@ -602,17 +602,26 @@ export class TimelineUi {
         this.drawHead();
     }
 
-    /** Open a motion from a file on the selected person: everyone plays from the start; nothing goes into her keyframes */
-    async openFileMotion(name: string, animation: MmdAnimation, faces: string[] = []): Promise<void> {
-        const a = this.deps.selected();
+    /**
+     * Open a motion from a file on someone (the selected person): everyone plays from the start (unless `play` is
+     * false: several are being opened); nothing goes into her keyframes
+     */
+    async openFileMotion(motion: FileMotion, a: Actor | null = this.deps.selected(), play = true): Promise<void> {
         if (!a?.rig) return;
         this.pause();
         this.stopFileMotion(a);
-        a.fileMotion = { name, animation, ...(faces.length ? { faces } : {}) };
+        a.fileMotion = motion.faces?.length ? motion : { ...motion, faces: undefined };
         this.frame = 0;
         this.selected = null;
-        this.attach(a, animation, true);
+        this.attach(a, motion.animation, true);
         this.render();
+        if (play) await this.play();
+    }
+
+    /** Everyone from the start, playing (after a combo is put on the stage) */
+    async restart(): Promise<void> {
+        this.pause();
+        this.frame = 0;
         await this.play();
     }
 

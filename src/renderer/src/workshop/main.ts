@@ -12,6 +12,7 @@ import { groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
 import { newCastMember, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
 import { type Actor, Cast } from "./cast";
+import { Combos } from "./combo";
 import { PoseEditor } from "./editor";
 import { PoseGizmo } from "./gizmo";
 import { Library, nameList } from "./library";
@@ -354,7 +355,24 @@ async function start(): Promise<void> {
         }
     };
 
-    const library = new Library({
+    const combos: Combos = new Combos({
+        api,
+        scene,
+        cast,
+        editor,
+        timeline,
+        media,
+        frameAll: () => frame("all"),
+        modelsChanged: (m) => {
+            models = m;
+            fillModels();
+            cast.renderBar();
+        },
+        thumbnail: (): Promise<Uint8Array | undefined> => library.thumbnail(),
+        showTimeline: () => showTimeline(true)
+    });
+
+    const library: Library = new Library({
         api,
         scene,
         rig: () => cast.rig,
@@ -382,7 +400,9 @@ async function start(): Promise<void> {
         },
         media,
         showTimeline: () => showTimeline(true),
-        screenshot
+        screenshot,
+        cast,
+        combos
     });
 
     // ---------- the pose follows the editor ----------
@@ -785,6 +805,7 @@ async function start(): Promise<void> {
         panels,
         timeline,
         library,
+        combos,
         media,
         settings,
         openModel,

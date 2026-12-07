@@ -590,23 +590,24 @@ export function normalizeWorkshop(raw: unknown): WorkshopSettings {
 
 // ---------- the library folder (~/Documents/弗洛洛工坊/) ----------
 
-export type LibraryKind = "pose" | "motion" | "preset" | "shot";
+export type LibraryKind = "pose" | "motion" | "combo" | "preset" | "shot";
 
-export const LIBRARY_FOLDERS: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", preset: "预设", shot: "截图" };
-export const LIBRARY_EXT: Record<LibraryKind, string> = { pose: ".vpd", motion: ".vmd", preset: ".json", shot: ".png" };
+export const LIBRARY_FOLDERS: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", combo: "组合", preset: "预设", shot: "截图" };
+export const LIBRARY_EXT: Record<LibraryKind, string> = { pose: ".vpd", motion: ".vmd", combo: ".json", preset: ".json", shot: ".png" };
 export const LIBRARY_KINDS = Object.keys(LIBRARY_FOLDERS) as LibraryKind[];
 export const isLibraryKind = (v: unknown): v is LibraryKind => typeof v === "string" && v in LIBRARY_FOLDERS;
 
 /**
  * What each tab lists. Poses are also shared as one-frame .vmd files, so the 姿势 tab shows .vmd too (one that turns
- * out to be a whole motion just plays).
+ * out to be a whole motion just plays). A combo is a .json right in 组合 (the folder of the same name beside it holds
+ * its people's own files, and is not listed).
  */
-export const LIBRARY_LIST_EXT: Record<LibraryKind, readonly string[]> = { pose: [".vpd", ".vmd"], motion: [".vmd"], preset: [".json"], shot: [".png"] };
+export const LIBRARY_LIST_EXT: Record<LibraryKind, readonly string[]> = { pose: [".vpd", ".vmd"], motion: [".vmd"], combo: [".json"], preset: [".json"], shot: [".png"] };
 /**
  * How many folders deep poses and motions are looked for: a download unzips into a folder (often with folders
  * inside: a big pack sorts its poses by kind), and it should show up as it is, dropped into 姿势 / 动作.
  */
-export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 8, motion: 8, preset: 0, shot: 0 };
+export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 8, motion: 8, combo: 0, preset: 0, shot: 0 };
 /** Pictures a pack may ship beside a pose (same name): the workshop's own .png first, then a pack's .jpg */
 export const THUMB_EXT = [".png", ".jpg", ".jpeg"] as const;
 

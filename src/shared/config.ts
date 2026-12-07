@@ -1,6 +1,7 @@
 // .ts extensions: the Node test runner loads these files directly
 import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, MEMORY_MODELS } from "./chat.ts";
 import { type ChestMode, type ChestStrength, isChestMode, isChestStrength } from "./chest.ts";
+import type { ModelExtent } from "./fit.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
@@ -27,6 +28,8 @@ export interface AppConfig {
     renderStyle: RenderStyle;
     /** Per-model overrides, keyed by PMX path; anything not set falls back to the shared settings above */
     modelSettings: Record<string, ModelSettings>;
+    /** How far each model reaches, as last measured (not a setting: the pet window is sized to it, see shared/fit.ts) */
+    modelExtents: Record<string, ModelExtent>;
     /** Which way she faces, in degrees: 0 = facing the screen, positive = her face turns toward the right of the screen */
     rotation: number;
     /** After being dropped she falls onto the window below her, or onto the bottom of the screen */
@@ -90,9 +93,10 @@ export function removeModel(config: AppConfig, path: string): AppConfig {
     if (index < 0) return config;
     const models = config.models.filter((m) => m.path !== path);
     const { [path]: _removed, ...modelSettings } = config.modelSettings;
+    const { [path]: _extent, ...modelExtents } = config.modelExtents ?? {};
     let currentModel = config.currentModel;
     if (currentModel === path) currentModel = (models[index] ?? models[index - 1])?.path ?? null;
-    return { ...config, models, modelSettings, currentModel };
+    return { ...config, models, modelSettings, modelExtents, currentModel };
 }
 
 export type RenderStyle = "mmd" | "snowbreak";
@@ -138,6 +142,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     armPose: { ...ARM_PRESETS[0]!.pose },
     renderStyle: "mmd",
     modelSettings: {},
+    modelExtents: {},
     rotation: 0,
     dropToSurface: true,
     hideShortcut: "Control+Alt+P",

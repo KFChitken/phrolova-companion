@@ -15,11 +15,14 @@ import type {
     SendMeta
 } from "../shared/chat";
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
+import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
+import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
+import type { FolderParts } from "../shared/dancers";
 import type { LibraryKind, LibraryListing, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
@@ -83,6 +86,8 @@ interface WorkshopFile {
     data: Uint8Array;
     sidecar: Record<string, unknown> | null;
     companions: StageCompanion[];
+    /** The file itself, for a combo to point at */
+    ref: string;
 }
 
 /** The workshop window (工坊). Its files live in ~/Documents/弗洛洛工坊/; the main process keeps them inside it. */
@@ -116,6 +121,17 @@ const workshop = {
         opts: { sidecar?: unknown; thumb?: Uint8Array; overwrite?: boolean } = {}
     ): Promise<{ name: string } | { error: string }> => ipcRenderer.invoke("workshop:write", kind, name, data, opts),
     exists: (kind: LibraryKind, name: string): Promise<boolean> => ipcRenderer.invoke("workshop:exists", kind, name),
+    /** The dancers' files of a folder of 姿势 / 动作 (for 「一键分给大家」), or null when it is not one dance's */
+    parts: (kind: "pose" | "motion", folder: string): Promise<FolderParts | null> => ipcRenderer.invoke("workshop:parts", kind, folder),
+    /** 存组合: the combo (files it points at by ref), each person's own files and a picture */
+    saveCombo: (
+        name: string,
+        combo: ComboFile,
+        own: ComboOwnFile[],
+        opts: { thumb?: Uint8Array; overwrite?: boolean } = {}
+    ): Promise<{ name: string } | { error: string }> => ipcRenderer.invoke("workshop:save-combo", name, combo, own, opts),
+    /** A combo of the library (`file` as listed), ready to put on the stage */
+    readCombo: (file: string): Promise<OpenedCombo | null> => ipcRenderer.invoke("workshop:read-combo", file),
     /** `file`: a listed file, or a folder being browsed (opens it in Finder) */
     reveal: (kind: LibraryKind, file?: string): void => ipcRenderer.send("workshop:reveal", kind, file),
     /** Asks first; moves the file (and its .json / .png / .jpg) to the Trash, never deletes it */
@@ -191,6 +207,13 @@ const api = {
     reportStatus: (status: PetStatus): void => ipcRenderer.send("status:report", status),
     /** Where her feet are in the window and how big a scene unit is, for falling and landing */
     reportMetrics: (m: { footRatio: number; worldPerPx: number }): void => ipcRenderer.send("pet:metrics", m),
+    /** How far the model reaches (posed), so the window can grow around wings, crowns, long hair */
+    reportExtent: (e: ModelExtent): void => ipcRenderer.send("pet:extent", e),
+    /** The part of the scene the window shows now (null = the plain framing) */
+    getPetFrame: (): Promise<PetFrame | null> => ipcRenderer.invoke("pet:get-frame"),
+    onPetFrame: (cb: (frame: PetFrame | null) => void): void => {
+        ipcRenderer.on("pet:frame", (_e, frame: PetFrame | null) => cb(frame));
+    },
     /** She finished turning: save the angle */
     reportRotation: (degrees: number): void => ipcRenderer.send("rotation:report", degrees),
     /** Fade-out finished: the main process can hide the window */
@@ -199,8 +222,8 @@ const api = {
         ipcRenderer.on("pet:rotate-to", (_e, degrees: number) => cb(degrees));
     },
     /** The window moved (screen position of its top-left corner) */
-    onPos: (cb: (p: { x: number; y: number }) => void): void => {
-        ipcRenderer.on("pet:pos", (_e, p: { x: number; y: number }) => cb(p));
+    onPos: (cb: (p: { x: number; y: number; jump?: boolean }) => void): void => {
+        ipcRenderer.on("pet:pos", (_e, p: { x: number; y: number; jump?: boolean }) => cb(p));
     },
     onAir: (cb: (on: boolean) => void): void => {
         ipcRenderer.on("pet:air", (_e, on: boolean) => cb(on));

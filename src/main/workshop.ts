@@ -6,7 +6,9 @@ import { existsSync, readFileSync, statSync, watch, writeFileSync, type FSWatche
 import { basename, dirname, extname, join, resolve } from "node:path";
 
 import { isChestMode, isChestStrength, type ChestMode, type ChestStrength } from "../shared/chest";
+import { type ComboOwnFile, mapLinks, normalizeCombo, type OpenedCombo } from "../shared/combo";
 import { type AppConfig, type ArmPose, armPoseFor, chestFor } from "../shared/config";
+import type { FolderParts } from "../shared/dancers";
 import {
     AUDIO_EXTS,
     isLibraryKind,
@@ -18,10 +20,12 @@ import {
     type WorkshopSettings,
     type WorkshopState
 } from "../shared/workshop";
+import { comboFolder, fileOfSpot, LINK_EXTS, readCombo, readOwnFile, spotOf, writeCombo } from "./workshopCombo";
 import {
     besideFile,
     ensureLibrary,
     findCompanions,
+    folderParts,
     kindFolder,
     libraryEntry,
     libraryFile,
@@ -69,6 +73,8 @@ export interface WorkshopFile {
     sidecar: Record<string, unknown> | null;
     /** For a motion: the camera, face file and music in its folder (a dance's set) */
     companions: StageCompanion[];
+    /** The file itself, for a combo to point at (read back with workshop:companion) */
+    ref: string;
 }
 
 /** Music can be long (a WAV of a whole song): this much at most */
@@ -263,7 +269,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         try {
             const data = new Uint8Array(readFileSync(file));
             const companions = kind === "motion" && pair ? findCompanions(file, top).map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) })) : [];
-            return { kind, name, data, sidecar: readSidecar(file, kind), companions };
+            return { kind, name, data, sidecar: readSidecar(file, kind), companions, ref: companionRef(file) };
         } catch {
             return null;
         }
@@ -356,7 +362,8 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
                 return null;
             }
         }
-        if (kind === "shot") return null;
+        // screenshots are shown in Finder; combos open with workshop:read-combo
+        if (kind === "shot" || kind === "combo") return null;
         const top = resolve(kindFolder(libraryDir(), kind));
         return readFile(file, basename(file, extname(file)), dirname(file) !== top, top);
     });
@@ -404,6 +411,71 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
             }
         }
     );
+    /** The dancers' files of a folder of 姿势 / 动作 (「一键分给大家」), or null when it is not one dance's */
+    ipcMain.handle("workshop:parts", (_e, kind: unknown, folder: unknown): FolderParts | null => {
+        if ((kind !== "pose" && kind !== "motion") || typeof folder !== "string") return null;
+        return folderParts(libraryDir(), kind, folder);
+    });
+    /**
+     * 存组合: the combo (pointing at dances, cameras and music by the refs the window was given) and each person's own
+     * files. An old combo of that name is replaced (its folder goes to the Trash first).
+     */
+    ipcMain.handle(
+        "workshop:save-combo",
+        async (_e, typed: unknown, draft: unknown, own: unknown, opts: { thumb?: unknown; overwrite?: boolean } = {}): Promise<{ name: string } | { error: string }> => {
+            const combo = normalizeCombo(draft);
+            if (!combo || !Array.isArray(own)) return { error: "bad request" };
+            const root = libraryDir();
+            try {
+                ensureLibrary(root);
+                const name = newFileName(root, "combo", String(typed ?? ""), !!opts.overwrite);
+                const dir = comboFolder(root, name);
+                if (!dir) return { error: "bad name" };
+                if (existsSync(dir)) await shell.trashItem(dir);
+                const onDisk = mapLinks(combo, (link) => {
+                    const file = "ref" in link.at ? companionFiles.get(link.at.ref) : undefined;
+                    return file ? { name: link.name, at: spotOf(root, file) } : null;
+                });
+                const files = own.filter((f): f is ComboOwnFile => !!f && typeof f === "object" && (f as ComboOwnFile).data instanceof Uint8Array);
+                writeCombo(root, name, onDisk, files, opts.thumb instanceof Uint8Array ? opts.thumb : undefined);
+                return { name };
+            } catch (e) {
+                return { error: e instanceof Error ? e.message : String(e) };
+            }
+        }
+    );
+    /** A combo, with each person's own files and refs for what it points at; models it needs become readable */
+    ipcMain.handle("workshop:read-combo", (_e, rel: unknown): OpenedCombo | null => {
+        if (typeof rel !== "string") return null;
+        const root = libraryDir();
+        const found = readCombo(root, rel);
+        if (!found) return null;
+        const missing: string[] = [];
+        const wardrobe = new Set(deps.getConfig().models.map((m) => m.path));
+        let modelsChanged = false;
+        const people = found.combo.people.filter((p) => {
+            const ok = /\.(pmx|pmd)$/i.test(p.model) && existsSync(p.model);
+            if (!ok) missing.push(`模型「${basename(p.model, extname(p.model))}」`);
+            else if (!wardrobe.has(p.model) && !settings.extraModels.includes(p.model)) {
+                // a model opened only in the workshop when the combo was saved: readable again, as if picked
+                settings.extraModels = [p.model, ...settings.extraModels].slice(0, 16);
+                modelsChanged = true;
+            }
+            return ok;
+        });
+        if (!people.length) return { name: found.name, combo: { ...found.combo, people: [] }, files: [], missing, models: null };
+        if (modelsChanged) saveSoon();
+        const combo = mapLinks({ ...found.combo, people, selected: Math.min(found.combo.selected, people.length - 1) }, (link, role) => {
+            const file = fileOfSpot(root, link.at, LINK_EXTS[role]);
+            if (!file) {
+                missing.push(`「${link.name}」`);
+                return null;
+            }
+            return { name: link.name, at: { ref: companionRef(file) }, ext: extname(file).toLowerCase() };
+        });
+        const files = people.map((p) => ({ pose: readOwnFile(found.dir, p.pose, "pose"), keys: readOwnFile(found.dir, p.keys, "motion") }));
+        return { name: found.name, combo, files, missing, models: modelsChanged ? models() : null };
+    });
     ipcMain.handle("workshop:exists", (_e, kind: unknown, typed: unknown): boolean => {
         if (!isLibraryKind(kind) || typeof typed !== "string") return false;
         const file = libraryFile(libraryDir(), kind, newFileName(libraryDir(), kind, typed, true));
@@ -437,6 +509,8 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         if (answer.response !== 0) return false;
         // the file and the workshop's own .json / .png beside it; never deleted for good
         const extra = kind === "pose" || kind === "motion" ? ([".json", ".png", ".jpg", ".jpeg"] as const).map((ext) => besideFile(file, ext)) : [];
+        // a combo: its picture and the folder of its people's own files
+        if (kind === "combo") extra.push(besideFile(file, ".png"), file.slice(0, file.length - ".json".length));
         for (const f of [file, ...extra]) {
             if (f && existsSync(f)) await shell.trashItem(f);
         }

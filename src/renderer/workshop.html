@@ -65,6 +65,7 @@
       .tabs { display: flex; gap: 2px; padding: 6px 6px 0; border-bottom: 1px solid var(--line); }
       .tabs button { border: none; background: none; border-radius: 6px 6px 0 0; padding: 5px 8px; color: var(--dim); border-bottom: 2px solid transparent; }
       .tabs button.on { color: var(--text); border-bottom-color: var(--accent); background: none; }
+      #lib-tabs button { padding: 5px 6px; }
       #lib-items { flex: 1; overflow: auto; padding: 6px; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: max-content; gap: 6px; align-content: start; }
       .lib-item { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); cursor: pointer; }
       .lib-item:hover { border-color: var(--accent); }
@@ -90,6 +91,8 @@
       #lib-path .crumb.up { font-size: 15px; line-height: 1; padding: 1px 7px 3px; color: var(--text); }
       #lib-path .crumb-sep { color: var(--dim); font-size: 11px; flex: none; }
       #lib-filter { margin: 6px 6px 0; }
+      #lib-assign { margin: 6px 6px 0; padding: 6px 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); color: var(--text); font-size: 12px; text-align: left; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+      #lib-assign:hover { filter: brightness(1.08); }
       .lib-empty { grid-column: 1 / -1; color: var(--dim); padding: 12px 4px; font-size: 12px; }
       #lib-save { border-top: 1px solid var(--line); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
       #lib-save .row { display: flex; gap: 6px; }
@@ -257,11 +260,13 @@
         <div class="tabs" id="lib-tabs">
           <button data-kind="pose">姿势</button>
           <button data-kind="motion">动作</button>
+          <button data-kind="combo" title="整个台子：谁站哪、什么姿势、跳什么、镜头和音乐">组合</button>
           <button data-kind="preset">预设</button>
           <button data-kind="shot">截图</button>
         </div>
         <div id="lib-path" hidden></div>
         <input id="lib-filter" type="search" placeholder="在这个文件夹里按名字找" hidden />
+        <button id="lib-assign" hidden></button>
         <div id="lib-items"></div>
         <div id="lib-save">
           <div class="row"><input id="lib-name" type="text" placeholder="名字" /><button id="lib-save-btn" class="primary">存</button></div>
