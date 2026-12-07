@@ -11,6 +11,7 @@ import { isModelExtent, type ModelExtent } from "../shared/fit";
 import {
     type IdleClip,
     idleClipsFrom,
+    type IdleRoom,
     IDLE_FOLDERS,
     IDLE_LOOKS,
     IDLE_MUSIC,
@@ -35,6 +36,8 @@ export interface IdleHost {
     refit: () => void;
     /** The single standing motion changed (the older menu item): load her again */
     reloadPet: () => void;
+    /** Where her feet are on the screen (px) and the work area of that screen; null without a pet window */
+    feet: () => { x: number; y: number; workArea: { x: number; y: number; width: number; height: number } } | null;
 }
 
 export interface IdleFeature {
@@ -167,6 +170,14 @@ export function setupIdle(host: IdleHost): IdleFeature {
         host.refit();
     });
 
+    // the room around her on the screen, for a dance's stage
+    ipcMain.handle("idle:room", (): IdleRoom | null => {
+        const f = host.feet();
+        if (!f) return null;
+        const a = f.workArea;
+        return { left: Math.max(0, f.x - a.x), right: Math.max(0, a.x + a.width - f.x), up: Math.max(0, f.y - a.y), width: a.width, height: a.height };
+    });
+
     // how long you have been away from the keyboard and mouse, and whether to keep quiet
     let fakeEnv: { idleSec?: number; quiet?: boolean } | null = null;
     const env = (): void => {
@@ -250,6 +261,12 @@ export function setupIdle(host: IdleHost): IdleFeature {
                         type: "checkbox",
                         checked: s.big === "auto",
                         click: (item) => change({ big: item.checked ? "auto" : "manual" })
+                    },
+                    {
+                        label: "跳舞时走位（给她一块舞台）",
+                        type: "checkbox",
+                        checked: s.stage,
+                        click: (item) => change({ stage: item.checked })
                     },
                     {
                         label: "跳舞时放音乐",

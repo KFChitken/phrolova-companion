@@ -441,7 +441,7 @@ try {
         // no gesture of her own in the middle of the checks below
         await idle("i.debug.planner.nextGesture = Infinity");
         const labels = JSON.stringify(await h("return h.menuLabels()"));
-        check(labels.includes("做个小动作") && labels.includes("指挥 / 跳支舞") && labels.includes("待机") && labels.includes("走来走去 ♪"), "the menu has 做个小动作, 指挥 / 跳支舞 (with the dance and its song) and 待机");
+        check(labels.includes("做个小动作") && labels.includes("指挥 / 跳支舞") && labels.includes("待机") && labels.includes("走来走去 ♪") && labels.includes("给她一块舞台"), "the menu has 做个小动作, 指挥 / 跳支舞 (with the dance and its song), 待机 and her stage");
 
         // she looks at the mouse only when it comes near
         let st = await h("return h.state()");
@@ -519,6 +519,55 @@ try {
         const after = await h("return h.state()");
         check(after.bounds.width === before.width && after.bounds.height === before.height, `and the window gives the room back (${after.bounds.width}x${after.bounds.height})`);
         check((await idle("return i.debug.music()")) === null, "the song stops");
+
+        // her stage: the steps taken out of the dance move her whole model instead, as far as the screen lets her
+        // (走来走去 goes 7 to the right at 1/4 and 7 to the left at 3/4); the window stays centred where she stands
+        const danceName = "act:big:跳舞/走来走去.vmd";
+        const stageAt = (f) =>
+            idle(
+                "const d = i.debug; d.mixer.seek(a[0], a[1]); return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(d.stage()))))",
+                [danceName, f]
+            );
+        await h("h.idle.ask(a)", "big:跳舞/走来走去.vmd");
+        await waitPlaying((p) => p === danceName);
+        await idle("i.debug.planner.action.until = Infinity; i.debug.mixer.play(a, { rate: 0, run: true })", danceName);
+        await sleep(1500);
+        const onStage = await h("return h.state()");
+        const room = await run.app.evaluate(({ screen }, b) => {
+            const a = screen.getDisplayMatching(b).workArea;
+            const axis = b.x + b.width / 2;
+            return { left: axis - a.x, right: a.x + a.width - axis };
+        }, onStage.bounds);
+        const atLeft = await stageAt(0.75);
+        const atRight = await stageAt(0.25);
+        check(
+            atLeft.fit && atLeft.fit.left > 0.5 && near(atLeft.offset[0], -7 * atLeft.fit.left, 0.3) && Math.abs(atLeft.offset[1]) < 0.05,
+            `on her stage she keeps the dance's steps to the side (${atLeft.offset.map((x) => x.toFixed(2)).join(", ")}; keeps ${JSON.stringify(atLeft.fit)})`
+        );
+        check(
+            near(atRight.offset[0], 7 * atRight.fit.right, 0.3) && (room.right < room.left ? atRight.fit.right < atLeft.fit.left : atRight.fit.right >= atLeft.fit.left),
+            `and fewer of them toward the nearer edge of the screen (room ${room.left.toFixed(0)} | ${room.right.toFixed(0)} px: right ${atRight.offset[0].toFixed(2)})`
+        );
+        check(near(onStage.bounds.x + onStage.bounds.width / 2, before.x + before.width / 2, 2), `the window stays centred on her spot (${JSON.stringify(onStage.bounds)})`);
+        await idle("i.interrupt()");
+        let back = null;
+        for (let k = 0; k < 40; k++) {
+            back = await idle("return i.debug.stage()");
+            if (Math.hypot(...back.offset) < 0.05) break;
+            await sleep(250);
+        }
+        check(Math.hypot(...back.offset) < 0.05, `after the dance she glides back to her spot (${back.offset.map((x) => x.toFixed(2)).join(", ")})`);
+        await waitPlaying((p) => p.startsWith("stand:"));
+        await h("h.idle.set(a)", { stage: false });
+        await h("h.idle.ask(a)", "big:跳舞/走来走去.vmd");
+        await waitPlaying((p) => p === danceName);
+        await idle("i.debug.planner.action.until = Infinity; i.debug.mixer.play(a, { rate: 0, run: true })", danceName);
+        const offStage = await stageAt(0.75);
+        check(offStage.fit === null && Math.hypot(...offStage.offset) < 0.05, `with the stage turned off she dances in place (${offStage.offset.map((x) => x.toFixed(2)).join(", ")})`);
+        await idle("i.interrupt()");
+        await waitPlaying((p) => p.startsWith("stand:"));
+        await h("h.idle.set(a)", { stage: true });
+        await sleep(1500);
 
         // on her own: only when you have been away a minute, and not in a meeting
         await idle("i.debug.planner.nextBig = 0");

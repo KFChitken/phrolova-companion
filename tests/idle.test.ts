@@ -21,6 +21,12 @@ import {
     keepInPlace,
     lookWeight,
     pinFollowers,
+    fitStage,
+    onStage,
+    STAGE_MAX_BACK,
+    STAGE_MAX_SCALE,
+    stageLift,
+    travelPath,
     rootWander,
     normalizeIdle,
     PACE,
@@ -81,7 +87,9 @@ test("motions: a dance pack's camera and face files are left out; the workshop's
 
 test("settings: missing or bad values fall back to the defaults", () => {
     assert.deepEqual(normalizeIdle(undefined), DEFAULT_IDLE);
-    assert.deepEqual(normalizeIdle({ look: "sometimes", pace: "lively", big: "manual", music: 3, folder: "  " }), {
+    assert.equal(DEFAULT_IDLE.stage, true, "dances get their stage unless it is turned off");
+    assert.equal(normalizeIdle({ stage: false }).stage, false);
+    assert.deepEqual(normalizeIdle({ look: "sometimes", pace: "lively", big: "manual", music: 3, stage: "no", folder: "  " }), {
         ...DEFAULT_IDLE,
         pace: "lively",
         big: "manual"
@@ -319,6 +327,63 @@ test("the feet follow the centre on models that hold the foot IK under 足IK親 
     assert.deepEqual([...pinFollowers(legs(false), keyed)].sort(), ["右足ＩＫ", "左足ＩＫ"]);
     // a dance that keys 足IK親 as well: only the topmost moves, or the feet would move twice
     assert.deepEqual([...pinFollowers(legs(true), new Set([...keyed, "左足IK親"]))].sort(), ["右足ＩＫ", "左足IK親"]);
+});
+
+test("a travelling dance's steps, frame by frame, root and centre together", () => {
+    const root = track("全ての親", [0, 10], [
+        [0, 0, 0],
+        [2, 5, 0]
+    ]);
+    const center = track("センター", [0, 20], [
+        [0, 1, 0],
+        [0, 1, -4]
+    ]);
+    const foot = track("左足ＩＫ", [0], [[9, 0, 9]]);
+    const path = travelPath([root, center, foot], 20);
+    assert.equal(path.length, 42);
+    assert.deepEqual([path[0], path[1]], [0, 0]);
+    assert.deepEqual([path[20], path[21]], [2, -2], "frame 10: the root's 2 sideways and half the centre's 4 forward");
+    assert.deepEqual([path[40], path[41]], [2, -4]);
+});
+
+test("her stage: travel scaled to the room on the screen, toward you only so far", () => {
+    const her = { reach: 8, top: 22 };
+    const depth = 40;
+    const roomy = { left: 40, right: 40, up: 60 };
+    // a small dance fits as it is
+    const small = fitStage([0, 3, -2], [0, 2, -1], depth, roomy, her);
+    assert.deepEqual([small.left, small.right, small.closer, small.farther], [1, 1, 1, 1]);
+    assert.ok(Math.abs(small.scale - 40 / 38) < 1e-9);
+    assert.ok(Math.abs(small.radius - (8 + 3) * small.scale) < 1e-9);
+    assert.ok(Math.abs(small.top - 22 * small.scale) < 1e-9);
+    // 14 toward you would make her 1.5 times bigger: no more than STAGE_MAX_SCALE
+    const far = fitStage([0], [14], depth, roomy, her);
+    assert.ok(Math.abs(far.scale - STAGE_MAX_SCALE) < 1e-9, `scale ${far.scale}`);
+    assert.ok(Math.abs(onStage(far, 0, 14)[1] - depth * (1 - 1 / STAGE_MAX_SCALE)) < 1e-9);
+    // and no more than fits under the top of the screen
+    const low = fitStage([0], [14], depth, { ...roomy, up: 22 * 1.08 * 1.1 }, her);
+    assert.ok(Math.abs(low.scale - 1.1) < 1e-9, `scale ${low.scale}`);
+    const ceiling = fitStage([0], [14], depth, { ...roomy, up: 10 }, her);
+    assert.equal(ceiling.closer, 0, "no room above her: she stays at her distance");
+    // walking away: only so far
+    const back = fitStage([0], [-20], depth, roomy, her);
+    assert.ok(Math.abs(back.farther - (depth * STAGE_MAX_BACK) / 20) < 1e-9);
+    // near the right edge of the screen: the steps to the right shrink, those to the left stay
+    const edge = fitStage([6, -6], [0, 0], depth, { left: 40, right: 11, up: 60 }, her);
+    assert.equal(edge.left, 1);
+    assert.ok(Math.abs(edge.right - (11 - 8 * 1.05) / 6) < 1e-9, `right ${edge.right}`);
+    assert.deepEqual(onStage(edge, 6, 0), [6 * edge.right, 0]);
+    assert.deepEqual(onStage(edge, -6, 0), [-6, 0]);
+    // at the very edge: none at all that way
+    assert.equal(fitStage([6], [0], depth, { left: 40, right: 2, up: 60 }, her).right, 0);
+});
+
+test("her stage: lifted as she comes closer, so her feet stay on the same line", () => {
+    // camera 9 above her feet, 40 away: feet at -9/40; 8 closer they would be at -9/32 without the lift
+    const lift = stageLift(8, 9, 40);
+    assert.ok(Math.abs((lift - 9) / 32 - -9 / 40) < 1e-12);
+    assert.equal(stageLift(0, 9, 40), 0);
+    assert.ok(stageLift(-5, 9, 40) < 0, "walking away lowers her");
 });
 
 test("the window makes room for her arms before a dance", () => {

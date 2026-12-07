@@ -19,11 +19,13 @@ export interface IdleSettings {
     pace: IdlePace;
     big: IdleBig;
     music: IdleMusic;
+    /** Dances that travel move her across the screen and toward you (a stage), instead of keeping her on the spot */
+    stage: boolean;
     /** Folder with the 站着 / 小动作 / 跳舞 sub folders; null = 待机动作 in the workshop's 动作 folder */
     folder: string | null;
 }
 
-export const DEFAULT_IDLE: IdleSettings = { look: "near", pace: "normal", big: "auto", music: "asked", folder: null };
+export const DEFAULT_IDLE: IdleSettings = { look: "near", pace: "normal", big: "auto", music: "asked", stage: true, folder: null };
 
 export const IDLE_LOOKS: { id: IdleLook; label: string }[] = [
     { id: "near", label: "鼠标靠近或跟她说话时" },
@@ -55,6 +57,7 @@ export function normalizeIdle(raw: unknown): IdleSettings {
         pace: oneOf(r["pace"], IDLE_PACES, DEFAULT_IDLE.pace),
         big: oneOf(r["big"], ["auto", "manual"] as const, DEFAULT_IDLE.big),
         music: oneOf(r["music"], IDLE_MUSIC, DEFAULT_IDLE.music),
+        stage: typeof r["stage"] === "boolean" ? r["stage"] : DEFAULT_IDLE.stage,
         folder: typeof r["folder"] === "string" && r["folder"].trim() ? r["folder"] : null
     };
 }
@@ -507,6 +510,121 @@ export function keepInPlace(tracks: readonly PositionTrack[], followers: Set<str
         }
     }
     return wander;
+}
+
+// ---------- a stage for dances that travel ----------
+
+/** When a dance walks toward you she gets at most this much bigger (closer to the camera) */
+export const STAGE_MAX_SCALE = 1.3;
+/** ...and walks away at most this share of the camera's distance (a little smaller, never tiny) */
+export const STAGE_MAX_BACK = 0.2;
+
+/** A dance's travel across the floor at every frame: x, z pairs in her own space, root and centre together */
+export function travelPath(tracks: readonly PositionTrack[], frames: number): Float32Array {
+    const moving = tracks.filter((t) => ROOT_BONES.includes(t.name) || CENTER_BONES.includes(t.name));
+    const n = Math.max(0, Math.ceil(frames));
+    const out = new Float32Array((n + 1) * 2);
+    for (let f = 0; f <= n; f++) {
+        let x = 0;
+        let z = 0;
+        for (const t of moving) {
+            const [a, b] = sideAt(t, f);
+            x += a;
+            z += b;
+        }
+        out[f * 2] = x;
+        out[f * 2 + 1] = z;
+    }
+    return out;
+}
+
+/** The last frame any of these tracks keys */
+export function lastKey(tracks: readonly PositionTrack[]): number {
+    let last = 0;
+    for (const t of tracks) if (t.frameNumbers.length) last = Math.max(last, t.frameNumbers[t.frameNumbers.length - 1]!);
+    return last;
+}
+
+/** Room on the screen around her in pixels (main process → pet): from her axis to each side, from her feet to the top */
+export interface IdleRoom {
+    left: number;
+    right: number;
+    up: number;
+    /** The screen's work area */
+    width: number;
+    height: number;
+}
+
+/** Room on the screen around her, in scene units at her own size: from her axis to each side, from her feet up */
+export interface StageRoom {
+    left: number;
+    right: number;
+    up: number;
+}
+
+/** How much of a dance's travel she keeps (each way multiplied by its factor) and the room the window needs */
+export interface StageFit {
+    left: number;
+    right: number;
+    closer: number;
+    farther: number;
+    /** How much bigger she gets at her closest */
+    scale: number;
+    /** Room for the window (her own space at her own size): her reach plus the travel, at her closest */
+    radius: number;
+    top: number;
+}
+
+/**
+ * How much of a dance's travel fits on the screen. `u`: sideways (+ = screen right), `v`: toward you (+), scene units at
+ * each frame; `depth`: how far the camera is. Sideways travel is scaled down only toward an edge it would cross (each
+ * side on its own), so near the edge she keeps to the open side. Toward you she comes no closer than makes her
+ * STAGE_MAX_SCALE times bigger, or than still fits under the top of the screen; away, no farther than STAGE_MAX_BACK of
+ * the camera's distance. `her`: how far her arms reach from her axis and how high she gets, dancing on the spot.
+ */
+export function fitStage(u: ArrayLike<number>, v: ArrayLike<number>, depth: number, room: StageRoom, her: { reach: number; top: number }): StageFit {
+    let right = 0;
+    let left = 0;
+    let closer = 0;
+    let farther = 0;
+    for (let i = 0; i < u.length; i++) {
+        right = Math.max(right, u[i]!);
+        left = Math.max(left, -u[i]!);
+    }
+    for (let i = 0; i < v.length; i++) {
+        closer = Math.max(closer, v[i]!);
+        farther = Math.max(farther, -v[i]!);
+    }
+    const maxScale = Math.max(1, Math.min(STAGE_MAX_SCALE, room.up / Math.max(1e-6, her.top * 1.08)));
+    const kCloser = closer > 0 ? Math.min(1, (depth * (1 - 1 / maxScale)) / closer) : 1;
+    const kFarther = farther > 0 ? Math.min(1, (depth * STAGE_MAX_BACK) / farther) : 1;
+    const scale = depth / Math.max(1e-6, depth - kCloser * closer);
+    // at her closest she and her travel look `scale` times bigger
+    const side = (space: number, need: number): number => (need > 0 ? Math.max(0, Math.min(1, (space / scale - her.reach * 1.05) / need)) : 1);
+    const kRight = side(room.right, right);
+    const kLeft = side(room.left, left);
+    return {
+        left: kLeft,
+        right: kRight,
+        closer: kCloser,
+        farther: kFarther,
+        scale,
+        radius: (her.reach + Math.max(kRight * right, kLeft * left)) * scale,
+        top: her.top * scale
+    };
+}
+
+/** One frame of the travel as she does it on her stage */
+export function onStage(fit: StageFit, u: number, v: number): [number, number] {
+    return [u * (u >= 0 ? fit.right : fit.left), v * (v >= 0 ? fit.closer : fit.farther)];
+}
+
+/**
+ * How far to lift her when she is `closer` units nearer to a camera `height` above her feet and `depth` away, so her
+ * feet stay on the same line on screen (closer things otherwise sink below it)
+ */
+export function stageLift(closer: number, height: number, depth: number): number {
+    return depth > 0 ? (height * closer) / depth : 0;
 }
 
 /** How high a motion lifts her whole body at most (units): jumps */
