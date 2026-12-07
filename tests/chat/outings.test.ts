@@ -180,7 +180,7 @@ function setup(opts: { settings?: Partial<OutingSettings>; profile?: string } = 
 
 describe("an outing", () => {
     it("goes when you have been away, keeps notes, and keeps one thing to tell you", async () => {
-        const t = setup({ profile: "# 关于你\n\n## 确定的\n\n- 名字是小明，住在芝加哥。\n" });
+        const t = setup({ profile: "# 关于你\n\n## 确定的\n\n- 名字是小明，住在柏林。\n" });
         t.provider.browseReplies.push(t.found);
         t.provider.jsonReplies.push({ thoughts: ["琴还在，拉过它的人都不在了。", "凌晨的事，我替你看着。"], share: 1, opener: "有人要拍卖一把三百年前的琴。" });
         t.outings.tick({ now: at("10:00"), idleSec: 60 });
@@ -239,9 +239,9 @@ describe("an outing", () => {
     });
 
     it("tells the browse call what you allowed, and nothing else", async () => {
-        const t = setup({ settings: { forYou: "芝加哥的音乐会" } });
+        const t = setup({ settings: { forYou: "柏林的音乐会" } });
         await t.outings.goNow();
-        expect(t.provider.browseRequests[0]!.user).toContain("芝加哥的音乐会");
+        expect(t.provider.browseRequests[0]!.user).toContain("柏林的音乐会");
     });
 
     it("keeps within the money: the day's cap for outings, and the whole day's budget", async () => {
