@@ -171,7 +171,6 @@ describe("when she tells you", () => {
         now: new Date(now),
         idleSec,
         enabled: true,
-        countToday: 0,
         busy: false,
         lastChatAt: null,
         ...extra
@@ -185,7 +184,7 @@ describe("when she tells you", () => {
         const t = new ProactiveScheduler();
         t.startup(base("2026-12-07T10:00:00", 5, { enabled: false }));
         t.tick(base("2026-12-07T10:01:00", 5));
-        const d = t.tick(base("2026-12-07T10:25:00", 5, { shareReady: true, enabled: false, countToday: 5 }));
+        const d = t.tick(base("2026-12-07T10:25:00", 5, { shareReady: true, enabled: false }));
         expect(d?.reason).toBe("share");
         expect(d?.reason === "share" && d.awayMs).toBeGreaterThanOrEqual(20 * 60_000);
     });

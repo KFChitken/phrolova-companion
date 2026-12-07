@@ -329,10 +329,9 @@ describe("bringing it up herself", () => {
 
     it("the scheduler lets her speak only when her openings allow it; the note lets her stay quiet", () => {
         const s = new ProactiveScheduler();
-        const base = { now: new Date("2026-12-07T15:00:00"), idleSec: 5, enabled: true, countToday: 1, busy: false, lastChatAt: null };
+        const base = { now: new Date("2026-12-07T15:00:00"), idleSec: 5, enabled: true, busy: false, lastChatAt: null };
         s.startup({ ...base, enabled: false });
         expect(s.tick({ ...base, sense: { what: "换了一首歌" } })).toEqual({ reason: "sense", what: "换了一首歌" });
-        expect(new ProactiveScheduler().tick({ ...base, countToday: 5, sense: { what: "x" } })).toBeNull();
         expect(new ProactiveScheduler().tick({ ...base, enabled: false, sense: { what: "x" } })).toBeNull();
         expect(new ProactiveScheduler().tick({ ...base, quiet: true, sense: { what: "x" } })).toBeNull();
         const note = proactiveNote({ reason: "sense", what: "换了一首歌：Spotify 在放《Dies irae》" });
