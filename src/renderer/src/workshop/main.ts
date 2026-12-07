@@ -192,20 +192,8 @@ async function start(): Promise<void> {
             save();
         },
         media,
-        pickMusic: () => void pickMusic()
+        attach: () => void library.attach(null)
     });
-
-    /** 「音乐…」: a song from anywhere, played with the timeline */
-    const pickMusic = async (): Promise<void> => {
-        const c = await api.pickAudio();
-        if (!c) return;
-        const data = await api.companion(c.ref);
-        if (!data || !(await media.setMusic(c.name, c.ref, data, c.ext))) {
-            toast(`「${c.name}」放不了（文件太大，或者不是能放的音乐格式）`, 4200);
-            return;
-        }
-        toast(`换上了音乐「${c.name}」：播放时跟着一起放。对不上的话，在时间轴「音乐」那一行左右拖，或点 ◀ ▶ 一帧一帧挪`, 5200);
-    };
 
     gizmo = new PoseGizmo({
         scene,

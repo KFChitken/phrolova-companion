@@ -32,8 +32,8 @@ export interface TimelineDeps {
     showPose: (a: Actor, pose: PoseData) => void;
     /** The dance's camera and music */
     media: StageMedia;
-    /** 「音乐…」 */
-    pickMusic: () => void;
+    /** 「镜头/表情/音乐…」: files picked by hand for the dance playing (or the stage) */
+    attach: () => void;
 }
 
 /** An opened motion's name, with the face files played on top of it */
@@ -77,7 +77,7 @@ export class TimelineUi {
         });
         this.takeBtn.addEventListener("click", () => this.takeFrame());
         this.clearBtn.addEventListener("click", () => this.clear());
-        this.musicBtn.addEventListener("click", () => deps.pickMusic());
+        this.musicBtn.addEventListener("click", () => deps.attach());
         this.track.addEventListener("pointerdown", (e) => this.scrubStart(e));
         window.addEventListener("resize", () => this.render());
         deps.scene.scene.onAfterRenderObservable.add(() => this.tick());
@@ -212,7 +212,6 @@ export class TimelineUi {
         this.playBtn.textContent = this.playingNow ? "❚❚" : "▶";
         this.playBtn.title = many ? "大家一起播放 / 暂停（空格）" : "播放 / 暂停（空格）";
         this.playBtn.disabled = !this.song() && !actors.some((a) => a.rig && (a.fileMotion || a.member.timeline.keys.length >= 2));
-        this.musicBtn.textContent = media.music ? "换音乐…" : "音乐…";
         this.drawHead();
     }
 

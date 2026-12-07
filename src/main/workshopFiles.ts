@@ -1,6 +1,6 @@
 // The workshop's library folder (~/Documents/弗洛洛工坊/): where each kind of file goes, and the checks that keep
 // every read and write inside it. No Electron here, so the tests can run it directly.
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 
@@ -19,6 +19,7 @@ import {
     THUMB_EXT
 } from "../shared/workshop.ts";
 import type { FolderParts } from "../shared/dancers.ts";
+import { decodeSjis } from "../shared/sjis.ts";
 
 /** The folder of one kind of file (姿势 / 动作 / 预设 / 截图) */
 export function kindFolder(root: string, kind: LibraryKind): string {
@@ -106,7 +107,7 @@ export function listKind(root: string, kind: LibraryKind): LibraryEntry[] {
         for (const entry of entries) {
             if (out.length >= LIBRARY_MAX) return;
             const name = entry.name;
-            if (name.startsWith(".") || isCopiedCamera(name, names)) continue;
+            if (name.startsWith(".") || isCopiedCompanion(name, names)) continue;
             const file = join(dir, name);
             if (entry.isDirectory()) {
                 if (depth < LIBRARY_DEPTH[kind] && !SKIP_FOLDERS.has(name)) walk(file, folder ? `${folder}/${name}` : name, depth + 1);
@@ -166,7 +167,7 @@ function countFiles(dir: string, exts: readonly string[], depthLeft: number, cap
         if (e.name.startsWith(".")) continue;
         if (e.isDirectory()) {
             if (depthLeft > 0 && !SKIP_FOLDERS.has(e.name)) n += countFiles(join(dir, e.name), exts, depthLeft - 1, cap - n);
-        } else if (exts.includes(extname(e.name).toLowerCase()) && !isCopiedCamera(e.name, names)) n++;
+        } else if (exts.includes(extname(e.name).toLowerCase()) && !isCopiedCompanion(e.name, names)) n++;
         if (n >= cap) break;
     }
     return n;
@@ -217,7 +218,7 @@ export function listFolder(root: string, kind: LibraryKind, rel: string): Folder
             continue;
         }
         const ext = extname(name);
-        if (!exts.includes(ext.toLowerCase()) || isCopiedCamera(name, names)) continue;
+        if (!exts.includes(ext.toLowerCase()) || isCopiedCompanion(name, names)) continue;
         if (files.length >= FOLDER_MAX) {
             truncated = true;
             continue;
@@ -353,44 +354,230 @@ function filesIn(dir: string): string[] | null {
 }
 
 /**
- * What 「找回镜头和音乐」 names the camera and music it copies next to a motion: 「<motion> 镜头.vmd」 and
- * 「<motion> 音乐.wav」. Files named so go with that motion first, wherever it is (even loose in 动作 itself).
+ * What 「找回镜头和音乐」 and 「配镜头/表情/音乐」 name the files they copy next to a motion: 「<motion> 镜头.vmd」,
+ * 「<motion> 表情.vmd」 (「表情2」, 「表情3」 for more) and 「<motion> 音乐.wav」. Files named so go with that motion
+ * first, wherever it is (even loose in 动作 itself).
  */
 export const CAMERA_SUFFIX = " 镜头";
+export const FACE_SUFFIX = " 表情";
 export const MUSIC_SUFFIX = " 音乐";
+/** Face files one motion takes at most */
+export const FACES_MAX = 3;
+
+/** The file name of the n-th face file copied for a motion (from 1: 「表情」, then 「表情2」...) */
+export function faceFileName(stem: string, n: number): string {
+    return `${stem}${FACE_SUFFIX}${n > 1 ? n : ""}.vmd`;
+}
+
+const COPIED = new RegExp(`(?:${CAMERA_SUFFIX}|${FACE_SUFFIX}\\d*)\\.vmd$`, "i");
 
 /**
- * A camera copied for a motion beside it (「<motion> 镜头.vmd」 next to 「<motion>.vmd」): it opens with that motion,
- * so the library does not list it on its own. `names`: the folder's file names, in lower case.
+ * A camera or face file copied for a motion beside it (「<motion> 镜头.vmd」 / 「<motion> 表情.vmd」 next to
+ * 「<motion>.vmd」): it opens with that motion, so the library does not list it on its own. `names`: the folder's
+ * file names, in lower case.
  */
-export function isCopiedCamera(name: string, names: Set<string>): boolean {
-    const lower = name.toLowerCase();
-    const end = `${CAMERA_SUFFIX}.vmd`;
-    return lower.endsWith(end) && names.has(`${lower.slice(0, -end.length)}.vmd`);
+export function isCopiedCompanion(name: string, names: Set<string>): boolean {
+    const m = COPIED.exec(name);
+    return !!m && names.has(`${name.slice(0, m.index).toLowerCase()}.vmd`);
 }
 
-/** What 「找回镜头和音乐」 copied next to a motion (they go to the trash with it) */
+/** What was copied next to a motion (they go to the trash with it) */
 export function copiedBeside(file: string): string[] {
     const stem = join(dirname(file), basename(file, extname(file)));
-    return [`${stem}${CAMERA_SUFFIX}.vmd`, ...AUDIO_EXTS.map((ext) => `${stem}${MUSIC_SUFFIX}${ext}`)].filter((f) => existsSync(f));
+    const faces = Array.from({ length: FACES_MAX }, (_, i) => join(dirname(file), faceFileName(basename(file, extname(file)), i + 1)));
+    return [`${stem}${CAMERA_SUFFIX}.vmd`, ...faces, ...AUDIO_EXTS.map((ext) => `${stem}${MUSIC_SUFFIX}${ext}`)].filter((f) => existsSync(f));
 }
 
-/** The camera and music named after a motion (see CAMERA_SUFFIX), when they are there */
+// The words that say what a file of a dance is, at the end of its name: 「来一次 动作」 goes with 「来一次 镜头」,
+// 「Love Song_motion」 with 「Love Song_camera」 and 「Love Song lip」. Latin words need something before them that is
+// not a letter (so 「interface」 is not a face file); a number may follow (「表情2」, 「camera 1」).
+const roleWord = (cjk: string, latin: string): RegExp =>
+    new RegExp(`(?:(?:${cjk})|(?<=^|[^a-z])(?:${latin}))[\\s_\\-.]*\\d*$`, "i");
+const ROLE = {
+    motion: roleWord("动作|動作|舞蹈|身体|人物|本体|モーション|ダンス", "motion|dance|body"),
+    camera: roleWord("镜头|鏡頭|相机|カメラ", "camera|cam"),
+    face: roleWord("表情|口型|口パク|リップ|モーフ", "lipsync|lip|facial|face|morph|expression"),
+    music: roleWord("音乐|音楽|歌曲", "music|bgm|song|audio")
+} as const;
+
+/** A name without its role word (and what separates it), in lower case; null when it has none, or nothing else */
+export function roleBase(stem: string, role: keyof typeof ROLE): string | null {
+    const m = ROLE[role].exec(stem);
+    if (!m) return null;
+    const base = stem
+        .slice(0, m.index)
+        .replace(/[\s_\-.·・,，:：]+$/u, "")
+        .trim()
+        .toLowerCase();
+    return base || null;
+}
+
+/**
+ * The camera, face files and music named after a motion, in its own folder: copied for it (「<motion> 镜头.vmd」), or
+ * named like it with their role (「来一次 动作」 → 「来一次 镜头」「来一次 表情」「来一次.wav」).
+ */
 export function namedCompanions(file: string): CompanionFile[] {
     const dir = dirname(file);
+    const self = basename(file);
     const stem = basename(file, extname(file));
+    const names = (filesIn(dir) ?? []).filter((n) => n !== self).sort((a, b) => a.localeCompare(b, "zh", { numeric: true }));
+    const ext = (n: string): string => extname(n).toLowerCase();
+    const stemOf = (n: string): string => n.slice(0, n.length - extname(n).length);
+    const keys = new Set([stem.toLowerCase()]);
+    const motionBase = roleBase(stem, "motion");
+    if (motionBase) keys.add(motionBase);
+    const goes = (n: string, role: keyof typeof ROLE): boolean => {
+        const b = roleBase(stemOf(n), role);
+        return b !== null && keys.has(b);
+    };
+    /** What was copied for it first, then what is named like it */
+    const first = (list: string[], exact: (n: string) => boolean): string[] => [...list.filter(exact), ...list.filter((n) => !exact(n))];
+    const vmds = names.filter((n) => ext(n) === ".vmd");
     const out: CompanionFile[] = [];
-    const camera = join(dir, `${stem}${CAMERA_SUFFIX}.vmd`);
-    const counts = existsSync(camera) ? vmdCounts(camera) : null;
-    if (counts && isCameraVmd(counts)) out.push({ kind: "camera", name: `${stem}${CAMERA_SUFFIX}`, ext: ".vmd", file: camera });
-    for (const ext of AUDIO_EXTS) {
-        const music = join(dir, `${stem}${MUSIC_SUFFIX}${ext}`);
-        if (existsSync(music)) {
-            out.push({ kind: "audio", name: `${stem}${MUSIC_SUFFIX}`, ext, file: music });
-            break;
-        }
-    }
+    const add = (kind: CompanionFile["kind"], n: string): void => {
+        out.push({ kind, name: stemOf(n), ext: ext(n), file: join(dir, n) });
+    };
+    const cameraExact = `${stem}${CAMERA_SUFFIX}.vmd`.toLowerCase();
+    const camera = first(
+        vmds.filter((n) => goes(n, "camera")),
+        (n) => n.toLowerCase() === cameraExact
+    ).find((n) => {
+        const c = vmdCounts(join(dir, n));
+        return !!c && isCameraVmd(c);
+    });
+    if (camera) add("camera", camera);
+    const faceExact = (n: string): boolean => COPIED.test(n) && n.toLowerCase().startsWith(`${stem}${FACE_SUFFIX}`.toLowerCase());
+    const faces = first(
+        vmds.filter((n) => goes(n, "face")),
+        faceExact
+    ).filter((n) => {
+        const c = vmdCounts(join(dir, n));
+        return !!c && isFaceVmd(c);
+    });
+    for (const n of faces.slice(0, FACES_MAX)) add("face", n);
+    const audios = names.filter((n) => AUDIO_EXTS.includes(ext(n)));
+    const musicExact = (n: string): boolean => stemOf(n).toLowerCase() === `${stem}${MUSIC_SUFFIX}`.toLowerCase();
+    const music = first(
+        audios.filter((n) => goes(n, "music") || keys.has(stemOf(n).toLowerCase())),
+        musicExact
+    )[0];
+    if (music) add("audio", music);
     return out;
+}
+
+// ---------- 配镜头/表情/音乐: files picked for a dance by hand ----------
+
+/** What a file can be for a dance: its camera, a face file or its music; "body" for someone's motion; null: nothing */
+export function companionKind(file: string): CompanionFile["kind"] | "body" | null {
+    const ext = extname(file).toLowerCase();
+    if (AUDIO_EXTS.includes(ext)) return "audio";
+    if (ext !== ".vmd") return null;
+    const c = vmdCounts(file);
+    if (!c) return null;
+    if (isCameraVmd(c)) return "camera";
+    if (isFaceVmd(c)) return "face";
+    return c.bones > 0 ? "body" : null;
+}
+
+export interface AttachResult {
+    /** What goes with the motion now: the copies beside it (saved), or the picked files themselves */
+    attached: CompanionFile[];
+    /** Picked files it cannot take: someone's motion, not a camera / face / music file, or a fourth face file */
+    rejected: { name: string; why: "body" | "unknown" | "full" }[];
+}
+
+const sameBytes = (a: string, b: string): boolean => {
+    try {
+        return statSync(a).size === statSync(b).size && readFileSync(a).equals(readFileSync(b));
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * 「配镜头/表情/音乐…」: files picked for a motion. `save`: they are copied next to it under its name (as 找回 does), so
+ * they open with it from now on: the camera and music take the place of the ones it had (those go to `trash`, never
+ * deleted), face files are added (up to FACES_MAX). A file already going with it is not copied again. Not `save` (a
+ * motion from outside the library, or none): the picked files go as they are, for now.
+ */
+export async function attachBeside(motion: string | null, picked: string[], save: boolean, trash: (file: string) => Promise<void>): Promise<AttachResult> {
+    const out: AttachResult = { attached: [], rejected: [] };
+    const dir = motion ? dirname(motion) : "";
+    const stem = motion ? basename(motion, extname(motion)) : "";
+    const going = motion && save ? namedCompanions(motion) : [];
+    const as = (kind: CompanionFile["kind"], file: string): CompanionFile => ({ kind, name: basename(file, extname(file)), ext: extname(file).toLowerCase(), file });
+    const seen = new Set<string>();
+    for (const p of picked) {
+        const key = resolve(p);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const kind = companionKind(p);
+        const name = basename(p, extname(p));
+        if (kind === null || kind === "body") {
+            out.rejected.push({ name, why: kind === "body" ? "body" : "unknown" });
+            continue;
+        }
+        if (!motion || !save) {
+            out.attached.push(as(kind, p));
+            continue;
+        }
+        // already goes with it (copied before, or named like it beside it)
+        const already = going.find((c) => resolve(c.file) === key || (c.kind === kind && sameBytes(c.file, p)));
+        if (already && (kind === "face" || already.kind === kind)) {
+            if (!out.attached.some((c) => c.file === already.file)) out.attached.push(already);
+            continue;
+        }
+        let dest: string;
+        if (kind === "face") {
+            const free = Array.from({ length: FACES_MAX }, (_, i) => join(dir, faceFileName(stem, i + 1))).find((f) => !existsSync(f));
+            if (!free) {
+                out.rejected.push({ name, why: "full" });
+                continue;
+            }
+            dest = free;
+        } else {
+            dest = kind === "camera" ? join(dir, `${stem}${CAMERA_SUFFIX}.vmd`) : join(dir, `${stem}${MUSIC_SUFFIX}${extname(p).toLowerCase()}`);
+            // the one it had goes to the trash (music of another format too)
+            const before = kind === "camera" ? [dest] : AUDIO_EXTS.map((x) => join(dir, `${stem}${MUSIC_SUFFIX}${x}`));
+            for (const f of before) if (existsSync(f) && resolve(f) !== key) await trash(f);
+        }
+        if (resolve(dest) !== key) copyFileSync(p, dest, constants.COPYFILE_EXCL);
+        out.attached.push(as(kind, dest));
+    }
+    const order = { camera: 0, face: 1, audio: 2 } as const;
+    out.attached.sort((a, b) => order[a.kind] - order[b.kind]);
+    return out;
+}
+
+// Bone names that only adjustment bones have (「センター調整」, 「左腕調整」): a motion for them is not a dancer
+const ADJUST = /調整|调整|adjust/i;
+
+/**
+ * A motion that moves only adjustment bones (a pack's 「調整ボーン用」 file, for models given those bones), read from
+ * its first keyframes: it goes with the dance, it is not someone else's.
+ */
+export function adjustmentOnly(file: string, keys = 2000): boolean {
+    let fd: number | null = null;
+    try {
+        fd = openSync(file, "r");
+        const head = Buffer.alloc(54);
+        if (readSync(fd, head, 0, 54, 0) < 54) return false;
+        const sig = head.toString("latin1", 0, 30);
+        if (!sig.startsWith("Vocaloid Motion Data")) return false;
+        const at = 30 + (sig.startsWith("Vocaloid Motion Data 0002") ? 20 : 10);
+        const count = head.readUInt32LE(at);
+        const n = Math.min(count, keys);
+        if (!n) return false;
+        const buf = Buffer.alloc(n * 111);
+        const got = readSync(fd, buf, 0, buf.length, at + 4);
+        const names = new Set<string>();
+        for (let i = 0; (i + 1) * 111 <= got; i++) names.add(decodeSjis(buf.subarray(i * 111, i * 111 + 15)));
+        return names.size > 0 && [...names].every((n) => ADJUST.test(n));
+    } catch {
+        return false;
+    } finally {
+        if (fd !== null) closeSync(fd);
+    }
 }
 
 /** A pack's other folders are looked in only when there are at most this many (a downloads folder is not a pack) */
@@ -465,9 +652,13 @@ export function findCompanions(file: string, top?: string): CompanionFile[] {
         }
     }
     if (camera) add("camera", camera);
-    if (own.bones > 0 && !others.some((o) => o.c.bones > 0)) {
-        for (const o of others.filter((x) => isFaceVmd(x.c)).slice(0, 3)) add("face", o.file);
+    // face files: the ones named for it, then the folder's when it is the folder's one dancer (a motion for adjustment
+    // bones is not another dancer)
+    const faces = named.filter((c) => c.kind === "face").map((c) => c.file);
+    if (own.bones > 0 && !others.some((o) => o.c.bones > 0 && !adjustmentOnly(o.file))) {
+        for (const o of others.filter((x) => isFaceVmd(x.c))) if (!faces.includes(o.file)) faces.push(o.file);
     }
+    for (const f of faces.slice(0, FACES_MAX)) add("face", f);
     if (music) add("audio", music);
     return out;
 }

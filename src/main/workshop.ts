@@ -24,6 +24,7 @@ import {
 import createRecoverWorker from "./recoverWorker.ts?nodeWorker";
 import { comboFolder, fileOfSpot, LINK_EXTS, readCombo, readOwnFile, spotOf, writeCombo } from "./workshopCombo";
 import {
+    attachBeside,
     besideFile,
     copiedBeside,
     ensureLibrary,
@@ -41,6 +42,7 @@ import {
     thumbBeside
 } from "./workshopFiles";
 import type { RecoverSummary } from "./workshopRecover";
+import type { AttachReply } from "../shared/workshop";
 
 export interface WorkshopDeps {
     getConfig: () => AppConfig;
@@ -267,14 +269,14 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     /**
      * A pose or motion file; what it is goes by its extension (a .vmd in 姿势 is read as a motion: it may be one frame).
      * `pair`: look for the camera / face file / music that came with it in its folder (not among the loose files of
-     * the library's own folders: those are the user's own, not one dance's set, and get only what 「找回镜头和音乐」
+     * the library's own folders: those are the user's own, not one dance's set, and get only what was copied for them
      * copied for them), and in its pack's folders below `top`.
      */
     function readFile(file: string, name: string, pair: boolean, top?: string): WorkshopFile | null {
         const kind = extname(file).toLowerCase() === ".vpd" ? "pose" : "motion";
         try {
             const data = new Uint8Array(readFileSync(file));
-            // loose in 动作 itself: only the camera and music 「找回镜头和音乐」 copied for it
+            // loose in 动作 itself: only what was copied for it, or is named like it (「来一次 动作」 / 「来一次 镜头」)
             const found = kind !== "motion" ? [] : pair ? findCompanions(file, top) : namedCompanions(file);
             const companions = found.map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) }));
             return { kind, name, data, sidecar: readSidecar(file, kind), companions, ref: companionRef(file) };
@@ -330,16 +332,44 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
             return null;
         }
     });
-    ipcMain.handle("workshop:pick-audio", async (): Promise<StageCompanion | null> => {
+    /**
+     * 「配镜头/表情/音乐…」: files picked for a dance (a motion of 动作 by its `rel`, or the one playing by its `ref`; neither:
+     * for the stage). A downloaded motion of 动作 keeps them: they are copied next to it and open with it from now on.
+     */
+    ipcMain.handle("workshop:attach", async (_e, target: unknown): Promise<AttachReply | { error: string } | null> => {
+        const t = (target && typeof target === "object" ? target : {}) as { rel?: unknown; ref?: unknown };
+        const motions = resolve(kindFolder(libraryDir(), "motion"));
+        let motion: string | null = null;
+        if (typeof t.rel === "string") {
+            motion = libraryEntry(libraryDir(), "motion", t.rel);
+            if (!motion || !existsSync(motion)) return { error: "这个动作找不到了" };
+        } else if (typeof t.ref === "string") {
+            motion = companionFiles.get(t.ref) ?? null;
+        }
+        if (motion && extname(motion).toLowerCase() !== ".vmd") motion = null;
+        const name = motion ? basename(motion, extname(motion)) : null;
         const r = await openDialog({
-            title: "选一首音乐（跟着动作一起放）",
-            filters: [{ name: "音乐", extensions: AUDIO_EXTS.map((e) => e.slice(1)) }],
-            properties: ["openFile"]
+            title: name ? `给「${name}」配镜头、表情或音乐` : "配镜头、表情或音乐",
+            buttonLabel: "配上",
+            filters: [{ name: "镜头 / 表情 .vmd、音乐", extensions: ["vmd", ...AUDIO_EXTS.map((e) => e.slice(1))] }],
+            properties: ["openFile", "multiSelections"]
         });
-        const path = r.canceled ? null : r.filePaths[0];
-        if (!path) return null;
-        const ext = extname(path).toLowerCase();
-        return { kind: "audio", name: basename(path, extname(path)), ext, ref: companionRef(path) };
+        if (r.canceled || !r.filePaths.length) return null;
+        // kept beside it: a motion of 动作 that came from elsewhere (the workshop's own open as keyframes, without them)
+        const inLibrary = !!motion && resolve(motion).startsWith(motions + sep);
+        const save = inLibrary && !readSidecar(motion!, "motion");
+        try {
+            const got = await attachBeside(motion, r.filePaths, save, (f) => shell.trashItem(f));
+            return {
+                companions: got.attached.map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) })),
+                rejected: got.rejected,
+                saved: save && got.attached.length > 0,
+                rel: inLibrary ? relative(motions, motion!).split(sep).join("/") : null,
+                motion: name
+            };
+        } catch (e) {
+            return { error: e instanceof Error ? e.message : String(e) };
+        }
     });
     /** One folder of a tab (`folder` from the kind's folder, "" for the top): its folders, then its own files */
     ipcMain.handle("workshop:list", (_e, kind: unknown, folder: unknown = ""): LibraryListing | null => {
@@ -500,7 +530,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const dir = typeof rel === "string" ? libraryFolder(libraryDir(), kind, rel) : null;
         void shell.openPath(dir && existsSync(dir) ? dir : kindFolder(libraryDir(), kind));
     });
-    // ---------- 找回镜头和音乐 ----------
+    // ---------- 找回镜头、表情和音乐 ----------
 
     /** Where the downloads a dance came from are looked for, with the names Finder shows them by */
     const searchRoots = (): { dir: string; label: string }[] => {
@@ -550,7 +580,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
                 return rest ? `${root.label}/${rest.split(sep).join("/")}` : root.label;
             };
             return {
-                found: s.results.filter((r) => r.from).map((r) => ({ name: r.name, motion: r.motion, camera: !!r.camera, music: !!r.music, from: label(r.from!) })),
+                found: s.results.filter((r) => r.from).map((r) => ({ name: r.name, motion: r.motion, camera: !!r.camera, music: !!r.music, face: r.faces.length > 0, from: label(r.from!) })),
                 missing: s.results.filter((r) => !r.from).map((r) => ({ name: r.name, motion: r.motion })),
                 complete: s.complete,
                 searched: roots.map((r) => r.label),

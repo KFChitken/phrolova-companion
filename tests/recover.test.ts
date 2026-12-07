@@ -10,6 +10,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 
 import { ensureLibrary, findCompanions, listFolder, listKind, namedCompanions } from "../src/main/workshopFiles.ts";
 import { copyBeside, lacking, lastFrame, recoverCompanions, zipEntries } from "../src/main/workshopRecover.ts";
+import { encodeSjis } from "../src/shared/sjis.ts";
 
 const u32 = (n: number): Buffer => {
     const b = Buffer.alloc(4);
@@ -197,7 +198,7 @@ test("poses, cameras and motions found nowhere", () => {
     assert.equal(lacking(join(motions, "just camera.vmd"), motions), null);
     // nor is a motion made in the workshop (its .json beside it)
     put(join(motions, "my own.vmd"), vmd(12, 6));
-    assert.deepEqual(lacking(join(motions, "my own.vmd"), motions), { camera: true, music: true });
+    assert.deepEqual(lacking(join(motions, "my own.vmd"), motions), { camera: true, music: true, face: true });
     put(join(motions, "my own.json"), Buffer.from(JSON.stringify({ app: "phrolova-workshop", kind: "motion" })));
     assert.equal(lacking(join(motions, "my own.vmd"), motions), null);
     // found nowhere: listed as missing; the library itself is never searched
@@ -218,8 +219,48 @@ test("a file already beside the motion is never replaced", () => {
     put(join(motions, "mine 音乐.wav"), song("mine"));
     put(join(downloads, "a.wav"), song("theirs"));
     put(join(downloads, "a.vmd"), camera(8));
-    const copied = copyBeside(join(motions, "mine.vmd"), { camera: join(downloads, "a.vmd"), music: join(downloads, "a.wav") });
+    const copied = copyBeside(join(motions, "mine.vmd"), { camera: join(downloads, "a.vmd"), music: join(downloads, "a.wav"), faces: [] });
     assert.equal(copied.camera, "mine 镜头.vmd");
     assert.equal(copied.music, null);
     assert.deepEqual(readFileSync(join(motions, "mine 音乐.wav")), song("mine"));
+});
+
+test("a pack's face file comes back too, even beside a motion for adjustment bones (Catch Me If You Can)", () => {
+    const { library, motions, downloads } = setup();
+    const sjis = (name: string): Buffer => Buffer.from(encodeSjis(name)!);
+    // a motion for 調整 bones: bone keys named センター調整 / 左腕調整
+    const adjust = Buffer.concat([vmd(2, 40)]);
+    sjis("センター調整").copy(adjust, 54);
+    sjis("左腕調整").copy(adjust, 54 + 111);
+    const lip = Buffer.concat([Buffer.from("Vocaloid Motion Data 0002", "latin1"), Buffer.alloc(25), u32(0), u32(2), Buffer.alloc(46), u32(0), u32(0), u32(0)]);
+    put(join(motions, "【琳奈用】Catch Me If You Can.vmd"), vmd(30, 41));
+    put(join(motions, "【琳奈用】Catch Me If You Can 镜头.vmd"), camera(41));
+    put(join(motions, "【琳奈用】Catch Me If You Can 音乐.wav"), song("f"));
+    put(
+        join(downloads, "Catch Me If You Can.zip"),
+        zipOf({
+            "Catch Me If You Can/【琳奈用】Catch Me If You Can.vmd": vmd(30, 41),
+            "Catch Me If You Can/琳奈_调整骨用.vmd": adjust,
+            "Catch Me If You Can/表情.vmd": lip,
+            "Catch Me If You Can/镜头.vmd": camera(41),
+            "Catch Me If You Can/Catch Me If You Can.wav": song("f")
+        })
+    );
+    // it has its camera and music: only a face file is wanted
+    assert.deepEqual(lacking(join(motions, "【琳奈用】Catch Me If You Can.vmd"), motions), { camera: false, music: false, face: true });
+    const r = recoverCompanions(library, [downloads]);
+    assert.deepEqual(
+        r.results.map((x) => [x.motion, x.camera, x.music, x.faces]),
+        [["【琳奈用】Catch Me If You Can.vmd", null, null, ["【琳奈用】Catch Me If You Can 表情.vmd"]]]
+    );
+    assert.deepEqual(readFileSync(join(motions, "【琳奈用】Catch Me If You Can 表情.vmd")), lip);
+    assert.deepEqual(
+        namedCompanions(join(motions, "【琳奈用】Catch Me If You Can.vmd")).map((c) => c.kind),
+        ["camera", "face", "audio"]
+    );
+    // the copied face file is not listed on its own; a second search has nothing to do
+    assert.deepEqual(listFolder(library, "motion", "").files.map((e) => e.name), ["【琳奈用】Catch Me If You Can"]);
+    const again = recoverCompanions(library, [downloads]);
+    assert.equal(again.results.length, 0);
+    assert.equal(again.complete, 1);
 });
