@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { analyzeChestRig, ChestSpring, chestGain, type RigBody, type RigBone, type RigJoint, resolveChestMode } from "../src/shared/chest.ts";
+import { analyzeChestRig, ChestSpring, chestGain, chestJoints, type RigBody, type RigBone, type RigJoint, resolveChestMode } from "../src/shared/chest.ts";
 import { chestFor, DEFAULT_CONFIG } from "../src/shared/config.ts";
 
 const DEG = Math.PI / 180;
@@ -104,6 +104,20 @@ test("a helper joined to something else that moves (hair) is not frozen", () => 
     assert.ok(r.helpers.includes(2));
     assert.ok(!r.anchored.includes(2));
     assert.equal(r.anchored.length, 5);
+});
+
+test("the chest's own joints are the ones touching a chest body or a helper, not hair elsewhere", () => {
+    const m = rig({ turn: 60 * DEG, helperToHair: true });
+    // a lock of back hair hanging from the head, joined to nothing of the chest
+    m.bones.push({ name: "頭", parentBoneIndex: 0 }, { name: "後髪", parentBoneIndex: m.bones.length });
+    m.bodies.push({ name: "頭", boneIndex: m.bones.length - 2, physicsMode: 0 }, { name: "後髪", boneIndex: m.bones.length - 1, physicsMode: 1 });
+    m.joints.push({ ...m.joints[0]!, rigidbodyIndexA: m.bodies.length - 2, rigidbodyIndexB: m.bodies.length - 1 });
+    const r = analyzeChestRig(m.bones, m.bodies, m.joints);
+    const own = chestJoints(r, m.joints);
+    // per side: chest to body, three helpers joined twice; the left-right lock; the hair held by 左胸_後
+    assert.equal(own.length, 2 * 7 + 1 + 1);
+    assert.ok(!own.includes(m.joints.length - 1), "the back hair's joint is left alone");
+    assert.deepEqual(chestJoints(analyzeChestRig(m.bones, [], []), m.joints), [], "no chest physics, no joints");
 });
 
 test("models without chest physics get the spring on 左胸 / 右胸; models without chest bones get nothing", () => {

@@ -13,7 +13,9 @@
 // surfaces to show on. Same bones as the other options; best with legs.
 // wings = a last material 翼 with wings far wider than her and a crown standing tall above her head (the pet window
 // must grow around them, see shared/fit.ts); not with round.
-// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--wings]
+// chestRig = chest physics like the Snowbreak template: 左胸 / 右胸 simulated, each joined to a body that follows
+// 上半身 with ±45° and no springs, and locked to each other (so "auto" keeps the model's own chest physics).
+// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--wings] [--chestRig]
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -361,8 +363,48 @@ export function makeTestModel(outPath, opts = {}) {
     materialMorph("黒化", [{ index: 0, diffuse: [0, 0, 0, 1] }]);
     for (const [name, panel, moves] of faceMorphs) vertexMorph(name, panel, moves);
     w.i32(0); // display frames
-    w.i32(0); // rigid bodies
-    w.i32(0); // joints
+    if (!opts.chestRig) {
+        w.i32(0); // rigid bodies
+        w.i32(0); // joints
+    } else {
+        const at = (name) => bones[bones.findIndex((b) => b.name === name)].pos;
+        // follows 上半身; the two chest bodies hang on it. Nothing collides (mask 0), so only the joints hold them.
+        const bodies = [
+            { name: "上半身", bone: upper, pos: [0, 13, 0], r: 0.9, mode: 0 },
+            { name: "左胸", bone: bones.findIndex((b) => b.name === "左胸"), pos: at("左胸"), r: 0.4, mode: 1 },
+            { name: "右胸", bone: bones.findIndex((b) => b.name === "右胸"), pos: at("右胸"), r: 0.4, mode: 1 }
+        ];
+        w.i32(bodies.length);
+        for (const b of bodies) {
+            w.text(b.name);
+            w.text(b.name);
+            w.i32(b.bone);
+            w.u8(0); // group
+            w.u16(0); // collides with nothing
+            w.u8(0); // sphere
+            w.f32(b.r, 0, 0, ...b.pos, 0, 0, 0);
+            w.f32(1, 0.5, 0.5, 0, 0.5); // mass, linear / angular damping, restitution, friction
+            w.u8(b.mode);
+        }
+        const deg = Math.PI / 180;
+        const joints = [
+            { name: "左胸", a: 0, b: 1, pos: at("左胸"), turn: 45 * deg },
+            { name: "右胸", a: 0, b: 2, pos: at("右胸"), turn: 45 * deg },
+            { name: "胸固定", a: 1, b: 2, pos: [0, 13, -0.6], turn: 0 }
+        ];
+        w.i32(joints.length);
+        for (const j of joints) {
+            w.text(j.name);
+            w.text(j.name);
+            w.u8(0); // 6DOF spring
+            w.i32(j.a);
+            w.i32(j.b);
+            w.f32(...j.pos, 0, 0, 0);
+            w.f32(0, 0, 0, 0, 0, 0); // no sliding
+            w.f32(-j.turn, -j.turn, -j.turn, j.turn, j.turn, j.turn);
+            w.f32(0, 0, 0, 0, 0, 0); // no springs
+        }
+    }
 
     writeFileSync(outPath, w.result());
     return { bones: bones.length, vertices: verts.length };
@@ -581,6 +623,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     }
     const flag = (f) => process.argv.includes(`--${f}`);
     console.log(
-        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), wings: flag("wings") })
+        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), wings: flag("wings"), chestRig: flag("chestRig") })
     );
 }

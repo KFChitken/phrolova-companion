@@ -6,7 +6,7 @@ import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { MmdModelMetadata } from "babylon-mmd/esm/Loader/mmdModelMetadata";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-import { analyzeChestRig, type ChestChoice, chestGain, type ChestMode, ChestSpring, type ChestStrength, resolveChestMode } from "../../shared/chest";
+import { analyzeChestRig, type ChestChoice, chestGain, chestJoints, type ChestMode, ChestSpring, type ChestStrength, resolveChestMode } from "../../shared/chest";
 
 export interface ChestSetup extends ChestChoice {
     /** Root bone of each side (the bones the spring turns) */
@@ -14,10 +14,14 @@ export interface ChestSetup extends ChestChoice {
     right: string | null;
     /** How far the spring moves (1 = default) */
     gain: number;
+    /** The chest's own joints (PMX joint indexes), when the model's own physics moves it: built MMD's way */
+    joints: number[];
+    /** How many of them useMmdChestJoints switched */
+    mmdJoints: number;
 }
 
 /** What a model gets before anything is loaded (and when there is no model) */
-export const NO_CHEST: ChestSetup = { mode: "off", why: "", left: null, right: null, gain: 1 };
+export const NO_CHEST: ChestSetup = { mode: "off", why: "", left: null, right: null, gain: 1, joints: [], mmdJoints: 0 };
 
 /** Rigid-body fields this changes (babylon-mmd reads them when it builds the physics) */
 type MutableBody = { physicsMode: number; collisionMask: number };
@@ -41,7 +45,40 @@ export function prepareChest(
         // helpers joined only to bodies that no longer move by themselves can stop being simulated as well
         for (const i of rig.anchored) bodies[i]!.physicsMode = 0;
     }
-    return { ...choice, left: rig.left, right: rig.right, gain: chestGain(requested.strength) };
+    const joints = physics && choice.mode === "model" ? chestJoints(rig, metadata.joints) : [];
+    return { ...choice, left: rig.left, right: rig.right, gain: chestGain(requested.strength), joints, mmdJoints: 0 };
+}
+
+/** Where babylon-mmd 1.3 keeps a model's built joints: one per PMX joint, null where it could not build one */
+interface BuiltJoints {
+    _physicsModel?: { _constraints?: unknown } | null;
+}
+
+/**
+ * Call right after createMmdModel. babylon-mmd builds every joint with Bullet's "frame offset" on; MMD itself does
+ * not use it. Hair and skirts do not mind, but a chest with wide limits and no springs (the Snowbreak template,
+ * about ±60°) then settles lifted and turned 8-28° while she stands still, and keeps buzzing there. Building the
+ * chest's own joints MMD's way puts it back where the model was made (2-5°); every other joint stays as it was.
+ * Measured on 11 real models (pinned to babylon-mmd 1.3.0, whose private field this reads). Returns how many joints
+ * it switched; setup.mmdJoints keeps that number.
+ */
+export function useMmdChestJoints(model: unknown, setup: ChestSetup): number {
+    if (setup.joints.length === 0) return 0;
+    setup.mmdJoints = 0;
+    const physics = (model as BuiltJoints)._physicsModel;
+    if (!physics) return 0; // built without physics
+    const built = physics._constraints;
+    if (!Array.isArray(built)) {
+        console.warn("[胸部] 这版物理引擎找不到关节列表，胸部关节按引擎默认方式算");
+        return 0;
+    }
+    for (const i of setup.joints) {
+        const joint = built[i] as { useFrameOffset?: (on: boolean) => void } | null | undefined;
+        if (typeof joint?.useFrameOffset !== "function") continue;
+        joint.useFrameOffset(false);
+        setup.mmdJoints++;
+    }
+    return setup.mmdJoints;
 }
 
 /** A jump further than this share of her height in one frame is a teleport (new room, back to the corner), not motion */

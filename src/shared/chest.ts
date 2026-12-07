@@ -151,6 +151,23 @@ export function analyzeChestRig(bones: readonly RigBone[], bodies: readonly RigB
     return { bodies: [...chest], helpers: [...helpers], anchored, left, right, hasSprings, maxTurn };
 }
 
+/**
+ * The chest's own joints: every joint touching a chest body or one of its helpers (holding it to the body, to the
+ * helpers, or left to right). When the model's own physics moves the chest these are built the way MMD builds them
+ * (see renderer/chest.ts useMmdChestJoints); every other joint is left as the engine builds it.
+ */
+export function chestJoints(
+    rig: Pick<ChestRig, "bodies" | "helpers">,
+    joints: readonly Pick<RigJoint, "rigidbodyIndexA" | "rigidbodyIndexB">[]
+): number[] {
+    const mine = new Set([...rig.bodies, ...rig.helpers]);
+    const out: number[] = [];
+    joints.forEach((j, i) => {
+        if (mine.has(j.rigidbodyIndexA) || mine.has(j.rigidbodyIndexB)) out.push(i);
+    });
+    return out;
+}
+
 /** A chest rig that only allows about ±10° and has no springs rattles instead of bouncing */
 export const TIGHT_CHEST_TURN = (20 * Math.PI) / 180;
 
