@@ -13,6 +13,9 @@
 //   POST /api/voice/tts/stream        passed on to the voice service (her voice, NDJSON)
 //   POST /api/voice/stt?rate=16000    passed on to the voice service (raw 16-bit PCM in, what was heard out)
 //   POST /api/voice/stt/warm
+//   POST /api/call/start {codecs, background}   a video call: the Mac starts drawing her
+//   GET  /api/call/stream             the call's picture and voice (binary, see shared/call.ts)
+//   POST /api/call/end | /api/call/keyframe | /api/call/background {id}
 //   POST /api/unpair                  forgets this phone
 //   GET  /avatar.png                  her avatar (404 until she has picked one)        no token needed
 //   GET  /icons/icon-SIZE.png         the home-screen icon, made from her avatar       no token needed
@@ -28,10 +31,11 @@ import { Readable } from "node:stream";
 import type { ChatEvent, LogEntry, SendMeta } from "../../shared/chat";
 import { dayKey } from "../chat/memory";
 import { type PairRequest, type PhoneEvent, type PhoneStatus, pictureFor } from "../../shared/phone";
+import type { CallBackend } from "./call";
 import type { Device, DeviceStore, Pairing } from "./devices";
 
 export interface PhoneBackend {
-    send: (text: string, meta?: SendMeta) => number | null;
+    send: (text: string, meta?: SendMeta, via?: "phone" | "call") => number | null;
     interrupt: () => void;
     subscribe: (cb: (e: ChatEvent) => void) => () => void;
     historyDays: () => string[];
@@ -53,6 +57,10 @@ export interface PhoneServerOptions {
     pairing: Pairing;
     /** Folder with the built phone page (index.html, assets/…) */
     staticDir: () => string | null;
+    /** Video calls (none: the phone page has no call button) */
+    call?: CallBackend;
+    /** A video call can start: the Mac has a model to draw */
+    canCall?: () => boolean;
     /** A phone paired or unpaired, or its page opened or closed */
     onDevicesChanged?: () => void;
     log?: (message: string) => void;
@@ -186,7 +194,9 @@ export class PhoneServer {
             voice: !!this.o.backend.voice(),
             stt: !!this.o.backend.voice() && this.o.backend.sttReady(),
             device: device.name,
-            avatar: this.o.backend.avatarKey?.() ?? null
+            avatar: this.o.backend.avatarKey?.() ?? null,
+            canCall: !!this.o.call && (this.o.canCall?.() ?? true),
+            inCall: !!this.o.call?.active()
         };
     }
 
@@ -230,12 +240,14 @@ export class PhoneServer {
         const day = /^\/api\/history\/(\d{4}-\d{2}-\d{2})$/.exec(path)?.[1];
         if (day && method === "GET") return this.json(res, 200, { day, entries: this.o.backend.historyDay(day) });
         if (path === "/api/send" && method === "POST") {
-            const body = (await this.readJson(req)) as { text?: unknown; userEmotion?: unknown };
+            const body = (await this.readJson(req)) as { text?: unknown; userEmotion?: unknown; via?: unknown };
             const text = typeof body.text === "string" ? body.text.trim().slice(0, 4000) : "";
             if (!text) throw new HttpError(400, "empty");
             const meta: SendMeta = typeof body.userEmotion === "string" ? { userEmotion: body.userEmotion.slice(0, 20) } : {};
-            return this.json(res, 200, { turnId: this.o.backend.send(text, meta) });
+            const via = body.via === "call" && this.o.call?.active() ? "call" : "phone";
+            return this.json(res, 200, { turnId: this.o.backend.send(text, meta, via) });
         }
+        if (path.startsWith("/api/call/")) return this.call(req, res, path.slice("/api/call/".length), method);
         if (path === "/api/interrupt" && method === "POST") {
             this.o.backend.interrupt();
             return this.json(res, 200, { ok: true });
@@ -301,6 +313,53 @@ export class PhoneServer {
             clearInterval(heartbeat);
             unsubscribe();
             if (this.streams.delete(res)) this.o.onDevicesChanged?.();
+        };
+        req.on("close", close);
+        res.on("close", close);
+    }
+
+    private async call(req: IncomingMessage, res: ServerResponse, what: string, method: string): Promise<void> {
+        const call = this.o.call;
+        if (!call) throw new HttpError(404, "not-found");
+        if (what === "stream" && method === "GET") return this.callStream(req, res, call);
+        if (method !== "POST") throw new HttpError(404, "not-found");
+        if (what === "start") {
+            const body = (await this.readJson(req)) as { codecs?: unknown; background?: unknown };
+            const codecs = Array.isArray(body.codecs) ? body.codecs.filter((c): c is string => typeof c === "string") : [];
+            const r = call.start({ codecs, background: typeof body.background === "string" ? body.background.slice(0, 20) : "" });
+            if (!r.ok) throw new HttpError(r.status, r.error);
+            return this.json(res, 200, { ok: true });
+        }
+        if (what === "end") call.end();
+        else if (what === "keyframe") call.keyframe();
+        else if (what === "background") {
+            const body = (await this.readJson(req)) as { id?: unknown };
+            call.background(typeof body.id === "string" ? body.id.slice(0, 20) : "");
+        } else throw new HttpError(404, "not-found");
+        return this.json(res, 200, { ok: true });
+    }
+
+    /** The call's picture and voice, as one long binary response */
+    private callStream(req: IncomingMessage, res: ServerResponse, call: CallBackend): void {
+        res.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
+        res.flushHeaders();
+        let open = true;
+        const detach = call.attach({
+            write: (bytes) => {
+                if (open && !res.writableEnded) res.write(bytes);
+            },
+            backlog: () => res.writableLength + (res.socket?.writableLength ?? 0),
+            end: () => {
+                open = false;
+                if (!res.writableEnded) res.end();
+            }
+        });
+        let closed = false;
+        const close = (): void => {
+            if (closed) return;
+            closed = true;
+            open = false;
+            detach();
         };
         req.on("close", close);
         res.on("close", close);

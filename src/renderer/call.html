@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self' mmd-local:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' mmd-local: data: blob:; connect-src 'self' mmd-local: data: blob: http://127.0.0.1:*; worker-src 'self' blob:" />
+    <title>视频通话 · 弗洛洛</title>
+    <style>
+      /* Nobody sees this window: it draws her for the phone (see src/call/main.ts) */
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+      canvas { width: 100%; height: 100%; display: block; }
+    </style>
+  </head>
+  <body>
+    <canvas id="stage"></canvas>
+    <script type="module" src="./src/call/main.ts"></script>
+  </body>
+</html>

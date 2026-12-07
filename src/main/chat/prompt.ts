@@ -187,6 +187,8 @@ export interface TurnContext {
     userEmotion?: string;
     /** The message was typed on the phone (from the companion's phone page), not at the Mac */
     viaPhone?: boolean;
+    /** You are on a video call from the phone: they see and hear her, she can't see them */
+    inCall?: boolean;
     /** Characters in what they just said; null when she speaks first */
     userChars: number | null;
     /** Sentences in each of her last few replies, oldest first */
@@ -227,6 +229,7 @@ export function buildContext(c: TurnContext): string {
     if (c.interrupted) lines.push("你上一段话还没说完就被打断了。");
     if (c.place) lines.push(`你现在在家里的「${c.place}」${c.furniture?.length ? `，身边的家具：${c.furniture.join("、")}` : ""}`);
     if (c.viaPhone) lines.push("对方这条消息是用手机发给你的。");
+    if (c.inCall) lines.push("你们正在视频通话：对方在手机上看着你、听着你说话，你看不见对方。这句话是对方说出来的（语音识别的结果，可能有错字）。像面对面说话一样，简短自然。");
     if (c.userEmotion) lines.push(`对方说话的语气听起来：${c.userEmotion}（语音识别的猜测，不一定准）`);
     if (c.userChars !== null) lines.push(`对方这条消息${describeLength(c.userChars)}。`);
     if (c.recentReplySentences.length) lines.push(`你最近几次回复各说了：${c.recentReplySentences.join("、")} 句。`);

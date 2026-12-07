@@ -10,6 +10,8 @@ import type { PhoneEvent } from "../../src/shared/phone";
 import { splitSse } from "../../src/shared/phone";
 import { DeviceStore, Pairing } from "../../src/main/phone/devices";
 import { hostAllowed, PhoneServer } from "../../src/main/phone/server";
+import type { CallBackend, CallSink } from "../../src/main/phone/call";
+import { CallKind, CallReader, packControl, packVideo } from "../../src/shared/call";
 
 const servers: { stop: () => Promise<void> | void }[] = [];
 afterEach(async () => {
@@ -17,7 +19,7 @@ afterEach(async () => {
 });
 
 interface Fake {
-    sent: { text: string; meta?: SendMeta }[];
+    sent: { text: string; meta?: SendMeta; via?: "phone" | "call" }[];
     interrupts: number;
     emit: (e: ChatEvent) => void;
     voice: { url: string; token: string } | null;
@@ -25,7 +27,14 @@ interface Fake {
     listeners: Set<(e: ChatEvent) => void>;
 }
 
-async function setup(opts: { staticDir?: string | null; avatar?: { key: () => string | null; picture: (what: "avatar" | number) => Buffer | null } } = {}) {
+async function setup(
+    opts: {
+        staticDir?: string | null;
+        avatar?: { key: () => string | null; picture: (what: "avatar" | number) => Buffer | null };
+        call?: CallBackend;
+        canCall?: () => boolean;
+    } = {}
+) {
     const dir = mkdtempSync(join(tmpdir(), "phrolova-phone-"));
     const devices = new DeviceStore(join(dir, "phone-devices.json"));
     const pairing = new Pairing();
@@ -37,8 +46,8 @@ async function setup(opts: { staticDir?: string | null; avatar?: { key: () => st
     let changed = 0;
     const server = new PhoneServer({
         backend: {
-            send: (text, meta) => {
-                fake.sent.push({ text, meta });
+            send: (text, meta, via) => {
+                fake.sent.push({ text, meta, via });
                 return 7;
             },
             interrupt: () => void fake.interrupts++,
@@ -57,7 +66,9 @@ async function setup(opts: { staticDir?: string | null; avatar?: { key: () => st
         devices,
         pairing,
         staticDir: () => (opts.staticDir === undefined ? null : opts.staticDir),
-        onDevicesChanged: () => void changed++
+        onDevicesChanged: () => void changed++,
+        call: opts.call,
+        canCall: opts.canCall
     });
     const port = await server.start(0);
     servers.push(server);
@@ -172,7 +183,9 @@ describe("the phone service", () => {
             voice: false,
             stt: false,
             device: "iPhone",
-            avatar: null
+            avatar: null,
+            canCall: false,
+            inCall: false
         });
         // the token itself is never written down, only its hash
         const saved = readFileSync(join(t.dir, "phone-devices.json"), "utf8");
@@ -212,7 +225,7 @@ describe("the phone service", () => {
         expect((await t.call("/api/send", { token, body: "{not json" })).status).toBe(400);
         const r = await t.call("/api/send", { token, body: { text: "  我出门了  ", userEmotion: "开心" } });
         expect(r.json).toEqual({ turnId: 7 });
-        expect(t.fake.sent).toEqual([{ text: "我出门了", meta: { userEmotion: "开心" } }]);
+        expect(t.fake.sent).toEqual([{ text: "我出门了", meta: { userEmotion: "开心" }, via: "phone" }]);
         await t.call("/api/send", { token, body: { text: "长".repeat(5000) } });
         expect(t.fake.sent[1]!.text.length).toBe(4000);
         expect((await t.call("/api/send", { token, body: { text: "x".repeat(70 * 1024) } })).status).toBe(413);
@@ -257,6 +270,139 @@ describe("the phone service", () => {
         expect((await t.call("/api/unpair", { token, body: {} })).status).toBe(200);
         expect((await t.call("/api/status", { token })).status).toBe(401);
         expect(t.devices.list()).toEqual([]);
+    });
+});
+
+/** A call that only records what the phone asked for */
+function fakeCall() {
+    const calls = { starts: [] as { codecs: string[]; background: string }[], ends: 0, keyframes: 0, backgrounds: [] as string[] };
+    let sink: CallSink | null = null;
+    let detached = 0;
+    let fail: { status: number; error: string } | null = null;
+    let active = false;
+    const backend: CallBackend = {
+        start: (o) => {
+            calls.starts.push(o);
+            if (fail) return { ok: false, ...fail };
+            active = true;
+            return { ok: true };
+        },
+        attach: (s) => {
+            sink = s;
+            return () => {
+                detached++;
+                if (sink === s) sink = null;
+            };
+        },
+        end: () => {
+            calls.ends++;
+            active = false;
+            sink?.end();
+        },
+        keyframe: () => void calls.keyframes++,
+        background: (id) => void calls.backgrounds.push(id),
+        active: () => active
+    };
+    return {
+        backend,
+        calls,
+        sink: () => sink,
+        detached: () => detached,
+        failWith: (f: { status: number; error: string } | null) => void (fail = f)
+    };
+}
+
+describe("video calls through the phone service", () => {
+    it("says whether a call can start, and only to a paired phone", async () => {
+        const none = await setup();
+        const noneToken = await none.pair();
+        expect((await none.call("/api/status", { token: noneToken })).json["canCall"]).toBe(false);
+        expect((await none.call("/api/call/start", { token: noneToken, body: {} })).status).toBe(404);
+
+        const c = fakeCall();
+        let model = false;
+        const t = await setup({ call: c.backend, canCall: () => model });
+        const token = await t.pair();
+        expect((await t.call("/api/status", { token })).json).toMatchObject({ canCall: false, inCall: false });
+        model = true;
+        expect((await t.call("/api/status", { token })).json).toMatchObject({ canCall: true, inCall: false });
+        for (const path of ["/api/call/start", "/api/call/end", "/api/call/keyframe", "/api/call/background"]) {
+            expect((await t.call(path, { body: {} })).status).toBe(401);
+        }
+        expect((await t.call("/api/call/stream")).status).toBe(401);
+        expect(c.calls.starts).toEqual([]);
+    });
+
+    it("starts with the codecs the phone can show, and says why it can't", async () => {
+        const c = fakeCall();
+        const t = await setup({ call: c.backend });
+        const token = await t.pair();
+        c.failWith({ status: 409, error: "no-model" });
+        const no = await t.call("/api/call/start", { token, body: { codecs: ["vp8"], background: "sea" } });
+        expect(no.status).toBe(409);
+        expect(no.json["error"]).toBe("no-model");
+        c.failWith(null);
+        const ok = await t.call("/api/call/start", { token, body: { codecs: ["avc1.42E01F", 5, null, "vp8"], background: "x".repeat(50) } });
+        expect(ok.json).toEqual({ ok: true });
+        expect(c.calls.starts[1]).toEqual({ codecs: ["avc1.42E01F", "vp8"], background: "x".repeat(20) });
+        expect((await t.call("/api/status", { token })).json["inCall"]).toBe(true);
+        await t.call("/api/call/keyframe", { token, body: {} });
+        await t.call("/api/call/background", { token, body: { id: "dawn" } });
+        expect(c.calls.keyframes).toBe(1);
+        expect(c.calls.backgrounds).toEqual(["dawn"]);
+        expect((await t.call("/api/call/nope", { token, body: {} })).status).toBe(404);
+        expect((await t.call("/api/call/start", { token })).status).toBe(404); // GET
+        await t.call("/api/call/end", { token, body: {} });
+        expect(c.calls.ends).toBe(1);
+        expect((await t.call("/api/status", { token })).json["inCall"]).toBe(false);
+    });
+
+    it("what is said during a call goes to her as the call, and only while one is on", async () => {
+        const c = fakeCall();
+        const t = await setup({ call: c.backend });
+        const token = await t.pair();
+        await t.call("/api/send", { token, body: { text: "喂", via: "call" } });
+        expect(t.fake.sent[0]!.via).toBe("phone");
+        await t.call("/api/call/start", { token, body: { codecs: ["vp8"] } });
+        await t.call("/api/send", { token, body: { text: "听得到吗", via: "call", userEmotion: "开心" } });
+        expect(t.fake.sent[1]).toEqual({ text: "听得到吗", meta: { userEmotion: "开心" }, via: "call" });
+    });
+
+    it("streams the call's messages to the phone as they come, and lets go when the phone does", async () => {
+        const c = fakeCall();
+        const t = await setup({ call: c.backend });
+        const token = await t.pair();
+        await t.call("/api/call/start", { token, body: { codecs: ["vp8"] } });
+        const ac = new AbortController();
+        const res = await fetch(`${t.base}/api/call/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: ac.signal });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toBe("application/octet-stream");
+        for (let i = 0; i < 50 && !c.sink(); i++) await new Promise((r) => setTimeout(r, 10));
+        const sink = c.sink()!;
+        expect(sink).toBeTruthy();
+        expect(sink.backlog()).toBe(0);
+        sink.write(packControl({ type: "state", state: "live" }));
+        sink.write(packVideo(true, 1234.5, new Uint8Array([1, 2, 3])));
+        const reader = res.body!.getReader();
+        const cr = new CallReader();
+        const got: ReturnType<CallReader["push"]> = [];
+        while (got.length < 2) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            got.push(...cr.push(value));
+        }
+        expect(got[0]).toEqual({ kind: CallKind.Control, control: { type: "state", state: "live" } });
+        expect(got[1]).toMatchObject({ kind: CallKind.Video, key: true, at: 1234.5 });
+        expect([...(got[1] as { data: Uint8Array }).data]).toEqual([1, 2, 3]);
+        ac.abort();
+        for (let i = 0; i < 50 && !c.detached(); i++) await new Promise((r) => setTimeout(r, 10));
+        expect(c.detached()).toBe(1);
+
+        // hanging up on the Mac ends the phone's stream
+        const res2 = await fetch(`${t.base}/api/call/stream`, { headers: { Authorization: `Bearer ${token}` } });
+        for (let i = 0; i < 50 && !c.sink(); i++) await new Promise((r) => setTimeout(r, 10));
+        c.backend.end();
+        expect(await res2.text()).toBe("");
     });
 });
 
