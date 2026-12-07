@@ -153,9 +153,20 @@ export async function workshopSmoke(t) {
         await ws.mouse.up();
     };
     const click = async (locator) => {
-        await locator.scrollIntoViewIfNeeded();
-        const c = center(await locator.boundingBox());
-        await clickAt(c.x, c.y);
+        // a row may be drawn anew just as it is found (the timeline redraws after each change): find it again
+        for (let tries = 1; ; tries++) {
+            try {
+                await locator.scrollIntoViewIfNeeded();
+                const box = await locator.boundingBox();
+                if (!box) throw new Error("Element is not attached to the DOM");
+                const c = center(box);
+                await clickAt(c.x, c.y);
+                return;
+            } catch (e) {
+                if (tries >= 4 || !/not attached|detached/i.test(String(e?.message ?? e))) throw e;
+                await sleep(300);
+            }
+        }
     };
     /** Press at `from`, move through `points` a little at a time (the window draws ~3 frames a second here), let go */
     const drag = async (from, points) => {
@@ -778,11 +789,18 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     check((await media()).following, "「跟镜头」 follows it again");
 
     // moving the music: a frame at a time, or dragging its bar
-    // (the rows are drawn again after each change: wait for that before the next click)
-    await click(label("music").locator('button[data-act="later"]'));
-    await sleep(800);
-    await click(label("music").locator('button[data-act="later"]'));
-    await sleep(800);
+    // (the rows are drawn again after each change, a frame later: wait for the new one before the next click)
+    const clickRedrawn = async (locator) => {
+        await locator.evaluate((el) => (el.dataset.stale = "1"));
+        await click(locator);
+        for (let i = 0; i < 60; i++) {
+            if (await locator.evaluate((el) => !el.dataset.stale).catch(() => false)) return;
+            await sleep(100);
+        }
+    };
+    await clickRedrawn(label("music").locator('button[data-act="later"]'));
+    await clickRedrawn(label("music").locator('button[data-act="later"]'));
+    await sleep(300);
     check((await media()).offset === 2, "▶ moves the music one frame later each time");
     const bar = await ws.locator('#tl-keys .tl-row[data-media="music"] .tl-file').boundingBox();
     await drag({ x: bar.x + 20, y: bar.y + bar.height / 2 }, [{ x: bar.x + 90, y: bar.y + bar.height / 2 }, { x: bar.x + 170, y: bar.y + bar.height / 2 }]);
