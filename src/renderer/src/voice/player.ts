@@ -57,7 +57,18 @@ const FADE_SECONDS = 0.08;
 
 export const cacheKey = (text: string, emotion?: string): string => `${emotion ?? ""}\u0000${text}`;
 
+/** The video call sends her voice to the phone instead of the Mac's speakers */
+export interface VoiceTap {
+    /** A piece of her voice, to be heard at `atMs` (performance.now() time) */
+    audio(samples: Float32Array, sampleRate: number, atMs: number): void;
+    /** She was stopped at `atMs`: whatever was sent for after that is not to be heard */
+    cut(atMs: number): void;
+}
+
 export class VoicePlayer {
+    /** With a tap, nothing plays on this computer: the audio goes to `tap` (the mouth still moves) */
+    constructor(private readonly tap: VoiceTap | null = null) {}
+
     private ctx: AudioContext | null = null;
     private master: GainNode | null = null;
     private analyser: AnalyserNode | null = null;
@@ -94,7 +105,7 @@ export class VoicePlayer {
 
     setVolume(v: number): void {
         this.volume = Math.min(1, Math.max(0, v));
-        if (this.master) this.master.gain.value = this.volume;
+        if (this.master && !this.tap) this.master.gain.value = this.volume;
     }
 
     private audio(): AudioContext {
@@ -103,7 +114,7 @@ export class VoicePlayer {
             this.analyser = this.ctx.createAnalyser();
             this.analyser.fftSize = 1024;
             this.master = this.ctx.createGain();
-            this.master.gain.value = this.volume;
+            this.master.gain.value = this.tap ? 0 : this.volume;
             // loudness is measured before the volume, so the mouth moves the same at any volume
             this.analyser.connect(this.master);
             this.master.connect(this.ctx.destination);
@@ -153,6 +164,7 @@ export class VoicePlayer {
         if (!all.length) return;
         this.queue = [];
         const now = this.ctx?.currentTime ?? 0;
+        if (this.tap && all.some((u) => (u.timeline.clockEnd ?? 0) > now)) this.tap.cut(performance.now());
         for (const u of all) {
             u.abort.abort();
             u.gain.gain.setTargetAtTime(0, now, FADE_SECONDS / 4);
@@ -339,6 +351,7 @@ export class VoicePlayer {
         const at = Math.max(ctx.currentTime + LEAD_SECONDS, u.timeline.clockEnd ?? this.endOfLinesBefore(u));
         src.start(at);
         u.timeline.add(buffer.duration, at);
+        this.tap?.audio(clip.samples, clip.sampleRate, performance.now() + (at - ctx.currentTime) * 1000);
         u.sources.push(src);
     }
 

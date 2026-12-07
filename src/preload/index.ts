@@ -21,7 +21,7 @@ import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
 import type { SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
-import type { PhoneLinkStatus } from "../shared/phone";
+import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
@@ -393,6 +393,29 @@ const api = {
         /** Tailscale's download / settings pages only */
         openUrl: (url: string): void => ipcRenderer.send("phone:open-url", url),
         copy: (text: string): void => ipcRenderer.send("phone:copy", text)
+    },
+
+    // ---- the video call's window (nobody sees it: it draws her for the phone) ----
+    call: {
+        /** What the phone can decode, the background, the starting quality */
+        setup: (): Promise<CallSetup> => ipcRenderer.invoke("call:setup"),
+        /** A message for the phone's call stream (see shared/call.ts) */
+        send: (bytes: Uint8Array): void => ipcRenderer.send("call:send", bytes),
+        /** The window is ready to draw, or could not load her */
+        ready: (ok: boolean, message?: string): void => ipcRenderer.send("call:ready", ok, message),
+        onQuality: (cb: (step: number) => void): void => {
+            ipcRenderer.on("call:quality", (_e, step: number) => cb(step));
+        },
+        onKeyframe: (cb: () => void): void => {
+            ipcRenderer.on("call:keyframe", () => cb());
+        },
+        onBackground: (cb: (id: string) => void): void => {
+            ipcRenderer.on("call:background", (_e, id: string) => cb(id));
+        },
+        /** A phone (re)connected: say the decoder settings again */
+        onViewer: (cb: () => void): void => {
+            ipcRenderer.on("call:viewer", () => cb());
+        }
     }
 };
 

@@ -43,6 +43,10 @@ export interface PhoneStatus {
     device: string;
     /** Her avatar's version (changes when she picks a new one; the picture is /avatar.png), or null: the 「弗」 placeholder */
     avatar: string | null;
+    /** A video call can start (the Mac has a model of her to draw) */
+    canCall: boolean;
+    /** A video call is on right now */
+    inCall: boolean;
 }
 
 /** One message on the event stream */
@@ -57,6 +61,15 @@ export interface PairRequest {
 export interface PairResponse {
     token: string;
     device: string;
+}
+
+/** What the call window gets when it opens */
+export interface CallSetup {
+    /** Codecs the phone can decode, best first */
+    codecs: string[];
+    background: string;
+    /** Index into CALL_QUALITY */
+    quality: number;
 }
 
 /** The pictures the Mac makes from her avatar: the in-app avatar, and the home-screen icons (/icons/icon-SIZE.png) */
