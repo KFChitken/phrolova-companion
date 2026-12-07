@@ -7,6 +7,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 import { type ChatFeature, setupChat } from "./chat";
 import { type HomeFeature, setupHome } from "./home";
+import { type IdleFeature, setupIdle } from "./idle";
 import { type PhoneFeature, setupPhone } from "./phone";
 import { fakeSpawner, Tailscale } from "./phone/tailscale";
 
@@ -29,11 +30,12 @@ import {
     type SizePreset,
     wrapDegrees
 } from "../shared/config";
-import { extentChanged, fitPetWindow, footRatioOf, isModelExtent, type ModelExtent, type PetFrame } from "../shared/fit";
+import { extentChanged, fitPetWindow, footRatioOf, isModelExtent, type ModelExtent, type PetFrame, withRoom } from "../shared/fit";
 import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
+import { normalizeIdle } from "../shared/idle";
 import { normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
 import { normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
@@ -97,6 +99,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
     merged.voice = normalizeVoice(raw.voice);
     merged.home = normalizeHome(raw.home);
+    merged.idle = normalizeIdle(raw.idle);
     merged.life = normalizeLife(raw.life);
     merged.phone = normalizePhone(raw.phone);
     return merged;
@@ -258,7 +261,7 @@ protocol.registerSchemesAsPrivileged([
 
 function allowedRoots(): string[] {
     const paths = [...config.models.map((m) => m.path), config.idleMotion].filter((p): p is string => !!p);
-    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? []), ...(workshop?.extraRoots() ?? [])];
+    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? []), ...(workshop?.extraRoots() ?? []), ...(idle?.roots() ?? [])];
 }
 
 function registerLocalProtocol(): void {
@@ -409,7 +412,12 @@ let fitRetry: NodeJS.Timeout | null = null;
 
 function currentExtent(): ModelExtent | null {
     const path = config.currentModel;
-    return (path && config.modelExtents[path]) || null;
+    const own = (path && config.modelExtents[path]) || null;
+    // while she conducts or dances, room for her arms too (given back when she stops), but never so much that she
+    // would have to be drawn smaller
+    const dance = idle?.extent() ?? null;
+    if (!dance || !pet) return own;
+    return withRoom(own, dance, SIZE_PRESETS[config.size], screen.getDisplayMatching(pet.getBounds()).workArea);
 }
 
 /**
@@ -438,9 +446,10 @@ function applyFit(): void {
     const footY = b.y + b.height * metrics.footRatio;
     fitJumpUntil = Date.now() + 500;
     pet.webContents.send("pet:frame", petFrame);
-    // a window grown around wide wings near the edge of the screen moves in, so the screen does not cut them off
+    // a window grown around wide wings near the edge of the screen moves in, so the screen does not cut them off;
+    // room for a dance doesn't move her (an arm may go past the edge for a moment)
     let x = Math.round(footX - fit.width / 2);
-    if (fit.width <= workArea.width) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
+    if (fit.width <= workArea.width && !idle?.extent()) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
     pet.setBounds({ x, y: Math.round(footY - fit.height * footRatioOf(petFrame)), width: fit.width, height: fit.height });
 }
 
@@ -906,7 +915,7 @@ function panelState(): PanelState {
         modelName: path ? (entry?.name ?? basename(path)) : null,
         hasOwnPose: !!(path && config.modelSettings[path]?.armPose),
         pose: armPoseFor(config, path),
-        idleMotion: config.idleMotion ? basename(config.idleMotion) : null,
+        idleMotion: idle?.standingNote() ?? (config.idleMotion ? basename(config.idleMotion) : null),
         renderStyle: config.renderStyle,
         physics: config.physics
     };
@@ -1121,18 +1130,6 @@ async function pickModelFolder(): Promise<void> {
         duplicates.length ? `${duplicates.length} 个文件和别的模型一模一样（同一个模型解压了两次），没有重复加。` : ""
     ].filter(Boolean);
     await dialog.showMessageBox({ type: "info", message: lines[0]!, detail: lines.slice(1).join("\n") || undefined, buttons: ["好"] });
-}
-
-async function pickIdleMotion(): Promise<void> {
-    const r = await dialog.showOpenDialog({
-        title: "选择待机动作（VMD）",
-        filters: [{ name: "MMD 动作", extensions: ["vmd"] }],
-        properties: ["openFile"]
-    });
-    if (r.canceled || r.filePaths.length === 0) return;
-    config.idleMotion = r.filePaths[0]!;
-    saveConfig();
-    reloadPet();
 }
 
 function setSize(preset: SizePreset): void {
@@ -1367,16 +1364,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
             }
         },
         { type: "separator" },
-        { label: "选择待机动作（VMD）…", click: () => void pickIdleMotion() },
-        {
-            label: "清除待机动作",
-            enabled: !!config.idleMotion,
-            click: () => {
-                config.idleMotion = null;
-                saveConfig();
-                reloadPet();
-            }
-        },
+        ...(idle && config.currentModel ? idle.menuItems() : []),
         {
             label: "物理（头发、裙摆）",
             type: "checkbox",
@@ -1548,6 +1536,7 @@ function registerIpc(): void {
 
 let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
+let idle: IdleFeature | null = null;
 let phone: PhoneFeature | null = null;
 let workshop: Workshop | null = null;
 
@@ -1618,6 +1607,15 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
+    idle = setupIdle({
+        getConfig: () => config,
+        saveConfig,
+        getPet: () => pet,
+        quiet: () => !!chat && (chat.life.focusing() || chat.life.meeting()),
+        workshopDir: () => workshop?.libraryDir() ?? join(app.getPath("documents"), "弗洛洛工坊"),
+        refit: () => applyFit(),
+        reloadPet
+    });
     createPetWindow();
     createTray();
     registerShortcut();
@@ -1651,6 +1649,18 @@ function exposeForTests(): void {
         },
         openParts,
         openWorkshop: () => workshop?.open(),
+        idle: {
+            state: () => idle?.test.state(),
+            ask: (what: string) => idle?.test.ask(what),
+            setEnv: (env: { idleSec?: number; quiet?: boolean } | null) => idle?.test.setEnv(env),
+            rescan: () => idle?.test.rescan(),
+            set: (patch: Partial<AppConfig["idle"]>) => {
+                config.idle = normalizeIdle({ ...config.idle, ...patch });
+                saveConfig();
+                idle?.test.rescan();
+            },
+            extent: () => idle?.extent() ?? null
+        },
         workshopDir: () => workshop?.libraryDir(),
         startFall,
         chat: {
@@ -1724,6 +1734,7 @@ app.on("window-all-closed", () => {
 
 app.on("will-quit", () => {
     home?.dispose();
+    idle?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     voice?.shutdown();
