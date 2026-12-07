@@ -8,7 +8,7 @@
 //   自动念 reads the next reply out by itself; a voice message (tap, talk, tap) is heard and sent
 //   the sheet lists the days; the switch off: the phone says she is away and keeps the messages; on again: it
 //   reconnects by itself; 解除配对 on the Mac sends the phone back to the pairing screen
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -75,6 +75,30 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await phone.goto(base);
     await phone.waitForSelector("#pair:not([hidden])");
     check(await phone.locator("#install-hint").isVisible(), "in Safari, the pairing screen says to add it to the home screen first");
+    // she picked an avatar earlier in the smoke test: the phone shows it, and the home-screen icon is made from it
+    await phone.waitForSelector("#pair .avatar img", { timeout: 5000 });
+    check(true, "the pairing screen shows the avatar she picked on the Mac");
+    const icons = await phone.evaluate(async () => {
+        const look = async (path) => {
+            const res = await fetch(path);
+            const img = await createImageBitmap(await res.blob());
+            const c = new OffscreenCanvas(img.width, img.height);
+            const g = c.getContext("2d");
+            g.drawImage(img, 0, 0);
+            const px = g.getImageData(0, 0, img.width, img.height).data;
+            let seeThrough = 0;
+            for (let i = 3; i < px.length; i += 4) if (px[i] < 255) seeThrough++;
+            return { type: res.headers.get("content-type"), w: img.width, h: img.height, seeThrough };
+        };
+        return { i180: await look("/icons/icon-180.png"), i512: await look("/icons/icon-512.png"), avatar: await look("/avatar.png") };
+    });
+    check(
+        icons.i180.w === 180 && icons.i180.h === 180 && icons.i512.w === 512 && icons.i180.seeThrough === 0 && icons.i512.seeThrough === 0,
+        `the home-screen icons are her avatar, at their sizes, with nothing see-through (${JSON.stringify(icons)})`
+    );
+    if (shots) writeFileSync(join(shots, "phone-icon-180.png"), Buffer.from(await (await fetch(`${base}/icons/icon-180.png`)).arrayBuffer()));
+    await mac.waitForSelector("header .avatar img", { timeout: 5000 });
+    check(true, "the Mac's 「手机」 window shows her avatar too");
     await shot(phone, "pair");
     const wrong = code === "000000" ? "111111" : "000000";
     await phone.locator("#pair-code").fill(wrong);
@@ -92,6 +116,8 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
 
     // today's conversation (her greeting, if she gave one) is loaded
     await phone.waitForSelector("#log .divider", { timeout: 20_000 });
+    await phone.waitForSelector("#chat header .avatar img", { timeout: 5000 });
+    check(true, "her avatar in the chat's header");
     console.log(`        (phone log: ${(await phone.locator("#log").innerText()).replace(/\s+/g, " ").slice(0, 160)})`);
 
     // ---- typing on the phone: she answers there, not on the desktop ----

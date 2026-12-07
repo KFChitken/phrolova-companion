@@ -84,6 +84,8 @@ export interface LifeFeature {
     signature: () => string | null;
     /** Her avatar and signature (the phone shows them too) */
     profile: () => ProfileView;
+    /** Calls back when her avatar or signature changed; returns the unsubscribe */
+    onProfile: (listener: () => void) => () => void;
     settings: () => LifeSettings;
     /** Focus time: she doesn't speak first on her own */
     focusing: () => boolean;
@@ -271,10 +273,18 @@ export function setupLife(host: LifeHost): LifeFeature {
 
     // ---------- her outings and her avatar ----------
 
+    const profileListeners = new Set<() => void>();
     const changedProfile = (): void => {
         broadcast();
         const view = avatar.view();
         for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:profile", view);
+        for (const l of profileListeners) {
+            try {
+                l();
+            } catch (err) {
+                console.warn(`[头像] 监听出错：${(err as Error).message}`);
+            }
+        }
     };
     const outings = new Outings({
         memory: host.memory,
@@ -450,6 +460,10 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         signature: () => avatar.signature(),
         profile: () => avatar.view(),
+        onProfile: (l) => {
+            profileListeners.add(l);
+            return () => profileListeners.delete(l);
+        },
         settings,
         focusing: () => engine.focusing(new Date()),
         onNotice: (l) => {

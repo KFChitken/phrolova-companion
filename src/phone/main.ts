@@ -20,6 +20,7 @@ const clock = (iso: string): string => {
 const sourceNote = (source: string | undefined): string => (source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : "");
 
 const READ_KEY = "phrolova.phone.readAloud";
+const AVATAR_KEY = "phrolova.phone.avatar";
 const CACHE_KEY = "phrolova.phone.cache";
 /** No data (not even the keep-alive) for this long: the stream is dead, reconnect */
 const STALE_MS = 40_000;
@@ -43,6 +44,30 @@ function fitViewport(): void {
     vv.addEventListener("resize", fit);
     vv.addEventListener("scroll", fit);
     fit();
+}
+
+// ---------- her avatar ----------
+
+/** Shows the avatar she picked on the Mac in every 「弗」 circle; null: the 「弗」 placeholder. Remembered for offline */
+function showAvatar(key: string | null): void {
+    if (key) localStorage.setItem(AVATAR_KEY, key);
+    else localStorage.removeItem(AVATAR_KEY);
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>(".avatar"))) {
+        if (el.dataset["key"] === (key ?? "")) continue;
+        el.dataset["key"] = key ?? "";
+        el.classList.remove("has-img");
+        el.textContent = "弗";
+        if (!key) continue;
+        const img = new Image();
+        img.alt = "";
+        img.addEventListener("load", () => {
+            if (el.dataset["key"] !== key) return;
+            el.textContent = "";
+            el.appendChild(img);
+            el.classList.add("has-img");
+        });
+        img.src = `/avatar.png?v=${encodeURIComponent(key)}`;
+    }
 }
 
 // ---------- pairing ----------
@@ -687,6 +712,7 @@ function setupChat(): { start: () => void; stop: () => void } {
             onEvent: (e) => {
                 if (e.type === "status") {
                     status = e.status;
+                    showAvatar(e.status.avatar);
                     renderStatus();
                 } else handle(e.event);
             }
@@ -759,6 +785,11 @@ function unpaired(message = "这台手机在 Mac 上被解除了配对，再配�
 }
 
 fitViewport();
+showAvatar(localStorage.getItem(AVATAR_KEY));
+// before pairing too: the Mac says whether she has an avatar without a token
+void api<{ avatar?: string | null }>("/api/ping")
+    .then((r) => showAvatar(r.avatar ?? null))
+    .catch(() => undefined);
 chat = setupChat();
 setupPairing(() => chat!.start());
 if (auth.token()) chat.start();
