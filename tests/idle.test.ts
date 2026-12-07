@@ -49,6 +49,35 @@ const files = [
 const clips = idleClipsFrom(files, (r) => `/idle/${r}`);
 const byName = (n: string) => clips.find((c) => c.name === n)!;
 
+test("motions: a dance pack's camera and face files are left out; the workshop's copied song counts", () => {
+    const got = idleClipsFrom([
+        "跳舞/东京闪景/动作.vmd",
+        "跳舞/东京闪景/1月29日_face.vmd",
+        "跳舞/东京闪景/镜头.vmd",
+        "跳舞/东京闪景/Camera.vmd",
+        "跳舞/东京闪景/表情.vmd",
+        "跳舞/爱乐之城.vmd",
+        "跳舞/爱乐之城 镜头.vmd",
+        "跳舞/爱乐之城 音乐.wav",
+        "跳舞/芭蕾.vmd",
+        "跳舞/芭蕾 音乐.mp3",
+        "跳舞/芭蕾.wav",
+        "小动作/芭蕾.vmd",
+        "小动作/换个表情看看.vmd"
+    ]);
+    assert.deepEqual(got.map((c) => c.id).sort(), [
+        "big:跳舞/东京闪景/动作.vmd",
+        "big:跳舞/爱乐之城.vmd",
+        "big:跳舞/芭蕾.vmd",
+        "gesture:小动作/换个表情看看.vmd",
+        "gesture:小动作/芭蕾.vmd"
+    ]);
+    const music = (id: string): string | null => got.find((c) => c.id === id)!.music;
+    assert.equal(music("big:跳舞/爱乐之城.vmd"), "跳舞/爱乐之城 音乐.wav", "「找回镜头和音乐」 named it so");
+    assert.equal(music("big:跳舞/芭蕾.vmd"), "跳舞/芭蕾.wav", "a song named exactly like it comes first");
+    assert.equal(music("gesture:小动作/芭蕾.vmd"), null, "only a song beside it");
+});
+
 test("settings: missing or bad values fall back to the defaults", () => {
     assert.deepEqual(normalizeIdle(undefined), DEFAULT_IDLE);
     assert.deepEqual(normalizeIdle({ look: "sometimes", pace: "lively", big: "manual", music: 3, folder: "  " }), {

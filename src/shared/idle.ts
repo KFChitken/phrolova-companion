@@ -19,7 +19,7 @@ export interface IdleSettings {
     pace: IdlePace;
     big: IdleBig;
     music: IdleMusic;
-    /** Folder with the 站着 / 小动作 / 跳舞 sub folders; null = 待机动作 in the workshop's folder */
+    /** Folder with the 站着 / 小动作 / 跳舞 sub folders; null = 待机动作 in the workshop's 动作 folder */
     folder: string | null;
 }
 
@@ -85,6 +85,12 @@ export const CONDUCT: IdleClip = { id: "builtin:conduct", name: "指挥", kind: 
 export const CONDUCT_SHORT: IdleClip = { id: "builtin:conduct-short", name: "抬手指挥", kind: "gesture", path: null, music: null, night: false, loop: false };
 export const BUILTIN_CLIPS = [CONDUCT, CONDUCT_SHORT];
 
+/**
+ * Her idle folder's name. By default it is in the workshop's 动作 folder, so the workshop lists her idle motions with
+ * the rest and plays them on any model; there it pairs music with them only by name, the way she does.
+ */
+export const IDLE_FOLDER_NAME = "待机动作";
+
 /** Sub folder names for each kind (the first is the one that is created) */
 export const IDLE_FOLDERS: Record<IdleKind, string[]> = {
     stand: ["站着", "stand", "standing"],
@@ -92,6 +98,15 @@ export const IDLE_FOLDERS: Record<IdleKind, string[]> = {
     big: ["跳舞", "大段", "dance", "dances"]
 };
 export const MUSIC_EXTENSIONS = [".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac"];
+
+/**
+ * What the workshop's 「找回镜头和音乐」 names the camera and music it copies beside a motion (main/workshopFiles.ts
+ * CAMERA_SUFFIX / MUSIC_SUFFIX): 「<motion> 镜头.vmd」 and 「<motion> 音乐.wav」
+ */
+const COPIED_CAMERA = " 镜头";
+const COPIED_MUSIC = " 音乐";
+/** A .vmd named like a dance pack's camera or face file: it moves no body, so it is not one of her motions */
+const NOT_A_BODY = /(?:^|[\s_\-.(（【[])(?:镜头|カメラ|camera|face|表情)$/i;
 
 const NIGHT_WORDS = ["哈欠", "あくび", "yawn"];
 const LOOP_WORDS = ["ループ", "loop", "循环"];
@@ -106,18 +121,28 @@ const ext = (file: string): string => {
 /**
  * Her motions from the files of her idle folder. `files` are paths inside the folder with "/" between parts.
  * A file goes by its first folder: 站着 = standing loops, 小动作 = gestures, 跳舞 = big pieces; files at the top are
- * gestures; anything deeper still counts for the folder it is in. A song with the same name (any folder) goes with it.
+ * gestures; anything deeper still counts for the folder it is in. A song beside it with the same name goes with it
+ * (or 「<name> 音乐」). Cameras and face files (by their names) are left out.
  */
 export function idleClipsFrom(files: string[], join: (rel: string) => string = (r) => r): IdleClip[] {
     const songs = new Map<string, string>();
-    for (const f of files) if (MUSIC_EXTENSIONS.includes(ext(f))) songs.set(lower(stem(f)), f);
+    for (const f of files) {
+        if (!MUSIC_EXTENSIONS.includes(ext(f))) continue;
+        const name = lower(stem(f));
+        // 「<motion> 音乐」 (copied by the workshop) counts too; a song named exactly like the motion comes first
+        const copied = name.endsWith(COPIED_MUSIC) ? name.slice(0, -COPIED_MUSIC.length) : null;
+        if (copied !== null) {
+            if (!songs.has(copied)) songs.set(copied, f);
+        } else songs.set(name, f);
+    }
     const clips: IdleClip[] = [];
     for (const f of files) {
         if (ext(f) !== ".vmd") continue;
         const parts = f.split("/");
+        const name = stem(parts[parts.length - 1]!);
+        if (lower(name).endsWith(COPIED_CAMERA) || NOT_A_BODY.test(name)) continue;
         const top = parts.length > 1 ? lower(parts[0]!) : "";
         const kind = (Object.keys(IDLE_FOLDERS) as IdleKind[]).find((k) => IDLE_FOLDERS[k].some((n) => lower(n) === top)) ?? "gesture";
-        const name = stem(parts[parts.length - 1]!);
         const song = songs.get(lower(stem(f)));
         clips.push({
             id: `${kind}:${f}`,

@@ -71,6 +71,12 @@ test("a folder of one dance for several people lists each dancer's file, the fac
     // the kind's own folder (the user's own files) and a folder outside are not offered
     assert.equal(folderParts(root, "motion", ""), null);
     assert.equal(folderParts(root, "motion", "../姿势"), null);
+    // her idle dances are hers one after another, not one dance for several people
+    const idle = join(root, "动作", "待机动作", "跳舞");
+    mkdirSync(idle, { recursive: true });
+    writeFileSync(join(idle, "a.vmd"), vmdBytes(5, 0, 0));
+    writeFileSync(join(idle, "b.vmd"), vmdBytes(5, 0, 0));
+    assert.equal(folderParts(root, "motion", "待机动作/跳舞"), null);
     // poses: .vpd files count as dancers
     const poses = join(root, "姿势", "双人");
     mkdirSync(poses);

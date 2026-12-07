@@ -80,7 +80,7 @@ mkdirSync(userData, { recursive: true });
 mkdirSync(modelDir, { recursive: true });
 const modelPath = join(modelDir, "测试模型.pmx");
 makeTestModel(modelPath);
-// her idle folder: empty unless a test fills it (never the real ~/Documents/弗洛洛工坊/待机动作)
+// her idle folder: empty unless a test fills it (never the real ~/Documents/弗洛洛工坊/动作/待机动作)
 const idleDir = join(work, "idle");
 mkdirSync(idleDir, { recursive: true });
 const configPath = join(userData, "config.json");

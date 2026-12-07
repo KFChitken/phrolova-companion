@@ -1,5 +1,5 @@
-// What she does on her own on the desktop: the motions in her idle folder (~/Documents/弗洛洛工坊/待机动作/ with
-// 站着 / 小动作 / 跳舞 inside), the 「待机」 menu, and what the pet needs to decide when (how long you have been away
+// What she does on her own on the desktop: the motions in her idle folder (~/Documents/弗洛洛工坊/动作/待机动作/ with
+// 站着 / 小动作 / 跳舞 inside, so the workshop lists them too), the 「待机」 menu, and what the pet needs to decide when (how long you have been away
 // from the keyboard, whether a meeting app is in front or it is focus time). The choosing itself happens in the pet
 // window (shared/idle.ts IdlePlanner, renderer/src/idle.ts).
 import { type BrowserWindow, dialog, ipcMain, type MenuItemConstructorOptions, powerMonitor, shell } from "electron";
@@ -17,9 +17,11 @@ import {
     IDLE_PACES,
     type IdleSettings,
     type IdleState,
+    IDLE_FOLDER_NAME,
     MUSIC_EXTENSIONS,
     normalizeIdle
 } from "../shared/idle";
+import { LIBRARY_FOLDERS } from "../shared/workshop";
 
 export interface IdleHost {
     getConfig: () => AppConfig;
@@ -94,7 +96,7 @@ export function listIdleFiles(folder: string): string[] {
 
 export function setupIdle(host: IdleHost): IdleFeature {
     const settings = (): IdleSettings => host.getConfig().idle;
-    const folder = (): string => settings().folder ?? process.env["PHROLOVA_IDLE_DIR"] ?? join(host.workshopDir(), "待机动作");
+    const folder = (): string => settings().folder ?? process.env["PHROLOVA_IDLE_DIR"] ?? join(host.workshopDir(), LIBRARY_FOLDERS.motion, IDLE_FOLDER_NAME);
 
     let clips: IdleClip[] = [];
     const scan = (): IdleClip[] => {
