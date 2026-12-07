@@ -904,6 +904,103 @@ try {
         for (const page of [settingsWin, history, run.pet, bubblePage]) await page.emulateMedia({ colorScheme: null });
     }
 
+    // ---------- her rights: teasing, a reminder from her tags, the rights page, the snooze bar ----------
+    console.log("her rights");
+    await mainHooks(`h.chat.script(["〔轻笑·别过脸·吐槽〕……你是认真的？〔平静·点头·提醒=2027-01-05 15:00 交作业〕记下了，到时候叫你。", "〔平静〕嗯。"])`);
+    await history.locator("#text").fill("一月五号下午三点提醒我交作业，反正我肯定考满分");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("到时候叫你"), null, { timeout: 10_000 });
+    const teaseText = await history.locator("#log").innerText();
+    check(teaseText.includes("……你是认真的？") && !teaseText.includes("提醒=") && !teaseText.includes("吐槽"), "her tags (teasing, a reminder) never show in the chat");
+    const remindersFile = join(userData, "弗洛洛的记忆", "提醒.json");
+    await sleep(300);
+    check(existsSync(remindersFile) && readFileSync(remindersFile, "utf8").includes("交作业"), "the reminder from her tag is kept in 提醒.json in her memory folder");
+
+    const rightsPromise = run.app.waitForEvent("window");
+    await run.pet.evaluate(() => window.companion.chat.openWindow("rights"));
+    const rights = await rightsPromise;
+    run.watch(rights, "rights");
+    await rights.waitForSelector(".reminder", { timeout: 10_000 });
+    const rightsText = await rights.locator("#reminder-list").innerText();
+    check(rightsText.includes("交作业") && rightsText.includes("提醒你") && rightsText.includes("1月5日 15:00"), `the rights page lists her promises (${rightsText.replace(/\n/g, " ")})`);
+    check(await rights.locator("#bed-weekday").isHidden(), "bedtime is off by default: its details are folded away");
+    await rights.evaluate(() => document.getElementById("bed-on").click());
+    await rights.waitForSelector("#bed-weekday", { state: "visible", timeout: 5000 });
+    await sleep(300);
+    check(readConfig().life?.bedtime?.enabled === true, "turning bedtime on is saved to config.json");
+    await rights.locator("#bed-level").selectOption("strict");
+    await rights.locator("#bed-weekday").fill("23:45");
+    await rights.locator("#bed-weekday").dispatchEvent("change");
+    await sleep(400);
+    check(readConfig().life?.bedtime?.level === "strict" && readConfig().life?.bedtime?.weekday === "23:45", "the level and the bedtime are saved");
+    check((await rights.locator("#bed-level-note").innerText()).includes("关掉显示器"), "the level's note says what it does");
+    const lifeMenu = JSON.stringify(await mainHooks("return h.menuLabels()"));
+    check(lifeMenu.includes("专注陪伴") && lifeMenu.includes("今晚别管我") && lifeMenu.includes("她的权利…"), `the menu has focus time, 今晚别管我 and her rights (${lifeMenu.slice(0, 200)}…)`);
+    await rights.locator("#focus-buttons button", { hasText: "25 分钟" }).click();
+    await rights.waitForFunction(() => document.getElementById("focus-state")?.textContent?.includes("专注中"), null, { timeout: 5000 });
+    check(true, "focus time starts from the rights page");
+    check(JSON.stringify(await mainHooks("return h.menuLabels()")).includes("专注中"), "the menu shows focus time running");
+
+    // the next message carries her rights in the rules, and focus time in the context
+    const requestsBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("在吗");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= requestsBefore; i++) await sleep(100);
+    const lastReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    const sys0 = lastReq.system[0].text;
+    const lastUser = lastReq.messages.at(-1).content;
+    check(sys0.includes("# 你的脾气") && sys0.includes("今晚不催") && sys0.includes("工作日 23:45") && sys0.includes("「严格」档"), "her rules include her temper and the rights that are on");
+    check(lastUser.includes("对方正在专注做事") && lastUser.includes("你记着的约定：1月5日 15:00 提醒「交作业」") && lastUser.includes("吐槽了对方 1 次"), `the context tells her about focus time, her promises and her teasing (${lastUser.slice(0, 400).replace(/\n/g, " / ")})`);
+    await rights.locator("#focus-buttons button", { hasText: "结束" }).click();
+    await rights.waitForFunction(() => document.getElementById("focus-state")?.textContent?.includes("没有在专注"), null, { timeout: 5000 });
+    check(true, "focus time can be ended");
+
+    // the dimmer and the snooze bar
+    await mainHooks("h.life.dim(0.3)");
+    let snooze = null;
+    for (let i = 0; i < 50 && !snooze; i++) {
+        for (const p of run.app.windows()) if (p.url().includes("#snooze")) snooze = p;
+        if (!snooze) await sleep(100);
+    }
+    check(!!snooze, "dimming the screen brings up the snooze bar");
+    if (snooze) {
+        run.watch(snooze, "snooze");
+        await snooze.waitForFunction(() => document.getElementById("snooze-later")?.textContent?.includes("15 分钟"), null, { timeout: 5000 });
+        check((await snooze.locator("#snooze-text").innerText()).includes("23:45"), "the snooze bar says tonight's bedtime");
+        const dimmers = await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => Math.abs(w.getOpacity() - 0.3) < 0.01 && w.isVisible()).length);
+        check(dimmers >= 1, `a dark, click-through layer covers the screen (${dimmers})`);
+        if (shots) {
+            for (const theme of ["light", "dark"]) {
+                await snooze.emulateMedia({ colorScheme: theme });
+                await sleep(300);
+                await snooze.screenshot({ path: join(shots, `rights-snooze${theme === "dark" ? "-dark" : ""}.png`) });
+            }
+        }
+        await snooze.locator("#snooze-skip").click();
+        await rights.waitForFunction(() => document.getElementById("skip-tonight")?.checked === true, null, { timeout: 5000 });
+        check(true, "「今晚别管我」 on the snooze bar is on for tonight");
+    }
+    await mainHooks("h.life.dim(0)");
+    await sleep(400);
+    check(!run.app.windows().some((p) => p.url().includes("#snooze")), "the snooze bar goes away with the dimming");
+
+    if (shots) {
+        const fullHeight = await rights.evaluate(() => document.body.scrollHeight);
+        await run.app.evaluate(({ BrowserWindow }, h) => {
+            BrowserWindow.getAllWindows().find((w) => w.getTitle() === "她的权利 · 弗洛洛")?.setContentSize(420, h);
+        }, fullHeight);
+        await sleep(300);
+        for (const theme of ["light", "dark"]) {
+            await rights.emulateMedia({ colorScheme: theme });
+            await sleep(400);
+            await rights.screenshot({ path: join(shots, `rights${theme === "dark" ? "-dark" : ""}.png`) });
+        }
+        await rights.emulateMedia({ colorScheme: null });
+    }
+    await rights.locator("#reminder-list a", { hasText: "删除" }).click();
+    await rights.waitForFunction(() => document.getElementById("reminder-list")?.innerText.includes("现在没有约定"), null, { timeout: 5000 });
+    check(!readFileSync(remindersFile, "utf8").includes("交作业"), "a promise deleted on the rights page is gone from 提醒.json");
+
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 
@@ -912,7 +1009,7 @@ try {
     writeConfig({});
     const speechWav = join(work, "speech.wav");
     makeSpeechWav(speechWav);
-    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STT_FAKE_TEXT: "今天下雪了。" }, [
+    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STT_FAKE_TEXT: "福罗罗，今天下雪了。" }, [
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
         `--use-file-for-fake-audio-capture=${speechWav}`
@@ -1088,6 +1185,11 @@ try {
     const heardLine = heardLog.split("\n").find((l) => l.includes("今天下雪了"));
     check(!!heardLine && heardLine.includes('"voice"'), `the heard sentence is in the chat log as a voice message (${heardLine?.slice(0, 120)})`);
     check(/"role":"assistant"/.test(heardLog.split("今天下雪了")[1] ?? ""), "her answer to it is in the chat log");
+    check(!!heardLine && heardLine.includes("弗洛洛，今天下雪了"), "her name, heard as 福罗罗, is spelt right");
+    // the words typed in the settings reach the voice service's word file
+    await voiceHooks("h.updateVoice({ sttWords: '今汐\\n布里兹=Breeze' })");
+    const wordsFile = join(userData, "voice", "words.txt");
+    check(existsSync(wordsFile) && readFileSync(wordsFile, "utf8") === "今汐\n布里兹=Breeze", "the names to spell right are written for the voice service");
 
     // chosen in the settings instead: a pause ends the sentence by itself
     await voiceHooks("h.updateVoice({ listenEnd: 'pause', listenPause: 1 })");

@@ -35,7 +35,7 @@ describe("ProactiveScheduler", () => {
         expect(s.tick(base("2026-12-06T10:20:00", 1000))).toBeNull(); // away, not back yet
         const back = s.tick(base("2026-12-06T11:00:00", 10));
         expect(back?.reason).toBe("return");
-        expect(back!.awayMs!).toBeGreaterThan(30 * 60_000);
+        expect(back?.reason === "return" && back.awayMs).toBeGreaterThan(30 * 60_000);
     });
 
     it("does not come back for short breaks, while busy, or when turned off", () => {
@@ -63,5 +63,14 @@ describe("ProactiveScheduler", () => {
         expect(s.startup(base("2026-12-07T01:00:00", 0))).toEqual({ reason: "startup" });
         expect(activeBetween(s, "2026-12-07T01:01:00", "2026-12-07T01:20:00")).toEqual([]);
         expect(activeBetween(s, "2026-12-07T01:20:00", "2026-12-07T01:22:00")).toEqual([{ reason: "late_night" }]);
+    });
+
+    it("leaves the 1 AM line to bedtime when bedtime is on, and keeps quiet while you focus", () => {
+        const s = new ProactiveScheduler();
+        s.startup(base("2026-12-06T23:30:00", 0, { enabled: false }));
+        expect(activeBetween(s, "2026-12-06T23:31:00", "2026-12-07T03:00:00", { lateNight: false })).toEqual([]);
+        const f = new ProactiveScheduler();
+        expect(f.startup(base("2026-12-06T10:00:00", 0, { quiet: true }))).toBeNull();
+        expect(f.tick(base("2026-12-06T11:00:00", 5, { quiet: true }))).toBeNull();
     });
 });

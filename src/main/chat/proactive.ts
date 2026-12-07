@@ -1,8 +1,9 @@
 // When she may speak first: once at startup, when the user comes back after 30+ minutes away, and once
-// after 1 AM if they are still up. At most 5 times a day, never twice within 20 minutes, never while a
-// reply is running, and not at all when the user turned it off.
+// after 1 AM if they are still up (unless bedtime is on: then the bedtime steps speak for her at night).
+// At most 5 times a day, never twice within 20 minutes, never while a reply is running or you are focusing,
+// and not at all when the user turned it off.
 import { dayKey } from "./memory";
-import type { ProactiveReason } from "./prompt";
+import type { ProactiveCue } from "./prompt";
 
 export const MAX_PER_DAY = 5;
 const AWAY_MS = 30 * 60_000;
@@ -19,12 +20,13 @@ export interface ProactiveInput {
     /** A reply is being written or spoken */
     busy: boolean;
     lastChatAt: Date | null;
+    /** The 1 AM line; off when bedtime is on (it does that job, better) */
+    lateNight?: boolean;
+    /** Focus time: she keeps quiet */
+    quiet?: boolean;
 }
 
-export interface ProactiveDecision {
-    reason: ProactiveReason;
-    awayMs?: number;
-}
+export type ProactiveDecision = Extract<ProactiveCue, { reason: "startup" | "return" | "late_night" }>;
 
 export class ProactiveScheduler {
     private startupDone = false;
@@ -33,7 +35,7 @@ export class ProactiveScheduler {
     private lastFiredAt = -Infinity;
 
     private allowed(i: ProactiveInput): boolean {
-        return i.enabled && !i.busy && i.countToday < MAX_PER_DAY && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
+        return i.enabled && !i.busy && !i.quiet && i.countToday < MAX_PER_DAY && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
     }
 
     private fire(i: ProactiveInput, d: ProactiveDecision): ProactiveDecision {
@@ -66,7 +68,7 @@ export class ProactiveScheduler {
         // Still up after 1 AM: once per night, when nothing was said for a while
         const hour = i.now.getHours();
         const day = dayKey(i.now);
-        if (hour >= 1 && hour < 4 && active && this.lateNightDay !== day) {
+        if (i.lateNight !== false && hour >= 1 && hour < 4 && active && this.lateNightDay !== day) {
             const quiet = !i.lastChatAt || now - i.lastChatAt.getTime() >= LATE_QUIET_MS;
             if (quiet && this.allowed(i)) {
                 this.lateNightDay = day;

@@ -196,8 +196,10 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         console.info("[表情] 情绪对应的表情：", summary);
     }
 
-    // Head actions from replies: nod / shake / tilt
-    let actionKind: "nod" | "shake" | "tilt" | null = null;
+    // Head actions from replies: nod / shake / tilt / turn away (别过脸)
+    let actionKind: "nod" | "shake" | "tilt" | "away" | null = null;
+    /** Which way she turns her face away: away from where you are looking from (the mouse), +1 = her left */
+    let awaySide = 1;
     let actionT = -1;
     if (missing.length) console.warn("[弗洛洛] 没找到:", missing.join("、"), "（打开开发者工具看实际名字后改 behavior.ts）");
 
@@ -361,11 +363,12 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
             else tilt = Math.sin(Math.min(1, k * 3) * Math.PI * 0.5) * (1 - k) * 0.18;
         }
 
-        // ---- 回复里的动作：点头、摇头、歪头 ----
+        // ---- 回复里的动作：点头、摇头、歪头、别过脸 ----
         let nod = 0;
         let shake = 0;
+        let away = 0;
         if (actionT >= 0 && actionKind) {
-            const dur = actionKind === "tilt" ? 1600 : 900;
+            const dur = actionKind === "tilt" ? 1600 : actionKind === "away" ? 2200 : 900;
             const k = (now - actionT) / dur;
             if (k >= 1) {
                 actionT = -1;
@@ -375,14 +378,23 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
                 nod = Math.sin(k * Math.PI * 2) ** 2 * (1 - k * 0.5) * 0.16;
             } else if (actionKind === "shake") {
                 shake = Math.sin(k * Math.PI * 4) * (1 - k) * 0.16;
+            } else if (actionKind === "away") {
+                // Turn the face aside and a little down, hold it, then come back slowly
+                const env = k < 0.18 ? Math.sin((k / 0.18) * Math.PI * 0.5) : k < 0.6 ? 1 : 0.5 + 0.5 * Math.cos(((k - 0.6) / 0.4) * Math.PI);
+                away = env;
             } else {
                 tilt += Math.sin(Math.min(1, k * 3) * Math.PI * 0.5) * (1 - k) * 0.16;
             }
         }
 
-        apply(bones.neck, Quaternion.RotationYawPitchRollToRef(look.yaw * 0.4 + shake * 0.3, look.pitch * 0.4 + nod * 0.3, 0, tmpQ).clone());
-        apply(bones.head, Quaternion.RotationYawPitchRollToRef(look.yaw * 0.6 + shake * 0.7, look.pitch * 0.6 + nod * 0.7, tilt, tmpQ).clone());
-        apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(look.yaw * 0.35, look.pitch * 0.35, 0, tmpQ).clone());
+        // Turning away takes over from looking at the mouse while it lasts
+        const lookYaw = look.yaw * (1 - away);
+        const lookPitch = look.pitch * (1 - away);
+        const awayYaw = away * awaySide * 0.55;
+        const awayPitch = away * 0.08;
+        apply(bones.neck, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.4 + shake * 0.3 + awayYaw * 0.4, lookPitch * 0.4 + nod * 0.3 + awayPitch * 0.4, 0, tmpQ).clone());
+        apply(bones.head, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.6 + shake * 0.7 + awayYaw * 0.6, lookPitch * 0.6 + nod * 0.7 + awayPitch * 0.6, tilt - away * awaySide * 0.05, tmpQ).clone());
+        apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.35 + awayYaw * 0.3, lookPitch * 0.35, 0, tmpQ).clone());
 
         // ---- 呼吸和轻微摇摆 ----
         const breath = Math.sin(t * 1.6) * 0.012;
@@ -447,8 +459,10 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
             faceTarget = new Map((emotionMorphs.get(e) ?? []).map((f) => [f.name, f.weight]));
         },
         doAction(a: Action): void {
-            const kind = a === "点头" ? "nod" : a === "摇头" ? "shake" : a === "歪头" ? "tilt" : null;
+            const kind = a === "点头" ? "nod" : a === "摇头" ? "shake" : a === "歪头" ? "tilt" : a === "别过脸" ? "away" : null;
             if (!kind) return; // 抬手指挥 / 抱臂 / 行礼 need VMD motions (not yet)
+            // away from the side she is looking at now (the mouse), or to her left when she looks straight ahead
+            if (kind === "away") awaySide = look.yaw > 0.05 ? -1 : 1;
             actionKind = kind;
             actionT = performance.now();
         },

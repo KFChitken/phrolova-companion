@@ -1,8 +1,10 @@
-// The chat history window (#history) and the chat settings window (#settings).
+// The chat history window (#history), the chat settings window (#settings), her rights (#rights) and the bedtime
+// snooze bar (#snooze).
 import type { CompanionApi } from "../../preload/index";
 import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry, MEMORY_MODELS } from "../../shared/chat";
-import { LISTEN_PAUSES, type VoiceStatus } from "../../shared/voice";
+import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
+import { setupRights, setupSnooze } from "./rights";
 
 declare global {
     interface Window {
@@ -255,6 +257,8 @@ function setupSettings(): void {
         $("spend").textContent = `今天 $${s.todayUsd.toFixed(2)} · 本月 $${s.monthUsd.toFixed(2)}（按官方价格估算）`;
     }
 
+    $("open-rights").addEventListener("click", () => chat.openWindow("rights"));
+
     // ---- key ----
     const keyInput = $<HTMLInputElement>("key");
     const keyMsg = $("key-msg");
@@ -338,7 +342,23 @@ function setupSettings(): void {
             listenPause.append(new Option(`${s.settings.listenPause} 秒`, String(s.settings.listenPause)));
         }
         listenPause.value = String(s.settings.listenPause);
+        if (document.activeElement !== sttWords) sttWords.value = s.settings.sttWords;
     };
+    // ---- names she should spell right in what she hears ----
+    const sttWords = $<HTMLTextAreaElement>("stt-words");
+    sttWords.maxLength = STT_WORDS_MAX;
+    $("stt-built-in").textContent = `已经认得：${STT_BUILT_IN_WORDS.join("、")}。`;
+    let wordsTimer: number | undefined;
+    const saveWords = (): void => {
+        window.clearTimeout(wordsTimer);
+        if (voiceStatus && sttWords.value === voiceStatus.settings.sttWords) return;
+        void voice.setSettings({ sttWords: sttWords.value }).then(renderListen);
+    };
+    sttWords.addEventListener("input", () => {
+        window.clearTimeout(wordsTimer);
+        wordsTimer = window.setTimeout(saveWords, 800);
+    });
+    sttWords.addEventListener("change", saveWords);
     const listenEnd = $<HTMLSelectElement>("listen-end");
     const listenPause = $<HTMLSelectElement>("listen-pause");
     for (const sec of LISTEN_PAUSES) listenPause.append(new Option(`${sec} 秒`, String(sec)));
@@ -367,4 +387,6 @@ function setupSettings(): void {
 }
 
 if (location.hash === "#settings") setupSettings();
+else if (location.hash === "#rights") setupRights();
+else if (location.hash === "#snooze") setupSnooze();
 else setupHistory();

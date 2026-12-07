@@ -8,7 +8,8 @@ the app generated when it started this process.
                       {"type": "audio", "sampleRate", "pcm": base64 int16 mono, "subtitles": [...]}
                       ... then {"type": "end", "audioSeconds", "firstAudioMs", "totalMs"}
                       or {"type": "error", "message"}
-    POST /stt?rate=16000  raw 16-bit mono PCM -> {"text", "emotion", "event", "lang", "seconds", "ms"}
+    POST /stt?rate=16000  raw 16-bit mono PCM -> {"text", "emotion", "event", "lang", "seconds", "ms", "raw"}
+                          (names from words.txt spelt right in "text"; "raw" is what was recognised, if different)
     POST /stt/warm        someone started talking: load the recogniser now (204)
 
 Closing the connection cancels synthesis; the app does that to interrupt her.
@@ -23,6 +24,7 @@ import json
 import logging
 import threading
 import time
+from dataclasses import replace
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,6 +34,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .engine import MAX_TEXT, Engine
 from .stt import MAX_SECONDS, Stt
+from .terms import TermsFile, fix_terms
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +51,11 @@ def _line(obj: dict) -> bytes:
     return (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
 
-def create_app(engine: Engine, token: str, stt: Stt | None = None) -> FastAPI:
+# no word file: only the built-in names
+_NO_FILE = TermsFile(None)
+
+
+def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsFile | None = None) -> FastAPI:
     if not token:
         raise ValueError("a token is required")
     app = FastAPI(title="phrolova-voice", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
@@ -101,6 +108,9 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None) -> FastAPI:
         except Exception as err:
             log.exception("recognition failed")
             raise HTTPException(status_code=500, detail=f"{type(err).__name__}: {err}") from err
+        fixed = fix_terms(heard.text, (terms or _NO_FILE).get())
+        if fixed != heard.text:
+            heard = replace(heard, text=fixed, raw=heard.text)
         return heard.to_json()
 
     @app.post("/tts/stream")

@@ -17,6 +17,7 @@ import type {
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
+import type { LifeSettings, LifeStatus } from "../shared/life";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { PhoneLinkStatus } from "../shared/phone";
@@ -76,8 +77,29 @@ const chat = {
     historyDays: (): Promise<string[]> => ipcRenderer.invoke("chat:history-days"),
     historyDay: (day: string): Promise<LogEntry[]> => ipcRenderer.invoke("chat:history-day", day),
     openMemory: (): void => ipcRenderer.send("chat:open-memory"),
-    openWindow: (kind: "history" | "settings"): void => ipcRenderer.send("chat:open-window", kind),
+    openWindow: (kind: "history" | "settings" | "rights"): void => ipcRenderer.send("chat:open-window", kind),
     consolidate: (): Promise<void> => ipcRenderer.invoke("chat:consolidate")
+};
+
+/** Her rights: bedtime, the promises she keeps, focus time (the 「她的权利」 page, the snooze bar, "home") */
+const life = {
+    status: (): Promise<LifeStatus> => ipcRenderer.invoke("life:status"),
+    onStatus: (cb: (s: LifeStatus) => void): (() => void) => {
+        const listener = (_e: unknown, s: LifeStatus): void => cb(s);
+        ipcRenderer.on("life:status", listener);
+        return () => ipcRenderer.off("life:status", listener);
+    },
+    setSettings: (patch: Partial<Omit<LifeSettings, "bedtime">> & { bedtime?: Partial<LifeSettings["bedtime"]> }): Promise<LifeStatus> =>
+        ipcRenderer.invoke("life:set-settings", patch),
+    /** "再给我 15 分钟": false when no snoozes are left */
+    snooze: (): Promise<boolean> => ipcRenderer.invoke("life:snooze"),
+    skipTonight: (skip: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:skip-tonight", skip),
+    /** Start focus time for this many minutes; 0 ends it */
+    focus: (minutes: number): Promise<LifeStatus> => ipcRenderer.invoke("life:focus", minutes),
+    removeReminder: (id: string): Promise<LifeStatus> => ipcRenderer.invoke("life:remove-reminder", id),
+    /** Confirm (or turn down) the bedtime she suggested */
+    answerProposal: (accept: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:answer-proposal", accept),
+    openRights: (): void => ipcRenderer.send("life:open-rights")
 };
 
 /** A pose / motion file for the workshop: the file's bytes and the workshop's own .json beside it */
@@ -301,6 +323,7 @@ const api = {
     },
 
     chat,
+    life,
     home,
     workshop,
 

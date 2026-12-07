@@ -35,6 +35,7 @@ class Heard:
     lang: str | None
     seconds: float
     ms: int  # recognition time
+    raw: str | None = None  # what the recogniser wrote, when names in it were spelt right afterwards
 
     def to_json(self) -> dict:
         return asdict(self)

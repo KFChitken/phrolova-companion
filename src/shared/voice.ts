@@ -20,7 +20,17 @@ export interface VoiceSettings {
     listenEnd: ListenEnd;
     /** Seconds of quiet that end a sentence in "pause" mode */
     listenPause: number;
+    /**
+     * Names to spell right in what she hears, as typed in the settings: one per line (or comma), or
+     * "heard=word". Her name and a few others are built in (voice-service/phrolova_voice/terms.py)
+     */
+    sttWords: string;
 }
+
+export const STT_WORDS_MAX = 3000;
+
+/** Spelt right without being listed (the same list as BUILT_IN in voice-service/phrolova_voice/terms.py) */
+export const STT_BUILT_IN_WORDS = ["弗洛洛", "Breeze", "残星会", "黑海岸", "卡提希娅", "坎特蕾拉", "珂莱塔"];
 
 export type ListenEnd = "press" | "pause";
 
@@ -37,7 +47,8 @@ export const DEFAULT_VOICE: VoiceSettings = {
     bert: true,
     listenHotkey: "Alt+Shift+Space",
     listenEnd: "press",
-    listenPause: 1.5
+    listenPause: 1.5,
+    sttWords: ""
 };
 
 export const VOLUME_PRESETS: { label: string; volume: number }[] = [
@@ -57,7 +68,8 @@ export function normalizeVoice(raw: unknown): VoiceSettings {
         bert: typeof r.bert === "boolean" ? r.bert : DEFAULT_VOICE.bert,
         listenHotkey: typeof r.listenHotkey === "string" ? r.listenHotkey.trim().slice(0, 60) : DEFAULT_VOICE.listenHotkey,
         listenEnd: r.listenEnd === "pause" || r.listenEnd === "press" ? r.listenEnd : DEFAULT_VOICE.listenEnd,
-        listenPause: pause === null ? DEFAULT_VOICE.listenPause : Math.round(Math.min(5, Math.max(0.6, pause)) * 10) / 10
+        listenPause: pause === null ? DEFAULT_VOICE.listenPause : Math.round(Math.min(5, Math.max(0.6, pause)) * 10) / 10,
+        sttWords: typeof r.sttWords === "string" ? r.sttWords.slice(0, STT_WORDS_MAX) : DEFAULT_VOICE.sttWords
     };
 }
 

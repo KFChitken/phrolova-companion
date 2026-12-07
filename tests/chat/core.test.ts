@@ -9,6 +9,7 @@ import { ChatCore, historyFromLog, IDLE_MS, LINES } from "../../src/main/chat/co
 import { MemoryStore } from "../../src/main/chat/memory";
 import { ChatError, FakeProvider } from "../../src/main/chat/provider";
 import { UsageLedger } from "../../src/main/chat/usage";
+import { DEFAULT_LIFE, type LifeCommand, type LifeSettings } from "../../src/shared/life";
 
 const cores: ChatCore[] = [];
 afterEach(() => {
@@ -17,7 +18,15 @@ afterEach(() => {
 });
 
 function setup(
-    opts: { replies?: string[]; jsonReplies?: unknown[]; delay?: number; noKey?: boolean; settings?: Partial<ChatSettings>; past?: Record<string, string> } = {}
+    opts: {
+        replies?: string[];
+        jsonReplies?: unknown[];
+        delay?: number;
+        noKey?: boolean;
+        settings?: Partial<ChatSettings>;
+        past?: Record<string, string>;
+        life?: { settings?: LifeSettings; context?: () => string[]; commands?: { commands: LifeCommand[]; turnId: number }[] };
+    } = {}
 ) {
     const dir = mkdtempSync(join(tmpdir(), "phrolova-core-"));
     const clock = { now: new Date("2026-12-06T20:00:00") };
@@ -32,6 +41,9 @@ function setup(
         getProvider: () => (opts.noKey ? null : provider),
         getSettings: () => settings,
         emit: (e) => events.push(e),
+        getLife: opts.life?.settings ? () => opts.life!.settings! : undefined,
+        lifeContext: opts.life?.context,
+        onCommands: opts.life?.commands ? (commands, turnId) => opts.life!.commands!.push({ commands, turnId }) : undefined,
         now: () => clock.now
     });
     core.init();
@@ -304,10 +316,59 @@ describe("when Claude can't be used", () => {
     });
 });
 
+describe("her rights and her temper", () => {
+    it("hands the commands in her tags to the program, and keeps them out of what is shown", async () => {
+        const commands: { commands: LifeCommand[]; turnId: number }[] = [];
+        const t = setup({ replies: ["〔平静·点头·提醒=2026-12-07 15:00 交作业〕记下了，明天三点叫你。"], life: { commands } });
+        const id = t.core.send("明天下午三点提醒我交作业", "pet");
+        await waitFor(() => t.ends().length === 1);
+        expect(commands).toEqual([{ commands: [{ kind: "remind", at: "2026-12-07T15:00", text: "交作业" }], turnId: id }]);
+        expect(t.sentences()).toEqual([expect.objectContaining({ display: "记下了，明天三点叫你。", action: "点头" })]);
+    });
+
+    it("tells her how often she teased lately, and what is going on in her life", async () => {
+        const t = setup({
+            replies: ["〔轻笑·别过脸·吐槽〕……你是认真的？", "〔平静〕嗯。"],
+            life: { settings: { ...DEFAULT_LIFE, teasing: "open" }, context: () => ["对方正在专注做事，还剩约 20 分钟（一共 25 分钟）。对方不找你时，不要打扰。"] }
+        });
+        t.core.send("我觉得我是天才", "pet");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.sentences()[0]).toMatchObject({ action: "别过脸", emotion: "轻笑" });
+        t.core.send("真的", "pet");
+        await waitFor(() => t.ends().length === 2);
+        const req = t.provider.requests[1]!;
+        expect(req.system[0]!.text).toContain("一开始就放得开");
+        const user = req.messages[2]!.content;
+        expect(user).toContain("你最近 1 次回复里吐槽了对方 1 次。");
+        expect(user).toContain("对方正在专注做事");
+    });
+
+    it("still counts a tease that was cut off", async () => {
+        const t = setup({ replies: ["〔轻笑·别过脸·吐槽〕……你是认真的？〔平静〕算了。", "〔平静〕嗯。"] });
+        const id = t.core.send("我是天才", "voice")!;
+        t.core.reportPlayback({ turnId: id, index: 0, phase: "start" });
+        await waitFor(() => t.ends().length === 1);
+        t.core.reportPlayback({ turnId: id, index: 0, phase: "progress", charIndex: 4 });
+        t.core.send("真的", "voice");
+        await waitFor(() => t.ends().length === 2);
+        expect(t.core.messages[1]!.content).toMatch(/^〔轻笑·别过脸·吐槽〕/);
+        expect(t.provider.requests[1]!.messages[2]!.content).toContain("你最近 1 次回复里吐槽了对方 1 次。");
+    });
+
+    it("speaks for her rights without counting against her day", async () => {
+        const t = setup({ replies: ["〔平静〕……三点了。"] });
+        const id = t.core.proactive({ reason: "reminder", kind: "remind", text: "交作业", at: "2026-12-07T15:00", lateMs: 0 }, { count: false });
+        expect(id).toBeTypeOf("number");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.memory.proactiveCount()).toBe(0);
+        expect(t.provider.requests[0]!.messages[0]!.content).toContain("这次一定要开口");
+    });
+});
+
 describe("speaking first", () => {
     it("can stay silent, leaving no trace", async () => {
         const t = setup({ replies: ["〔静默〕"] });
-        expect(t.core.proactive("startup")).toBe(true);
+        expect(t.core.proactive({ reason: "startup" })).toBeTypeOf("number");
         await waitFor(() => t.ends().length === 1);
         expect(t.ends()[0]!.reason).toBe("silent");
         expect(t.sentences()).toEqual([]);
@@ -319,7 +380,7 @@ describe("speaking first", () => {
 
     it("logs what she says as her own opening", async () => {
         const t = setup({ replies: ["〔平静〕……这么晚了，还不睡吗。"] });
-        t.core.proactive("late_night");
+        t.core.proactive({ reason: "late_night" });
         await waitFor(() => t.ends().length === 1);
         expect(t.log()).toEqual([expect.objectContaining({ role: "assistant", text: "……这么晚了，还不睡吗。", proactive: true })]);
         expect(t.core.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
@@ -328,9 +389,9 @@ describe("speaking first", () => {
     it("does not start while a reply is running or without a key", async () => {
         const t = setup({ delay: 5, replies: ["〔平静〕好长的一句话。"] });
         t.core.send("你好", "pet");
-        expect(t.core.proactive("return", 3600_000)).toBe(false);
+        expect(t.core.proactive({ reason: "return", awayMs: 3600_000 })).toBeNull();
         await waitFor(() => t.ends().length === 1);
-        expect(setup({ noKey: true }).core.proactive("startup")).toBe(false);
+        expect(setup({ noKey: true }).core.proactive({ reason: "startup" })).toBeNull();
     });
 });
 
@@ -409,7 +470,7 @@ describe("folding into memory", () => {
 
     it("skips the call when only she spoke", async () => {
         const t = setup({ replies: ["〔平静〕……早。"] });
-        t.core.proactive("startup");
+        t.core.proactive({ reason: "startup" });
         await waitFor(() => t.ends().length === 1);
         await t.core.consolidateNow();
         expect(t.provider.requests.length).toBe(1);

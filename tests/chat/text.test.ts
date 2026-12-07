@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cutAt, parseSentence, SentenceSplitter, toSpeakText } from "../../src/main/chat/text";
+import { cutAt, parseSentence, SentenceSplitter, teasedIn, toSpeakText } from "../../src/main/chat/text";
 
 /** Feeds text in small pieces, like a stream */
 function split(text: string, piece = 2): string[] {
@@ -51,7 +51,15 @@ describe("SentenceSplitter", () => {
 
 describe("parseSentence", () => {
     it("reads emotion and action and removes the tag", () => {
-        expect(parseSentence("〔微笑·点头〕我记住了。", null)).toEqual({ display: "我记住了。", emotion: "微笑", action: "点头", goTo: null, silent: false });
+        expect(parseSentence("〔微笑·点头〕我记住了。", null)).toEqual({
+            display: "我记住了。",
+            emotion: "微笑",
+            action: "点头",
+            goTo: null,
+            silent: false,
+            teased: false,
+            commands: []
+        });
     });
 
     it("accepts other brackets and separators", () => {
@@ -93,5 +101,53 @@ describe("toSpeakText / cutAt", () => {
     it("cuts a sentence where the voice stopped", () => {
         expect(cutAt("今天的旋律很好听。", 4)).toBe("今天的旋……");
         expect(cutAt("短", 5)).toBe("短");
+    });
+});
+
+describe("tags for her rights and her temper", () => {
+    const now = new Date(2026, 11, 7, 21, 0);
+
+    it("marks teasing and keeps the action", () => {
+        const p = parseSentence("〔轻笑·吐槽·别过脸〕……你是认真的？", null, now);
+        expect(p).toMatchObject({ display: "……你是认真的？", emotion: "轻笑", action: "别过脸", teased: true, commands: [] });
+        expect(teasedIn("〔轻笑·吐槽〕……你是认真的？")).toBe(true);
+        expect(teasedIn("〔轻笑〕……嗯。")).toBe(false);
+    });
+
+    it("reads a reminder with its own spaces and commas", () => {
+        const p = parseSentence("〔平静·点头·提醒=2026-12-08 15:00 交作业，别忘了带U盘〕好，明天下午三点叫你。", null, now);
+        expect(p.display).toBe("好，明天下午三点叫你。");
+        expect(p.action).toBe("点头");
+        expect(p.commands).toEqual([{ kind: "remind", at: "2026-12-08T15:00", text: "交作业，别忘了带U盘" }]);
+    });
+
+    it("reads a reminder without the year, and a question she means to ask later", () => {
+        expect(parseSentence("〔平静·提醒=12-09 9:05 给妈妈打电话〕嗯。", null, now).commands).toEqual([
+            { kind: "remind", at: "2026-12-09T09:05", text: "给妈妈打电话" }
+        ]);
+        expect(parseSentence("〔思考·问=2026-12-10 20:00 看牙的结果〕……是吗。", null, now).commands).toEqual([
+            { kind: "ask", at: "2026-12-10T20:00", text: "看牙的结果" }
+        ]);
+    });
+
+    it("drops a reminder whose time or text makes no sense, but still hides the tag", () => {
+        const p = parseSentence("〔平静·提醒=明天下午 交作业〕好。", null, now);
+        expect(p.display).toBe("好。");
+        expect(p.commands).toEqual([]);
+        expect(parseSentence("〔平静·提醒=2026-02-30 10:00 什么〕好。", null, now).commands).toEqual([]);
+    });
+
+    it("reads bedtime, focus and tonight's exception", () => {
+        expect(parseSentence("〔平静·睡觉=00:30〕记下了。", null, now).commands).toEqual([{ kind: "bedtime", weekday: "00:30", weekend: "00:30" }]);
+        expect(parseSentence("〔平静·睡觉=工作日0:30，周末1:30〕记下了。", null, now).commands).toEqual([
+            { kind: "bedtime", weekday: "00:30", weekend: "01:30" }
+        ]);
+        expect(parseSentence("〔平静·专注=50〕去吧。", null, now).commands).toEqual([{ kind: "focus", minutes: 50 }]);
+        expect(parseSentence("〔平静·专注=2〕去吧。", null, now).commands).toEqual([]);
+        expect(parseSentence("〔不悦·今晚不催〕……随你。", null, now).commands).toEqual([{ kind: "skip_tonight" }]);
+    });
+
+    it("leaves ordinary square brackets with these words alone", () => {
+        expect(parseSentence("[吐槽大会] 很好笑", null, now).display).toBe("[吐槽大会] 很好笑");
     });
 });
