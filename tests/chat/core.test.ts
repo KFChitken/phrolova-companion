@@ -311,6 +311,18 @@ describe("her rights and her temper", () => {
         expect(user).toContain("对方正在专注做事");
     });
 
+    it("still counts a tease that was cut off", async () => {
+        const t = setup({ replies: ["〔轻笑·别过脸·吐槽〕……你是认真的？〔平静〕算了。", "〔平静〕嗯。"] });
+        const id = t.core.send("我是天才", "voice")!;
+        t.core.reportPlayback({ turnId: id, index: 0, phase: "start" });
+        await waitFor(() => t.ends().length === 1);
+        t.core.reportPlayback({ turnId: id, index: 0, phase: "progress", charIndex: 4 });
+        t.core.send("真的", "voice");
+        await waitFor(() => t.ends().length === 2);
+        expect(t.core.messages[1]!.content).toMatch(/^〔轻笑·别过脸·吐槽〕/);
+        expect(t.provider.requests[1]!.messages[2]!.content).toContain("你最近 1 次回复里吐槽了对方 1 次。");
+    });
+
     it("speaks for her rights without counting against her day", async () => {
         const t = setup({ replies: ["〔平静〕……三点了。"] });
         const id = t.core.proactive({ reason: "reminder", kind: "remind", text: "交作业", at: "2026-12-07T15:00", lateMs: 0 }, { count: false });

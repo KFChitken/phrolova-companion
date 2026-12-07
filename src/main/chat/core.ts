@@ -447,7 +447,7 @@ export class ChatCore {
             if (ended || charIndex === null) return { said: [...full, current], cut: false };
             if (charIndex <= 0) return { said: full, cut: full.length > 0 };
             const display = cutAt(current.display, charIndex);
-            const cutSentence: Sentence = { ...current, display, speak: cutAt(current.speak, charIndex), raw: tagOf(current) + display };
+            const cutSentence: Sentence = { ...current, display, speak: cutAt(current.speak, charIndex), raw: leadingTags(current) + display };
             return { said: [...full, cutSentence], cut: true };
         }
         // With voice on, nothing is heard before playback starts; without voice, everything shown counts
@@ -565,6 +565,11 @@ export class ChatCore {
 
 function tagOf(s: Sentence): string {
     return `〔${s.emotion}${s.action ? `·${s.action}` : ""}〕`;
+}
+
+/** The tags a sentence starts with, as she wrote them (so 吐槽 and the like survive a cut), or rebuilt */
+function leadingTags(s: Sentence): string {
+    return s.raw.match(/^\s*(?:〔[^〔〕]*〕\s*)+/)?.[0].trim() ?? tagOf(s);
 }
 
 function joinRaw(sentences: Sentence[]): string {
