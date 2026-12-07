@@ -774,7 +774,8 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     copyFileSync(join(workshopDir, "动作", "别处的动作.vmd"), join(dir, "dance.vmd"));
     writeFileSync(join(dir, "camera.vmd"), cameraVmd([[0, -75], [240, -40]]));
     writeFileSync(join(dir, "face.vmd"), faceVmd());
-    writeFileSync(join(dir, "music.wav"), wav(3));
+    // long enough to still be playing when it is checked against the playhead, however long opening the dance took
+    writeFileSync(join(dir, "music.wav"), wav(8));
     const media = () =>
         ws.evaluate(() => {
             const w = window.__workshop;

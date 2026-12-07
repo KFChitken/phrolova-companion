@@ -21,6 +21,8 @@ export interface PoseAmounts {
     lie: number;
     /** Seconds, for the piano's moving hands */
     time: number;
+    /** Units to lower her hips by (a seat lower than the one her sitting motion was made for); feet stay put */
+    drop: number;
 }
 
 const find = (stage: Stage, ...names: string[]): IMmdRuntimeBone | null => {
@@ -100,7 +102,7 @@ export function createPoser(stage: Stage, armPose: ArmPose): Poser {
             const lift = 0.22 * thigh * walk;
 
             // hips: a little bob when walking; down to the seat and a little back when sitting
-            ctx.move(b.center, new Vector3(0, -0.04 * thigh * walk * (1 - Math.cos(2 * a.walkPhase)) * 0.5 - thigh * 0.98 * sit, 0.12 * thigh * sit));
+            ctx.move(b.center, new Vector3(0, -0.04 * thigh * walk * (1 - Math.cos(2 * a.walkPhase)) * 0.5 - thigh * 0.98 * sit - a.drop, 0.12 * thigh * sit));
             if (legIk) {
                 // she faces -Z: a foot ahead of her is at -Z; sitting puts the feet forward so the thighs are level
                 ctx.move(b.ikL, new Vector3(0, lift * Math.max(0, c), -stride * s - thigh * 0.95 * sit));

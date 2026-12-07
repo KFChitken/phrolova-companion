@@ -31,6 +31,7 @@ class ClipSpan extends MmdAnimationSpan {
 
 interface Clip {
     span: ClipSpan;
+    animation: MmdAnimation;
     /** Length in frames (30 per second) */
     frames: number;
     loop: boolean;
@@ -54,7 +55,7 @@ export class Mixer {
             const animation: MmdAnimation = await new VmdLoader(this.stage.scene).loadAsync(name, toLocalUrl(vmdPath));
             const span = new ClipSpan(animation, undefined, undefined, 0, 0);
             this.composite.addSpan(span);
-            this.clips.set(name, { span, frames: Math.max(1, animation.endFrame), loop, target: 0, rate: 1 });
+            this.clips.set(name, { span, animation, frames: Math.max(1, animation.endFrame), loop, target: 0, rate: 1 });
             return true;
         } catch (err) {
             console.warn(`[家] 动作 ${vmdPath} 读不了：`, err);
@@ -87,7 +88,17 @@ export class Mixer {
         const animation = new MmdAnimation(name, boneTracks, movableTracks, [], new MmdPropertyAnimationTrack(0, []), new MmdCameraAnimationTrack(0));
         const span = new ClipSpan(animation, 0, 1, 0, 0);
         this.composite.addSpan(span);
-        this.clips.set(name, { span, frames: 1, loop: false, target: 0, rate: 1 });
+        this.clips.set(name, { span, animation, frames: 1, loop: false, target: 0, rate: 1 });
+    }
+
+    /** The motion behind a clip (to read where it puts her hips and feet) */
+    animation(name: string): MmdAnimation | null {
+        return this.clips.get(name)?.animation ?? null;
+    }
+
+    /** Clips showing right now, with their weights */
+    *weights(): IterableIterator<[string, number]> {
+        for (const [n, c] of this.clips) if (c.span.weight > 0) yield [n, c.span.weight];
     }
 
     has(name: string): boolean {

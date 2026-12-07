@@ -88,6 +88,7 @@
       .panel .title { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 14px; margin-bottom: 8px; }
       .panel .hint { color: var(--ink-dim); font-size: 12px; margin: 4px 0 10px; }
       .panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 7px 0; }
+      .panel [hidden] { display: none !important; }
       .panel label { display: flex; align-items: center; gap: 6px; }
       .panel .grow { flex: 1; }
       .panel button {
@@ -157,7 +158,9 @@
       <div class="row">
         <button id="layout-door">标门口</button>
         <button id="layout-add-furniture">添加家具…</button>
+        <button id="layout-glow">标发光的东西</button>
       </div>
+      <div class="row" id="layout-suggested-row" hidden><button id="layout-suggested">换成房间附带的布置</button></div>
       <div class="row"><label><input type="checkbox" id="layout-navmesh" checked /> 显示她能走的地面</label></div>
 
       <div id="point-editor" hidden>
@@ -212,8 +215,8 @@
         <h4>她的动作文件</h4>
         <div class="row"><button id="her-motions">选择动作文件夹…</button></div>
         <div class="note" id="her-motions-status"></div>
-        <h4>钢琴曲</h4>
-        <div class="row"><button id="her-music">选择钢琴曲文件夹…</button></div>
+        <h4>她弹奏的曲子</h4>
+        <div class="row"><button id="her-music">选择曲子文件夹…</button></div>
         <div class="note" id="her-music-status"></div>
       </div>
     </div>

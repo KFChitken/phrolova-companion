@@ -123,6 +123,8 @@
       .money { display: flex; align-items: center; gap: 4px; font-family: var(--mono); }
       #budget { width: 70px; font-family: var(--mono); text-align: right; }
       .stat { font: 12px/1.5 var(--mono); }
+      .row.stack { flex-direction: column; align-items: stretch; }
+      #stt-words { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.5; }
       .msgline { font-size: 12px; margin: 6px 4px 0; }
       .msgline:empty { display: none; }
 
@@ -233,6 +235,10 @@
           <div class="row" id="listen-pause-row">
             <div class="label">停多久算说完<span class="note">越长越不会在你想词时被打断，但说完要多等一会儿</span></div>
             <select class="field" id="listen-pause"></select>
+          </div>
+          <div class="row stack">
+            <div class="label">她容易听错的词<span class="note">开口说话时，听到读音像这些词的字就改成这些词，比如「福罗罗」改成「弗洛洛」。一行一个；读音对不上的可以写「听成的=正确的」，比如 布里兹=Breeze。两个字的词读音一样就会换，常用词别加。<span id="stt-built-in"></span></span></div>
+            <textarea class="field" id="stt-words" rows="4" spellcheck="false" placeholder="今汐&#10;长离&#10;布里兹=Breeze"></textarea>
           </div>
         </div>
         <div class="msgline" id="hotkey-msg"></div>

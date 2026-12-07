@@ -1,6 +1,7 @@
 // Her home, the full-screen room: loads the room, her and her furniture, and wires up walking, the camera, the
 // lights, the mouse, the layout mode, the settings, talking, walking in and out of the door, and pausing while you
 // are on another desktop.
+import { Ray } from "@babylonjs/core/Culling/ray";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 
@@ -13,9 +14,11 @@ import {
     approachSpots,
     forward,
     type HomeSettings,
+    musicFor,
     type Lighting,
     pickAutonomous,
     placeText,
+    presetLighting,
     resolvePoint,
     type ResolvedPoint,
     type RoomLayout,
@@ -40,6 +43,7 @@ import { buildNav, type Nav } from "./nav";
 import { setupPointer } from "./pointer";
 import { boundsOf, type LoadedObject, loadObject } from "./room";
 import { setupSettings } from "./settings";
+import { attachViolin } from "./violin";
 
 declare global {
     interface Window {
@@ -169,15 +173,33 @@ async function boot(): Promise<void> {
         idleMotion: config.idleMotion,
         planPath,
         viewer: () => camRef?.camera.position ?? new Vector3(0, 15, -40),
-        start: startSpot()
+        start: startSpot(),
+        seatTop: (p) => {
+            // the seat's surface under where her hips go: the first thing below knee height above the floor
+            const meshes = new Set(walkMeshes());
+            const top = p.pos[1] + her.height * 0.45;
+            const ray = new Ray(new Vector3(p.pos[0], top, p.pos[2]), new Vector3(0, -1, 0), her.height * 0.45 - 0.5);
+            const hit = stage.scene.pickWithRay(ray, (m) => meshes.has(m));
+            return hit?.hit && hit.pickedPoint && hit.pickedPoint.y > p.pos[1] + 1 ? hit.pickedPoint.y : null;
+        }
     });
+
+    // her violin goes into her hands while she plays
+    attachViolin(stage, her, () => furniture);
 
     // ---------- camera, lights, mouse ----------
     const cam = setupCamera(stage.scene, { chest: () => her.chest(), head: () => her.head(), height: her.height });
     camRef = cam;
     cam.setObstacles(walkMeshes());
     const herMeshes = [stage.mesh!, ...stage.mesh!.getChildMeshes()];
-    const lighting = setupLighting(stage, cam.camera, herMeshes);
+    const furnitureMeshes = (): AbstractMesh[] => [...furniture.values()].flatMap((f) => f.meshes);
+    const lighting = setupLighting(stage, cam.camera, herMeshes, {
+        surfaces: () => [...roomObj.meshes, ...furnitureMeshes()],
+        casters: furnitureMeshes,
+        glowing: () => layout.glowing,
+        chest: (out) => her.chest(out),
+        height: her.height
+    });
     lighting.apply(layout.lighting);
 
     let resolved: ResolvedPoint[] = [];
@@ -202,16 +224,25 @@ async function boot(): Promise<void> {
     // ---------- going somewhere ----------
     /** Where she stands before she settles into a point: the first of its spots she can walk to from where she is */
     const approachFor = (p: ResolvedPoint): Vec3 => {
-        const spots = approachSpots(p);
+        const spots = approachSpots(p, her.approachDistance(p.kind) ?? undefined);
         if (!nav) return spots[0]!;
         const from = her.activity.standSpot;
-        // she stands on the floor, not on the bed or the sofa seat (they are walkable islands for the nav mesh)
-        const y = layout.door?.pos[1] ?? floorLevel;
+        // she stands on the floor around the point, not on the bed or the sofa seat (they are walkable islands
+        // for the nav mesh); rooms may have floors at several heights (a sunken lounge, a raised platform)
+        const fallback = layout.door?.pos[1] ?? floorLevel;
         for (const s of spots) {
+            const y = floorUnder(s[0], s[2], p.pos[1] + her.height * 0.1) ?? fallback;
             const c = nav.closest([s[0], y, s[2]], 6);
-            if (c && nav.path(from, c)) return c;
+            if (c && Math.abs(c[1] - y) < 3 && nav.path(from, c)) return c;
         }
         return nav.closest(spots[0]!, 12) ?? spots[0]!;
+    };
+    /** The top of the floor (or whatever she could stand on) below a spot, looking down from `top` */
+    const floorUnder = (x: number, z: number, top: number): number | null => {
+        const meshes = new Set(walkMeshes());
+        const ray = new Ray(new Vector3(x, top, z), new Vector3(0, -1, 0), her.height * 2);
+        const hit = stage.scene.pickWithRay(ray, (m) => meshes.has(m));
+        return hit?.hit && hit.pickedPoint ? hit.pickedPoint.y : null;
     };
     const goalForPoint = (p: ResolvedPoint): Goal => ({ type: "point", point: p, approach: approachFor(p) });
     let goingOnHerOwn = false;
@@ -269,10 +300,13 @@ async function boot(): Promise<void> {
         roomMeshes: roomObj.meshes,
         furniture,
         setClicks: (click, blocked) => pointer.setLayoutMode(click, blocked),
+        suggested: state.suggested,
+        glowStrength: () => layout.lighting.selfLit,
         changed(what) {
             resolve();
             saveLayout();
             updateContext();
+            if (what === "furniture" || what === "glowing") lighting.refresh();
             if (what === "furniture") {
                 cam.setObstacles(walkMeshes());
                 window.clearTimeout(navTimer);
@@ -364,14 +398,15 @@ async function boot(): Promise<void> {
         if (e.type === "user") noteInput();
     });
 
-    // ---------- piano music ----------
+    // ---------- music while she plays ----------
     const audio = new Audio();
     audio.volume = 0.55;
     let fadeTimer: number | undefined;
-    function playMusic(on: boolean): void {
+    function playMusic(on: boolean, instrument: "piano" | "violin" = "piano"): void {
         window.clearInterval(fadeTimer);
-        if (on && state!.music.length) {
-            const file = state!.music[Math.floor(Math.random() * state!.music.length)]!;
+        const pieces = on ? musicFor(state!.music, instrument) : [];
+        if (on && pieces.length) {
+            const file = pieces[Math.floor(Math.random() * pieces.length)]!;
             audio.src = "mmd-local://file" + ("/" + file.replace(/\\/g, "/").replace(/^\//, "")).split("/").map(encodeURIComponent).join("/");
             audio.volume = 0.55;
             void audio.play().catch(() => undefined);
@@ -507,8 +542,11 @@ async function boot(): Promise<void> {
             const p = her.activity.pos;
             her.activity.face(yawToward(c.x - p[0], c.z - p[2]));
         }
-        if (e.type === "arrived" && e.goal.type === "point" && e.goal.point.kind === "piano") playMusic(true);
-        if (e.type === "phase" && e.phase === "exit" && her.activity.point?.kind === "piano") playMusic(false);
+        // the piano from when she sits down; the violin once it is up on her shoulder
+        const kind = her.activity.point?.kind;
+        if (e.type === "arrived" && e.goal.type === "point" && e.goal.point.kind === "piano") playMusic(true, "piano");
+        if (e.type === "phase" && e.phase === "hold" && kind === "violin") playMusic(true, "violin");
+        if (e.type === "phase" && e.phase === "exit" && (kind === "piano" || kind === "violin")) playMusic(false);
         if (e.type === "unreachable" && !goingOnHerOwn) toast(UNREACHABLE);
     });
     window.setInterval(() => {
@@ -588,7 +626,10 @@ async function boot(): Promise<void> {
             layoutMode,
             settings,
             layout,
+            furniture,
             lighting,
+            setLighting,
+            presetLighting,
             chatUi,
             voice,
             ears,
