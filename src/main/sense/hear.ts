@@ -465,7 +465,9 @@ export class Hearing {
         if (this.broken) return v("broken", this.broken);
         if (this.permission === "denied") return v("no_permission", "没有「系统录音」权限：在「系统设置 → 隐私与安全性 → 屏幕与系统录音」里，给启动她的 App 打开「仅系统录音」");
         if (this.recogniserMissing) return v("no_recogniser", "要先打开她的声音（菜单「声音」）：转文字用的是她语音服务里的识别模型");
-        if (this.held) return v("held", this.held);
+        // the gate shows at once, even before any sound comes through
+        const gate = this.deps.gate();
+        if (!gate.ok) return v("held", gate.why);
         if (!this.deps.targets().length) return v("waiting", "没有可以听的 App：浏览器要同时开着「浏览器当前标签」这一层，CapCut 要开着");
         if (this.restartTimer) return v("waiting", "录音小工具刚退出，马上重试");
         if (this.tapState === "tapping") return v("listening", this.permission === "unknown" ? "第一次会弹「系统录音」权限，点允许" : null);

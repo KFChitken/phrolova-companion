@@ -106,7 +106,7 @@ func audioCapturePermission() -> String {
     switch preflight("kTCCServiceAudioCapture" as CFString, nil) {
     case 0: return "granted"
     case 1: return "denied"
-    default: return "unknown"
+    default: return "unknown" // 2: not asked yet (seen on macOS 26); the first tap asks
     }
 }
 

@@ -158,6 +158,8 @@ describe("listening", () => {
         await t.hearing.update(true);
         t.procs[0]!.on.event({ event: "tapping", pids: [9], bundles: ["com.google.Chrome.helper"] });
         t.setGate({ ok: false, why: "无痕窗口" });
+        // the panel shows it at once, before any sound comes through
+        expect(t.hearing.view()).toMatchObject({ state: "held", note: "无痕窗口" });
         t.procs[0]!.on.audio(Buffer.concat([pcm(1200, true), pcm(900, false)]));
         await settle();
         expect(t.heardPcm).toEqual([]);
@@ -277,14 +279,18 @@ const chrome = BROWSERS[0]!;
 
 describe("what she may hear and look at", () => {
     it("listens to browsers only with the tab layer on (Safari only when allowed), and to CapCut", () => {
-        expect(watcherSetup({ hear: true }).w.hearTargets().map((t) => t.name)).toEqual(["CapCut", "剪映"]);
+        expect(watcherSetup({ hear: true }).w.hearTargets().map((t) => t.name)).toEqual(["CapCut", "CapCut"]);
         const t = watcherSetup({ hear: true, browser: true });
-        expect(t.w.hearTargets().map((x) => x.name)).toEqual(["Chrome", "Edge", "Brave", "Arc", "CapCut", "剪映"]);
+        expect(t.w.hearTargets().map((x) => x.name)).toEqual(["Chrome", "Edge", "Brave", "Arc", "CapCut", "CapCut"]);
         t.settings.safari = true;
         expect(t.w.hearTargets().find((x) => x.name === "Safari")?.bundle).toBe("com.apple.WebKit.GPU");
         t.settings.neverApps = [...t.settings.neverApps, "Chrome", "CapCut"];
         expect(t.w.hearTargets().map((x) => x.name)).not.toContain("Chrome");
         expect(t.w.hearTargets().map((x) => x.name)).not.toContain("CapCut");
+        // CapCut's helpers carry 剪映's id: either name stops both
+        const u = watcherSetup({ hear: true });
+        u.settings.neverApps = [...u.settings.neverApps, "剪映"];
+        expect(u.w.hearTargets()).toEqual([]);
     });
 
     it("stops listening in a meeting, in a private window and on call sites", async () => {

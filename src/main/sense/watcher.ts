@@ -46,10 +46,14 @@ const PLAYER_NAMES: Record<string, string> = {
     ...Object.fromEntries(BROWSERS.map((b) => [b.bundleId, b.name]))
 };
 
-/** CapCut (and 剪映) by bundle id: the other app whose sound she may hear */
-export const EDITORS = [
-    { bundle: "com.lemon.lvoverseas", name: "CapCut" },
-    { bundle: "com.lemon.lvpro", name: "剪映" }
+/**
+ * CapCut (and 剪映) by bundle id: the other app whose sound she may hear. CapCut's own helper processes
+ * (com.lemon.lvpro.helper, .renderer, .gpu, seen on a Mac) carry 剪映's id, so both ids are one app here,
+ * and putting either name on the never list stops both.
+ */
+export const EDITORS: { bundle: string; name: string; aliases: string[] }[] = [
+    { bundle: "com.lemon.lvoverseas", name: "CapCut", aliases: ["剪映", "剪映专业版", "VEHelper"] },
+    { bundle: "com.lemon.lvpro", name: "CapCut", aliases: ["剪映", "剪映专业版", "CapCut Helper"] }
 ];
 /** Safari's pages play their sound from WebKit's own process */
 const SAFARI_AUDIO = "com.apple.WebKit.GPU";
@@ -585,7 +589,8 @@ export class SenseWatcher {
                 out.push({ bundle: b.kind === "safari" ? SAFARI_AUDIO : b.bundleId, name: b.name });
             }
         }
-        for (const e of EDITORS) if (!matchesApp({ name: e.name, bundleId: e.bundle }, s.neverApps)) out.push(e);
+        const editorsOff = EDITORS.some((e) => [e.name, ...e.aliases].some((n) => matchesApp({ name: n, bundleId: e.bundle }, s.neverApps)));
+        if (!editorsOff) for (const e of EDITORS) out.push({ bundle: e.bundle, name: e.name });
         return out;
     }
 
