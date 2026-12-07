@@ -1018,10 +1018,14 @@ try {
     check(card.includes("一把 1714 年的斯特拉迪瓦里要拍卖") && card.includes("Example News") && card.includes("example.com"), `her words get a link card (${card.replace(/\n/g, " ")})`);
     const shareReq = (await mainHooks("return h.chat.requests()"))[reqBeforeShare];
     check(shareReq?.system[1].text.includes("<seen_online>") && shareReq.system[1].text.includes("琴还在"), "her memory holds what she saw this week");
-    await sleep(300);
+    // the log line is written when her reply ends
     const chatLogDir = join(userData, "弗洛洛的记忆", "聊天记录");
-    const logLines = readdirSync(chatLogDir).flatMap((f) => readFileSync(join(chatLogDir, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)));
-    check(logLines.some((e) => e.role === "assistant" && e.links?.[0]?.url === "https://example.com/strad"), "the chat log keeps the link with her words");
+    const loggedLink = () =>
+        readdirSync(chatLogDir)
+            .flatMap((f) => readFileSync(join(chatLogDir, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)))
+            .some((e) => e.role === "assistant" && e.links?.[0]?.url === "https://example.com/strad");
+    for (let i = 0; i < 100 && !loggedLink(); i++) await sleep(100);
+    check(loggedLink(), "the chat log keeps the link with her words");
     check(readFileSync(join(seenDir, seenFiles[0]), "utf8").includes("想告诉对方：是，已经说了"), "her notes say she told you");
 
     // her avatar: she looks at pictures (drawn ones in tests) and picks
@@ -1034,10 +1038,10 @@ try {
     check(avatarFiles.some((f) => f.endsWith(".png")) && avatarFiles.includes("记录.json"), `her avatar is kept in 头像/ (${avatarFiles.join(", ")})`);
     await history.waitForSelector("header .avatar img", { timeout: 5000 });
     check((await history.locator("#signature").innerText()) === "今日休止。", "the chat history shows her avatar and her signature");
-    await rights.locator("#avatar-free").click();
+    await rights.locator("label:has(#avatar-free)").click();
     await sleep(300);
     check(readConfig().life?.avatarLocked === true && (await rights.locator("#new-avatar").isDisabled()), "locking her avatar is saved, and the button is off");
-    await rights.locator("#avatar-free").click();
+    await rights.locator("label:has(#avatar-free)").click();
     await sleep(200);
 
     if (shots) {
