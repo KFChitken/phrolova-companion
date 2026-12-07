@@ -69,6 +69,26 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         locale: "zh-CN",
         permissions: ["microphone"]
     });
+    // Safari's audio session (iOS 17+): while the page plays "like a video" (playback), it refuses the microphone
+    await context.addInitScript(() => {
+        let type = "auto";
+        Object.defineProperty(navigator, "audioSession", {
+            configurable: true,
+            value: {
+                get type() {
+                    return type;
+                },
+                set type(v) {
+                    type = v;
+                }
+            }
+        });
+        const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = (c) =>
+            c?.audio && type !== "auto" && type !== "play-and-record"
+                ? Promise.reject(new DOMException("AudioSession category is not compatible with audio capture.", "InvalidStateError"))
+                : open(c);
+    });
     const phone = await context.newPage();
     const phoneErrors = [];
     phone.on("pageerror", (e) => phoneErrors.push(e.message));
@@ -180,6 +200,8 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     check(!!(await autoTts.catch(() => null)), "with 自动念 on, her reply to the phone is read out by itself");
     await phone.locator("#read-aloud").click();
 
+    check((await phone.evaluate(() => navigator.audioSession.type)) === "playback", "once she has spoken, the phone plays her like a video (audio session playback)");
+
     // ---- a voice message: tap, talk (the fake microphone plays a recording), tap again ----
     await hooks("h.chat.script(a)", ["〔平静〕好，我等你。"]);
     await phone.waitForFunction(() => document.getElementById("presence").textContent === "在线", null, { timeout: 20_000 });
@@ -194,6 +216,7 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     check(true, "a voice message is heard on the Mac and sent from the phone");
     await phone.waitForFunction(() => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent === "好，我等你。"), null, { timeout: 20_000 });
     check(true, "and she answers it");
+    check((await phone.evaluate(() => navigator.audioSession.type)) === "playback", "the voice message switched the audio session for the microphone and back");
     await shot(phone, "chat");
     await phone.emulateMedia({ colorScheme: "dark" });
     await shot(phone, "chat-dark");
@@ -241,6 +264,7 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     });
     check(drawnPicture >= 3, `the picture is her in front of a background, not a blank screen (${drawnPicture} of 8 lines differ in the middle)`);
     await phone.waitForSelector("#call.live", { timeout: 5000 });
+    check((await phone.evaluate(() => navigator.audioSession.type)) === "play-and-record", "during the call the audio session lets the microphone open (play-and-record)");
     // the fake microphone repeats a recording: what it says once she is there is heard and sent as the call
     await phone.waitForFunction(() => window.__phoneCall.stats.sent.length > 0, null, { timeout: 30_000 });
     await phone.locator("#call-mute").click(); // no more of the recording
@@ -270,6 +294,7 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         stillIn = await hooks("return h.phone.inCall()");
     }
     const petAfter = await hooks("return h.state()");
+    check((await phone.evaluate(() => navigator.audioSession.type)) === "playback", "after hanging up the phone plays her like a video again");
     check(!stillIn && petAfter.visible, `hanging up ends the call on the Mac and the pet comes back (in call ${stillIn}, pet visible ${petAfter.visible})`);
     const callLog = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
     check(/"text":"我在路上了。","source":"call"|"source":"call"[^\n]*"text":"我在路上了。"/.test(callLog), "the chat log has what was said in the call, marked as the call");
