@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, shell, systemPreferences, Tray } from "electron";
-import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -140,6 +140,7 @@ function watchConfig(): void {
             config = normalizeConfig(JSON.parse(raw));
             voice?.applySettings(prevVoice);
             registerListenHotkey();
+            writeSttWords();
             lastWritten = raw;
             console.log("[配置] 检测到 config.json 被修改，已重新加载");
             registerShortcut();
@@ -173,8 +174,24 @@ function startVoice(): void {
         fake: process.env["PHROLOVA_VOICE_FAKE"] === "1"
     });
     voice.on("status", sendVoiceStatus);
+    writeSttWords();
     void voice.start();
     registerListenHotkey();
+}
+
+/** The names to spell right in what she hears ("她容易听错的词"): the voice service reads words.txt when it changes */
+function writeSttWords(): void {
+    const dir = join(app.getPath("userData"), "voice");
+    const path = join(dir, "words.txt");
+    const text = config.voice.sttWords;
+    try {
+        if (existsSync(path) && readFileSync(path, "utf8") === text) return;
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path + ".tmp", text, "utf8");
+        renameSync(path + ".tmp", path);
+    } catch (err) {
+        console.warn("[声音] 写不了 words.txt：", err);
+    }
 }
 
 function updateVoice(change: Partial<VoiceSettings>): VoiceStatus {
@@ -182,6 +199,7 @@ function updateVoice(change: Partial<VoiceSettings>): VoiceStatus {
     config.voice = normalizeVoice({ ...prev, ...change });
     saveConfig();
     if (prev.listenHotkey !== config.voice.listenHotkey) registerListenHotkey();
+    if (prev.sttWords !== config.voice.sttWords) writeSttWords();
     voice?.applySettings(prev);
     sendVoiceStatus();
     return voiceStatus();

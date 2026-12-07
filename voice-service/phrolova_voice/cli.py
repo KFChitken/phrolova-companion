@@ -135,7 +135,9 @@ def cmd_serve(args) -> int:
     engine = _make_engine(args)
     if hasattr(engine, "start_loading") and engine.state == "loading":
         engine.start_loading()
-    app = create_app(engine, token, _make_stt(args))
+    from .terms import TermsFile
+
+    app = create_app(engine, token, _make_stt(args), TermsFile(Layout.at(args.voice_dir).stt_words))
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
     return 0
 
