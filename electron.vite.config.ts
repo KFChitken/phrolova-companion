@@ -30,7 +30,8 @@ export default defineConfig({
                     bubble: page("bubble"),
                     home: page("home"),
                     workshop: page("workshop"),
-                    phonelink: page("phonelink")
+                    phonelink: page("phonelink"),
+                    call: page("call")
                 }
             }
         }

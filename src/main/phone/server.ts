@@ -13,7 +13,12 @@
 //   POST /api/voice/tts/stream        passed on to the voice service (her voice, NDJSON)
 //   POST /api/voice/stt?rate=16000    passed on to the voice service (raw 16-bit PCM in, what was heard out)
 //   POST /api/voice/stt/warm
+//   POST /api/call/start {codecs, background}   a video call: the Mac starts drawing her
+//   GET  /api/call/stream             the call's picture and voice (binary, see shared/call.ts)
+//   POST /api/call/end | /api/call/keyframe | /api/call/background {id}
 //   POST /api/unpair                  forgets this phone
+//   GET  /avatar.png                  her avatar (404 until she has picked one)        no token needed
+//   GET  /icons/icon-SIZE.png         the home-screen icon, made from her avatar       no token needed
 //   GET  anything else                the phone page's files
 //
 // Every /api call except ping and pair needs the phone's token: `Authorization: Bearer <token>`, or
@@ -25,11 +30,12 @@ import { Readable } from "node:stream";
 
 import type { ChatEvent, LogEntry, SendMeta } from "../../shared/chat";
 import { dayKey } from "../chat/memory";
-import type { PairRequest, PhoneEvent, PhoneStatus } from "../../shared/phone";
+import { type PairRequest, type PhoneEvent, type PhoneStatus, pictureFor } from "../../shared/phone";
+import type { CallBackend } from "./call";
 import type { Device, DeviceStore, Pairing } from "./devices";
 
 export interface PhoneBackend {
-    send: (text: string, meta?: SendMeta) => number | null;
+    send: (text: string, meta?: SendMeta, via?: "phone" | "call") => number | null;
     interrupt: () => void;
     subscribe: (cb: (e: ChatEvent) => void) => () => void;
     historyDays: () => string[];
@@ -39,6 +45,10 @@ export interface PhoneBackend {
     voice: () => { url: string; token: string } | null;
     /** Listening is ready too */
     sttReady: () => boolean;
+    /** Her avatar's version, or null while she has none (the page shows 「弗」) */
+    avatarKey?: () => string | null;
+    /** PNG of her avatar as it is, or a home-screen icon of that size made from it; null: the page's own file */
+    picture?: (what: "avatar" | number) => Buffer | null;
 }
 
 export interface PhoneServerOptions {
@@ -47,6 +57,10 @@ export interface PhoneServerOptions {
     pairing: Pairing;
     /** Folder with the built phone page (index.html, assets/…) */
     staticDir: () => string | null;
+    /** Video calls (none: the phone page has no call button) */
+    call?: CallBackend;
+    /** A video call can start: the Mac has a model to draw */
+    canCall?: () => boolean;
     /** A phone paired or unpaired, or its page opened or closed */
     onDevicesChanged?: () => void;
     log?: (message: string) => void;
@@ -179,7 +193,10 @@ export class PhoneServer {
             dailyBudgetUsd: chat.dailyBudgetUsd,
             voice: !!this.o.backend.voice(),
             stt: !!this.o.backend.voice() && this.o.backend.sttReady(),
-            device: device.name
+            device: device.name,
+            avatar: this.o.backend.avatarKey?.() ?? null,
+            canCall: !!this.o.call && (this.o.canCall?.() ?? true),
+            inCall: !!this.o.call?.active()
         };
     }
 
@@ -189,7 +206,10 @@ export class PhoneServer {
             if (!hostAllowed(req.headers.host)) throw new HttpError(421, "wrong-host");
             const url = new URL(req.url ?? "/", "http://phone.local");
             const path = url.pathname;
-            if (!path.startsWith("/api/")) return this.serveFile(req, res, path);
+            if (!path.startsWith("/api/")) {
+                if (!this.servePicture(req, res, path)) this.serveFile(req, res, path);
+                return;
+            }
             return await this.api(req, res, url);
         } catch (err) {
             if (err instanceof HttpError) return this.json(res, err.status, { error: err.code });
@@ -205,7 +225,7 @@ export class PhoneServer {
         res.setHeader("Cache-Control", "no-store");
 
         if (path === "/api/ping" && method === "GET") {
-            return this.json(res, 200, { ok: true, app: "phrolova", authorized: !!this.device(req) });
+            return this.json(res, 200, { ok: true, app: "phrolova", authorized: !!this.device(req), avatar: this.o.backend.avatarKey?.() ?? null });
         }
         if (path === "/api/pair" && method === "POST") return this.pair(req, res);
 
@@ -220,12 +240,14 @@ export class PhoneServer {
         const day = /^\/api\/history\/(\d{4}-\d{2}-\d{2})$/.exec(path)?.[1];
         if (day && method === "GET") return this.json(res, 200, { day, entries: this.o.backend.historyDay(day) });
         if (path === "/api/send" && method === "POST") {
-            const body = (await this.readJson(req)) as { text?: unknown; userEmotion?: unknown };
+            const body = (await this.readJson(req)) as { text?: unknown; userEmotion?: unknown; via?: unknown };
             const text = typeof body.text === "string" ? body.text.trim().slice(0, 4000) : "";
             if (!text) throw new HttpError(400, "empty");
             const meta: SendMeta = typeof body.userEmotion === "string" ? { userEmotion: body.userEmotion.slice(0, 20) } : {};
-            return this.json(res, 200, { turnId: this.o.backend.send(text, meta) });
+            const via = body.via === "call" && this.o.call?.active() ? "call" : "phone";
+            return this.json(res, 200, { turnId: this.o.backend.send(text, meta, via) });
         }
+        if (path.startsWith("/api/call/")) return this.call(req, res, path.slice("/api/call/".length), method);
         if (path === "/api/interrupt" && method === "POST") {
             this.o.backend.interrupt();
             return this.json(res, 200, { ok: true });
@@ -296,6 +318,53 @@ export class PhoneServer {
         res.on("close", close);
     }
 
+    private async call(req: IncomingMessage, res: ServerResponse, what: string, method: string): Promise<void> {
+        const call = this.o.call;
+        if (!call) throw new HttpError(404, "not-found");
+        if (what === "stream" && method === "GET") return this.callStream(req, res, call);
+        if (method !== "POST") throw new HttpError(404, "not-found");
+        if (what === "start") {
+            const body = (await this.readJson(req)) as { codecs?: unknown; background?: unknown };
+            const codecs = Array.isArray(body.codecs) ? body.codecs.filter((c): c is string => typeof c === "string") : [];
+            const r = call.start({ codecs, background: typeof body.background === "string" ? body.background.slice(0, 20) : "" });
+            if (!r.ok) throw new HttpError(r.status, r.error);
+            return this.json(res, 200, { ok: true });
+        }
+        if (what === "end") call.end();
+        else if (what === "keyframe") call.keyframe();
+        else if (what === "background") {
+            const body = (await this.readJson(req)) as { id?: unknown };
+            call.background(typeof body.id === "string" ? body.id.slice(0, 20) : "");
+        } else throw new HttpError(404, "not-found");
+        return this.json(res, 200, { ok: true });
+    }
+
+    /** The call's picture and voice, as one long binary response */
+    private callStream(req: IncomingMessage, res: ServerResponse, call: CallBackend): void {
+        res.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
+        res.flushHeaders();
+        let open = true;
+        const detach = call.attach({
+            write: (bytes) => {
+                if (open && !res.writableEnded) res.write(bytes);
+            },
+            backlog: () => res.writableLength + (res.socket?.writableLength ?? 0),
+            end: () => {
+                open = false;
+                if (!res.writableEnded) res.end();
+            }
+        });
+        let closed = false;
+        const close = (): void => {
+            if (closed) return;
+            closed = true;
+            open = false;
+            detach();
+        };
+        req.on("close", close);
+        res.on("close", close);
+    }
+
     private write(res: ServerResponse, e: PhoneEvent): void {
         if (!res.writableEnded) res.write(`data: ${JSON.stringify(e)}\n\n`);
     }
@@ -331,6 +400,31 @@ export class PhoneServer {
         const stream = Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream);
         stream.on("error", () => res.end());
         stream.pipe(res);
+    }
+
+    /**
+     * Her avatar, and the home-screen icons made from it. Public like the page itself: the iPhone fetches the icon
+     * without the phone's token, and only the owner's own devices reach this server. Returns false when the page's
+     * own file should answer (the 「弗」 icons while she has no avatar).
+     */
+    private servePicture(req: IncomingMessage, res: ServerResponse, path: string): boolean {
+        const what = pictureFor(path);
+        if (what === null || (req.method !== "GET" && req.method !== "HEAD")) return false;
+        const key = this.o.backend.avatarKey?.() ?? null;
+        const png = key ? (this.o.backend.picture?.(what) ?? null) : null;
+        if (!png) {
+            if (what === "avatar") throw new HttpError(404, "no-avatar");
+            return false;
+        }
+        const etag = `"${key}-${what}"`;
+        if (req.headers["if-none-match"] === etag) {
+            res.writeHead(304, { ETag: etag, "Cache-Control": "no-cache" });
+            res.end();
+            return true;
+        }
+        res.writeHead(200, { "Content-Type": "image/png", "Content-Length": png.length, "Cache-Control": "no-cache", ETag: etag });
+        res.end(req.method === "HEAD" ? undefined : png);
+        return true;
     }
 
     private serveFile(req: IncomingMessage, res: ServerResponse, path: string): void {

@@ -10,6 +10,8 @@ import { toSpeakText } from "../main/chat/text";
 import { Listener, type ListenOutcome, type ListenPhase } from "../renderer/src/voice/listen";
 import { VoicePlayer } from "../renderer/src/voice/player";
 import { api, ApiError, auth, readEvents } from "./api";
+import { callPause, PhoneCall, setCallPause } from "./call";
+import { microphoneOn, preferPlayback } from "./session";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const pad = (n: number): string => String(n).padStart(2, "0");
@@ -17,9 +19,11 @@ const clock = (iso: string): string => {
     const d = new Date(iso);
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
-const sourceNote = (source: string | undefined): string => (source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : "");
+const sourceNote = (source: string | undefined): string =>
+    source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : source === "call" ? " · 视频通话" : "";
 
 const READ_KEY = "phrolova.phone.readAloud";
+const AVATAR_KEY = "phrolova.phone.avatar";
 const CACHE_KEY = "phrolova.phone.cache";
 /** No data (not even the keep-alive) for this long: the stream is dead, reconnect */
 const STALE_MS = 40_000;
@@ -43,6 +47,30 @@ function fitViewport(): void {
     vv.addEventListener("resize", fit);
     vv.addEventListener("scroll", fit);
     fit();
+}
+
+// ---------- her avatar ----------
+
+/** Shows the avatar she picked on the Mac in every 「弗」 circle; null: the 「弗」 placeholder. Remembered for offline */
+function showAvatar(key: string | null): void {
+    if (key) localStorage.setItem(AVATAR_KEY, key);
+    else localStorage.removeItem(AVATAR_KEY);
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>(".avatar"))) {
+        if (el.dataset["key"] === (key ?? "")) continue;
+        el.dataset["key"] = key ?? "";
+        el.classList.remove("has-img");
+        el.textContent = "弗";
+        if (!key) continue;
+        const img = new Image();
+        img.alt = "";
+        img.addEventListener("load", () => {
+            if (el.dataset["key"] !== key) return;
+            el.textContent = "";
+            el.appendChild(img);
+            el.classList.add("has-img");
+        });
+        img.src = `/avatar.png?v=${encodeURIComponent(key)}`;
+    }
 }
 
 // ---------- pairing ----------
@@ -107,6 +135,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     const mic = $<HTMLButtonElement>("mic");
     const readBtn = $<HTMLButtonElement>("read-aloud");
     const readToggle = $<HTMLInputElement>("read-toggle");
+    const callBtn = $<HTMLButtonElement>("call-btn");
 
     let status: PhoneStatus | null = null;
     let online = false;
@@ -144,8 +173,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     const unlock = (): void => {
         voice.unlock();
         // iOS: play even with the ring / silent switch on, like a video would (only once she is actually asked to speak)
-        const session = (navigator as { audioSession?: { type: string } }).audioSession;
-        if (session) session.type = "playback";
+        preferPlayback();
     };
     document.addEventListener("pointerdown", () => voice.unlock(), { once: true, capture: true });
 
@@ -468,6 +496,7 @@ function setupChat(): { start: () => void; stop: () => void } {
         readBtn.hidden = !hasVoice;
         $("read-row").hidden = !hasVoice;
         mic.hidden = !(online && status?.stt);
+        callBtn.hidden = !(online && status?.canCall);
         $("cost").textContent = status ? `$${status.todayUsd.toFixed(2)}（每天上限 $${status.dailyBudgetUsd.toFixed(2)}，和 Mac 上共用）` : "—";
         $("device-name").textContent = status?.device || auth.device() || "这台手机";
         voice.setEndpoint(voiceEndpoint());
@@ -538,6 +567,49 @@ function setupChat(): { start: () => void; stop: () => void } {
     });
     const placeholder = input.placeholder;
 
+    // ---- the video call ----
+    let callToastTimer: number | undefined;
+    const call = new PhoneCall(
+        {
+            view: $("call"),
+            video: $<HTMLCanvasElement>("call-video"),
+            status: $("call-status"),
+            timer: $("call-timer"),
+            her: $("cap-her"),
+            me: $("cap-me"),
+            mute: $<HTMLButtonElement>("call-mute"),
+            captions: $<HTMLButtonElement>("call-cc"),
+            background: $<HTMLButtonElement>("call-bg"),
+            hangUp: $<HTMLButtonElement>("call-end"),
+            toast: (text) => {
+                const el = $("call-toast");
+                el.textContent = text;
+                el.hidden = false;
+                window.clearTimeout(callToastTimer);
+                callToastTimer = window.setTimeout(() => (el.hidden = true), 2600);
+            }
+        },
+        {
+            closed: (message) => {
+                if (message) toast(message, 4500);
+            },
+            unpaired: () => unpaired()
+        }
+    );
+    // for the smoke test (and a look into a bad call from Safari's inspector)
+    (window as unknown as { __phoneCall?: PhoneCall }).__phoneCall = call;
+    callBtn.addEventListener("click", () => {
+        if (!online) return toast("连不上 Mac，等她回来再打");
+        if (!status?.canCall) return toast("Mac 上还没有选她的模型");
+        if (!status.stt) toast("Mac 上的听写还没准备好：她暂时听不到你", 3500);
+        voice.stop();
+        listener.cancel();
+        void call.start();
+    });
+    const pauseSelect = $<HTMLSelectElement>("call-pause");
+    pauseSelect.value = String(callPause());
+    pauseSelect.addEventListener("change", () => setCallPause(Number(pauseSelect.value)));
+
     function showListening(phase: ListenPhase): void {
         mic.classList.toggle("on", phase === "opening" || phase === "waiting" || phase === "speech");
         mic.classList.toggle("thinking", phase === "thinking");
@@ -592,7 +664,12 @@ function setupChat(): { start: () => void; stop: () => void } {
         voice.stop();
         if (activeTurn !== null) void api("/api/interrupt", {}).catch(() => undefined);
         // (holding the button never gives up on its own; after a tap, nothing said for a while does)
-        void listener.listen(endBy, { noSpeechMs: PRESS_NO_SPEECH_MS }).then(heard);
+        // (Safari refuses the microphone while the page plays like a video: switch for as long as it listens)
+        const micOff = microphoneOn();
+        void listener.listen(endBy, { noSpeechMs: PRESS_NO_SPEECH_MS }).then((outcome) => {
+            micOff();
+            heard(outcome);
+        });
     }
 
     let pressedAt = 0;
@@ -687,6 +764,7 @@ function setupChat(): { start: () => void; stop: () => void } {
             onEvent: (e) => {
                 if (e.type === "status") {
                     status = e.status;
+                    showAvatar(e.status.avatar);
                     renderStatus();
                 } else handle(e.event);
             }
@@ -759,6 +837,11 @@ function unpaired(message = "这台手机在 Mac 上被解除了配对，再配�
 }
 
 fitViewport();
+showAvatar(localStorage.getItem(AVATAR_KEY));
+// before pairing too: the Mac says whether she has an avatar without a token
+void api<{ avatar?: string | null }>("/api/ping")
+    .then((r) => showAvatar(r.avatar ?? null))
+    .catch(() => undefined);
 chat = setupChat();
 setupPairing(() => chat!.start());
 if (auth.token()) chat.start();

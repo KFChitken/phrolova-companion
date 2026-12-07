@@ -62,6 +62,8 @@ const ARRIVE_LINES = ["……你来了。", "欢迎回来。", "门没锁，进�
 const POKE_LINES = ["……嗯？", "在家里也要戳我吗。", "别闹，我在听。", "这里很安静，对吧。"];
 const LEAVE_LINES = ["我送你。", "走吧，我跟着你。"];
 const UNREACHABLE = "那里走不过去。";
+const VIOLIN_NO_MOTION = "还没有拉小提琴的动作：到「设置 → 她」点「选择动作文件夹…」，选放着 举起小提琴 / 拉小提琴 / 放下小提琴.vmd 的文件夹。";
+const VIOLIN_NO_INSTRUMENT = "这个点没放在小提琴上，她拿不到琴：到「布置」里选中小提琴，点「在它上面加交互点」，类型选「拉小提琴」。";
 const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
 
 let toastTimer: number | undefined;
@@ -244,10 +246,20 @@ async function boot(): Promise<void> {
         const hit = stage.scene.pickWithRay(ray, (m) => meshes.has(m));
         return hit?.hit && hit.pickedPoint ? hit.pickedPoint.y : null;
     };
+    /** Why she would only stand by the violin instead of playing it, or null when she can play */
+    const violinHint = (p: ResolvedPoint): string | null => {
+        if (!her.mixer.has("violin")) return VIOLIN_NO_MOTION;
+        if (!p.furniture || !furniture.has(p.furniture)) return VIOLIN_NO_INSTRUMENT;
+        return null;
+    };
     const goalForPoint = (p: ResolvedPoint): Goal => ({ type: "point", point: p, approach: approachFor(p) });
     let goingOnHerOwn = false;
     function sendTo(p: ResolvedPoint, own = false): void {
         goingOnHerOwn = own;
+        if (!own && p.kind === "violin") {
+            const hint = violinHint(p);
+            if (hint) toast(hint, 6000);
+        }
         if (p.kind === "custom" && p.motion) void her.prepareCustom(p.motion).then(() => her.goTo(goalForPoint(p)));
         else her.goTo(goalForPoint(p));
     }
@@ -630,6 +642,7 @@ async function boot(): Promise<void> {
             lighting,
             setLighting,
             presetLighting,
+            violinHint,
             chatUi,
             voice,
             ears,

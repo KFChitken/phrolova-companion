@@ -13,6 +13,9 @@
 //   9b. a model with wide wings and a tall crown: the window grows around them at the same scale (nothing at its
 //       edges is cut off), keeps her feet on the ground, still fits when she turns, remembers the size for next time,
 //       and shrinks back when the wings are hidden
+//  9c. what she does on her own: her standing loop, a gesture from the menu, a click stops it, 抱臂 / 抬手指挥 in a
+//       reply, a dance that would walk out of the window kept in place with its song and room for her arms, conducting
+//       on her own only when you are away and it isn't quiet, looking at the mouse only when it comes near
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -47,7 +50,7 @@ import { fileURLToPath } from "node:url";
 
 import { makeTestModel } from "./make-test-model.mjs";
 import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
-import { makeHomeMotions } from "./make-test-vmd.mjs";
+import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
@@ -77,6 +80,9 @@ mkdirSync(userData, { recursive: true });
 mkdirSync(modelDir, { recursive: true });
 const modelPath = join(modelDir, "测试模型.pmx");
 makeTestModel(modelPath);
+// her idle folder: empty unless a test fills it (never the real ~/Documents/弗洛洛工坊/动作/待机动作)
+const idleDir = join(work, "idle");
+mkdirSync(idleDir, { recursive: true });
 const configPath = join(userData, "config.json");
 const shots = process.env.SMOKE_SCREENSHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
@@ -136,7 +142,7 @@ async function launch(extraEnv = {}, chromiumArgs = []) {
     const app = await electronLauncher.launch({
         executablePath: electronPath,
         args: ["--no-sandbox", ...chromiumArgs, root],
-        env: { ...process.env, PHROLOVA_SOFTWARE_GL: "1", PHROLOVA_DEBUG: "1", PHROLOVA_USER_DATA: userData, ...extraEnv },
+        env: { ...process.env, PHROLOVA_SOFTWARE_GL: "1", PHROLOVA_DEBUG: "1", PHROLOVA_USER_DATA: userData, PHROLOVA_IDLE_DIR: idleDir, ...extraEnv },
         timeout: 60_000
     });
     const errors = [];
@@ -339,7 +345,8 @@ try {
     // ---------- the window fits the whole model ----------
     console.log("Fitting the window to the model");
     const wingsPath = join(modelDir, "翼模型.pmx");
-    // with chest physics of its own (wide limits, no springs), so the chest's joints are built MMD's way
+    // with chest physics of its own (wide limits, no springs), so the chest's joints are built MMD's way, and arm
+    // bodies the chest ignores, so the arms are let push it
     makeTestModel(wingsPath, { wings: true, legs: true, chestRig: true });
     const wingsConfig = { models: [{ name: "翼模型", path: wingsPath }], currentModel: wingsPath, renderStyle: "mmd" };
     writeFileSync(configPath, JSON.stringify(wingsConfig, null, 2));
@@ -357,11 +364,15 @@ try {
     let fitted = await waitForWidth((w) => w > 340);
     const ownChest = await run.pet.evaluate(() => {
         const st = window.__phrolova.stage;
-        return { mode: st.chest.mode, joints: st.chest.joints.length, mmd: st.chest.mmdJoints };
+        return { mode: st.chest.mode, joints: st.chest.joints.length, mmd: st.chest.mmdJoints, arms: st.chest.armContact, why: st.chest.why };
     });
     check(
         ownChest.mode === "model" && ownChest.joints === 3 && ownChest.mmd === 3,
         `a chest with its own physics keeps it, its 3 joints built MMD's way (${ownChest.mode}, ${ownChest.mmd}/${ownChest.joints})`
+    );
+    check(
+        /补了 [1-6] 个/.test(ownChest.arms) && ownChest.why.includes("手臂能把胸部推开"),
+        `arm bodies the chest ignored now push it aside, and the chest line says so (${ownChest.arms || "none"})`
     );
     check(fitted.bounds.width > 600 && fitted.bounds.height > 700, `the window grows around the wings and the crown (340x600 → ${fitted.bounds.width}x${fitted.bounds.height})`);
     check((await edgePixels(run.app)) === 0, "nothing is cut off at the window edges");
@@ -400,6 +411,147 @@ try {
     await waitForWidth((w) => w > 340);
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
+
+    // ---------- what she does on her own (synthetic motions in her idle folder) ----------
+    console.log("Idle: her own motions");
+    makeIdleMotions(idleDir);
+    // with legs (the dance moves the foot IK targets)
+    const leggedPath = join(modelDir, "有腿.pmx");
+    makeTestModel(leggedPath, { legs: true });
+    writeFileSync(configPath, JSON.stringify({ models: [{ name: "有腿", path: leggedPath }], currentModel: leggedPath, renderStyle: "mmd" }, null, 2));
+    run = await launch();
+    {
+        const h = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+        const idle = (fn, arg) => run.pet.evaluate(([body, a]) => new Function("i", "p", "a", body)(window.__phrolova.idle, window.__phrolova, a), [fn, arg]);
+        const playing = () => idle("return i.debug.playing()");
+        const waitPlaying = async (test, ms = 8000) => {
+            let now = await playing();
+            for (let t = 0; t < ms && !test(now); t += 200) {
+                await sleep(200);
+                now = await playing();
+            }
+            return now;
+        };
+        const ids = await idle("return i.debug.planner.all.map((c) => c.id)");
+        check(
+            ids.length === 4 && ids.includes("stand:站着/重心.vmd") && ids.includes("big:跳舞/走来走去.vmd"),
+            `her idle folder is read: standing, gestures and a dance (${ids.join(", ")})`
+        );
+        check((await playing()) === "stand:stand:站着/重心.vmd", "she stands in her standing loop");
+        // no gesture of her own in the middle of the checks below
+        await idle("i.debug.planner.nextGesture = Infinity");
+        const labels = JSON.stringify(await h("return h.menuLabels()"));
+        check(labels.includes("做个小动作") && labels.includes("指挥 / 跳支舞") && labels.includes("待机") && labels.includes("走来走去 ♪"), "the menu has 做个小动作, 指挥 / 跳支舞 (with the dance and its song) and 待机");
+
+        // she looks at the mouse only when it comes near
+        let st = await h("return h.state()");
+        await h("h.setFakeCursor(a)", { x: st.bounds.x - 900, y: st.bounds.y + 100 });
+        await sleep(400);
+        check((await idle("return i.lookWeight()")) === 0, "the mouse far away: she doesn't follow it");
+        await h("h.setFakeCursor(a)", { x: st.bounds.x - 60, y: st.bounds.y + 200 });
+        await sleep(400);
+        check((await idle("return i.lookWeight()")) === 1, "the mouse comes near her: she looks at it");
+        await h("h.idle.set(a)", { look: "never" });
+        await sleep(400);
+        check((await idle("return i.lookWeight()")) === 0, "「不看」: not even when it is near");
+        await h("h.idle.set(a)", { look: "always" });
+        await h("h.setFakeCursor(a)", { x: st.bounds.x - 900, y: st.bounds.y + 100 });
+        await sleep(400);
+        check((await idle("return i.lookWeight()")) === 1, "「一直看」: always");
+        await h("h.idle.set(a)", { look: "near" });
+
+        // a gesture from the menu, stopped by a click on her
+        await h("h.setFakeCursor(a)", { x: st.bounds.x - 60, y: st.bounds.y + 200 });
+        await sleep(300);
+        await h("h.idle.ask(a)", "gesture");
+        const gesture = await waitPlaying((p) => p.startsWith("act:gesture:"));
+        check(gesture.startsWith("act:gesture:") && (await idle("return i.acting")), `「做个小动作」 plays one (${gesture})`);
+        check((await idle("return i.lookWeight()")) === 0, "while she does it she keeps to herself, even with the mouse near");
+        const overHer = { x: st.bounds.x + Math.round(st.bounds.width / 2), y: st.bounds.y + Math.round(st.bounds.height * 0.45) };
+        await h("h.setFakeCursor(a)", overHer);
+        await sleep(300);
+        await run.pet.mouse.click(overHer.x - st.bounds.x, overHer.y - st.bounds.y);
+        const afterClick = await waitPlaying((p) => p.startsWith("stand:"), 3000);
+        check(afterClick.startsWith("stand:") && !(await idle("return i.acting")), "a click on her stops it");
+        check((await idle("return i.lookWeight()")) === 1, "and she looks at you");
+        await sleep(3500);
+
+        // actions in her replies
+        await idle("p.behavior.doAction(a)", "抱臂");
+        check((await waitPlaying((p) => p.includes("抱臂"))) === "act:gesture:小动作/抱臂.vmd", "「抱臂」 in a reply plays her 抱臂 motion");
+        await idle("i.interrupt()");
+        await idle("p.behavior.doAction(a)", "抬手指挥");
+        check((await waitPlaying((p) => p.includes("conduct"))) === "act:builtin:conduct-short", "「抬手指挥」 in a reply: a few bars of conducting, made in code");
+        const raised = await run.pet.evaluate(() => {
+            const b = window.__phrolova.stage.model.runtimeBones.find((x) => x.name === "右手首").worldMatrix;
+            const s = window.__phrolova.stage.model.runtimeBones.find((x) => x.name === "右腕").worldMatrix;
+            return new Promise((r) => setTimeout(() => r(null), 2500)).then(() => {
+                const w = window.__phrolova.stage.model.runtimeBones.find((x) => x.name === "右手首").worldMatrix;
+                return { wristY: w[13], wristZ: w[14], shoulderY: s[13], restY: b[13] };
+            });
+        });
+        check(raised.wristZ < -1 && raised.wristY > raised.shoulderY - 6, `her right hand comes up in front of her (wrist y ${raised.wristY.toFixed(1)}, z ${raised.wristZ.toFixed(1)})`);
+        await idle("i.interrupt()");
+        await waitPlaying((p) => p.startsWith("stand:"));
+        await sleep(3500);
+
+        // a dance that walks far to the side: kept in place, with its song, the window makes room
+        const before = (await h("return h.state()")).bounds;
+        const footRest = await run.pet.evaluate(() => window.__phrolova.stage.model.runtimeBones.find((x) => x.name === "左足ＩＫ").worldMatrix[12]);
+        await h("h.idle.ask(a)", "big:跳舞/走来走去.vmd");
+        const dance = await waitPlaying((p) => p.includes("走来走去"));
+        check(dance === "act:big:跳舞/走来走去.vmd", "the dance from the menu plays");
+        await sleep(2500);
+        const during = await h("return h.state()");
+        check(during.bounds.width > before.width && during.bounds.height >= before.height, `the window makes room for her arms (${before.width}x${before.height} → ${during.bounds.width}x${during.bounds.height})`);
+        check(near(during.bounds.x + during.bounds.width / 2, before.x + before.width / 2, 2), "without moving her");
+        const centre = await run.pet.evaluate(() => {
+            const bones = window.__phrolova.stage.model.runtimeBones;
+            const at = (n) => bones.find((x) => x.name === n).worldMatrix[12];
+            return { centre: at("センター"), foot: at("左足ＩＫ"), mixer: window.__phrolova.idle.debug.mixer.time("act:big:跳舞/走来走去.vmd") };
+        });
+        check(Math.abs(centre.centre) < 0.3 && Math.abs(centre.foot - footRest) < 0.3 && centre.mixer > 0.3, `kept in place: her centre stays over her feet (x ${centre.centre.toFixed(2)}, foot ${centre.foot.toFixed(2)}, ${centre.mixer.toFixed(1)} s in)`);
+        const music = await idle("const m = i.debug.music(); return m ? { paused: m.paused, ready: m.readyState, error: m.error?.code ?? null } : null");
+        check(music && !music.paused && music.ready >= 2 && music.error === null, `its song plays when you ask her to dance (${JSON.stringify(music)})`);
+        const ended = await waitPlaying((p) => p.startsWith("stand:"), 15_000);
+        check(ended.startsWith("stand:"), "the dance ends by itself");
+        await sleep(1500);
+        const after = await h("return h.state()");
+        check(after.bounds.width === before.width && after.bounds.height === before.height, `and the window gives the room back (${after.bounds.width}x${after.bounds.height})`);
+        check((await idle("return i.debug.music()")) === null, "the song stops");
+
+        // on her own: only when you have been away a minute, and not in a meeting
+        await idle("i.debug.planner.nextBig = 0");
+        await h("h.idle.setEnv(a)", { idleSec: 5, quiet: false });
+        await sleep(1500);
+        check(!(await playing()).startsWith("act:big") && !(await playing()).includes("conduct"), "while you use the computer she doesn't start dancing");
+        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: true });
+        await sleep(1500);
+        check(!(await playing()).startsWith("act:big") && !(await playing()).includes("conduct"), "in a meeting or focus time she doesn't either");
+        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: false });
+        const own = await waitPlaying((p) => p.startsWith("act:big") || p.includes("builtin:conduct"), 4000);
+        check(own.startsWith("act:big") || own === "act:builtin:conduct", `you have been away a while: she conducts or dances on her own (${own})`);
+        check((await idle("return i.debug.music()")) === null, "without music when she does it on her own");
+        await idle("i.interrupt()");
+        await h("h.idle.setEnv(a)", null);
+
+        // a new file dropped into the folder shows up without restarting
+        makeTestVmd(join(idleDir, "小动作", "叹气.vmd"), [
+            { bone: "頭", frame: 0 },
+            { bone: "頭", frame: 30, rot: [0.1, 0, 0, 0.995] }
+        ]);
+        let seen = false;
+        for (let i = 0; i < 20 && !seen; i++) {
+            await sleep(250);
+            seen = await idle("return i.debug.planner.all.some((c) => c.name === '叹气')");
+        }
+        check(seen, "a motion added to the folder is picked up by itself");
+        check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    }
+    await run.app.close();
+    // the other tests: an empty idle folder again
+    rmSync(idleDir, { recursive: true, force: true });
+    mkdirSync(idleDir, { recursive: true });
 
     // ---------- turning, hiding, falling, wardrobe ----------
     console.log("Turning, hiding, falling, wardrobe");
@@ -1768,6 +1920,16 @@ try {
     her = await settleAt(ids.win);
     check(her.at === ids.win && near(her.amounts.lie, 0, 0.05) && her.head[1] > standingHips, "she gets up and goes to the window");
     check(her.context?.[0] === "测试房间，站在窗边看外面", "the chat knows she is at the window");
+
+    // a violin point with no violin motions (this home has no motion files): clicking it says what is missing
+    const violinHint = await homePage.evaluate(() => {
+        const h = window.__home;
+        const p = h.layoutMode.test.addPoint("violin", [-2, 0, -30], 0);
+        const text = h.violinHint(h.resolved().find((x) => x.id === p.id));
+        document.getElementById("pt-delete").click();
+        return text;
+    });
+    check(violinHint.includes("还没有拉小提琴的动作"), `clicking a violin point without its motions says what is missing (${violinHint.slice(0, 20)}…)`);
 
     // lighting: presets change the room and are saved with it
     await homePage.locator("#btn-settings").click();

@@ -48,7 +48,10 @@ export interface ChatHost {
 
 /** What the phone page may do with the conversation (see src/main/phone) */
 export interface ChatBridge {
-    send: (text: string, meta?: SendMeta) => number | null;
+    /** A message typed on the phone, or said in a video call */
+    send: (text: string, meta?: SendMeta, via?: "phone" | "call") => number | null;
+    /** While set, the call's window gets every chat event and the pet and her home none (null: back to normal) */
+    setCallWindow: (win: BrowserWindow | null) => void;
     interrupt: () => void;
     /** Every chat event, the Mac's own turns included; returns a function that stops listening */
     subscribe: (cb: (e: ChatEvent) => void) => () => void;
@@ -122,15 +125,21 @@ export function setupChat(host: ChatHost): ChatFeature {
     let life: LifeFeature | null = null;
     // A conversation typed on the phone is answered on the phone: the pet and her home don't show or say it
     // (only the chat history window follows along). The phone gets every event, the Mac's own turns included.
+    // During a video call, the call's window is where she is: it gets every event, and the pet and home none.
     const phoneTurns = new Set<number>();
     const phoneListeners = new Set<(e: ChatEvent) => void>();
+    let callWindow: BrowserWindow | null = null;
+    const fromPhone = (source: ChatSource | null | undefined): boolean => source === "phone" || source === "call";
     const emit = (e: ChatEvent): void => {
-        if (e.type === "start" && e.source === "phone") {
+        if (e.type === "start" && fromPhone(e.source)) {
             phoneTurns.add(e.turnId);
             if (phoneTurns.size > 50) phoneTurns.delete(phoneTurns.values().next().value!);
         }
-        const phoneOnly = e.type === "user" ? e.source === "phone" : "turnId" in e && phoneTurns.has(e.turnId);
-        if (phoneOnly) {
+        const phoneOnly = e.type === "user" ? fromPhone(e.source) : "turnId" in e && phoneTurns.has(e.turnId);
+        if (callWindow && !callWindow.isDestroyed()) {
+            callWindow.webContents.send("chat:event", e);
+            for (const w of windows.values()) if (!w.isDestroyed()) w.webContents.send("chat:event", e);
+        } else if (phoneOnly) {
             for (const w of windows.values()) if (!w.isDestroyed()) w.webContents.send("chat:event", e);
         } else {
             broadcast("chat:event", e);
@@ -395,7 +404,10 @@ export function setupChat(host: ChatHost): ChatFeature {
     registerHotkey();
 
     const bridge: ChatBridge = {
-        send: (text, meta) => core.send(String(text ?? ""), "phone", meta ?? {}),
+        send: (text, meta, via = "phone") => core.send(String(text ?? ""), via, meta ?? {}),
+        setCallWindow: (win) => {
+            callWindow = win;
+        },
         interrupt: () => core.interrupt("manual"),
         subscribe: (cb) => {
             phoneListeners.add(cb);

@@ -63,6 +63,43 @@ export function fitPetWindow(extent: ModelExtent | null, preset: { width: number
     return { width, height, frame: { top, bottom, half } };
 }
 
+/** How many pixels a scene unit takes in a fitted window */
+function pxPerUnitOf(fit: PetFit, preset: { width: number; height: number }, body: number): number {
+    return fit.frame ? fit.height / (fit.frame.top - fit.frame.bottom) : preset.height / (body * (1 + 2 * BASE_MARGIN));
+}
+
+/**
+ * Her own extent with extra room for a while (her arms wide in a dance), but never so much that she would have to be
+ * drawn smaller to fit the screen: then the room stops where the screen does (a hand may go past the edge).
+ */
+export function withRoom(
+    own: ModelExtent | null,
+    extra: ModelExtent,
+    preset: { width: number; height: number },
+    screen: { width: number; height: number }
+): ModelExtent {
+    const body = own?.body ?? extra.body;
+    const base: ModelExtent = own ?? { top: body * (1 + BASE_MARGIN), bottom: 0, radius: 0, body };
+    const full = unionExtent(base, { ...extra, body });
+    const scale = pxPerUnitOf(fitPetWindow(own, preset, screen), preset, body);
+    const at = (t: number): ModelExtent => ({
+        top: base.top + (full.top - base.top) * t,
+        bottom: base.bottom + (full.bottom - base.bottom) * t,
+        radius: base.radius + (full.radius - base.radius) * t,
+        body
+    });
+    const fits = (e: ModelExtent): boolean => pxPerUnitOf(fitPetWindow(e, preset, screen), preset, body) >= scale * 0.997;
+    if (fits(full)) return full;
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 20; i++) {
+        const mid = (lo + hi) / 2;
+        if (fits(at(mid))) lo = mid;
+        else hi = mid;
+    }
+    return at(lo);
+}
+
 /** Where her feet are in a window showing this frame, as a fraction of its height from the top */
 export function footRatioOf(frame: PetFrame | null): number {
     if (!frame) return (1 + BASE_MARGIN) / (1 + 2 * BASE_MARGIN);

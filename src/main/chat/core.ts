@@ -552,12 +552,13 @@ export class ChatCore {
             furniture: this.context.furniture,
             userEmotion,
             viaPhone: source === "phone",
+            inCall: source === "call",
             userChars: text ? Array.from(text).length : null,
             recentReplySentences: this.recentReplySentences(3),
             oldDiaries,
             pastEntries,
             teased: this.teasedRecently(),
-            life: [...this.lifeLines(cue, source === "phone"), ...extraLines],
+            life: [...this.lifeLines(cue, source === "phone" || source === "call"), ...extraLines],
             seen
         });
         this.pokes = 0;

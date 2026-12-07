@@ -3,6 +3,7 @@
 import qrcode from "qrcode-generator";
 
 import type { CompanionApi } from "../../preload/index";
+import type { ProfileView } from "../../shared/life";
 import type { PhoneLinkStatus } from "../../shared/phone";
 
 declare global {
@@ -199,6 +200,21 @@ $("pair-cancel").addEventListener("click", () => void phone.stopPairing().then(r
 
 phone.onStatus(render);
 void phone.status().then(render);
+
+// her avatar in the header, as in the chat windows (the phone gets the same picture)
+const showProfile = (p: ProfileView): void => {
+    const el = document.querySelector<HTMLElement>("header .avatar");
+    if (!el) return;
+    el.textContent = "";
+    el.classList.toggle("has-img", !!p.avatar);
+    if (!p.avatar) return void (el.textContent = "弗");
+    const img = document.createElement("img");
+    img.src = p.avatar;
+    img.alt = "";
+    el.appendChild(img);
+};
+window.companion.life.onProfile(showProfile);
+void window.companion.life.profile().then(showProfile);
 setInterval(tick, 1000);
 // while something is missing, look at Tailscale again now and then (installing / logging in happens elsewhere)
 setInterval(() => {

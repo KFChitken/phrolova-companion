@@ -10,6 +10,8 @@ import type { PhoneEvent } from "../../src/shared/phone";
 import { splitSse } from "../../src/shared/phone";
 import { DeviceStore, Pairing } from "../../src/main/phone/devices";
 import { hostAllowed, PhoneServer } from "../../src/main/phone/server";
+import type { CallBackend, CallSink } from "../../src/main/phone/call";
+import { CallKind, CallReader, packControl, packVideo } from "../../src/shared/call";
 
 const servers: { stop: () => Promise<void> | void }[] = [];
 afterEach(async () => {
@@ -17,7 +19,7 @@ afterEach(async () => {
 });
 
 interface Fake {
-    sent: { text: string; meta?: SendMeta }[];
+    sent: { text: string; meta?: SendMeta; via?: "phone" | "call" }[];
     interrupts: number;
     emit: (e: ChatEvent) => void;
     voice: { url: string; token: string } | null;
@@ -25,7 +27,14 @@ interface Fake {
     listeners: Set<(e: ChatEvent) => void>;
 }
 
-async function setup(opts: { staticDir?: string | null } = {}) {
+async function setup(
+    opts: {
+        staticDir?: string | null;
+        avatar?: { key: () => string | null; picture: (what: "avatar" | number) => Buffer | null };
+        call?: CallBackend;
+        canCall?: () => boolean;
+    } = {}
+) {
     const dir = mkdtempSync(join(tmpdir(), "phrolova-phone-"));
     const devices = new DeviceStore(join(dir, "phone-devices.json"));
     const pairing = new Pairing();
@@ -37,8 +46,8 @@ async function setup(opts: { staticDir?: string | null } = {}) {
     let changed = 0;
     const server = new PhoneServer({
         backend: {
-            send: (text, meta) => {
-                fake.sent.push({ text, meta });
+            send: (text, meta, via) => {
+                fake.sent.push({ text, meta, via });
                 return 7;
             },
             interrupt: () => void fake.interrupts++,
@@ -50,12 +59,16 @@ async function setup(opts: { staticDir?: string | null } = {}) {
             historyDay: (day) => (day === "2026-12-06" ? log : []),
             chatStatus: () => ({ hasKey: true, todayUsd: 0.12, dailyBudgetUsd: 5 }),
             voice: () => fake.voice,
-            sttReady: () => fake.stt
+            sttReady: () => fake.stt,
+            avatarKey: opts.avatar?.key,
+            picture: opts.avatar?.picture
         },
         devices,
         pairing,
         staticDir: () => (opts.staticDir === undefined ? null : opts.staticDir),
-        onDevicesChanged: () => void changed++
+        onDevicesChanged: () => void changed++,
+        call: opts.call,
+        canCall: opts.canCall
     });
     const port = await server.start(0);
     servers.push(server);
@@ -117,7 +130,7 @@ describe("the phone service", () => {
     it("only listens on this Mac, and turns away other host names", async () => {
         const t = await setup();
         expect(t.server.listening).toBe(true);
-        expect((await t.call("/api/ping")).json).toEqual({ ok: true, app: "phrolova", authorized: false });
+        expect((await t.call("/api/ping")).json).toEqual({ ok: true, app: "phrolova", authorized: false, avatar: null });
         const evil = await t.call("/api/ping", { headers: { Host: "evil.example.com" } }).catch(() => null);
         // fetch won't let a page set Host; check the rule itself, and the server with a raw request
         expect(evil?.status === 421 || evil?.status === 200).toBe(true);
@@ -169,7 +182,10 @@ describe("the phone service", () => {
             dailyBudgetUsd: 5,
             voice: false,
             stt: false,
-            device: "iPhone"
+            device: "iPhone",
+            avatar: null,
+            canCall: false,
+            inCall: false
         });
         // the token itself is never written down, only its hash
         const saved = readFileSync(join(t.dir, "phone-devices.json"), "utf8");
@@ -209,7 +225,7 @@ describe("the phone service", () => {
         expect((await t.call("/api/send", { token, body: "{not json" })).status).toBe(400);
         const r = await t.call("/api/send", { token, body: { text: "  我出门了  ", userEmotion: "开心" } });
         expect(r.json).toEqual({ turnId: 7 });
-        expect(t.fake.sent).toEqual([{ text: "我出门了", meta: { userEmotion: "开心" } }]);
+        expect(t.fake.sent).toEqual([{ text: "我出门了", meta: { userEmotion: "开心" }, via: "phone" }]);
         await t.call("/api/send", { token, body: { text: "长".repeat(5000) } });
         expect(t.fake.sent[1]!.text.length).toBe(4000);
         expect((await t.call("/api/send", { token, body: { text: "x".repeat(70 * 1024) } })).status).toBe(413);
@@ -254,6 +270,139 @@ describe("the phone service", () => {
         expect((await t.call("/api/unpair", { token, body: {} })).status).toBe(200);
         expect((await t.call("/api/status", { token })).status).toBe(401);
         expect(t.devices.list()).toEqual([]);
+    });
+});
+
+/** A call that only records what the phone asked for */
+function fakeCall() {
+    const calls = { starts: [] as { codecs: string[]; background: string }[], ends: 0, keyframes: 0, backgrounds: [] as string[] };
+    let sink: CallSink | null = null;
+    let detached = 0;
+    let fail: { status: number; error: string } | null = null;
+    let active = false;
+    const backend: CallBackend = {
+        start: (o) => {
+            calls.starts.push(o);
+            if (fail) return { ok: false, ...fail };
+            active = true;
+            return { ok: true };
+        },
+        attach: (s) => {
+            sink = s;
+            return () => {
+                detached++;
+                if (sink === s) sink = null;
+            };
+        },
+        end: () => {
+            calls.ends++;
+            active = false;
+            sink?.end();
+        },
+        keyframe: () => void calls.keyframes++,
+        background: (id) => void calls.backgrounds.push(id),
+        active: () => active
+    };
+    return {
+        backend,
+        calls,
+        sink: () => sink,
+        detached: () => detached,
+        failWith: (f: { status: number; error: string } | null) => void (fail = f)
+    };
+}
+
+describe("video calls through the phone service", () => {
+    it("says whether a call can start, and only to a paired phone", async () => {
+        const none = await setup();
+        const noneToken = await none.pair();
+        expect((await none.call("/api/status", { token: noneToken })).json["canCall"]).toBe(false);
+        expect((await none.call("/api/call/start", { token: noneToken, body: {} })).status).toBe(404);
+
+        const c = fakeCall();
+        let model = false;
+        const t = await setup({ call: c.backend, canCall: () => model });
+        const token = await t.pair();
+        expect((await t.call("/api/status", { token })).json).toMatchObject({ canCall: false, inCall: false });
+        model = true;
+        expect((await t.call("/api/status", { token })).json).toMatchObject({ canCall: true, inCall: false });
+        for (const path of ["/api/call/start", "/api/call/end", "/api/call/keyframe", "/api/call/background"]) {
+            expect((await t.call(path, { body: {} })).status).toBe(401);
+        }
+        expect((await t.call("/api/call/stream")).status).toBe(401);
+        expect(c.calls.starts).toEqual([]);
+    });
+
+    it("starts with the codecs the phone can show, and says why it can't", async () => {
+        const c = fakeCall();
+        const t = await setup({ call: c.backend });
+        const token = await t.pair();
+        c.failWith({ status: 409, error: "no-model" });
+        const no = await t.call("/api/call/start", { token, body: { codecs: ["vp8"], background: "sea" } });
+        expect(no.status).toBe(409);
+        expect(no.json["error"]).toBe("no-model");
+        c.failWith(null);
+        const ok = await t.call("/api/call/start", { token, body: { codecs: ["avc1.42E01F", 5, null, "vp8"], background: "x".repeat(50) } });
+        expect(ok.json).toEqual({ ok: true });
+        expect(c.calls.starts[1]).toEqual({ codecs: ["avc1.42E01F", "vp8"], background: "x".repeat(20) });
+        expect((await t.call("/api/status", { token })).json["inCall"]).toBe(true);
+        await t.call("/api/call/keyframe", { token, body: {} });
+        await t.call("/api/call/background", { token, body: { id: "dawn" } });
+        expect(c.calls.keyframes).toBe(1);
+        expect(c.calls.backgrounds).toEqual(["dawn"]);
+        expect((await t.call("/api/call/nope", { token, body: {} })).status).toBe(404);
+        expect((await t.call("/api/call/start", { token })).status).toBe(404); // GET
+        await t.call("/api/call/end", { token, body: {} });
+        expect(c.calls.ends).toBe(1);
+        expect((await t.call("/api/status", { token })).json["inCall"]).toBe(false);
+    });
+
+    it("what is said during a call goes to her as the call, and only while one is on", async () => {
+        const c = fakeCall();
+        const t = await setup({ call: c.backend });
+        const token = await t.pair();
+        await t.call("/api/send", { token, body: { text: "喂", via: "call" } });
+        expect(t.fake.sent[0]!.via).toBe("phone");
+        await t.call("/api/call/start", { token, body: { codecs: ["vp8"] } });
+        await t.call("/api/send", { token, body: { text: "听得到吗", via: "call", userEmotion: "开心" } });
+        expect(t.fake.sent[1]).toEqual({ text: "听得到吗", meta: { userEmotion: "开心" }, via: "call" });
+    });
+
+    it("streams the call's messages to the phone as they come, and lets go when the phone does", async () => {
+        const c = fakeCall();
+        const t = await setup({ call: c.backend });
+        const token = await t.pair();
+        await t.call("/api/call/start", { token, body: { codecs: ["vp8"] } });
+        const ac = new AbortController();
+        const res = await fetch(`${t.base}/api/call/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: ac.signal });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toBe("application/octet-stream");
+        for (let i = 0; i < 50 && !c.sink(); i++) await new Promise((r) => setTimeout(r, 10));
+        const sink = c.sink()!;
+        expect(sink).toBeTruthy();
+        expect(sink.backlog()).toBe(0);
+        sink.write(packControl({ type: "state", state: "live" }));
+        sink.write(packVideo(true, 1234.5, new Uint8Array([1, 2, 3])));
+        const reader = res.body!.getReader();
+        const cr = new CallReader();
+        const got: ReturnType<CallReader["push"]> = [];
+        while (got.length < 2) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            got.push(...cr.push(value));
+        }
+        expect(got[0]).toEqual({ kind: CallKind.Control, control: { type: "state", state: "live" } });
+        expect(got[1]).toMatchObject({ kind: CallKind.Video, key: true, at: 1234.5 });
+        expect([...(got[1] as { data: Uint8Array }).data]).toEqual([1, 2, 3]);
+        ac.abort();
+        for (let i = 0; i < 50 && !c.detached(); i++) await new Promise((r) => setTimeout(r, 10));
+        expect(c.detached()).toBe(1);
+
+        // hanging up on the Mac ends the phone's stream
+        const res2 = await fetch(`${t.base}/api/call/stream`, { headers: { Authorization: `Bearer ${token}` } });
+        for (let i = 0; i < 50 && !c.sink(); i++) await new Promise((r) => setTimeout(r, 10));
+        c.backend.end();
+        expect(await res2.text()).toBe("");
     });
 });
 
@@ -364,6 +513,45 @@ describe("the phone page's files", () => {
         expect((await t.call("/%2e%2e/secret.txt")).status).toBe(404);
         expect((await t.call("/..%2fsecret.txt")).status).toBe(404);
         expect((await t.call("/", { method: "POST", body: {} })).status).toBe(405);
+    });
+
+    it("her avatar and the home-screen icons come from the picture she picked, without a token", async () => {
+        const root = mkdtempSync(join(tmpdir(), "phrolova-phone-web-"));
+        mkdirSync(join(root, "icons"), { recursive: true });
+        writeFileSync(join(root, "index.html"), "<!doctype html>");
+        writeFileSync(join(root, "icons", "icon-180.png"), "fu");
+        let key: string | null = null;
+        const asked: (string | number)[] = [];
+        const t = await setup({
+            staticDir: root,
+            avatar: {
+                key: () => key,
+                picture: (what) => {
+                    asked.push(what);
+                    return Buffer.from(`png-${what}`);
+                }
+            }
+        });
+        // none picked yet: the page's own 「弗」 icon, and no avatar
+        expect((await t.call("/icons/icon-180.png")).text).toBe("fu");
+        expect((await t.call("/avatar.png")).status).toBe(404);
+        expect((await t.call("/api/ping")).json["avatar"]).toBeNull();
+        expect(asked).toEqual([]);
+
+        key = "abc123";
+        const icon = await t.call("/icons/icon-180.png");
+        expect(icon.text).toBe("png-180");
+        expect(icon.headers.get("content-type")).toBe("image/png");
+        expect(icon.headers.get("cache-control")).toBe("no-cache");
+        expect((await t.call("/icons/icon-512.png")).text).toBe("png-512");
+        expect((await t.call("/avatar.png?v=abc123")).text).toBe("png-avatar");
+        expect((await t.call("/icons/icon-64.png")).status).toBe(404); // not a size the page uses
+        expect((await t.call("/api/ping")).json["avatar"]).toBe("abc123");
+        const token = await t.pair();
+        expect((await t.call("/api/status", { token })).json["avatar"]).toBe("abc123");
+        // asked again with the same version: nothing to send
+        const again = await t.call("/avatar.png", { headers: { "If-None-Match": icon.headers.get("etag")!.replace("180", "avatar") } });
+        expect(again.status).toBe(304);
     });
 
     it("says how to build it when it isn't built", async () => {

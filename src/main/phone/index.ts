@@ -1,13 +1,16 @@
 // Talking with her from the phone: runs the phone service while 「手机能找到她」 is on, keeps Tailscale Serve
 // pointed at it, keeps the Mac from idle sleep, and owns the Mac's 「手机」 window (address, QR code, pairing
 // code, paired phones).
-import { app, BrowserWindow, clipboard, ipcMain, type MenuItemConstructorOptions, powerSaveBlocker, shell } from "electron";
+import { app, BrowserWindow, clipboard, ipcMain, type MenuItemConstructorOptions, nativeImage, type NativeImage, powerSaveBlocker, shell } from "electron";
 import { join } from "node:path";
 
 import type { AppConfig } from "../../shared/config";
+import type { ProfileView } from "../../shared/life";
 import { normalizePhone, type PhoneLinkStatus, type PhoneSettings } from "../../shared/phone";
 import type { ChatBridge } from "../chat";
 import { DeviceStore, Pairing } from "./devices";
+import { CallService } from "./call";
+import { avatarKey, flattenBgra } from "./picture";
 import { PhoneServer } from "./server";
 import { Tailscale, type TailscaleReport } from "./tailscale";
 
@@ -23,8 +26,59 @@ export interface PhoneHost {
     staticDir: string;
     preload: string;
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
+    /** Her avatar and signature (null before her life feature is up) */
+    profile?: () => ProfileView | null;
+    /** Calls back when she picks another avatar; returns the unsubscribe */
+    onProfile?: (cb: () => void) => () => void;
+    /** A model is chosen: a video call has someone to draw */
+    hasModel: () => boolean;
+    /** The pet steps away during a video call */
+    pet: { visible: () => boolean; hide: () => void; show: () => void };
     /** Tests: a stand-in for the tailscale command */
     tailscale?: Tailscale;
+}
+
+/** Her avatar as the phone gets it: the picture as it is, and home-screen icons made from it (kept until it changes) */
+function avatarPictures(profile: () => ProfileView | null): { key: () => string | null; refresh: () => void; picture: (what: "avatar" | number) => Buffer | null } {
+    let key: string | null | undefined; // undefined: not read yet
+    let source: NativeImage | null = null;
+    const made = new Map<string, Buffer>();
+    const refresh = (): void => {
+        let view: ProfileView | null = null;
+        try {
+            view = profile();
+        } catch (err) {
+            console.warn("[手机] 读头像出错：", (err as Error).message);
+        }
+        const next = view?.avatar && view.info ? avatarKey(view.info.file, view.info.at) : null;
+        if (next === key) return;
+        made.clear();
+        source = next && view?.avatar ? nativeImage.createFromDataURL(view.avatar) : null;
+        key = source && !source.isEmpty() ? next : null;
+    };
+    return {
+        key: () => {
+            if (key === undefined) refresh();
+            return key ?? null;
+        },
+        refresh,
+        picture: (what) => {
+            if (key === undefined) refresh();
+            if (!source || !key) return null;
+            const name = String(what);
+            let png = made.get(name);
+            if (!png) {
+                if (what === "avatar") png = source.toPNG();
+                else {
+                    const img = source.resize({ width: what, height: what, quality: "best" });
+                    const { width, height } = img.getSize();
+                    png = nativeImage.createFromBitmap(flattenBgra(img.toBitmap(), width, height), { width, height }).toPNG();
+                }
+                made.set(name, png);
+            }
+            return png;
+        }
+    };
 }
 
 export interface PhoneFeature {
@@ -34,7 +88,7 @@ export interface PhoneFeature {
     /** Her voice or listening became ready or stopped */
     voiceChanged: () => void;
     shutdown: () => Promise<void>;
-    test: { status: () => PhoneLinkStatus; port: () => number | null; setEnabled: (on: boolean) => Promise<PhoneLinkStatus> };
+    test: { status: () => PhoneLinkStatus; port: () => number | null; setEnabled: (on: boolean) => Promise<PhoneLinkStatus>; inCall: () => boolean };
 }
 
 /** Only these pages may be opened from the window (Tailscale's download and settings pages) */
@@ -51,12 +105,19 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
     let serverError: string | null = null;
     let pairTimer: ReturnType<typeof setTimeout> | null = null;
 
+    const avatar = avatarPictures(() => host.profile?.() ?? null);
+    const call = new CallService({ chat: host.chat, preload: host.preload, loadPage: host.loadPage, hasModel: host.hasModel, pet: host.pet, log });
+    host.onProfile?.(() => {
+        avatar.refresh();
+        server.pushStatus();
+    });
+
     const settings = (): PhoneSettings => host.getConfig().phone;
     const target = (): string => `http://127.0.0.1:${settings().port}`;
 
     const server = new PhoneServer({
         backend: {
-            send: (text, meta) => host.chat.send(text, meta),
+            send: (text, meta, via) => host.chat.send(text, meta, via),
             interrupt: () => host.chat.interrupt(),
             subscribe: (cb) => host.chat.subscribe(cb),
             historyDays: () => host.chat.historyDays(),
@@ -66,11 +127,15 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
                 return { hasKey: s.hasKey, todayUsd: s.todayUsd, dailyBudgetUsd: s.settings.dailyBudgetUsd };
             },
             voice: host.voice,
-            sttReady: host.sttReady
+            sttReady: host.sttReady,
+            avatarKey: avatar.key,
+            picture: avatar.picture
         },
         devices,
         pairing,
         staticDir: () => host.staticDir,
+        call,
+        canCall: host.hasModel,
         onDevicesChanged: () => {
             // a phone just paired: the code is used up
             if (!pairing.active() && pairTimer) {
@@ -155,6 +220,7 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
 
     async function disable(): Promise<void> {
         stopPairing();
+        call.end();
         const port = ts?.port ?? settings().httpsPort;
         ts = null;
         serverError = null;
@@ -261,8 +327,9 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
             tailscale.cancelWaiting();
             if (blocker !== null) powerSaveBlocker.stop(blocker);
             blocker = null;
+            call.end();
             await server.stop();
         },
-        test: { status, port: () => server.port, setEnabled }
+        test: { status, port: () => server.port, setEnabled, inCall: () => call.active() }
     };
 }

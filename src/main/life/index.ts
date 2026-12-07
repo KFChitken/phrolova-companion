@@ -84,9 +84,13 @@ export interface LifeFeature {
     signature: () => string | null;
     /** Her avatar and signature (the phone shows them too) */
     profile: () => ProfileView;
+    /** Calls back when her avatar or signature changed; returns the unsubscribe */
+    onProfile: (listener: () => void) => () => void;
     settings: () => LifeSettings;
     /** Focus time: she doesn't speak first on her own */
     focusing: () => boolean;
+    /** A meeting app was in front at the last look (every 30 s; only when meeting apps are listed) */
+    meeting: () => boolean;
     menuItems: () => MenuItemConstructorOptions[];
     /** Everything she tells you outside the bubble (the phone listens here too) */
     onNotice: (listener: (n: LifeNotice) => void) => () => void;
@@ -271,10 +275,18 @@ export function setupLife(host: LifeHost): LifeFeature {
 
     // ---------- her outings and her avatar ----------
 
+    const profileListeners = new Set<() => void>();
     const changedProfile = (): void => {
         broadcast();
         const view = avatar.view();
         for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:profile", view);
+        for (const l of profileListeners) {
+            try {
+                l();
+            } catch (err) {
+                console.warn(`[头像] 监听出错：${(err as Error).message}`);
+            }
+        }
     };
     const outings = new Outings({
         memory: host.memory,
@@ -307,6 +319,7 @@ export function setupLife(host: LifeHost): LifeFeature {
     const turnText = new Map<number, string>();
 
     let ticking = false;
+    let lastMeeting = false;
     async function tick(): Promise<void> {
         if (ticking) return;
         ticking = true;
@@ -314,6 +327,7 @@ export function setupLife(host: LifeHost): LifeFeature {
             const s = settings();
             const app = s.bedtime.quietApps.length ? await frontApp() : null;
             const meeting = !!app && s.bedtime.quietApps.some((q) => q.toLowerCase() === app.toLowerCase());
+            lastMeeting = meeting;
             const now = new Date();
             const idleSec = powerMonitor.getSystemIdleTime();
             engine.tick({ now, idleSec, meeting, busy: host.busy() });
@@ -450,8 +464,13 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         signature: () => avatar.signature(),
         profile: () => avatar.view(),
+        onProfile: (l) => {
+            profileListeners.add(l);
+            return () => profileListeners.delete(l);
+        },
         settings,
         focusing: () => engine.focusing(new Date()),
+        meeting: () => lastMeeting,
         onNotice: (l) => {
             listeners.add(l);
             return () => listeners.delete(l);

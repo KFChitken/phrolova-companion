@@ -329,6 +329,28 @@ test("a dance's camera, face file and music are found in its folder", () => {
     assert.deepEqual(findCompanions(join(many, "m0.vmd")), []);
 });
 
+test("her idle motions (动作/待机动作) get only a song named like them, never a neighbour's", () => {
+    const lib = mkdtempSync(join(tmpdir(), "lib-"));
+    const at = (...p: string[]): string => join(lib, "动作", "待机动作", ...p);
+    for (const d of ["站着", "小动作", "跳舞"]) mkdirSync(at(d), { recursive: true });
+    writeFileSync(at("小动作", "提裙行礼.vmd"), vmdBytes(6, 0, 0));
+    writeFileSync(at("跳舞", "东京闪景.vmd"), vmdBytes(10, 0, 0));
+    writeFileSync(at("跳舞", "东京闪景.wav"), "RIFF");
+    writeFileSync(at("跳舞", "Brave World.vmd"), vmdBytes(10, 0, 0));
+    writeFileSync(at("跳舞", "We Don't Talk Anymore.vmd"), vmdBytes(10, 0, 0));
+    writeFileSync(at("跳舞", "We Don't Talk Anymore.wav"), "RIFF");
+    writeFileSync(at("跳舞", "镜头.vmd"), vmdBytes(0, 0, 4));
+    const top = join(lib, "动作");
+    const found = (...p: string[]): string[] => findCompanions(at(...p), top).map((c) => `${c.kind}:${c.name}${c.ext}`);
+    assert.deepEqual(found("跳舞", "东京闪景.vmd"), ["audio:东京闪景.wav"]);
+    assert.deepEqual(found("跳舞", "Brave World.vmd"), [], "no song of its own: none, not the next dance's");
+    assert.deepEqual(found("小动作", "提裙行礼.vmd"), [], "nothing from the dances' folder");
+    // what 「找回镜头和音乐」 copied for it does come along
+    writeFileSync(at("跳舞", "Brave World 镜头.vmd"), vmdBytes(0, 0, 4));
+    writeFileSync(at("跳舞", "Brave World 音乐.mp3"), "x");
+    assert.deepEqual(found("跳舞", "Brave World.vmd"), ["camera:Brave World 镜头.vmd", "audio:Brave World 音乐.mp3"]);
+});
+
 test("a pack that keeps the motion, camera and music in folders of their own is found too", () => {
     const pack = mkdtempSync(join(tmpdir(), "pack-"));
     const at = (...p: string[]): string => join(pack, ...p);

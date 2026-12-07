@@ -17,11 +17,12 @@ import type {
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
+import type { IdleState } from "../shared/idle";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
 import type { SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
-import type { PhoneLinkStatus } from "../shared/phone";
+import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
@@ -254,6 +255,26 @@ const home = {
     }
 };
 
+/** What she does on her own on the desktop (pet window) */
+const idle = {
+    /** Her settings and every motion in her idle folder */
+    get: (): Promise<IdleState> => ipcRenderer.invoke("idle:get"),
+    /** Settings changed in the menu, or files were added to / removed from the folder */
+    onState: (cb: (s: IdleState) => void): void => {
+        ipcRenderer.on("idle:state", (_e, s: IdleState) => cb(s));
+    },
+    /** Every few seconds: how long the keyboard and mouse have been still, and whether to keep quiet */
+    onEnv: (cb: (e: { idleSec: number; quiet: boolean }) => void): void => {
+        ipcRenderer.on("idle:env", (_e, e: { idleSec: number; quiet: boolean }) => cb(e));
+    },
+    /** The menu asks for a motion: "gesture", "big" or a motion's id */
+    onDo: (cb: (what: string) => void): void => {
+        ipcRenderer.on("idle:do", (_e, what: string) => cb(what));
+    },
+    /** Room she needs while conducting or dancing (null = done) */
+    reportExtent: (e: ModelExtent | null): void => ipcRenderer.send("idle:extent", e)
+};
+
 // One API shared by the pet window and the tuning panel
 const api = {
     /** PHROLOVA_DEBUG=1 启动时为 true */
@@ -325,6 +346,8 @@ const api = {
         ipcRenderer.on("pet:parts-blink", (_e, target: PartTarget) => cb(target));
     },
 
+    idle,
+
     // ---- her voice and her ears (pet, home, chat settings) ----
     voice: {
         /** Whether the local voice service is ready, where it listens, and the voice settings */
@@ -393,6 +416,29 @@ const api = {
         /** Tailscale's download / settings pages only */
         openUrl: (url: string): void => ipcRenderer.send("phone:open-url", url),
         copy: (text: string): void => ipcRenderer.send("phone:copy", text)
+    },
+
+    // ---- the video call's window (nobody sees it: it draws her for the phone) ----
+    call: {
+        /** What the phone can decode, the background, the starting quality */
+        setup: (): Promise<CallSetup> => ipcRenderer.invoke("call:setup"),
+        /** A message for the phone's call stream (see shared/call.ts) */
+        send: (bytes: Uint8Array): void => ipcRenderer.send("call:send", bytes),
+        /** The window is ready to draw, or could not load her */
+        ready: (ok: boolean, message?: string): void => ipcRenderer.send("call:ready", ok, message),
+        onQuality: (cb: (step: number) => void): void => {
+            ipcRenderer.on("call:quality", (_e, step: number) => cb(step));
+        },
+        onKeyframe: (cb: () => void): void => {
+            ipcRenderer.on("call:keyframe", () => cb());
+        },
+        onBackground: (cb: (id: string) => void): void => {
+            ipcRenderer.on("call:background", (_e, id: string) => cb(id));
+        },
+        /** A phone (re)connected: say the decoder settings again */
+        onViewer: (cb: () => void): void => {
+            ipcRenderer.on("call:viewer", () => cb());
+        }
     }
 };
 

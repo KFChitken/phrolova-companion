@@ -19,6 +19,7 @@ import {
     THUMB_EXT
 } from "../shared/workshop.ts";
 import type { FolderParts } from "../shared/dancers.ts";
+import { IDLE_FOLDER_NAME } from "../shared/idle.ts";
 
 /** The folder of one kind of file (姿势 / 动作 / 预设 / 截图) */
 export function kindFolder(root: string, kind: LibraryKind): string {
@@ -393,6 +394,28 @@ export function namedCompanions(file: string): CompanionFile[] {
     return out;
 }
 
+/** A file in her idle folder (待机动作, in 动作 by default), or in a folder below it */
+export function isIdleFile(file: string): boolean {
+    return dirname(file).split(/[\\/]/).includes(IDLE_FOLDER_NAME);
+}
+
+/**
+ * What goes with one of her idle motions: only a song named like it (or what 「找回镜头和音乐」 copied for it), the
+ * way the pet pairs them. Her idle folder keeps many unrelated motions side by side, so nothing is guessed from the
+ * folders around it (a bow must not get a dance's song).
+ */
+export function idleCompanions(file: string): CompanionFile[] {
+    const out = namedCompanions(file);
+    if (out.some((c) => c.kind === "audio")) return out;
+    const dir = dirname(file);
+    const own = basename(file, extname(file)).toLowerCase();
+    const song = (filesIn(dir) ?? []).find(
+        (n) => AUDIO_EXTS.includes(extname(n).toLowerCase()) && basename(n, extname(n)).toLowerCase() === own
+    );
+    if (song) out.push({ kind: "audio", name: basename(song, extname(song)), ext: extname(song).toLowerCase(), file: join(dir, song) });
+    return out;
+}
+
 /** A pack's other folders are looked in only when there are at most this many (a downloads folder is not a pack) */
 export const COMPANION_MAX_FOLDERS = 8;
 
@@ -402,8 +425,10 @@ export const COMPANION_MAX_FOLDERS = 8;
  * They are looked for beside it first; a camera or music not there is looked for one folder up and in the folders
  * beside its own (packs that keep モーション / カメラ / 音楽 in folders of their own), unless that folder is `top` or
  * holds many folders. A motion with its own camera keeps it. Nothing is paired from a folder holding a collection.
+ * Her idle motions go by name only (idleCompanions).
  */
 export function findCompanions(file: string, top?: string): CompanionFile[] {
+    if (isIdleFile(file)) return idleCompanions(file);
     const dir = dirname(file);
     const self = basename(file);
     const own = vmdCounts(file);
@@ -483,7 +508,8 @@ export const PARTS_MAX_FILES = 16;
  * own files) and for a collection.
  */
 export function folderParts(root: string, kind: "pose" | "motion", rel: string): FolderParts | null {
-    if (!rel) return null;
+    // her idle folders hold her own motions one after another, not one dance for several people
+    if (!rel || (kind === "motion" && rel.split("/")[0] === IDLE_FOLDER_NAME)) return null;
     const dir = libraryFolder(root, kind, rel);
     if (!dir || !existsSync(dir)) return null;
     const names = filesIn(dir);
