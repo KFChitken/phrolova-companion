@@ -46,6 +46,11 @@ class Layout:
         return self.root / "models" / "sensevoice"
 
     @property
+    def stt_words(self) -> Path:
+        """Names to spell right in what was heard; written by the app from its settings (see terms.py)"""
+        return self.root / "words.txt"
+
+    @property
     def refs(self) -> Path:
         return self.root / "refs"
 

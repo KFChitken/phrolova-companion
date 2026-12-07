@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { closedMouth, foldMissing, loudness, mouthTarget, shapeAt, smoothMouth } from "../src/shared/lipsync.ts";
@@ -7,6 +8,8 @@ import {
     decodePcm16,
     DEFAULT_VOICE,
     normalizeVoice,
+    STT_BUILT_IN_WORDS,
+    STT_WORDS_MAX,
     revealedLength,
     silentUnits,
     type SpokenUnit,
@@ -183,6 +186,11 @@ test("listening: its shortcut setting, the speech recognition extra and the menu
     assert.equal(normalizeVoice({ listenPause: 0.1 }).listenPause, 0.6);
     assert.equal(normalizeVoice({ listenPause: 60 }).listenPause, 5);
     assert.equal(normalizeVoice({ listenPause: "2" }).listenPause, 1.5);
+    // names to spell right in what she hears: kept as typed, within a limit
+    assert.equal(normalizeVoice({}).sttWords, "");
+    assert.equal(normalizeVoice({ sttWords: "今汐\n布里兹=Breeze" }).sttWords, "今汐\n布里兹=Breeze");
+    assert.equal(normalizeVoice({ sttWords: 3 }).sttWords, "");
+    assert.equal(normalizeVoice({ sttWords: "词".repeat(5000) }).sttWords.length, STT_WORDS_MAX);
     const opts = { projectDir: "/app/voice-service", voiceDir: "/v", settings: { device: "cpu" as const, bert: true }, port: 1, parentPid: 2 };
     const serve = serveArgs({ ...opts, fake: false });
     assert.ok(serve.join(" ").includes("--extra gsv --extra stt"));
@@ -190,4 +198,10 @@ test("listening: its shortcut setting, the speech recognition extra and the menu
     assert.equal(listenLabel("ready", "⌥⇧空格"), "听你说话：已就绪（⌥⇧空格）");
     assert.ok(listenLabel("downloading", "").includes("下载"));
     assert.ok(listenLabel("off", "").includes("打开她的声音"));
+});
+
+test("the settings show the same built-in names the voice service spells right", () => {
+    const py = readFileSync(new URL("../voice-service/phrolova_voice/terms.py", import.meta.url), "utf8");
+    const tuple = /^BUILT_IN = \(([^)]*)\)/m.exec(py)?.[1] ?? "";
+    assert.deepEqual([...tuple.matchAll(/"([^"]+)"/g)].map((m) => m[1]), STT_BUILT_IN_WORDS);
 });

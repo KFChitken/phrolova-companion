@@ -908,7 +908,7 @@ try {
     writeConfig({});
     const speechWav = join(work, "speech.wav");
     makeSpeechWav(speechWav);
-    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STT_FAKE_TEXT: "今天下雪了。" }, [
+    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STT_FAKE_TEXT: "福罗罗，今天下雪了。" }, [
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
         `--use-file-for-fake-audio-capture=${speechWav}`
@@ -1084,6 +1084,11 @@ try {
     const heardLine = heardLog.split("\n").find((l) => l.includes("今天下雪了"));
     check(!!heardLine && heardLine.includes('"voice"'), `the heard sentence is in the chat log as a voice message (${heardLine?.slice(0, 120)})`);
     check(/"role":"assistant"/.test(heardLog.split("今天下雪了")[1] ?? ""), "her answer to it is in the chat log");
+    check(!!heardLine && heardLine.includes("弗洛洛，今天下雪了"), "her name, heard as 福罗罗, is spelt right");
+    // the words typed in the settings reach the voice service's word file
+    await voiceHooks("h.updateVoice({ sttWords: '今汐\\n布里兹=Breeze' })");
+    const wordsFile = join(userData, "voice", "words.txt");
+    check(existsSync(wordsFile) && readFileSync(wordsFile, "utf8") === "今汐\n布里兹=Breeze", "the names to spell right are written for the voice service");
 
     // chosen in the settings instead: a pause ends the sentence by itself
     await voiceHooks("h.updateVoice({ listenEnd: 'pause', listenPause: 1 })");
