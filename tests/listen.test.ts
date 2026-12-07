@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cleanHeard, inSpokenLanguage, rms, toPcm16, userEmotionFrom, Vad } from "../src/shared/listen.ts";
+import { cleanHeard, Downsampler, inSpokenLanguage, rms, toPcm16, userEmotionFrom, Vad } from "../src/shared/listen.ts";
 
 /** Feed a level for `ms` milliseconds (20 ms frames); returns the phase after */
 function feed(vad: Vad, level: number, ms: number): string {
@@ -117,4 +117,21 @@ test("what she is told about how it sounded", () => {
     assert.ok(!inSpokenLanguage("ja") && !inSpokenLanguage("ko"));
     assert.equal(userEmotionFrom(null), undefined);
     assert.equal(cleanHeard("<|zh|>你好 😊 呀 "), "你好 呀");
+});
+
+test("audio from a phone that won't open a 16 kHz context is brought down to 16 kHz", () => {
+    const down = new Downsampler(48000);
+    // 48 kHz in, in uneven chunks: three input samples make one output sample, averaged
+    const a = down.push(new Float32Array([0.3, 0.3, 0.3, 0.6, 0.6]));
+    const b = down.push(new Float32Array([0.6, 0, 0, 0]));
+    assert.equal(a.length + b.length, 3);
+    assert.deepEqual([...a, ...b].map((x) => Math.round(x * 10) / 10), [0.3, 0.6, 0]);
+    // 44.1 kHz: about 16000 samples a second come out
+    const odd = new Downsampler(44100);
+    let n = 0;
+    for (let i = 0; i < 43; i++) n += odd.push(new Float32Array(1024)).length;
+    assert.ok(Math.abs(n - (43 * 1024 * 16000) / 44100) <= 1);
+    // already 16 kHz: passed through
+    const same = new Float32Array([1, 2, 3]);
+    assert.equal(new Downsampler(16000).push(same), same);
 });

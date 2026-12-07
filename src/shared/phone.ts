@@ -1,0 +1,117 @@
+// Talking with her from the phone: what the Mac's phone service and the phone page say to each other,
+// and the phone settings kept in config.json. Plain data only (it crosses HTTP and IPC).
+import type { ChatEvent, LogEntry } from "./chat.ts";
+
+/** Port the phone service listens on, on this Mac only (127.0.0.1); Tailscale Serve passes the phone's requests to it */
+export const DEFAULT_PHONE_PORT = 47615;
+
+export interface PhoneSettings {
+    /** 「手机能找到她」: the phone service runs, Tailscale Serve points at it, and the Mac doesn't fall asleep when idle */
+    enabled: boolean;
+    port: number;
+    /** HTTPS port on the tailnet name (443 unless Serve already uses it for something else) */
+    httpsPort: number;
+    /** While enabled, keep the Mac from falling asleep when idle (closing the lid still sleeps it) */
+    keepAwake: boolean;
+}
+
+export const DEFAULT_PHONE: PhoneSettings = { enabled: false, port: DEFAULT_PHONE_PORT, httpsPort: 443, keepAwake: true };
+
+export function normalizePhone(raw: unknown): PhoneSettings {
+    const r = (raw && typeof raw === "object" ? raw : {}) as Partial<PhoneSettings>;
+    const port = Number(r.port);
+    const httpsPort = Number(r.httpsPort);
+    return {
+        enabled: r.enabled === true,
+        port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_PHONE_PORT,
+        httpsPort: Number.isInteger(httpsPort) && httpsPort > 0 && httpsPort <= 65535 ? httpsPort : 443,
+        keepAwake: r.keepAwake !== false
+    };
+}
+
+/** Answer to GET /api/status (and the first message on the event stream) */
+export interface PhoneStatus {
+    /** The Mac has an API key: she can answer */
+    hasKey: boolean;
+    todayUsd: number;
+    dailyBudgetUsd: number;
+    /** Her voice on the Mac is ready: the speaker buttons work */
+    voice: boolean;
+    /** Listening on the Mac is ready: voice messages work */
+    stt: boolean;
+    /** This phone's name as the Mac knows it */
+    device: string;
+}
+
+/** One message on the event stream */
+export type PhoneEvent = { type: "status"; status: PhoneStatus } | { type: "chat"; event: ChatEvent };
+
+export interface PairRequest {
+    code: string;
+    /** How the Mac lists this phone, e.g. "iPhone" */
+    name: string;
+}
+
+export interface PairResponse {
+    token: string;
+    device: string;
+}
+
+export type HistoryResponse = { days: string[]; today: string };
+export type HistoryDayResponse = { day: string; entries: LogEntry[] };
+
+/**
+ * Cuts a text/event-stream buffer into the `data` of each complete event; `rest` is the unfinished tail.
+ * Comment lines (": ping") count as events with no data and are left out.
+ */
+export function splitSse(buffer: string): { data: string[]; rest: string } {
+    const data: string[] = [];
+    const blocks = buffer.replace(/\r\n?/g, "\n").split("\n\n");
+    const rest = blocks.pop() ?? "";
+    for (const block of blocks) {
+        const lines = block.split("\n").filter((l) => l.startsWith("data:"));
+        if (lines.length) data.push(lines.map((l) => l.slice(5).replace(/^ /, "")).join("\n"));
+    }
+    return { data, rest };
+}
+
+/** How the Mac lists a newly paired phone */
+export function deviceNameFrom(userAgent: string): string {
+    if (/iPhone/.test(userAgent)) return "iPhone";
+    if (/iPad/.test(userAgent) || (/Macintosh/.test(userAgent) && /Mobile\//.test(userAgent))) return "iPad";
+    if (/Android/.test(userAgent)) return /Mobile/.test(userAgent) ? "Android 手机" : "Android 平板";
+    return "手机";
+}
+
+/** Tailscale on the Mac, as the phone window shows it */
+export type TailscaleState =
+    /** No Tailscale app or command found */
+    | "missing"
+    /** Installed but not running or not logged in */
+    | "stopped"
+    /** Logged in, but HTTPS certificates are not turned on for the tailnet */
+    | "no-https"
+    /** Serve is set up: the phone can open `url` */
+    | "ready"
+    /** Something went wrong running the command; see message */
+    | "error";
+
+/** What the Mac's phone window shows */
+export interface PhoneLinkStatus {
+    settings: PhoneSettings;
+    /** The phone service is listening */
+    serving: boolean;
+    tailscale: TailscaleState;
+    /** e.g. https://breezes-macbook-air.tail1234.ts.net */
+    url: string | null;
+    /** Where to turn HTTPS on, when Tailscale gave one */
+    enableUrl: string | null;
+    message: string | null;
+    /** The command to run by hand when Serve could not be set up automatically */
+    manualCommand: string | null;
+    pairing: { code: string; expiresAt: number } | null;
+    /** Paired phones; `online` = its page is open right now */
+    devices: { id: string; name: string; createdAt: string; lastSeenAt: string | null; online: boolean }[];
+    /** The Mac is being kept from idle sleep right now */
+    keepingAwake: boolean;
+}

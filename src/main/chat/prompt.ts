@@ -152,6 +152,8 @@ export interface TurnContext {
     place: string | null;
     furniture: string[] | null;
     userEmotion?: string;
+    /** The message was typed on the phone (from the companion's phone page), not at the Mac */
+    viaPhone?: boolean;
     /** Characters in what they just said; null when she speaks first */
     userChars: number | null;
     /** Sentences in each of her last few replies, oldest first */
@@ -189,6 +191,7 @@ export function buildContext(c: TurnContext): string {
     if (c.pokes > 0) lines.push(`对方刚才用鼠标戳了你 ${c.pokes} 下。`);
     if (c.interrupted) lines.push("你上一段话还没说完就被打断了。");
     if (c.place) lines.push(`你现在在家里的「${c.place}」${c.furniture?.length ? `，身边的家具：${c.furniture.join("、")}` : ""}`);
+    if (c.viaPhone) lines.push("对方这条消息是用手机发给你的。");
     if (c.userEmotion) lines.push(`对方说话的语气听起来：${c.userEmotion}（语音识别的猜测，不一定准）`);
     if (c.userChars !== null) lines.push(`对方这条消息${describeLength(c.userChars)}。`);
     if (c.recentReplySentences.length) lines.push(`你最近几次回复各说了：${c.recentReplySentences.join("、")} 句。`);

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws:" />
+    <title>手机 · 弗洛洛</title>
+    <style>
+      /* Same look as the chat windows: neutral surfaces, blue accents, follows light / dark */
+      :root {
+        color-scheme: light dark;
+        --bg: #f3f4f6; --surface: #ffffff; --surface-2: #f7f8fa; --line: #e4e6ea; --text: #1c1e22; --dim: #8a9099;
+        --accent: #2f6bff; --accent-2: #19b5ff; --ok: #1fa971; --warn: #d9822b; --bad: #e5484d;
+        --shadow: 0 1px 2px rgba(16, 24, 40, 0.06); --glass: rgba(255, 255, 255, 0.78);
+        --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141518; --surface: #1d1f23; --surface-2: #24272c; --line: #2d3036; --text: #eceef2; --dim: #8b919c;
+          --accent: #4d86ff; --accent-2: #2cc2ff; --ok: #3ccf8e; --warn: #f0a45a; --bad: #ff6369;
+          --shadow: none; --glass: rgba(29, 31, 35, 0.78);
+        }
+      }
+      html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
+      body { font: 13px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
+      [hidden] { display: none !important; }
+      button, input { font: inherit; color: var(--text); }
+      button { cursor: pointer; }
+      a { color: var(--accent); cursor: pointer; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      header {
+        position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px;
+        padding: 12px 14px; background: var(--glass); backdrop-filter: blur(18px) saturate(1.6); border-bottom: 1px solid var(--line);
+      }
+      header::after {
+        content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+        background: linear-gradient(90deg, transparent, var(--accent) 30%, var(--accent-2) 70%, transparent); opacity: 0.55;
+      }
+      .avatar {
+        flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+        background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-weight: 600; font-size: 15px;
+        box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px rgba(47, 107, 255, 0.25);
+      }
+      .who { flex: 1; min-width: 0; }
+      .who .name { font-size: 14px; font-weight: 600; }
+      .who .sub { font: 11px/1.4 var(--mono); color: var(--dim); }
+      .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; background: var(--dim); flex: none; }
+      .dot.on { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+      .dot.warn { background: var(--warn); }
+      .dot.bad { background: var(--bad); }
+      main { padding: 6px 16px 22px; }
+      .section-title { font: 11px/1.4 var(--mono); letter-spacing: 0.06em; color: var(--dim); margin: 16px 4px 6px; }
+      .group { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
+      .row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+      .row + .row { border-top: 1px solid var(--line); }
+      .row .label { flex: 1; min-width: 0; }
+      .row .note { display: block; font-size: 12px; color: var(--dim); }
+      .footnote { font-size: 12px; color: var(--dim); margin: 6px 4px 0; }
+      .btn { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 6px 12px; white-space: nowrap; }
+      .btn:hover { border-color: var(--accent); color: var(--accent); }
+      .btn.primary { border: 0; color: #fff; background: linear-gradient(135deg, var(--accent), #2557e6); }
+      .btn.primary:hover { color: #fff; filter: brightness(1.08); }
+      .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
+      .switch { position: relative; width: 38px; height: 22px; flex: none; }
+      .switch input { opacity: 0; width: 0; height: 0; }
+      .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--line); transition: background 0.15s; cursor: pointer; }
+      .switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s; }
+      .switch input:checked + span { background: var(--accent); }
+      .switch input:checked + span::after { transform: translateX(16px); }
+      .state { display: flex; align-items: flex-start; gap: 8px; }
+      .state .dot { margin-top: 7px; }
+      .cmd { font: 11.5px/1.5 var(--mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; word-break: break-all; user-select: text; }
+      .address { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 12px 14px; }
+      .qr { width: 176px; height: 176px; padding: 10px; background: #fff; border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 6px 24px rgba(47, 107, 255, 0.12); }
+      .qr svg { display: block; width: 100%; height: 100%; }
+      .url { font: 12.5px/1.4 var(--mono); user-select: text; word-break: break-all; text-align: center; }
+      .steps { margin: 0; padding: 0 0 0 20px; }
+      .steps li { margin: 3px 0; }
+      .code { font: 600 34px/1.2 var(--mono); letter-spacing: 0.16em; text-align: center; padding: 6px 0 0; user-select: text;
+        background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+      .countdown { text-align: center; font: 11.5px/1.4 var(--mono); color: var(--dim); padding-bottom: 4px; }
+      .pair-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 12px; }
+      .pair-box .actions { display: flex; justify-content: center; gap: 8px; }
+      .device .name { font-weight: 500; }
+      .online { color: var(--ok); }
+      .empty { color: var(--dim); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="avatar">弗</div>
+      <div class="who">
+        <div class="name">在手机上和她聊天</div>
+        <div class="sub" id="sub"><span class="dot"></span>…</div>
+      </div>
+    </header>
+    <main>
+      <div class="group">
+        <div class="row">
+          <div class="label">手机能找到她<span class="note">开着时，Mac 上有一个只给你自己的手机用的小服务；关掉就完全断开</span></div>
+          <label class="switch"><input type="checkbox" id="enabled" /><span></span></label>
+        </div>
+        <div class="row">
+          <div class="label">Mac 闲着时不睡<span class="note">合上盖子还是会睡。出门时让 Mac 开着盖、插着电留在家里</span></div>
+          <label class="switch"><input type="checkbox" id="keep-awake" /><span></span></label>
+        </div>
+      </div>
+
+      <div id="when-on" hidden>
+        <div class="section-title">连接（TAILSCALE）</div>
+        <div class="group">
+          <div class="row">
+            <div class="label state"><span class="dot" id="ts-dot"></span><div><span id="ts-text"></span><span class="note" id="ts-note"></span></div></div>
+            <button class="btn" id="ts-refresh">再看看</button>
+          </div>
+          <div class="row" id="ts-action-row" hidden>
+            <div class="label" id="ts-action-label"></div>
+            <button class="btn primary" id="ts-action"></button>
+          </div>
+          <div class="row" id="ts-cmd-row" hidden>
+            <div class="label">也可以在「终端」里运行这一行：<div class="cmd" id="ts-cmd"></div></div>
+            <button class="btn" id="ts-copy-cmd">复制</button>
+          </div>
+          <div class="address" id="address" hidden>
+            <div class="qr" id="qr"></div>
+            <div class="url" id="url"></div>
+            <a id="copy-url">复制地址</a>
+          </div>
+        </div>
+
+        <div id="phone-steps" hidden>
+          <div class="section-title">在手机上</div>
+          <div class="group">
+            <div class="row">
+              <ol class="steps">
+                <li>手机上也装 Tailscale，用和 Mac 同一个账号登录。</li>
+                <li>用手机相机扫上面的二维码，在浏览器里打开。</li>
+                <li>iPhone：点「分享」→「添加到主屏幕」，之后从主屏幕打开（这样才能听她说话、发语音）。</li>
+                <li>点下面的「配对新手机」，在手机上输入 6 位数字。</li>
+              </ol>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-title">配对</div>
+        <div class="group">
+          <div class="row" id="pair-row">
+            <div class="label">配对新手机<span class="note">每台手机只要配对一次</span></div>
+            <button class="btn primary" id="pair">配对新手机</button>
+          </div>
+          <div class="pair-box" id="pair-box" hidden>
+            <div class="note" style="text-align: center; color: var(--dim)">在手机上输入</div>
+            <div class="code" id="code"></div>
+            <div class="countdown" id="countdown"></div>
+            <div class="actions"><button class="btn" id="pair-cancel">取消</button></div>
+          </div>
+        </div>
+
+        <div class="section-title">已配对的手机</div>
+        <div class="group" id="devices"></div>
+      </div>
+
+      <div class="footnote" id="footnote">
+        手机和 Mac 之间只走你自己的 Tailscale 网络（加密），别人连不上。在手机上聊天的费用和在 Mac 上一样，算在同一个每日上限里。
+      </div>
+    </main>
+    <script type="module" src="./src/phoneLink.ts"></script>
+  </body>
+</html>

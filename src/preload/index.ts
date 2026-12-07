@@ -20,6 +20,7 @@ import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { LifeSettings, LifeStatus } from "../shared/life";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
+import type { PhoneLinkStatus } from "../shared/phone";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
@@ -324,7 +325,27 @@ const api = {
     chat,
     life,
     home,
-    workshop
+    workshop,
+
+    // ---- the 「手机」 window: talking with her from the phone ----
+    phone: {
+        status: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:status"),
+        onStatus: (cb: (s: PhoneLinkStatus) => void): void => {
+            ipcRenderer.on("phone:status", (_e, s: PhoneLinkStatus) => cb(s));
+        },
+        /** 「手机能找到她」 */
+        setEnabled: (on: boolean): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:set-enabled", on),
+        setKeepAwake: (on: boolean): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:set-keep-awake", on),
+        /** Look at Tailscale again (after installing it, logging in or turning HTTPS on) */
+        refresh: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:refresh"),
+        /** Show a new six-digit code for a new phone */
+        startPairing: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:pair-start"),
+        stopPairing: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:pair-stop"),
+        unpair: (id: string): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:unpair", id),
+        /** Tailscale's download / settings pages only */
+        openUrl: (url: string): void => ipcRenderer.send("phone:open-url", url),
+        copy: (text: string): void => ipcRenderer.send("phone:copy", text)
+    }
 };
 
 export type CompanionApi = typeof api;

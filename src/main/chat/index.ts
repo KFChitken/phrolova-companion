@@ -10,6 +10,7 @@ import {
     type ChatSource,
     type ChatStatus,
     type InterruptReason,
+    type LogEntry,
     type Playback,
     type SendMeta
 } from "../../shared/chat";
@@ -42,9 +43,22 @@ export interface ChatHost {
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
 }
 
+/** What the phone page may do with the conversation (see src/main/phone) */
+export interface ChatBridge {
+    send: (text: string, meta?: SendMeta) => number | null;
+    interrupt: () => void;
+    /** Every chat event, the Mac's own turns included; returns a function that stops listening */
+    subscribe: (cb: (e: ChatEvent) => void) => () => void;
+    historyDays: () => string[];
+    historyDay: (day: string) => LogEntry[];
+    status: () => ChatStatus;
+}
+
 export interface ChatFeature {
     /** Items for the pet's right-click menu */
     menuItems: () => MenuItemConstructorOptions[];
+    /** For the phone page */
+    bridge: ChatBridge;
     /** Opens the input bar at her feet */
     openInput: () => void;
     shutdown: () => Promise<void>;
@@ -103,15 +117,37 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     // created right below: the core asks it for context lines and hands it the commands in her replies
     let life: LifeFeature | null = null;
+    // A conversation typed on the phone is answered on the phone: the pet and her home don't show or say it
+    // (only the chat history window follows along). The phone gets every event, the Mac's own turns included.
+    const phoneTurns = new Set<number>();
+    const phoneListeners = new Set<(e: ChatEvent) => void>();
+    const emit = (e: ChatEvent): void => {
+        if (e.type === "start" && e.source === "phone") {
+            phoneTurns.add(e.turnId);
+            if (phoneTurns.size > 50) phoneTurns.delete(phoneTurns.values().next().value!);
+        }
+        const phoneOnly = e.type === "user" ? e.source === "phone" : "turnId" in e && phoneTurns.has(e.turnId);
+        if (phoneOnly) {
+            for (const w of windows.values()) if (!w.isDestroyed()) w.webContents.send("chat:event", e);
+        } else {
+            broadcast("chat:event", e);
+        }
+        life?.onChatEvent(e);
+        for (const cb of phoneListeners) {
+            try {
+                cb(e);
+            } catch (err) {
+                console.warn("[手机] 转发对话事件出错：", (err as Error).message);
+            }
+        }
+    };
+
     const core = new ChatCore({
         memory,
         ledger,
         getProvider,
         getSettings: settings,
-        emit: (e: ChatEvent) => {
-            broadcast("chat:event", e);
-            life?.onChatEvent(e);
-        },
+        emit,
         getLife: () => host.getConfig().life,
         lifeContext: () => life?.context() ?? [],
         onCommands: (commands) => life?.onCommands(commands),
@@ -318,8 +354,21 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     registerHotkey();
 
+    const bridge: ChatBridge = {
+        send: (text, meta) => core.send(String(text ?? ""), "phone", meta ?? {}),
+        interrupt: () => core.interrupt("manual"),
+        subscribe: (cb) => {
+            phoneListeners.add(cb);
+            return () => phoneListeners.delete(cb);
+        },
+        historyDays: () => memory.listLogDays(),
+        historyDay: (day) => (/^\d{4}-\d{2}-\d{2}$/.test(day) ? memory.readLog(day) : []),
+        status
+    };
+
     return {
         openInput,
+        bridge,
         life,
         test: {
             script: (replies) => void fakeProvider?.replies.splice(0, fakeProvider.replies.length, ...replies),

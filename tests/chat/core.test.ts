@@ -240,6 +240,38 @@ describe("interrupting", () => {
     });
 });
 
+describe("from the phone", () => {
+    it("says where the message came from, and the context tells her", async () => {
+        const t = setup({ replies: ["〔微笑〕在呢。"] });
+        const id = t.core.send("在吗", "phone");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.events.find((e) => e.type === "user")).toEqual({ type: "user", text: "在吗", source: "phone" });
+        expect(t.events.find((e) => e.type === "start")).toEqual({ type: "start", turnId: id, proactive: false, source: "phone" });
+        expect(JSON.stringify(t.provider.requests[0]!.messages)).toContain("用手机发给你的");
+        expect(t.log().filter((e) => e.role === "user").map((e) => e.source)).toEqual(["phone"]);
+    });
+
+    it("doesn't wait for the Mac's voice: the reply is logged as soon as it is written", async () => {
+        const t = setup({ replies: ["〔平静〕一句。", "〔平静〕手机上的回答。"] });
+        // the Mac's voice is in use (it reported playback a moment ago)
+        const voiced = t.core.send("嗯", "voice")!;
+        t.core.reportPlayback({ turnId: voiced, index: 0, phase: "start" });
+        t.core.reportPlayback({ turnId: voiced, index: 0, phase: "end" });
+        await waitFor(() => t.ends().length === 1);
+        t.core.send("我在外面", "phone");
+        await waitFor(() => t.ends().length === 2);
+        expect(t.core.busy()).toBe(false);
+        expect(t.log().filter((e) => e.role === "assistant").map((e) => e.text)).toEqual(["一句。", "手机上的回答。"]);
+    });
+
+    it("a message typed at the Mac carries its own source", async () => {
+        const t = setup({ replies: ["〔平静〕你回来了。"] });
+        t.core.send("你好", "pet");
+        await waitFor(() => t.ends().length === 1);
+        expect(t.events.find((e) => e.type === "start")).toMatchObject({ source: "pet" });
+    });
+});
+
 describe("when Claude can't be used", () => {
     it("stops at the daily budget with a local line, without calling Claude", async () => {
         const t = setup({ settings: { dailyBudgetUsd: 0.5 } });
