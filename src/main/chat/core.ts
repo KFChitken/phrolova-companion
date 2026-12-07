@@ -21,6 +21,7 @@ import { buildContext, buildSystem, countSentences, formatTime, type ProactiveCu
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
 import { cutAt, parseSentence, SentenceSplitter, teasedIn, toSpeakText } from "./text";
 import { costOf, type UsageLedger } from "./usage";
+import type { Shot } from "../sense/vision";
 
 export interface CoreDeps {
     memory: MemoryStore;
@@ -46,6 +47,8 @@ export interface CoreDeps {
     onConsolidated?: (extras: ConsolidationExtras) => void;
     /** Her signature now (she sees it when reorganising memory) */
     signature?: () => string | null;
+    /** What a turn that carried a picture cost (pictures have their own daily cap) */
+    onImageCost?: (usd: number) => void;
     now?: () => Date;
     log?: (message: string) => void;
 }
@@ -144,15 +147,17 @@ export class ChatCore {
     // ---------- the interface shared with the pet, "home" and voice ----------
 
     /** Sends what the user said; returns the new turn's id (null for empty text) */
-    send(text: string, source: ChatSource, meta: SendMeta = {}): number | null {
+    send(text: string, source: ChatSource, meta: SendMeta = {}, extra: { shot?: Shot } = {}): number | null {
         text = text.trim();
         if (!text) return null;
         this.interrupt("new_message");
         const now = this.now();
         this.writeLog({ t: now.toISOString(), role: "user", text, source });
+        if (extra.shot) this.writeLog({ t: now.toISOString(), role: "event", text: `给她看了一眼：${extra.shot.what}（截图没有保存）` });
         this.deps.emit({ type: "user", text, source });
-        const context = this.contextFor(text, meta.userEmotion, source, null);
-        this.pushUser(userContent(context, text));
+        const shotLine = extra.shot ? [`对方说这句话时，附上了 TA 屏幕上${extra.shot.what}的截图（只给你看这一次）。`] : [];
+        const context = this.contextFor(text, meta.userEmotion, source, null, shotLine);
+        this.pushUser(userContent(context, text), extra.shot);
         this.lastChatAt = now;
         this.resetIdle();
         return this.startTurn(false, source);
@@ -197,12 +202,13 @@ export class ChatCore {
      * She speaks first. Returns the turn's id, or null when she can't right now (busy, no key, over budget).
      * `count`: whether it counts toward the day's limit of her speaking first (her rights, like bedtime, don't)
      */
-    proactive(cue: ProactiveCue, opts: { count?: boolean } = {}): number | null {
+    proactive(cue: ProactiveCue, opts: { count?: boolean; shot?: Shot } = {}): number | null {
         if (this.busy() || !this.deps.getProvider()) return null;
         if (this.deps.ledger.todayUsd() >= this.deps.getSettings().dailyBudgetUsd) return null;
         if (this.history[this.history.length - 1]?.role === "user") return null;
         const context = this.contextFor("", undefined, null, cue);
-        this.pushUser(userContent(context, proactiveNote(cue)));
+        if (opts.shot && cue.reason === "look") this.writeLog({ t: this.now().toISOString(), role: "event", text: `让她看了一眼：${opts.shot.what}（截图没有保存）` });
+        this.pushUser(userContent(context, proactiveNote(cue)), opts.shot);
         if (opts.count !== false) this.deps.memory.bumpProactive();
         return this.startTurn(true, null);
     }
@@ -350,6 +356,15 @@ export class ChatCore {
             seenOnline: this.deps.memory.seenDigest(7)
         }, this.deps.memory.readPastOverview(), this.deps.getLife?.() ?? null);
 
+        const withImage = this.history.some((m) => m.image);
+        const chargeImage = (usd: number): void => {
+            if (!withImage) return;
+            try {
+                this.deps.onImageCost?.(usd);
+            } catch (err) {
+                this.deps.log?.(`[对话] 记看图的花费出错：${(err as Error).message}`);
+            }
+        };
         try {
             const result = await provider.stream(
                 { model: settings.model, system, messages: [...this.history] },
@@ -361,6 +376,8 @@ export class ChatCore {
                 turn.abort.signal
             );
             this.deps.ledger.add(costOf(settings.model, result.usage));
+            chargeImage(costOf(settings.model, result.usage));
+            this.dropImages();
             if (turn.aborted) return;
             for (const s of splitter.flush()) handle(s);
             turn.generating = false;
@@ -396,7 +413,11 @@ export class ChatCore {
             }
         } catch (err) {
             const e = err instanceof ChatError ? err : new ChatError("other", String(err));
-            if (e.usage) this.deps.ledger.add(costOf(settings.model, e.usage));
+            if (e.usage) {
+                this.deps.ledger.add(costOf(settings.model, e.usage));
+                chargeImage(costOf(settings.model, e.usage));
+            }
+            this.dropImages();
             if (turn.aborted) return;
             this.deps.log?.(`[对话] 出错（${e.kind}）：${e.message}`);
             this.fail(turn, e.kind, e.message);
@@ -512,7 +533,7 @@ export class ChatCore {
 
     // ---------- helpers ----------
 
-    private contextFor(text: string, userEmotion: string | undefined, source: ChatSource | null, cue: ProactiveCue | null): string {
+    private contextFor(text: string, userEmotion: string | undefined, source: ChatSource | null, cue: ProactiveCue | null, extraLines: string[] = []): string {
         const now = this.now();
         const recentDays = new Set(Array.from({ length: 7 }, (_, i) => shiftDay(this.deps.memory.today(), i)));
         const oldDiaries = text ? this.deps.memory.searchDiaries(text, { exclude: recentDays, limit: 3 }) : [];
@@ -536,7 +557,7 @@ export class ChatCore {
             oldDiaries,
             pastEntries,
             teased: this.teasedRecently(),
-            life: this.lifeLines(cue, source === "phone"),
+            life: [...this.lifeLines(cue, source === "phone"), ...extraLines],
             seen
         });
         this.pokes = 0;
@@ -578,10 +599,20 @@ export class ChatCore {
     }
 
     /** Adds a user message; one that never got an answer is merged with the new one */
-    private pushUser(content: string): void {
+    private pushUser(content: string, shot?: Shot): void {
         const last = this.history[this.history.length - 1];
-        if (last?.role === "user") last.content += "\n" + content;
-        else this.history.push({ role: "user", content });
+        const image = shot ? { mediaType: shot.mediaType, data: shot.data } : undefined;
+        if (last?.role === "user") {
+            last.content += "\n" + content;
+            if (image) last.image = image;
+        } else {
+            this.history.push(image ? { role: "user", content, image } : { role: "user", content });
+        }
+    }
+
+    /** A picture is shown once: after the request that carried it, only the line saying it was shown stays */
+    private dropImages(): void {
+        for (const m of this.history) if (m.image) delete m.image;
     }
 
     private popUser(): void {

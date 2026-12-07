@@ -4,8 +4,9 @@
 // list of what went to Claude today for the 「她能看到的」 panel, and the songs you played (only if you said so).
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
-import { type LayerView, type SenseLayer, type SenseSettings, type SenseStatus } from "../../shared/sense";
+import { type LayerView, MEETING_SITES, type SenseLayer, type SenseSettings, type SenseStatus } from "../../shared/sense";
 import { dayKey } from "../chat/memory";
+import type { Hearing, HearState } from "./hear";
 import { lyricAt, type Lyrics, type SongQuery } from "./lyrics";
 import { BROWSERS, type BrowserInfo, type FrontApp, type NowPlaying, type Probe, type SenseProbes, SPOTIFY_ID, type SpotifyTrack, type TabInfo } from "./probes";
 
@@ -45,8 +46,25 @@ const PLAYER_NAMES: Record<string, string> = {
     ...Object.fromEntries(BROWSERS.map((b) => [b.bundleId, b.name]))
 };
 
+/**
+ * CapCut (and 剪映) by bundle id: the other app whose sound she may hear. CapCut's own helper processes
+ * (com.lemon.lvpro.helper, .renderer, .gpu, seen on a Mac) carry 剪映's id, so both ids are one app here,
+ * and putting either name on the never list stops both.
+ */
+export const EDITORS: { bundle: string; name: string; aliases: string[] }[] = [
+    { bundle: "com.lemon.lvoverseas", name: "CapCut", aliases: ["剪映", "剪映专业版", "VEHelper"] },
+    { bundle: "com.lemon.lvpro", name: "CapCut", aliases: ["剪映", "剪映专业版", "CapCut Helper"] }
+];
+/** Safari's pages play their sound from WebKit's own process */
+const SAFARI_AUDIO = "com.apple.WebKit.GPU";
+
+/** The window she may look at, or why not */
+export type LookTarget = { ok: true; pid: number; what: string } | { ok: false; why: string };
+
 export interface SenseDeps {
     settings: () => SenseSettings;
+    /** Apps that mean a meeting or a call (her rights' quiet list): she doesn't listen or look then */
+    quietApps?: () => string[];
     probes: SenseProbes;
     /** macOS (or the test fakes) */
     supported: boolean;
@@ -73,6 +91,8 @@ interface Kept {
     sent: { t: string; text: string }[];
     played: { key: string; title: string; artist: string; ms: number; counted: boolean }[];
     lastCueAt: string | null;
+    /** Pictures today (让她看一眼, 陪你看) */
+    vision: { usd: number; looks: number };
 }
 
 type LayerFail = { state: "no_permission" | "broken" | "idle" | "hidden"; note: string } | null;
@@ -168,7 +188,8 @@ export class SenseWatcher {
     private lastPollAt = -Infinity;
 
     /** The app you are using (or used last, before coming to her) */
-    private app: { name: string; bundleId: string | null; since: number; seen: number } | null = null;
+    private app: { name: string; bundleId: string | null; pid: number | null; since: number; seen: number } | null = null;
+    private hearing: Hearing | null = null;
     private selfFront = false;
     private lastBrowser: BrowserInfo | null = null;
 
@@ -201,7 +222,7 @@ export class SenseWatcher {
     // ---- kept state ----
 
     private load(): Kept {
-        const empty: Kept = { day: dayKey(this.now()), pausedUntil: null, sent: [], played: [], lastCueAt: null };
+        const empty: Kept = { day: dayKey(this.now()), pausedUntil: null, sent: [], played: [], lastCueAt: null, vision: { usd: 0, looks: 0 } };
         try {
             if (!existsSync(this.deps.statePath)) return empty;
             const raw = JSON.parse(readFileSync(this.deps.statePath, "utf8")) as Partial<Kept>;
@@ -210,11 +231,13 @@ export class SenseWatcher {
                 pausedUntil: typeof raw.pausedUntil === "string" ? raw.pausedUntil : null,
                 sent: Array.isArray(raw.sent) ? raw.sent.filter((e) => e && typeof e.t === "string" && typeof e.text === "string").slice(-MAX_SENT) : [],
                 played: Array.isArray(raw.played) ? raw.played.filter((p) => p && typeof p.key === "string").slice(-MAX_PLAYED) : [],
-                lastCueAt: typeof raw.lastCueAt === "string" ? raw.lastCueAt : null
+                lastCueAt: typeof raw.lastCueAt === "string" ? raw.lastCueAt : null,
+                vision: raw.vision && typeof raw.vision.usd === "number" && typeof raw.vision.looks === "number" ? { usd: raw.vision.usd, looks: raw.vision.looks } : { usd: 0, looks: 0 }
             };
             if (k.day !== empty.day) {
                 k.day = empty.day;
                 k.sent = [];
+                k.vision = { usd: 0, looks: 0 };
             }
             return k;
         } catch {
@@ -235,6 +258,7 @@ export class SenseWatcher {
         if (day === this.kept.day) return;
         this.kept.day = day;
         this.kept.sent = [];
+        this.kept.vision = { usd: 0, looks: 0 };
         this.save();
     }
 
@@ -248,7 +272,10 @@ export class SenseWatcher {
     /** Pause for `minutes` (0 = resume) */
     pause(minutes: number): void {
         this.kept.pausedUntil = minutes > 0 ? new Date(this.now().getTime() + minutes * 60_000).toISOString() : null;
-        if (minutes > 0) this.forget();
+        if (minutes > 0) {
+            this.forget();
+            this.hearing?.forget();
+        }
         this.save();
         this.deps.changed();
     }
@@ -259,7 +286,7 @@ export class SenseWatcher {
 
     private anyOn(): boolean {
         const s = this.deps.settings();
-        return this.deps.supported && (s.app || s.spotify || s.nowPlaying || s.browser);
+        return this.deps.supported && (s.app || s.spotify || s.nowPlaying || s.browser || s.hear || s.look);
     }
 
     /** Drop everything seen (paused, or all layers off) */
@@ -324,7 +351,7 @@ export class SenseWatcher {
     }
 
     private async pollFront(s: SenseSettings, nowMs: number): Promise<boolean> {
-        if (!s.app && !s.browser && !s.proactive) return false;
+        if (!s.app && !s.browser && !s.proactive && !s.hear && !s.look) return false;
         const front: FrontApp | null = await this.deps.probes.frontApp();
         if (!front) return false;
         if (front.pid === this.deps.selfPid) {
@@ -337,8 +364,11 @@ export class SenseWatcher {
         if (browser) this.lastBrowser = browser;
         const same = this.app && this.app.name === front.name && this.app.bundleId === front.bundleId;
         const changed = !same || this.selfFront;
-        if (!same) this.app = { name: front.name, bundleId: front.bundleId, since: nowMs, seen: nowMs };
-        else this.app!.seen = nowMs;
+        if (!same) this.app = { name: front.name, bundleId: front.bundleId, pid: front.pid, since: nowMs, seen: nowMs };
+        else {
+            this.app!.seen = nowMs;
+            this.app!.pid = front.pid;
+        }
         this.selfFront = false;
         return changed;
     }
@@ -480,6 +510,7 @@ export class SenseWatcher {
         const host = hostOf(info.url);
         if (!host) return "浏览器的内部页面";
         if (matchesSite(host, s.neverSites)) return "这个网站在「永远不看」里";
+        if (matchesSite(host, MEETING_SITES)) return "通话和会议的网站，不看也不听";
         return null;
     }
 
@@ -524,6 +555,97 @@ export class SenseWatcher {
         return { player, item, pos };
     }
 
+    // ---- listening and looking ----
+
+    /** The listening controller (made by the app, which gives it gate() and targets() from here) */
+    attachHearing(h: Hearing): void {
+        this.hearing = h;
+    }
+
+    /** Listening is on and not paused */
+    hearOn(): boolean {
+        return this.deps.supported && this.deps.settings().hear && !this.paused();
+    }
+
+    /** Pictures are on and not paused */
+    lookOn(): boolean {
+        return this.deps.supported && this.deps.settings().look && !this.paused();
+    }
+
+    private inMeeting(): boolean {
+        if (!this.app || this.selfFront) return false;
+        const quiet = this.deps.quietApps?.() ?? [];
+        return quiet.some((q) => q.toLowerCase() === this.app!.name.toLowerCase());
+    }
+
+    /** The apps whose sound she may hear: browsers only with the tab layer on (so private windows can be told) */
+    hearTargets(): { bundle: string; name: string }[] {
+        const s = this.deps.settings();
+        const out: { bundle: string; name: string }[] = [];
+        if (s.browser) {
+            for (const b of BROWSERS) {
+                if (b.kind === "safari" && !s.safari) continue;
+                if (matchesApp({ name: b.app, bundleId: b.bundleId }, s.neverApps) || matchesApp({ name: b.name, bundleId: null }, s.neverApps)) continue;
+                out.push({ bundle: b.kind === "safari" ? SAFARI_AUDIO : b.bundleId, name: b.name });
+            }
+        }
+        const editorsOff = EDITORS.some((e) => [e.name, ...e.aliases].some((n) => matchesApp({ name: n, bundleId: e.bundle }, s.neverApps)));
+        if (!editorsOff) for (const e of EDITORS) out.push({ bundle: e.bundle, name: e.name });
+        return out;
+    }
+
+    /** Whether what is heard right now may be kept */
+    hearGate(): { ok: true } | { ok: false; why: string } {
+        if (!this.hearOn()) return { ok: false, why: "没开" };
+        if (this.inMeeting()) return { ok: false, why: `你在用 ${this.app!.name}（开会或通话），先不听` };
+        const hidden = this.hiddenTab(this.deps.settings());
+        if (hidden) return { ok: false, why: `浏览器：${hidden}，先不听` };
+        return { ok: true };
+    }
+
+    /** The window she would look at now: the app in front (or the one you used just before coming to her) */
+    lookTarget(): LookTarget {
+        if (!this.lookOn()) return { ok: false, why: "「看一眼屏幕」没开" };
+        const s = this.deps.settings();
+        const nowMs = this.now().getTime();
+        const app = this.app;
+        if (!app || (this.selfFront && nowMs - app.seen > LAST_APP_MS)) return { ok: false, why: "还没看到你在用别的 App" };
+        if (app.pid === null) return { ok: false, why: `找不到 ${app.name} 的窗口` };
+        if (matchesApp(app, s.neverApps)) return { ok: false, why: `${app.name} 在「永远不看」里` };
+        if (this.inMeeting()) return { ok: false, why: `你在用 ${app.name}（开会或通话），不看` };
+        const browser = BROWSERS.find((b) => b.bundleId === app.bundleId);
+        if (browser) {
+            if (browser.kind === "safari" && !s.safari) return { ok: false, why: "Safari 没打开看（它的私密窗口认不出来）" };
+            if (!s.browser) return { ok: false, why: "看浏览器要同时开着「浏览器当前标签」，这样她分得清无痕窗口" };
+            if (!this.tab || this.tab.browser.bundleId !== browser.bundleId) return { ok: false, why: `还没看清 ${browser.name} 开着什么，等几秒再试` };
+            const hidden = this.hiddenTab(s);
+            if (hidden) return { ok: false, why: hidden };
+            const tab = this.visibleTab(s);
+            return { ok: true, pid: app.pid, what: tab?.title ? `${browser.name} 里「${tab.title}」这个网页` : `${browser.name} 的窗口` };
+        }
+        return { ok: true, pid: app.pid, what: `${app.name} 的窗口` };
+    }
+
+    /** A picture went to Claude (recorded in today's list; the picture itself is not kept) */
+    noteLook(what: string): void {
+        this.recordSent(`看了一眼：${what}（截图只在这一句里用，看完就丢了）`);
+    }
+
+    /** What a turn with a picture cost */
+    addVision(usd: number): void {
+        this.rollDay();
+        this.kept.vision.usd += Math.max(0, usd);
+        this.kept.vision.looks += 1;
+        this.save();
+        this.deps.changed();
+    }
+
+    /** What is left of today's picture budget */
+    visionRoom(): number {
+        this.rollDay();
+        return Math.max(0, this.deps.settings().visionCapUsd - this.kept.vision.usd);
+    }
+
     // ---- the chat's view ----
 
     /** The <sense> block for the turn being written; `source` phone: you are not at the Mac, so nothing */
@@ -551,6 +673,11 @@ export class SenseWatcher {
         }
         const tab = this.visibleTab(s);
         if (tab && tab.title) lines.push(`- 浏览器（${tab.browser}）当前标签：「${tab.title}」，${tab.site}${tab.url ? `（${tab.url}）` : ""}`);
+        const heard = s.hear && this.hearGate().ok ? this.hearing?.recent() : null;
+        if (heard) {
+            const apps = this.hearing!.apps();
+            lines.push(`- 视频的声音里最近两分钟在说（${apps.length ? `${apps.join("、")}；` : ""}在对方电脑上自动转的文字，可能有错字）：「${heard}」`);
+        }
         if (!lines.length) return [];
         this.recordSent(lines.join("\n"));
         return [
@@ -710,13 +837,44 @@ export class SenseWatcher {
             return { state: "ok", value: `${t.browser}：「${t.title}」· ${t.site}`, note: null };
         })();
 
-        return { app: appView, spotify: spotifyView, nowPlaying: npView, browser: tabView };
+        const hearView = ((): LayerView => {
+            const o = off("hear");
+            if (o) return o;
+            const v = this.hearing?.view();
+            if (!v) return { state: "idle", value: null, note: null };
+            const map: Record<HearState, LayerView["state"]> = {
+                off: "idle",
+                building: "idle",
+                waiting: "idle",
+                listening: "ok",
+                held: "hidden",
+                no_tools: "broken",
+                build_failed: "broken",
+                no_permission: "no_permission",
+                no_recogniser: "broken",
+                broken: "broken",
+                unsupported: "unsupported"
+            };
+            const value = v.state === "listening" ? `在听：${v.apps.join("、") || "…"}${v.last && this.hearGate().ok ? ` ·「${clip(v.last, 40)}」` : ""}` : null;
+            return { state: map[v.state], value, note: v.note };
+        })();
+
+        const lookView = ((): LayerView => {
+            const o = off("look");
+            if (o) return o;
+            const t = this.lookTarget();
+            if (!t.ok) return { state: "idle", value: null, note: t.why };
+            return { state: "ok", value: `能看：${t.what}`, note: null };
+        })();
+
+        return { app: appView, spotify: spotifyView, nowPlaying: npView, browser: tabView, hear: hearView, look: lookView };
     }
 
-    status(): SenseStatus {
+    status(): Omit<SenseStatus, "watch" | "lookHotkey" | "screen"> {
         this.rollDay();
         const s = this.deps.settings();
         return {
+            vision: { spentUsd: Math.round(this.kept.vision.usd * 10000) / 10000, capUsd: s.visionCapUsd, looks: this.kept.vision.looks },
             supported: this.deps.supported,
             settings: s,
             pausedUntil: this.paused() ? this.kept.pausedUntil : null,

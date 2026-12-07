@@ -134,7 +134,7 @@
       .switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s; }
       .switch input:checked + span { background: var(--accent); }
       .switch input:checked + span::after { transform: translateX(16px); }
-      #hotkey, #listen-hotkey { width: 120px; text-align: center; cursor: pointer; caret-color: transparent; font-family: var(--mono); }
+      #hotkey, #listen-hotkey, #look-hotkey { width: 120px; text-align: center; cursor: pointer; caret-color: transparent; font-family: var(--mono); }
       .money { display: flex; align-items: center; gap: 4px; font-family: var(--mono); }
       #budget { width: 70px; font-family: var(--mono); text-align: right; }
       .stat { font: 12px/1.5 var(--mono); }
@@ -362,6 +362,14 @@
             <div class="label">也看 Safari<span class="note">Safari 的私密窗口认不出来，打开后私密窗口里的标签她也会看到。</span></div>
             <label class="switch"><input type="checkbox" id="sense-safari" /><span></span></label>
           </div>
+          <div class="row" data-layer="hear">
+            <div class="label">视频里在说什么<span class="note" data-note="hear"></span><span class="layer-value" id="val-hear"></span></div>
+            <label class="switch"><input type="checkbox" id="layer-hear" /><span></span></label>
+          </div>
+          <div class="row" data-layer="look">
+            <div class="label">看一眼屏幕<span class="note" data-note="look"></span><span class="layer-value" id="val-look"></span></div>
+            <label class="switch"><input type="checkbox" id="layer-look" /><span></span></label>
+          </div>
         </div>
         <div class="eye-intro" id="eye-intro" hidden>
           <div id="eye-intro-text"></div>
@@ -373,6 +381,47 @@
         <div class="footnote" id="eyes-permission"></div>
         <div class="row" id="perm-row" hidden style="padding: 6px 4px 0">
           <button class="btn" id="open-privacy">打开「自动化」设置</button>
+        </div>
+        <div class="row" id="screen-row" hidden style="padding: 6px 4px 0">
+          <div class="label"><span class="note" id="screen-note"></span></div>
+          <button class="btn" id="open-screen">打开「屏幕与系统录音」设置</button>
+        </div>
+
+        <div id="look-box" hidden>
+          <div class="section-title">让她看一眼、陪你看</div>
+          <div class="group">
+            <div class="row">
+              <div class="label">让她看一眼<span class="note" id="look-how">按快捷键、桌宠右键菜单或菜单栏的眼睛，或者在输入框里说「你看这个」。截你正在用的那个窗口，她说一两句。</span></div>
+              <button class="btn" id="look-now">现在看一眼</button>
+            </div>
+            <div class="row">
+              <div class="label">快捷键<span class="note" id="hotkey-note">例如 Alt+Shift+L（⌥⇧L）；留空就不用快捷键</span></div>
+              <input class="field hotkey" id="look-hotkey" spellcheck="false" />
+            </div>
+            <div class="row">
+              <div class="label">陪你看<span class="note">打开后她每隔几分钟看一眼你在用的窗口，觉得有意思才开口，大多时候不说话；说过一句后至少 10 分钟再看。她头上会一直有只小眼睛。锁屏、睡眠或暂停时自己关掉。不占每天 5 次主动说话。</span><span class="layer-value" id="val-watch"></span></div>
+              <label class="switch"><input type="checkbox" id="sense-watch" /><span></span></label>
+            </div>
+            <div class="row sub">
+              <div class="label">多久看一眼</div>
+              <select class="field" id="watch-minutes">
+                <option value="2">2 分钟</option>
+                <option value="5">5 分钟</option>
+                <option value="10">10 分钟</option>
+                <option value="15">15 分钟</option>
+                <option value="30">30 分钟</option>
+              </select>
+            </div>
+            <div class="row">
+              <div class="label">看画面每天最多花<span class="note" id="vision-spent"></span></div>
+              <select class="field" id="vision-cap">
+                <option value="0.3">$0.3</option>
+                <option value="0.5">$0.5</option>
+                <option value="1">$1</option>
+                <option value="2">$2</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         <div class="section-title">她什么时候提起</div>
@@ -398,7 +447,7 @@
             <textarea class="field never" id="never-sites" rows="5" spellcheck="false"></textarea>
           </div>
         </div>
-        <div class="footnote">无痕窗口一律不看。她只读，不切歌、不点网页、不截图。</div>
+        <div class="footnote">无痕窗口、通话和会议网站一律不看不听。她只读，不切歌、不点网页；只有你让她看、或开着「陪你看」时才截图，截图看完就丢。</div>
 
         <div class="section-title">今天发给 Claude 的</div>
         <div class="group" id="sent-list"></div>

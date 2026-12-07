@@ -81,7 +81,9 @@ export function lifeRules(s: LifeSettings): string {
             app: "对方在用哪个程序、用了多久",
             spotify: s.sense.lyrics ? "Spotify 在放的歌和正唱到哪句" : "Spotify 在放的歌",
             nowPlaying: "电脑上别的播放器在放什么",
-            browser: "浏览器当前标签的标题和网站"
+            browser: "浏览器当前标签的标题和网站",
+            hear: "视频里最近两分钟在说什么（浏览器和 CapCut 的声音在对方电脑上转成的文字）",
+            look: "对方让你看一眼时，屏幕上那个窗口的截图"
         };
         lines.push(
             "",
@@ -89,6 +91,12 @@ export function lifeRules(s: LifeSettings): string {
             `人设卡说你不知道屏幕上开着什么；现在对方允许你知道：${seen.map((l) => what[l]).join("、")}。这一刻的情况写在 <context> 的 <sense> 里，只有它写着的才算数，没写的别猜。`,
             "不用每次都提。像坐在旁边的人，偶尔顺口一句；对方问「这首怎么样」「你看这个」时，你知道指的是什么。不评判对方怎么用电脑，也不借此管东管西（你的权利里写着的事除外，比如催睡）。"
         );
+        if (s.sense.hear) lines.push("视频声音转成的文字是机器听写的，可能有错字、串句，也可能混着歌词；拿不准就别当真，更别逐句复述。");
+        if (s.sense.look) {
+            lines.push(
+                "截图只在附着它的那一句里给你看一次，之后就没有了：看过什么，记得在你自己的话里；别假装还看得到，对方再问就说要再看一眼。看图时说你真实的反应，不用描述整张图，看不清就直说。"
+            );
+        }
     }
     return lines.join("\n");
 }
@@ -239,7 +247,7 @@ export function buildContext(c: TurnContext): string {
     return `<context>\n${lines.join("\n")}\n</context>`;
 }
 
-export type ProactiveReason = "startup" | "return" | "late_night" | "bedtime" | "reminder" | "break" | "share" | "sense";
+export type ProactiveReason = "startup" | "return" | "late_night" | "bedtime" | "reminder" | "break" | "share" | "sense" | "look" | "watch";
 
 /** Why she speaks first, with what the program knows about it */
 export type ProactiveCue =
@@ -251,10 +259,14 @@ export type ProactiveCue =
     | { reason: "break"; kind: "focus_end" | "sit"; minutes: number }
     /** You came back, and she has something from her outing to tell you (doesn't count toward her daily limit) */
     | { reason: "share"; awayMs: number }
-    | { reason: "sense"; what: string };
+    | { reason: "sense"; what: string }
+    /** You pressed 「让她看一眼」: a picture of `what` comes with the message (she always answers) */
+    | { reason: "look"; what: string }
+    /** 陪你看 is on: a picture of `what` every few minutes (she mostly stays quiet) */
+    | { reason: "watch"; what: string };
 
 /** Cues that come from her rights: she has to say something (the program already decided it is time) */
-export const mustSpeak = (cue: ProactiveCue): boolean => cue.reason === "bedtime" || cue.reason === "reminder" || cue.reason === "break";
+export const mustSpeak = (cue: ProactiveCue): boolean => cue.reason === "bedtime" || cue.reason === "reminder" || cue.reason === "break" || cue.reason === "look";
 
 function bedtimeWhy(c: Extract<ProactiveCue, { reason: "bedtime" }>): string {
     const snoozed = c.snoozes > 0 ? `对方已经推迟了 ${c.snoozes} 次。` : "";
@@ -299,6 +311,10 @@ export function proactiveNote(cue: ProactiveCue): string {
             break;
         case "sense":
             return `（对方没有说话。对方${cue.what}（见 <sense>）。你就坐在旁边：真有感而发才说一句，不评头论足，不追问；大多时候不用开口，只回〔静默〕。）`;
+        case "look":
+            return `（对方按了「让她看一眼」，把屏幕上${cue.what}给你看（附图，只给你看这一次）。像被拉过去看一眼的人那样，说一两句你真实的反应；不用描述整张图，也不用夸，看不清就直说。这次一定要开口，不要只回〔静默〕。）`;
+        case "watch":
+            return `（对方没有说话。对方开着「陪你看」，你在旁边陪着。这是对方屏幕上${cue.what}现在的样子（附图，只给你看这一次）。看到真有意思、真想说的才说一句，不解说、不点评每个画面；大多时候不用开口，只回〔静默〕。）`;
     }
     if (mustSpeak(cue)) return `（对方没有说话。${why}这次一定要开口，一两句就好，不要只回〔静默〕。）`;
     return `（对方没有说话。${why}这是你主动开口的时机：想说就说一两句，也可以问问心事里记着的事；不必开口就只回〔静默〕。）`;

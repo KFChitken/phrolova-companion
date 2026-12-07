@@ -38,6 +38,8 @@ export interface ChatHost {
     getInputWindow?: () => BrowserWindow | null;
     /** Bedtime: she walks over to the middle of the screen */
     comeOver?: () => void;
+    /** Her voice service while it runs (what she hears from videos is turned into text by its recogniser) */
+    voice?: () => { url: string; token: string } | null;
     /** Absolute path of the preload script */
     preload: string;
     /** Loads a renderer page (e.g. "chat.html") with a hash into a window */
@@ -156,6 +158,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         takeShare: () => life?.takeShare() ?? null,
         onConsolidated: (extras) => life?.onConsolidated(extras),
         signature: () => life?.signature() ?? null,
+        onImageCost: (usd) => life?.addVisionCost(usd),
         log: (m) => console.log(m)
     });
     core.init();
@@ -171,6 +174,9 @@ export function setupChat(host: ChatHost): ChatFeature {
             return core.proactive(cue, opts);
         },
         busy: () => core.busy(),
+        interrupt: () => core.interrupt("manual"),
+        voice: () => host.voice?.() ?? null,
+        mark: (m) => bubble.mark(m),
         logEvent: (text) => {
             try {
                 memory.appendLog({ t: new Date().toISOString(), role: "event", text });
@@ -295,7 +301,17 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     // ---- IPC ----
 
-    ipcMain.handle("chat:send", (_e, text: string, source: ChatSource, meta?: SendMeta) => core.send(String(text ?? ""), source ?? "pet", meta ?? {}));
+    ipcMain.handle("chat:send", async (_e, text: string, source: ChatSource, meta?: SendMeta) => {
+        const t = String(text ?? "");
+        // 「你看这个」: with pictures on, the window you are using goes with the message
+        let shot: Awaited<ReturnType<LifeFeature["shotFor"]>> = null;
+        try {
+            shot = t.trim() ? ((await life?.shotFor(t)) ?? null) : null;
+        } catch (err) {
+            console.warn("[眼睛] 截图出错：", (err as Error).message);
+        }
+        return core.send(t, source ?? "pet", meta ?? {}, shot ? { shot } : {});
+    });
     ipcMain.on("chat:interrupt", (_e, reason: InterruptReason) => core.interrupt(reason ?? "manual"));
     ipcMain.on("chat:set-context", (_e, ctx: ChatContext | null) => core.setContext(ctx));
     ipcMain.on("chat:playback", (_e, p: Playback) => core.reportPlayback(p));

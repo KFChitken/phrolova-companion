@@ -1,7 +1,10 @@
 // The 「她能看到的」 panel (chat.html#eyes): each layer's switch and what she sees through it right now, the pause,
-// the 「永远不看」 lists, and what went to Claude today.
+// 让她看一眼 and 陪你看, the 「永远不看」 lists, and what went to Claude today.
 import type { CompanionApi } from "../../preload/index";
 import { LAYER_INFO, type LayerView, SENSE_LAYERS, type SenseLayer, type SenseStatus } from "../../shared/sense";
+import { acceleratorFrom, prettyHotkey } from "./hotkey";
+
+const isMac = navigator.userAgent.includes("Mac");
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -92,8 +95,28 @@ export function setupEyes(): void {
         }
         pause.disabled = !anyOn && !s.pausedUntil;
 
-        const noPermission = SENSE_LAYERS.some((l) => s.layers[l].state === "no_permission");
+        const noPermission = (["spotify", "browser"] as SenseLayer[]).some((l) => s.layers[l].state === "no_permission");
         $("perm-row").hidden = !noPermission;
+        const screenMissing = (st.look && s.screen !== "granted" && s.screen !== "unsupported") || s.layers.hear.state === "no_permission";
+        $("screen-row").hidden = !screenMissing;
+        $("screen-note").textContent = st.look && s.screen !== "granted" ? "截图要「屏幕录制」权限；听视频要「仅系统录音」。第一次用时 macOS 会问，也可以先在设置里打开。" : "听视频要「仅系统录音」权限。";
+
+        // 让她看一眼 / 陪你看
+        $("look-box").hidden = !st.look || !s.supported;
+        const hotkey = $<HTMLInputElement>("look-hotkey");
+        if (document.activeElement !== hotkey) hotkey.value = st.lookHotkey ? prettyHotkey(st.lookHotkey, isMac) : "（不用）";
+        const hk = $("hotkey-note");
+        hk.classList.toggle("warn", !s.lookHotkey.ok);
+        hk.textContent = s.lookHotkey.ok ? "点一下再按新的组合键；按退格键就不用快捷键" : "这个快捷键被别的软件占了，换一个吧";
+        $<HTMLButtonElement>("look-now").disabled = !!s.pausedUntil;
+        $<HTMLInputElement>("sense-watch").checked = s.watch.on;
+        $<HTMLInputElement>("sense-watch").disabled = !!s.pausedUntil;
+        $<HTMLSelectElement>("watch-minutes").value = String(s.watch.minutes);
+        $("val-watch").textContent = s.watch.on ? (s.watch.nextAt ? `开着 · 下次大约 ${hhmm(s.watch.nextAt)} 看` : "开着") : "";
+        const cap = $<HTMLSelectElement>("vision-cap");
+        if (!Array.from(cap.options).some((o) => o.value === String(s.vision.capUsd))) cap.add(new Option(`$${s.vision.capUsd}`, String(s.vision.capUsd)));
+        cap.value = String(s.vision.capUsd);
+        $("vision-spent").textContent = `今天看了 ${s.vision.looks} 次，花了 $${s.vision.spentUsd.toFixed(3)}。到了上限就不再看，聊天照常。`;
         $("eyes-permission").textContent = s.launcher
             ? `现在是从「${s.launcher}」启动的，所以 macOS 问的是「${s.launcher}」能不能控制 Spotify 或浏览器；以后打包成 App，才是问弗洛洛自己。`
             : "";
@@ -163,7 +186,32 @@ export function setupEyes(): void {
     neverSites.addEventListener("change", () => apply(sense.setSettings({ neverSites: lines(neverSites.value) })));
 
     $("eyes-pause").addEventListener("click", () => apply(sense.pause(last?.pausedUntil ? 0 : 60)));
-    $("open-privacy").addEventListener("click", () => sense.openPrivacy());
+    $("open-privacy").addEventListener("click", () => sense.openPrivacy("automation"));
+    $("open-screen").addEventListener("click", () => sense.openPrivacy("screen"));
+
+    $("look-now").addEventListener("click", () => void sense.look());
+    $<HTMLInputElement>("sense-watch").addEventListener("change", (e) => apply(sense.watch((e.target as HTMLInputElement).checked)));
+    $<HTMLSelectElement>("watch-minutes").addEventListener("change", (e) => apply(sense.setSettings({ watchMinutes: Number((e.target as HTMLSelectElement).value) })));
+    $<HTMLSelectElement>("vision-cap").addEventListener("change", (e) => apply(sense.setSettings({ visionCapUsd: Number((e.target as HTMLSelectElement).value) })));
+    const hotkey = $<HTMLInputElement>("look-hotkey");
+    hotkey.addEventListener("focus", () => {
+        hotkey.value = "按下新的组合键……";
+    });
+    hotkey.addEventListener("blur", () => {
+        if (last) hotkey.value = last.settings.lookHotkey ? prettyHotkey(last.settings.lookHotkey, isMac) : "（不用）";
+    });
+    hotkey.addEventListener("keydown", (e) => {
+        e.preventDefault();
+        if (e.key === "Escape") return hotkey.blur();
+        if (e.key === "Backspace" || e.key === "Delete") {
+            hotkey.blur();
+            return apply(sense.setSettings({ lookHotkey: "" }));
+        }
+        const accel = acceleratorFrom(e, isMac);
+        if (!accel) return;
+        hotkey.blur();
+        apply(sense.setSettings({ lookHotkey: accel }));
+    });
 
     sense.onStatus(render);
     apply(sense.status());

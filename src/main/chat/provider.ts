@@ -17,6 +17,17 @@ import type { TokenUsage } from "./usage";
 export interface ChatMessage {
     role: "user" | "assistant";
     content: string;
+    /** A picture shown with this message (「让她看一眼」): sent once, then dropped from the history */
+    image?: { mediaType: "image/jpeg" | "image/png"; data: string };
+}
+
+/** The messages as the API takes them: a message with a picture becomes [image, text] */
+export function apiMessages(messages: ChatMessage[]): { role: "user" | "assistant"; content: string | ContentPart[] }[] {
+    return messages.map((m) =>
+        m.image
+            ? { role: m.role, content: [{ type: "image", source: { type: "base64", media_type: m.image.mediaType, data: m.image.data } }, { type: "text", text: m.content }] }
+            : { role: m.role, content: m.content }
+    );
 }
 
 export interface ChatRequest {
@@ -243,7 +254,7 @@ export class AnthropicProvider implements ChatProvider {
                 {
                     model: req.model,
                     system: req.system,
-                    messages: req.messages,
+                    messages: apiMessages(req.messages),
                     output_config: { effort: "low" },
                     // Cache the whole conversation so far, on top of the breakpoints in the system blocks
                     cache_control: { type: "ephemeral" },
