@@ -25,11 +25,11 @@ import {
     type StageCompanion,
     type WorkshopSettings
 } from "../../../shared/workshop";
-import type { Actor, Cast } from "./cast";
+import { type Actor, type Cast, motionKey } from "./cast";
 import type { Combos } from "./combo";
 import type { PoseEditor } from "./editor";
 import { animationPose, faceOnly, motionContent, motionFile, poseFile, readMotion, readPose, sidecarTimeline, withFaces } from "./files";
-import type { StageMedia } from "./media";
+import type { MediaOwner, StageMedia } from "./media";
 import type { Rig } from "./rig";
 import type { WorkshopScene } from "./scene";
 import type { TimelineUi } from "./timelineUi";
@@ -79,6 +79,9 @@ const FILTER_FROM = 24;
 /** Pictures kept in memory (each is a small data: URL) */
 const THUMB_CACHE = 800;
 const FOLDER_KEY = "workshop.libraryFolder";
+
+/** Two dances that are the same one (a camera or song that came with it) */
+const sameMedia = (a: MediaOwner | null, b: MediaOwner | null): boolean => !!a && !!b && a.actor === b.actor && a.motion === b.motion;
 
 /** First few names of a list, for a toast */
 export function nameList(names: string[], max = 6): string {
@@ -784,8 +787,8 @@ export class Library {
             if (quiet) this.note = set.opened.length ? `一起打开了${set.opened.join("、")}` : "";
             else
                 toast(
-                    `正在播放「${f.name}」${came}${failed}${set.stale}：这是别处做的动作，可以播放、拖动进度、「取出这一帧」来改${this.missingNote(lack.bones, lack.morphs)}`,
-                    set.opened.length || set.stale ? 7000 : 5200
+                    `正在播放「${f.name}」${came}${failed}${set.dropped}${set.stale}：这是别处做的动作，可以播放、拖动进度、「取出这一帧」来改${this.missingNote(lack.bones, lack.morphs)}`,
+                    set.opened.length || set.stale || set.dropped ? 7000 : 5200
                 );
             return true;
         } catch (e) {
@@ -823,18 +826,28 @@ export class Library {
     /**
      * What came with a dance in its folder: face files (returned, to play on top), the camera and the music (onto the
      * stage; ones already there from the same file stay as they are, with their settings). `motion`: the dance, whose
-     * own camera is used when the folder has none.
+     * own camera is used when the folder has none; the camera and music then belong to it (on the selected person),
+     * and the ones that came with her dance before go, unless this one brought the same. A camera file opened on its
+     * own (`motion` null) brings ones that belong to no dance.
      */
     private async openSet(
         f: FileData,
         motion: MmdAnimation | null
-    ): Promise<{ faces: { name: string; ref: string; animation: MmdAnimation }[]; opened: string[]; failed: string[]; stale: string }> {
+    ): Promise<{ faces: { name: string; ref: string; animation: MmdAnimation }[]; opened: string[]; failed: string[]; stale: string; dropped: string }> {
         const media = this.deps.media;
         const api = this.deps.api;
         const list = f.companions ?? [];
         const faces: { name: string; ref: string; animation: MmdAnimation }[] = [];
         const opened: string[] = [];
         const failed: string[] = [];
+        const a = this.deps.cast.selected;
+        const owner: MediaOwner | null = motion && a ? { actor: a.id, motion: motionKey(f) } : null;
+        // what she danced before (a different dance): what came with it goes, unless this one brings the same file
+        const before: MediaOwner | null = owner && a?.fileMotion && motionKey(a.fileMotion) !== owner.motion ? { actor: owner.actor, motion: motionKey(a.fileMotion) } : null;
+        /** The same file already on the stage: it goes with this dance now, unless it is someone else's */
+        const adopt = (kind: "camera" | "music", current: { owner: MediaOwner | null } | null): void => {
+            if (owner && current && (!current.owner || current.owner.actor === owner.actor)) media.bind(kind, owner);
+        };
         const read = async (c: StageCompanion): Promise<MmdAnimation | null> => {
             const data = await api.companion(c.ref);
             if (!data) return null;
@@ -852,28 +865,32 @@ export class Library {
             } else failed.push(`表情「${c.name}」`);
         }
         const camera = list.find((x) => x.kind === "camera");
-        if (camera && media.camera?.ref !== camera.ref) {
-            const a = await read(camera);
-            if (a && motionContent(a) === "camera") {
-                media.setCamera(camera.name, a, camera.ref);
+        if (camera && media.camera?.ref === camera.ref) adopt("camera", media.camera);
+        else if (camera) {
+            const anim = await read(camera);
+            if (anim && motionContent(anim) === "camera") {
+                media.setCamera(camera.name, anim, camera.ref, owner);
                 opened.push(`镜头「${camera.name}」`);
             } else failed.push(`镜头「${camera.name}」`);
-        } else if (!camera && motion && motion.cameraTrack.frameNumbers.length > 0) {
-            media.setCamera(`${f.name} 自带的镜头`, motion, null);
+        } else if (motion && motion.cameraTrack.frameNumbers.length > 0) {
+            media.setCamera(`${f.name} 自带的镜头`, motion, null, owner);
             opened.push("它自带的镜头");
         }
         const music = list.find((x) => x.kind === "audio");
-        if (music && media.music?.ref !== music.ref) {
+        if (music && media.music?.ref === music.ref) adopt("music", media.music);
+        else if (music) {
             const data = await api.companion(music.ref);
-            if (data && (await media.setMusic(music.name, music.ref, data, music.ext))) opened.push(`音乐「${music.name}」`);
+            if (data && (await media.setMusic(music.name, music.ref, data, music.ext, owner))) opened.push(`音乐「${music.name}」`);
             else failed.push(`音乐「${music.name}」`);
         }
-        // what is on the stage from before and did not come with this one
+        const gone = before ? media.release(before) : [];
+        const dropped = gone.length ? `；上一个动作带的${gone.map((k) => (k === "camera" ? "镜头" : "音乐")).join("和")}一起去掉了` : "";
+        // what is on the stage from before and did not come with this one (opened on its own, or someone else's dance's)
         const kept: string[] = [];
-        if (motion && media.camera && !camera && !motion.cameraTrack.frameNumbers.length) kept.push(`镜头「${media.camera.name}」`);
-        if (motion && media.music && !music) kept.push(`音乐「${media.music.name}」`);
+        if (motion && media.camera && !sameMedia(media.camera.owner, owner)) kept.push(`镜头「${media.camera.name}」`);
+        if (motion && media.music && !sameMedia(media.music.owner, owner)) kept.push(`音乐「${media.music.name}」`);
         const stale = kept.length ? `（${kept.join("和")}是之前打开的，不要的话在时间轴上点 ×）` : "";
-        return { faces, opened, failed, stale };
+        return { faces, opened, failed, stale, dropped };
     }
 
     async importFile(): Promise<void> {

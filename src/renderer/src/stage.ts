@@ -12,7 +12,9 @@ import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
 import { Scene } from "@babylonjs/core/scene";
 
 import { RegisterMmdOutlineRenderer } from "babylon-mmd/esm/Loader/mmdOutlineRenderer";
+import type { MmdModelSerializationMetadata } from "babylon-mmd/esm/Loader/mmdModelMetadata";
 import { MmdStandardMaterialBuilder } from "babylon-mmd/esm/Loader/mmdStandardMaterialBuilder";
+import { PmxObject } from "babylon-mmd/esm/Loader/Parser/pmxObject";
 import { RegisterPmxLoader } from "babylon-mmd/esm/Loader/pmxLoader";
 import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeModelAnimation";
 import { VmdLoader } from "babylon-mmd/esm/Loader/vmdLoader";
@@ -155,7 +157,7 @@ export async function loadModel(
 ): Promise<void> {
     const materialBuilder = new MmdStandardMaterialBuilder();
     const container = await LoadAssetContainerAsync(toLocalUrl(pmxPath), stage.scene, {
-        pluginOptions: { mmdmodel: { materialBuilder, loggingEnabled: true } }
+        pluginOptions: { mmdmodel: { materialBuilder, loggingEnabled: true, preserveSerializationData: true } }
     });
     container.addAllToScene();
     const mesh = container.meshes[0] as MmdMesh;
@@ -195,6 +197,13 @@ function recordParts(stage: Stage, mesh: MmdMesh): void {
 /** The parts of a freshly loaded model (call before createMmdModel) and the meshes that draw each one */
 export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<string, AbstractMesh[]> } {
     const { materials, meshes, morphs } = mesh.metadata;
+    const meta = mesh.metadata as Partial<MmdModelSerializationMetadata>;
+    const wardrobe = meta.displayFrames?.find((frame) => frame.name === "换装" || frame.englishName === "Wardrobe");
+    const wardrobeMorphs = wardrobe?.frames.filter((frame) => frame.type === PmxObject.DisplayFrame.FrameData.FrameType.Morph)
+        .map((frame) => frame.index);
+    const variantGroups = meta.displayFrames?.filter((frame) => frame.englishName.startsWith("Wardrobe alternatives/"))
+        .map((frame) => frame.frames.filter((entry) => entry.type === PmxObject.DisplayFrame.FrameData.FrameType.Morph)
+            .map((entry) => morphs[entry.index]?.name).filter((name): name is string => !!name));
     const keys = partKeys(materials.map((m) => m.name));
     const partMeshes = new Map<string, AbstractMesh[]>();
     if (materials.length > 1) {
@@ -212,7 +221,8 @@ export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<str
         parts: {
             parts,
             kinds: parts.map((k) => PART_LABEL[classifyMaterial(k)]),
-            switches: findPartSwitches(morphs, keys),
+            switches: findPartSwitches(morphs, keys, wardrobeMorphs),
+            variantGroups,
             unseen: keys.filter((k, i) => partMeshes.has(k) && materials[i]!.alpha === 0)
         }
     };

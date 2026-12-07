@@ -860,13 +860,33 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     m = await media();
     check(!m.playing && m.paused, "pausing pauses the music too");
 
-    // a lip-sync file opened on its own goes on top of what plays (the camera and music from before stay, and it says so)
+    // another motion: the camera and music that came with the dance go with it
     await click(ws.locator('#lib-path .crumb[title="回到「动作」"]'));
     await sleep(800);
     await click(ws.locator('.lib-item[data-name="别处的动作"]'));
     await sleep(2000);
     m = await media();
-    check(m.file === "别处的动作" && m.camera === "camera" && m.toast.includes("之前打开的"), "a motion from elsewhere keeps the stage's camera and music, and says they are from before");
+    check(
+        m.file === "别处的动作" && !m.camera && !m.music && m.toast.includes("上一个动作带的镜头和音乐一起去掉了") && (await ws.locator("#tl-labels .tl-label[data-media]").count()) === 0,
+        `another motion takes the dance's camera and music away with it, and says so (${m.camera}, ${m.music})`
+    );
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-dance-switch.png") });
+    // a camera file opened on its own (the music in its folder comes too) belongs to no dance: it stays
+    await click(ws.locator('.lib-folder[data-path="舞蹈包"]'));
+    await sleep(800);
+    await click(ws.locator('.lib-item[data-file="舞蹈包/camera.vmd"]'));
+    await sleep(2000);
+    await click(ws.locator('#lib-path .crumb[title="回到「动作」"]'));
+    await sleep(800);
+    await click(ws.locator('.lib-item[data-name="测试动作"]'));
+    await sleep(1500);
+    m = await media();
+    check(m.file === null && m.camera === "camera" && m.music === "music", `a camera and music opened on their own stay when she changes to her own keyframes (${m.camera}, ${m.music})`);
+    // a lip-sync file opened on its own goes on top of what plays (the camera and music from before stay, and it says so)
+    await click(ws.locator('.lib-item[data-name="别处的动作"]'));
+    await sleep(2000);
+    m = await media();
+    check(m.file === "别处的动作" && m.camera === "camera" && m.music === "music" && m.toast.includes("之前打开的"), "…and when another motion opens, which says they are from before");
     await click(ws.locator('.lib-folder[data-path="舞蹈包"]'));
     await sleep(800);
     await click(ws.locator('.lib-item[data-file="舞蹈包/face.vmd"]'));
@@ -881,6 +901,16 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     await sleep(500);
     m = await media();
     check(!m.camera && !m.music && m.active === "camera" && (await ws.locator("#tl-labels .tl-label[data-media]").count()) === 0, "× takes the camera and the music away (their rows go)");
+
+    // 「取出这一帧」 ends the dance: its camera and music go too
+    await click(ws.locator('.lib-item[data-file="舞蹈包/dance.vmd"]'));
+    await sleep(2500);
+    m = await media();
+    check(m.file === "dance" && m.camera === "camera" && m.music === "music", "the dance again brings its camera and music");
+    await click(ws.locator("#tl-take"));
+    await sleep(800);
+    m = await media();
+    check(m.file === null && !m.camera && !m.music && !m.following, "「取出这一帧」 ends the dance, and its camera and music go with it");
     if (m.playing) await click(ws.locator("#tl-play"));
 }
 
@@ -996,6 +1026,23 @@ async function groupSmoke(t, ws, { click, sleep }) {
     check(existsSync(join(comboDir, "换组合之前.json")) && s.toast.includes("换组合之前"), "the stage before is kept as 「换组合之前」, and it says so");
     await sleep(1000);
     if (shots) await ws.screenshot({ path: join(shots, "workshop-combo.png") });
+
+    // the camera and music go with the first one's dance: the second changing hers keeps them, the first changing hers does not
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await ws.evaluate(() => window.__workshop.library.goTo(""));
+    await sleep(800);
+    await ws.evaluate(() => window.__workshop.cast.select(window.__workshop.cast.actors[1]));
+    await click(ws.locator('.lib-item[data-name="别处的动作"]'));
+    await sleep(2000);
+    s = await stage();
+    check(s.people[0].file === "dance_A" && s.people[1].file === "别处的动作" && s.camera === "camera" && s.music === "music", "with two dancing, the second one changing her motion keeps the dance's camera and music");
+    await ws.evaluate(() => window.__workshop.cast.select(window.__workshop.cast.actors[0]));
+    await click(ws.locator('.lib-item[data-name="别处的动作"]'));
+    await sleep(2000);
+    s = await stage();
+    check(s.people[0].file === "别处的动作" && !s.camera && !s.music, "…the first one (whose dance brought them) changing hers takes them away");
+    await click(ws.locator('#lib-tabs button[data-kind="combo"]'));
+    await sleep(800);
 
     await click(ws.locator('.lib-item[data-name="换组合之前"]'));
     await ws.waitForFunction(() => window.__workshop.cast.actors.length === 1 && window.__workshop.cast.actors[0].rig, null, { timeout: 60_000 });

@@ -8,11 +8,11 @@ import type { CompanionApi } from "../../../preload/index";
 import { BEFORE_COMBO, type ComboFile, type ComboLink, type ComboOwnFile, type ComboPerson } from "../../../shared/combo";
 import { clonePose, emptyPose } from "../../../shared/pose";
 import { type CastMember, newCastMember, safeFileName, type WorkshopState } from "../../../shared/workshop";
-import type { Cast } from "./cast";
+import { type Actor, type Cast, motionKey } from "./cast";
 import type { PoseEditor } from "./editor";
 import { faceOnly, motionContent, motionFile, poseFile, readMotion, readPose, sidecarTimeline, withFaces } from "./files";
 import { nameList } from "./library";
-import type { StageMedia } from "./media";
+import type { MediaOwner, StageMedia } from "./media";
 import type { WorkshopScene } from "./scene";
 import type { TimelineUi } from "./timelineUi";
 import { toast } from "./ui";
@@ -174,7 +174,7 @@ export class Combos {
             }
         };
         // each one's dance, with her face files on top
-        const dances: MmdAnimation[] = [];
+        const dances: { a: Actor; body: MmdAnimation }[] = [];
         for (const [i, p] of r.combo.people.entries()) {
             const a = cast.actors.find((x) => x.member === members[i]);
             if (!a) {
@@ -187,7 +187,7 @@ export class Combos {
                 missing.push(`「${p.dance.name}」`);
                 continue;
             }
-            dances.push(body);
+            dances.push({ a, body });
             const faces: { name: string; ref: string; animation: MmdAnimation }[] = [];
             for (const f of p.faces) {
                 const anim = await read(f);
@@ -201,20 +201,23 @@ export class Combos {
             );
         }
 
-        // the dance's camera and music, as they were
+        // the dance's camera and music, as they were: they go with the first one's dance (as 「一键分给大家」 gives them)
         const st = r.combo.stage;
+        const first = cast.actors.find((a) => a.fileMotion);
+        const owner: MediaOwner | null = first?.fileMotion ? { actor: first.id, motion: motionKey(first.fileMotion) } : null;
         if (st.camera && "at" in st.camera && "ref" in st.camera.at) {
             const anim = await read(st.camera);
-            if (anim && motionContent(anim) === "camera") media.setCamera(st.camera.name, anim, st.camera.at.ref);
+            if (anim && motionContent(anim) === "camera") media.setCamera(st.camera.name, anim, st.camera.at.ref, owner);
             else missing.push(`镜头「${st.camera.name}」`);
         } else if (st.camera && "own" in st.camera) {
-            const withCamera = dances.find((d) => d.cameraTrack.frameNumbers.length > 0);
-            if (withCamera) media.setCamera(st.camera.name, withCamera, null);
+            const withCamera = dances.find((d) => d.body.cameraTrack.frameNumbers.length > 0);
+            const fm = withCamera?.a.fileMotion;
+            if (withCamera && fm) media.setCamera(st.camera.name, withCamera.body, null, { actor: withCamera.a.id, motion: motionKey(fm) });
         }
         if (media.camera) media.setFollow(st.follow);
         if (st.music && "ref" in st.music.at) {
             const data = await api.companion(st.music.at.ref);
-            if (data && (await media.setMusic(st.music.name, st.music.at.ref, data, st.music.ext ?? ""))) {
+            if (data && (await media.setMusic(st.music.name, st.music.at.ref, data, st.music.ext ?? "", owner))) {
                 media.setOffset(st.offset);
                 media.setMusicOn(st.musicOn);
             } else missing.push(`音乐「${st.music.name}」`);
