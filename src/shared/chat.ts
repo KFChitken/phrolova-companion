@@ -10,7 +10,8 @@ export const ACTIONS = ["点头", "摇头", "歪头", "别过脸", "抬手指挥
 export type Action = (typeof ACTIONS)[number];
 
 /** Where a message came from: the pet's input bar, her home, a voice message on the Mac, or the phone */
-export type ChatSource = "pet" | "home" | "voice" | "phone";
+/** Where a message came from: the pet's input bar, her home, speaking at the Mac, typing on the phone, a video call */
+export type ChatSource = "pet" | "home" | "voice" | "phone" | "call";
 export type InterruptReason = "user_speaking" | "new_message" | "manual";
 /** done = finished; interrupted; budget = daily spending cap reached (a local line was shown);
  *  silent = she chose not to speak first; error = an `error` event came right before */

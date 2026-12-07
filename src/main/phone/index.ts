@@ -9,6 +9,7 @@ import type { ProfileView } from "../../shared/life";
 import { normalizePhone, type PhoneLinkStatus, type PhoneSettings } from "../../shared/phone";
 import type { ChatBridge } from "../chat";
 import { DeviceStore, Pairing } from "./devices";
+import { CallService } from "./call";
 import { avatarKey, flattenBgra } from "./picture";
 import { PhoneServer } from "./server";
 import { Tailscale, type TailscaleReport } from "./tailscale";
@@ -29,6 +30,10 @@ export interface PhoneHost {
     profile?: () => ProfileView | null;
     /** Calls back when she picks another avatar; returns the unsubscribe */
     onProfile?: (cb: () => void) => () => void;
+    /** A model is chosen: a video call has someone to draw */
+    hasModel: () => boolean;
+    /** The pet steps away during a video call */
+    pet: { visible: () => boolean; hide: () => void; show: () => void };
     /** Tests: a stand-in for the tailscale command */
     tailscale?: Tailscale;
 }
@@ -83,7 +88,7 @@ export interface PhoneFeature {
     /** Her voice or listening became ready or stopped */
     voiceChanged: () => void;
     shutdown: () => Promise<void>;
-    test: { status: () => PhoneLinkStatus; port: () => number | null; setEnabled: (on: boolean) => Promise<PhoneLinkStatus> };
+    test: { status: () => PhoneLinkStatus; port: () => number | null; setEnabled: (on: boolean) => Promise<PhoneLinkStatus>; inCall: () => boolean };
 }
 
 /** Only these pages may be opened from the window (Tailscale's download and settings pages) */
@@ -101,6 +106,7 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
     let pairTimer: ReturnType<typeof setTimeout> | null = null;
 
     const avatar = avatarPictures(() => host.profile?.() ?? null);
+    const call = new CallService({ chat: host.chat, preload: host.preload, loadPage: host.loadPage, hasModel: host.hasModel, pet: host.pet, log });
     host.onProfile?.(() => {
         avatar.refresh();
         server.pushStatus();
@@ -111,7 +117,7 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
 
     const server = new PhoneServer({
         backend: {
-            send: (text, meta) => host.chat.send(text, meta),
+            send: (text, meta, via) => host.chat.send(text, meta, via),
             interrupt: () => host.chat.interrupt(),
             subscribe: (cb) => host.chat.subscribe(cb),
             historyDays: () => host.chat.historyDays(),
@@ -128,6 +134,8 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
         devices,
         pairing,
         staticDir: () => host.staticDir,
+        call,
+        canCall: host.hasModel,
         onDevicesChanged: () => {
             // a phone just paired: the code is used up
             if (!pairing.active() && pairTimer) {
@@ -212,6 +220,7 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
 
     async function disable(): Promise<void> {
         stopPairing();
+        call.end();
         const port = ts?.port ?? settings().httpsPort;
         ts = null;
         serverError = null;
@@ -318,8 +327,9 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
             tailscale.cancelWaiting();
             if (blocker !== null) powerSaveBlocker.stop(blocker);
             blocker = null;
+            call.end();
             await server.stop();
         },
-        test: { status, port: () => server.port, setEnabled }
+        test: { status, port: () => server.port, setEnabled, inCall: () => call.active() }
     };
 }

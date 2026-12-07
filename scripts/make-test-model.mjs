@@ -14,7 +14,8 @@
 // wings = a last material 翼 with wings far wider than her and a crown standing tall above her head (the pet window
 // must grow around them, see shared/fit.ts); not with round.
 // chestRig = chest physics like the Snowbreak template: 左胸 / 右胸 simulated, each joined to a body that follows
-// 上半身 with ±45° and no springs, and locked to each other (so "auto" keeps the model's own chest physics).
+// 上半身 with ±45° and no springs, and locked to each other (so "auto" keeps the model's own chest physics); the arms
+// carry bodies the chest ignores (so the app adds the arms pushing the chest).
 // Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--wings] [--chestRig]
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -368,12 +369,27 @@ export function makeTestModel(outPath, opts = {}) {
         w.i32(0); // joints
     } else {
         const at = (name) => bones[bones.findIndex((b) => b.name === name)].pos;
+        const bi = (name) => bones.findIndex((b) => b.name === name);
         // follows 上半身; the two chest bodies hang on it. Nothing collides (mask 0), so only the joints hold them.
+        // The arms carry bodies too (capsules along the limbs, a ball on each hand) that the chest ignores, as many
+        // downloaded models have them: the app lets the forearms and hands push the chest aside.
         const bodies = [
             { name: "上半身", bone: upper, pos: [0, 13, 0], r: 0.9, mode: 0 },
-            { name: "左胸", bone: bones.findIndex((b) => b.name === "左胸"), pos: at("左胸"), r: 0.4, mode: 1 },
-            { name: "右胸", bone: bones.findIndex((b) => b.name === "右胸"), pos: at("右胸"), r: 0.4, mode: 1 }
+            { name: "左胸", bone: bi("左胸"), pos: at("左胸"), r: 0.4, mode: 1 },
+            { name: "右胸", bone: bi("右胸"), pos: at("右胸"), r: 0.4, mode: 1 }
         ];
+        for (const [side, sg] of [["左", 1], ["右", -1]]) {
+            const [sh, el, wr] = ["腕", "ひじ", "手首"].map((n) => at(side + n));
+            const mid = (a, b) => a.map((v, k) => (v + b[k]) / 2);
+            const len = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]));
+            // a capsule's length runs along its local Y: roll it onto the limb, (±cos35°, -sin35°)
+            const roll = (-sg * 125 * Math.PI) / 180;
+            bodies.push(
+                { name: side + "腕", bone: bi(side + "腕"), pos: mid(sh, el), r: 0.45, height: len(sh, el) - 0.9, roll, mode: 0 },
+                { name: side + "ひじ", bone: bi(side + "ひじ"), pos: mid(el, wr), r: 0.35, height: len(el, wr) - 0.7, roll, mode: 0 },
+                { name: side + "手", bone: bi(side + "手首"), pos: wr, r: 0.3, mode: 0 }
+            );
+        }
         w.i32(bodies.length);
         for (const b of bodies) {
             w.text(b.name);
@@ -381,8 +397,8 @@ export function makeTestModel(outPath, opts = {}) {
             w.i32(b.bone);
             w.u8(0); // group
             w.u16(0); // collides with nothing
-            w.u8(0); // sphere
-            w.f32(b.r, 0, 0, ...b.pos, 0, 0, 0);
+            w.u8(b.height ? 2 : 0); // capsule or sphere
+            w.f32(b.r, b.height ?? 0, 0, ...b.pos, 0, 0, b.roll ?? 0);
             w.f32(1, 0.5, 0.5, 0, 0.5); // mass, linear / angular damping, restitution, friction
             w.u8(b.mode);
         }

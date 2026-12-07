@@ -6,6 +6,8 @@
 //   typing on the phone: she answers on the phone only (the pet doesn't show or say it), logged with source phone
 //   typing at the Mac shows up on the phone live; her replies have a ▶ 听 button that plays through the phone service;
 //   自动念 reads the next reply out by itself; a voice message (tap, talk, tap) is heard and sent
+//   a video call: her picture streamed from the Mac and drawn on the phone, the pet steps away, what is said is
+//   heard and answered with her voice and captions, 静音/背景/字幕, hanging up brings the pet back
 //   the sheet lists the days; the switch off: the phone says she is away and keeps the messages; on again: it
 //   reconnects by itself; 解除配对 on the Mac sends the phone back to the pairing screen
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -196,6 +198,83 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await phone.emulateMedia({ colorScheme: "dark" });
     await shot(phone, "chat-dark");
     await phone.emulateMedia({ colorScheme: "light" });
+
+    // ---- a video call: the Mac draws her in a window nobody sees and streams it; the phone shows it and talks ----
+    await phone.waitForSelector("#call-btn:not([hidden])", { timeout: 10_000 });
+    check(true, "the chat's header has a video call button (the Mac has a model to draw)");
+    const petBefore = await hooks("return h.state()");
+    await hooks("h.chat.script(a)", ["〔微笑〕嗯，看得到你那边很安静。〔平静〕我在。"]);
+    await phone.locator("#call-btn").click();
+    await phone.waitForSelector("#call:not([hidden])", { timeout: 5000 });
+    check((await phone.locator("#call-status").textContent()).length > 0, `tapping it opens the call screen (${await phone.locator("#call-status").textContent()})`);
+    const callStats = () => phone.evaluate(() => JSON.parse(JSON.stringify(window.__phoneCall.stats)));
+    let cs = await callStats();
+    for (let i = 0; i < 240 && cs.drawn < 3; i++) {
+        await sleep(500);
+        cs = await callStats();
+    }
+    check(cs.drawn >= 3, `her picture arrives and is drawn on the phone (${cs.codec}, ${cs.video} pictures in, ${cs.drawn} drawn)`);
+    const offered = await phone.evaluate(async () => {
+        const out = [];
+        for (const codec of ["avc1.42E01F", "avc1.4D401F", "vp09.00.10.08", "vp8"]) {
+            const r = await VideoDecoder.isConfigSupported({ codec, codedWidth: 720, codedHeight: 1280 }).catch(() => null);
+            if (r?.supported) out.push(codec);
+        }
+        return out;
+    });
+    check(offered.includes(cs.codec), `the Mac picked a format this phone can show (${cs.codec} of ${offered.join(", ")})`);
+    check(await hooks("return h.phone.inCall()"), "the Mac says a call is on");
+    const petDuring = await hooks("return h.state()");
+    check(petBefore.visible && !petDuring.visible, `the pet steps away during the call (visible ${petBefore.visible} → ${petDuring.visible})`);
+    const drawnPicture = await phone.evaluate(() => {
+        const c = document.getElementById("call-video");
+        const g = c.getContext("2d");
+        // down the middle she stands in front of the background; at the edge, on the same lines, only the background
+        let differ = 0;
+        for (let i = 1; i <= 8; i++) {
+            const y = Math.round((c.height * i) / 9);
+            const mid = g.getImageData(c.width / 2, y, 1, 1).data;
+            const edge = g.getImageData(4, y, 1, 1).data;
+            if (Math.abs(mid[0] - edge[0]) + Math.abs(mid[1] - edge[1]) + Math.abs(mid[2] - edge[2]) > 24) differ++;
+        }
+        return differ;
+    });
+    check(drawnPicture >= 3, `the picture is her in front of a background, not a blank screen (${drawnPicture} of 8 lines differ in the middle)`);
+    await phone.waitForSelector("#call.live", { timeout: 5000 });
+    // the fake microphone repeats a recording: what it says once she is there is heard and sent as the call
+    await phone.waitForFunction(() => window.__phoneCall.stats.sent.length > 0, null, { timeout: 30_000 });
+    await phone.locator("#call-mute").click(); // no more of the recording
+    check((await phone.locator("#call-mute").getAttribute("aria-pressed")) === "true", "静音 mutes the microphone");
+    check((await callStats()).sent[0] === "我在路上了。", "what you say in the call is heard on the Mac and sent");
+    await phone.waitForFunction(() => window.__phoneCall.stats.captions.includes("嗯，看得到你那边很安静。"), null, { timeout: 30_000 });
+    await phone.waitForFunction(() => window.__phoneCall.stats.audio > 2, null, { timeout: 30_000 });
+    cs = await callStats();
+    check(true, `she answers with her voice and captions on the phone (${cs.audio} pieces of sound, captions ${JSON.stringify(cs.captions)})`);
+    await phone.waitForFunction(() => document.getElementById("cap-her").textContent.length > 0, null, { timeout: 15_000 });
+    await shot(phone, "call");
+    const callAsked = JSON.stringify((await hooks("return h.chat.requests()")).at(-1));
+    check(callAsked.includes("视频通话"), "she is told she is on a video call");
+    await phone.locator("#call-bg").click();
+    await sleep(1500);
+    await shot(phone, "call-background");
+    await phone.locator("#call-cc").click();
+    check(await phone.locator("#call").evaluate((el) => el.classList.contains("no-captions")), "字幕 turns the captions off");
+    await phone.locator("#call-cc").click();
+    // she finishes saying it before the call ends, so it is logged
+    await sleep(4000);
+    await phone.locator("#call-end").click();
+    await phone.waitForSelector("#call", { state: "hidden", timeout: 5000 });
+    let stillIn = true;
+    for (let i = 0; i < 20 && stillIn; i++) {
+        await sleep(250);
+        stillIn = await hooks("return h.phone.inCall()");
+    }
+    const petAfter = await hooks("return h.state()");
+    check(!stillIn && petAfter.visible, `hanging up ends the call on the Mac and the pet comes back (in call ${stillIn}, pet visible ${petAfter.visible})`);
+    const callLog = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
+    check(/"text":"我在路上了。","source":"call"|"source":"call"[^\n]*"text":"我在路上了。"/.test(callLog), "the chat log has what was said in the call, marked as the call");
+    await phone.waitForFunction(() => [...document.querySelectorAll(".msg.user .meta")].some((m) => m.textContent.includes("视频通话")), null, { timeout: 10_000 });
+    check(true, "the phone's chat shows the call's conversation afterwards, marked 视频通话");
 
     // ---- the sheet: past days, cost, unpair ----
     await phone.locator("#more").click();

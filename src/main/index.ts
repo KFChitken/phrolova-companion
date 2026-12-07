@@ -1607,6 +1607,8 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage,
         profile: () => chat?.life.profile() ?? null,
+        hasModel: () => !!config.currentModel,
+        pet: { visible: () => !!pet && !pet.isDestroyed() && !hidden, hide: () => hidePet(true), show: showPet },
         onProfile: (cb) => chat?.life.onProfile(cb) ?? (() => undefined),
         tailscale: process.env["PHROLOVA_FAKE_TAILSCALE"] ? new Tailscale({ findCli: () => "/Applications/Tailscale.app/Contents/MacOS/Tailscale", spawn: fakeSpawner() }) : undefined
     });
@@ -1680,7 +1682,8 @@ function exposeForTests(): void {
             open: () => phone?.open(),
             status: () => phone?.test.status(),
             port: () => phone?.test.port(),
-            setEnabled: (on: boolean) => phone?.test.setEnabled(on)
+            setEnabled: (on: boolean) => phone?.test.setEnabled(on),
+            inCall: () => phone?.test.inCall()
         },
         voiceStatus: () => voiceStatus(),
         /** As if the listening shortcut was pressed */

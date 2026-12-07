@@ -36,7 +36,8 @@ function presence(el: HTMLElement, s: ChatStatus, typing = false): void {
     el.append(dot, text);
 }
 /** Where a message was sent from, after its time: typed at the Mac says nothing */
-const sourceNote = (source: string | undefined): string => (source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : "");
+const sourceNote = (source: string | undefined): string =>
+    source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : source === "call" ? " · 视频通话" : "";
 
 const clock = (iso: string): string => {
     const d = new Date(iso);
