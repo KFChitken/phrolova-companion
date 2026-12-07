@@ -335,7 +335,8 @@ try {
     // ---------- the window fits the whole model ----------
     console.log("Fitting the window to the model");
     const wingsPath = join(modelDir, "翼模型.pmx");
-    makeTestModel(wingsPath, { wings: true, legs: true });
+    // with chest physics of its own (wide limits, no springs), so the chest's joints are built MMD's way
+    makeTestModel(wingsPath, { wings: true, legs: true, chestRig: true });
     const wingsConfig = { models: [{ name: "翼模型", path: wingsPath }], currentModel: wingsPath, renderStyle: "mmd" };
     writeFileSync(configPath, JSON.stringify(wingsConfig, null, 2));
     run = await launch();
@@ -350,6 +351,14 @@ try {
         return fitHooks("return h.state()");
     };
     let fitted = await waitForWidth((w) => w > 340);
+    const ownChest = await run.pet.evaluate(() => {
+        const st = window.__phrolova.stage;
+        return { mode: st.chest.mode, joints: st.chest.joints.length, mmd: st.chest.mmdJoints };
+    });
+    check(
+        ownChest.mode === "model" && ownChest.joints === 3 && ownChest.mmd === 3,
+        `a chest with its own physics keeps it, its 3 joints built MMD's way (${ownChest.mode}, ${ownChest.mmd}/${ownChest.joints})`
+    );
     check(fitted.bounds.width > 600 && fitted.bounds.height > 700, `the window grows around the wings and the crown (340x600 → ${fitted.bounds.width}x${fitted.bounds.height})`);
     check((await edgePixels(run.app)) === 0, "nothing is cut off at the window edges");
     // the M preset shows her height (head bone 16 × 1.13) plus 6% in 600 pixels, wings or not

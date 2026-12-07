@@ -30,7 +30,7 @@ import type { ChestMode, ChestStrength } from "../../shared/chest";
 import type { PetFrame } from "../../shared/fit";
 import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
 import { describeRepair, repairPhysics } from "../../shared/physicsRepair";
-import { type ChestSetup, NO_CHEST, prepareChest } from "./chest";
+import { type ChestSetup, NO_CHEST, prepareChest, useMmdChestJoints } from "./chest";
 import { classifyMaterial, PART_LABEL } from "./renderStyle";
 
 RegisterPmxLoader();
@@ -171,6 +171,8 @@ export async function loadModel(
         materialProxyConstructor: MmdStandardMaterialProxy,
         buildPhysics: physics
     });
+    // the chest's own physics, built MMD's way (otherwise a wide chest rig sits lifted while she stands still)
+    if (useMmdChestJoints(model, stage.chest) > 0) console.info(`[弗洛洛] 胸部：${stage.chest.mmdJoints} 个胸部关节按 MMD 原版方式算`);
     stage.mesh = mesh;
     stage.model = model;
     frameCamera(stage);
