@@ -1657,7 +1657,7 @@ function exposeForTests(): void {
         idle: {
             state: () => idle?.test.state(),
             ask: (what: string) => idle?.test.ask(what),
-            setEnv: (env: { idleSec?: number; quiet?: boolean } | null) => idle?.test.setEnv(env),
+            setEnv: (env: { idleSec?: number; quiet?: boolean; hour?: number } | null) => idle?.test.setEnv(env),
             rescan: () => idle?.test.rescan(),
             set: (patch: Partial<AppConfig["idle"]>) => {
                 config.idle = normalizeIdle({ ...config.idle, ...patch });

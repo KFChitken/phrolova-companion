@@ -263,11 +263,11 @@ const idle = {
     onState: (cb: (s: IdleState) => void): void => {
         ipcRenderer.on("idle:state", (_e, s: IdleState) => cb(s));
     },
-    /** Every few seconds: how long the keyboard and mouse have been still, and whether to keep quiet */
     /** Room on the screen around her (px): from her axis to each side of the screen, from her feet to its top */
     room: (): Promise<IdleRoom | null> => ipcRenderer.invoke("idle:room"),
-    onEnv: (cb: (e: { idleSec: number; quiet: boolean }) => void): void => {
-        ipcRenderer.on("idle:env", (_e, e: { idleSec: number; quiet: boolean }) => cb(e));
+    /** Every few seconds: how long the keyboard and mouse have been still, and whether to keep quiet */
+    onEnv: (cb: (e: { idleSec: number; quiet: boolean; hour?: number }) => void): void => {
+        ipcRenderer.on("idle:env", (_e, e: { idleSec: number; quiet: boolean; hour?: number }) => cb(e));
     },
     /** The menu asks for a motion: "gesture", "big" or a motion's id */
     onDo: (cb: (what: string) => void): void => {

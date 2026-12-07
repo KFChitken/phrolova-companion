@@ -569,16 +569,17 @@ try {
         await h("h.idle.set(a)", { stage: true });
         await sleep(1500);
 
-        // on her own: only when you have been away a minute, and not in a meeting
+        // on her own: only when you have been away a minute, and not in a meeting (in the afternoon: late at night
+        // she keeps to quiet gestures, whatever the clock of the machine running this says)
         await idle("i.debug.planner.nextBig = 0");
-        await h("h.idle.setEnv(a)", { idleSec: 5, quiet: false });
+        await h("h.idle.setEnv(a)", { idleSec: 5, quiet: false, hour: 15 });
         await sleep(1500);
         check(!(await playing()).startsWith("act:big") && !(await playing()).includes("conduct"), "while you use the computer she doesn't start dancing");
-        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: true });
+        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: true, hour: 15 });
         await sleep(1500);
         check(!(await playing()).startsWith("act:big") && !(await playing()).includes("conduct"), "in a meeting or focus time she doesn't either");
-        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: false });
-        const own = await waitPlaying((p) => p.startsWith("act:big") || p.includes("builtin:conduct"), 4000);
+        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: false, hour: 15 });
+        const own = await waitPlaying((p) => p.startsWith("act:big") || p.includes("builtin:conduct"), 15_000);
         check(own.startsWith("act:big") || own === "act:builtin:conduct", `you have been away a while: she conducts or dances on her own (${own})`);
         check((await idle("return i.debug.music()")) === null, "without music when she does it on her own");
         await idle("i.interrupt()");
