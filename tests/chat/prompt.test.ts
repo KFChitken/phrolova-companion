@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { buildContext, buildSystem, countSentences, describeLength, proactiveNote, RULES } from "../../src/main/chat/prompt";
+import { buildContext, buildSystem, countSentences, describeLength, lifeRules, proactiveNote, RULES, teasingRule } from "../../src/main/chat/prompt";
+import { DEFAULT_LIFE } from "../../src/shared/life";
 
 const base = {
     now: new Date("2026-12-06T20:00:00"),
@@ -62,6 +63,52 @@ describe("her own judgment", () => {
             recentDiaries: []
         });
         expect(system[1]!.text).toContain("<my_thoughts>\n# 我的心事\n\n- 想问问考试的事\n</my_thoughts>");
-        expect(proactiveNote("startup")).toContain("心事");
+        expect(proactiveNote({ reason: "startup" })).toContain("心事");
+    });
+});
+
+describe("her temper and her rights", () => {
+    it("tells her how to tease, and how freely, by the setting", () => {
+        expect(RULES).toContain("# 你的脾气");
+        expect(RULES).toContain("〔轻笑·别过脸·吐槽〕");
+        expect(RULES).toContain("别过脸");
+        expect(teasingRule("gradual")).toContain("还不熟时");
+        expect(teasingRule("open")).toContain("一开始就放得开");
+        const sys = buildSystem("# 人设", { profile: "", relationship: "", thoughts: "", recentDiaries: [] }, null, { ...DEFAULT_LIFE, teasing: "open" });
+        expect(sys[0]!.text).toContain("一开始就放得开");
+        expect(sys[0]!.text).toContain("# 你能让程序替你做的事");
+    });
+
+    it("lists only the rights that are on", () => {
+        const on = lifeRules({ ...DEFAULT_LIFE, bedtime: { ...DEFAULT_LIFE.bedtime, enabled: true } });
+        expect(on).toContain("提醒=2026-12-08 15:00 交作业");
+        expect(on).toContain("问=");
+        expect(on).toContain("今晚不催");
+        expect(on).toContain("对方定的睡觉时间：工作日 0:30，周末（周五、周六晚上）1:30，催睡是「认真」档");
+        const off = lifeRules({ ...DEFAULT_LIFE, reminders: false });
+        expect(off).not.toContain("提醒=");
+        expect(off).not.toContain("今晚不催");
+        expect(off).toContain("睡觉=0:30");
+        expect(off).toContain("专注=50");
+    });
+
+    it("counts her teasing and adds her life in the context", () => {
+        const ctx = buildContext({ ...base, userChars: 3, recentReplySentences: [1], teased: { count: 2, of: 10 }, life: ["对方正在专注做事。"] });
+        expect(ctx).toContain("你最近 10 次回复里吐槽了对方 2 次。");
+        expect(ctx).toContain("对方正在专注做事。");
+    });
+
+    it("makes her speak for her rights, and says why", () => {
+        const late = proactiveNote({ reason: "bedtime", step: "late", time: "00:30", level: "serious", minutesPast: 20, snoozes: 1 });
+        expect(late).toContain("已经过了睡觉时间（00:30）20 分钟");
+        expect(late).toContain("对方已经推迟了 1 次。");
+        expect(late).toContain("这次一定要开口");
+        expect(late).not.toContain("不必开口");
+        expect(proactiveNote({ reason: "bedtime", step: "last", time: "00:30", level: "strict", minutesPast: 60, snoozes: 0 })).toContain("关掉显示器");
+        expect(proactiveNote({ reason: "reminder", kind: "remind", text: "交作业", at: "2026-12-08T15:00", lateMs: 0 })).toContain("请你在 12月8日 15:00 提醒「交作业」");
+        expect(proactiveNote({ reason: "reminder", kind: "remind", text: "交作业", at: "2026-12-08T15:00", lateMs: 3 * 3600_000 })).toContain("已经晚了约 3 小时");
+        expect(proactiveNote({ reason: "reminder", kind: "ask", text: "面试怎么样", at: "2026-12-08T20:00", lateMs: 0 })).toContain("自然地问一句");
+        expect(proactiveNote({ reason: "break", kind: "sit", minutes: 95 })).toContain("连续用电脑约 95 分钟");
+        expect(proactiveNote({ reason: "return", awayMs: 3600_000 })).toContain("不必开口就只回〔静默〕");
     });
 });

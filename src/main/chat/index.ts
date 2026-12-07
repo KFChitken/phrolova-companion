@@ -14,11 +14,12 @@ import {
     type SendMeta
 } from "../../shared/chat";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
+import { type LifeFeature, setupLife } from "../life";
 import { setupBubble } from "./bubble";
 import { ChatCore } from "./core";
 import { MemoryStore } from "./memory";
 import defaultPersona from "./persona-default.md?raw";
-import { ProactiveScheduler } from "./proactive";
+import { MAX_PER_DAY, ProactiveScheduler } from "./proactive";
 import { AnthropicProvider, type ChatProvider, FakeProvider, testKey } from "./provider";
 import { KeyStore } from "./secrets";
 import { UsageLedger } from "./usage";
@@ -33,6 +34,8 @@ export interface ChatHost {
     isHidden: () => boolean;
     /** Where the chat shortcut opens the input bar instead of the pet (her home, while you are there) */
     getInputWindow?: () => BrowserWindow | null;
+    /** Bedtime: she walks over to the middle of the screen */
+    comeOver?: () => void;
     /** Absolute path of the preload script */
     preload: string;
     /** Loads a renderer page (e.g. "chat.html") with a hash into a window */
@@ -45,6 +48,8 @@ export interface ChatFeature {
     /** Opens the input bar at her feet */
     openInput: () => void;
     shutdown: () => Promise<void>;
+    /** Her rights: bedtime, promises, focus time (the phone listens to `life.onNotice`) */
+    life: LifeFeature;
     /** Tests (PHROLOVA_FAKE_CHAT=1 only): what she answers next, and the requests the fake model got */
     test: { script: (replies: string[]) => void; requests: () => unknown[] };
 }
@@ -90,20 +95,56 @@ export function setupChat(host: ChatHost): ChatFeature {
     // the speech bubble beside her head (its own window, so it never covers her face)
     const bubble = setupBubble(host);
 
-    const windows = new Map<"history" | "settings", BrowserWindow>();
+    type WindowKind = "history" | "settings" | "rights";
+    const windows = new Map<WindowKind, BrowserWindow>();
     const broadcast = (channel: string, payload: unknown): void => {
         for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload);
     };
 
+    // created right below: the core asks it for context lines and hands it the commands in her replies
+    let life: LifeFeature | null = null;
     const core = new ChatCore({
         memory,
         ledger,
         getProvider,
         getSettings: settings,
-        emit: (e: ChatEvent) => broadcast("chat:event", e),
+        emit: (e: ChatEvent) => {
+            broadcast("chat:event", e);
+            life?.onChatEvent(e);
+        },
+        getLife: () => host.getConfig().life,
+        lifeContext: () => life?.context() ?? [],
+        onCommands: (commands) => life?.onCommands(commands),
         log: (m) => console.log(m)
     });
     core.init();
+
+    life = setupLife({
+        getConfig: host.getConfig,
+        saveConfig: host.saveConfig,
+        getPet: host.getPet,
+        // her rights speak even when 主动说话 is off (they have their own switches); hidden, she sends a notification instead
+        speak: (cue, opts) => {
+            if (host.isHidden()) return null;
+            if (opts.count && memory.proactiveCount() >= MAX_PER_DAY) return null;
+            return core.proactive(cue, opts);
+        },
+        busy: () => core.busy(),
+        logEvent: (text) => {
+            try {
+                memory.appendLog({ t: new Date().toISOString(), role: "event", text });
+            } catch (err) {
+                console.warn(`[权利] 写聊天记录失败：${(err as Error).message}`);
+            }
+        },
+        openRights: () => openWindow("rights"),
+        showPet: host.showPet,
+        comeOver: () => host.comeOver?.(),
+        memoryDir,
+        userData,
+        preload: host.preload,
+        loadPage: host.loadPage
+    });
 
     // ---- global shortcut ----
 
@@ -135,14 +176,14 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     // ---- windows ----
 
-    function openWindow(kind: "history" | "settings"): void {
+    function openWindow(kind: WindowKind): void {
         const existing = windows.get(kind);
         if (existing && !existing.isDestroyed()) {
             existing.show();
             existing.focus();
             return;
         }
-        const width = kind === "history" ? 420 : 400;
+        const width = kind === "settings" ? 400 : 420;
         const height = kind === "history" ? 640 : 720;
         const pet = host.getPet();
         let x: number | undefined;
@@ -158,7 +199,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             height,
             x,
             y,
-            title: kind === "history" ? "聊天记录 · 弗洛洛" : "对话设置 · 弗洛洛",
+            title: kind === "history" ? "聊天记录 · 弗洛洛" : kind === "rights" ? "她的权利 · 弗洛洛" : "对话设置 · 弗洛洛",
             useContentSize: true,
             minWidth: 320,
             minHeight: 360,
@@ -214,7 +255,7 @@ export function setupChat(host: ChatHost): ChatFeature {
     ipcMain.on("chat:poke", () => core.notePoke());
     ipcMain.handle("chat:pet-ready", () => {
         const decision = scheduler.startup(proactiveInput());
-        return decision ? core.proactive(decision.reason) : false;
+        return decision ? core.proactive(decision) !== null : false;
     });
     ipcMain.handle("chat:status", () => status());
     ipcMain.handle("chat:set-settings", (_e, patch: Partial<ChatSettings>) => updateSettings(patch ?? {}));
@@ -242,7 +283,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         memory.ensure();
         void shell.openPath(memoryDir);
     });
-    ipcMain.on("chat:open-window", (_e, kind: "history" | "settings") => openWindow(kind === "settings" ? "settings" : "history"));
+    ipcMain.on("chat:open-window", (_e, kind: WindowKind) => openWindow(kind === "settings" || kind === "rights" ? kind : "history"));
     ipcMain.handle("chat:consolidate", () => core.consolidateNow());
 
     // ---- speaking first, and the day changing ----
@@ -253,12 +294,15 @@ export function setupChat(host: ChatHost): ChatFeature {
         enabled: settings().proactive && status().hasKey && !host.isHidden(),
         countToday: memory.proactiveCount(),
         busy: core.busy(),
-        lastChatAt: core.lastChat()
+        lastChatAt: core.lastChat(),
+        // bedtime does the 1 AM line's job when it is on; focus time keeps her quiet
+        lateNight: !host.getConfig().life.bedtime.enabled,
+        quiet: life?.focusing() ?? false
     });
     let lastDay = memory.today();
     const timer = setInterval(() => {
         const decision = scheduler.tick(proactiveInput());
-        if (decision) core.proactive(decision.reason, decision.awayMs);
+        if (decision) core.proactive(decision);
         // A new day (4 AM): fold yesterday's talk into memory
         const today = memory.today();
         if (today !== lastDay) {
@@ -276,6 +320,7 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     return {
         openInput,
+        life,
         test: {
             script: (replies) => void fakeProvider?.replies.splice(0, fakeProvider.replies.length, ...replies),
             requests: () => fakeProvider?.requests ?? []
@@ -306,7 +351,8 @@ export function setupChat(host: ChatHost): ChatFeature {
                         { type: "separator" },
                         { label: `今天花费 $${st.todayUsd.toFixed(2)} · 本月 $${st.monthUsd.toFixed(2)}`, enabled: false }
                     ]
-                }
+                },
+                ...(life?.menuItems() ?? [])
             ];
         },
         shutdown: async () => {
@@ -314,6 +360,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             clearTimeout(startupConsolidation);
             if (registered) globalShortcut.unregister(registered);
             bubble.dispose();
+            life?.dispose();
             await core.shutdown();
         }
     };

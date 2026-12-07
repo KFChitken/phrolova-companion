@@ -127,6 +127,34 @@
       #stt-words { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.5; }
       .msgline { font-size: 12px; margin: 6px 4px 0; }
       .msgline:empty { display: none; }
+
+      /* ---- her rights ---- */
+      #rights { padding: 0 0 18px; }
+      #rights .body { padding: 6px 16px 0; }
+      .field.time { width: 96px; font-family: var(--mono); text-align: center; }
+      .inline { display: flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer; }
+      .proposal {
+        margin: 14px 0 0; padding: 12px; border-radius: 12px; border: 1px solid var(--accent);
+        background: linear-gradient(135deg, rgba(47, 107, 255, 0.08), rgba(25, 181, 255, 0.06));
+      }
+      .proposal-text { font-size: 13px; }
+      .proposal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+      .reminder .when { font: 12px/1.4 var(--mono); color: var(--dim); white-space: nowrap; }
+      .reminder .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+      .reminder .tag { font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+      .focus-buttons { display: flex; gap: 6px; }
+
+      /* ---- the snooze bar at bedtime ---- */
+      html.snooze, html.snooze body { background: transparent; overflow: hidden; }
+      #snooze { padding: 8px; }
+      .snooze-bar {
+        display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-radius: 14px;
+        background: var(--glass); backdrop-filter: blur(18px) saturate(1.6); border: 1px solid var(--line);
+        box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); -webkit-app-region: drag;
+      }
+      .snooze-bar button { -webkit-app-region: no-drag; white-space: nowrap; }
+      .snooze-moon { font-size: 16px; color: var(--accent); }
+      .snooze-text { flex: 1; min-width: 0; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     </style>
   </head>
   <body>
@@ -186,7 +214,7 @@
         <div class="section-title">说话</div>
         <div class="group">
           <div class="row">
-            <div class="label">让她主动说话<span class="note">启动时、你离开 30 分钟回来时、深夜；每天最多 5 次</span></div>
+            <div class="label">让她主动说话<span class="note">启动时、你离开 30 分钟回来时、深夜（开了催睡就交给催睡）；每天最多 5 次。催睡、提醒这些在「她的权利」里另外开关</span></div>
             <label class="switch"><input type="checkbox" id="proactive" /><span></span></label>
           </div>
           <div class="row">
@@ -215,6 +243,7 @@
         </div>
         <div class="msgline" id="hotkey-msg"></div>
         <div class="msgline" id="listen-hotkey-msg"></div>
+        <div class="footnote">催你睡觉、约定和提醒、专注陪伴、她怼不怼你，在 <a id="open-rights">她的权利</a> 里调。</div>
 
         <div class="section-title">花费</div>
         <div class="group">
@@ -238,6 +267,98 @@
           </div>
         </div>
         <div class="msgline" id="memory-msg"></div>
+      </div>
+    </section>
+
+    <section id="rights" hidden>
+      <header>
+        <div class="avatar">弗</div>
+        <div class="who">
+          <div class="name">她的权利</div>
+          <div class="sub" id="rights-sub">她能主动做的事，每一项都能调或关掉</div>
+        </div>
+      </header>
+      <div class="body">
+        <div class="proposal" id="proposal" hidden>
+          <div class="proposal-text" id="proposal-text"></div>
+          <div class="proposal-actions">
+            <button class="btn" id="proposal-no">不用了</button>
+            <button class="btn primary" id="proposal-yes">就这样定</button>
+          </div>
+        </div>
+
+        <div class="section-title">催你睡觉</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">到点催我睡觉<span class="note">睡觉时间前 30 分钟和到点各说一句；她说的话算在今晚的 4 次里，不占白天的主动说话</span></div>
+            <label class="switch"><input type="checkbox" id="bed-on" /><span></span></label>
+          </div>
+          <div class="row bed-detail">
+            <div class="label">工作日<span class="note">周日到周四晚上；早于中午的时间算第二天凌晨</span></div>
+            <input class="field time" id="bed-weekday" type="time" />
+          </div>
+          <div class="row bed-detail">
+            <div class="label">周末<span class="note">周五、周六晚上</span></div>
+            <input class="field time" id="bed-weekend" type="time" />
+          </div>
+          <div class="row bed-detail">
+            <div class="label">有多认真<span class="note" id="bed-level-note"></span></div>
+            <select class="field" id="bed-level"></select>
+          </div>
+          <div class="row bed-detail">
+            <div class="label" id="tonight">今晚</div>
+            <label class="inline small"><input type="checkbox" id="skip-tonight" /> 今晚别管我</label>
+          </div>
+          <div class="row bed-detail">
+            <div class="label">开会时不打扰<span class="note">这些 App 在最前面时她不出声，到点的提醒只发通知；用顿号或逗号隔开</span></div>
+          </div>
+          <div class="row bed-detail">
+            <input class="field" id="quiet-apps" type="text" spellcheck="false" style="flex: 1" />
+          </div>
+        </div>
+        <div class="footnote">屏幕变暗是她盖上的一层半透明窗口，不改系统亮度；推迟或「今晚别管我」马上就去掉。她做不了的事：锁屏、让 Mac 睡眠、关你的 App、删文件、替你发消息、花钱超过上限。</div>
+
+        <div class="section-title">约定和提醒</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">让她记下约定<span class="note">在聊天里说「明天下午三点提醒我交作业」，她记下，到点用她的话提醒你（桌宠 + 通知）。你答应她的事、你要去做的要紧事，她到时候也会问。</span></div>
+            <label class="switch"><input type="checkbox" id="reminders-on" /><span></span></label>
+          </div>
+          <div id="reminder-list"></div>
+        </div>
+
+        <div class="section-title">专注陪伴</div>
+        <div class="group">
+          <div class="row">
+            <div class="label" id="focus-state">没有在专注</div>
+            <div class="focus-buttons" id="focus-buttons"></div>
+          </div>
+          <div class="row">
+            <div class="label">久坐提醒<span class="note">连续用电脑这么久没停（中间没离开 5 分钟），她会让你起来走走；算在每天 5 次主动说话里</span></div>
+            <select class="field" id="sit"></select>
+          </div>
+        </div>
+        <div class="footnote">专注时她不主动说话，你找她照常回；时间到了她会叫你歇一下。在聊天里跟她说「我要专心写一小时」也可以。</div>
+
+        <div class="section-title">她的脾气</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">怼你、笑你<span class="note">你说的话真的可笑或让她无语时，她会直说、笑出来，或者别过脸只回一句「……」。「慢慢放开」= 不熟时最多冷冷一句，熟了才真吐槽。你难过、认真说事、身体不舒服时不会。</span></div>
+            <select class="field" id="teasing">
+              <option value="gradual">慢慢放开（推荐）</option>
+              <option value="open">一开始就放开</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="snooze" hidden>
+      <div class="snooze-bar">
+        <span class="snooze-moon">☾</span>
+        <span class="snooze-text" id="snooze-text">该睡了</span>
+        <button class="btn" id="snooze-later">再给我 15 分钟</button>
+        <button class="btn" id="snooze-skip">今晚别管我</button>
       </div>
     </section>
 

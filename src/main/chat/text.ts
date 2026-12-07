@@ -1,6 +1,7 @@
 // Text handling for replies: cutting the stream into sentences, reading the 〔情绪·动作〕 tags,
 // and making the version of a sentence that the voice should read out.
 import { type Action, type Emotion, isAction, isEmotion } from "../../shared/chat";
+import { cleanDateTime, cleanTime, type LifeCommand } from "../../shared/life";
 
 // ---------- sentences ----------
 
@@ -72,30 +73,78 @@ export interface ParsedSentence {
     goTo: string | null;
     /** True when the reply asks to stay silent (〔静默〕) */
     silent: boolean;
+    /** She is teasing or laughing at you (〔轻笑·吐槽〕), counted so she doesn't do it every time */
+    teased: boolean;
+    /** Things she asked the program to do: keep a reminder, a bedtime, focus time … */
+    commands: LifeCommand[];
 }
 
-const TAG_RE = /[〔【［\[]([^〔〕【】［］\[\]]{1,24})[〕】］\]]/g;
+/** 〔…〕 can hold a reminder, so it may be long; other brackets are ordinary punctuation more often than tags */
+const TAG_RE = /〔([^〔〕]{1,80})〕|[【［\[]([^〔〕【】［］\[\]]{1,24})[】］\]]/g;
+const KEYED = /^(提醒|问|睡觉|专注)[=＝:：]\s*(.+)$/;
+const FLAGS = new Set(["静默", "吐槽", "今晚不催"]);
+
+/** A "key=value" part of a tag as a command, or null when the value makes no sense */
+function readCommand(key: string, value: string, now: Date): LifeCommand | null {
+    if (key === "提醒" || key === "问") {
+        // "2026-12-08 15:00 交作业": the time is the first two words (or one word with a T)
+        const m = value.match(/^(\S+(?:\s+|T)\d{1,2}[:：]\d{2})\s*(.*)$/) ?? value.match(/^(\S+T\d{1,2}[:：]\d{2})\s*(.*)$/);
+        const at = m ? cleanDateTime(m[1]!, now) : null;
+        const text = m?.[2]?.trim().replace(/^[，,：:]\s*/, "") ?? "";
+        if (!at || !text) return null;
+        return { kind: key === "提醒" ? "remind" : "ask", at, text: text.slice(0, 60) };
+    }
+    if (key === "睡觉") {
+        let weekday: string | null = null;
+        let weekend: string | null = null;
+        for (const piece of value.split(/[,，;；\s]+/).filter(Boolean)) {
+            const m = piece.match(/^(工作日|平时|周末)?\s*(\d{1,2}[:：]\d{2})$/);
+            const t = m ? cleanTime(m[2]!) : null;
+            if (!t) continue;
+            if (m![1] === "周末") weekend = t;
+            else if (m![1]) weekday = t;
+            else weekday = weekend = t;
+        }
+        return weekday || weekend ? { kind: "bedtime", weekday, weekend } : null;
+    }
+    if (key === "专注") {
+        const minutes = Number(value.match(/\d+/)?.[0]);
+        return Number.isFinite(minutes) && minutes >= 5 && minutes <= 240 ? { kind: "focus", minutes: Math.round(minutes) } : null;
+    }
+    return null;
+}
 
 /** Reads every tag in a sentence; the first emotion / action / destination found wins */
-export function parseSentence(raw: string, furniture: readonly string[] | null): ParsedSentence {
+export function parseSentence(raw: string, furniture: readonly string[] | null, now: Date = new Date()): ParsedSentence {
     let emotion: Emotion | null = null;
     let action: Action | null = null;
     let goTo: string | null = null;
     let silent = false;
+    let teased = false;
+    const commands: LifeCommand[] = [];
     let sawTag = false;
     const display = raw
-        .replace(TAG_RE, (whole, inner: string) => {
-            const parts = inner
-                .split(/[·・|｜、,，\s]+/)
-                .map((p) => p.trim())
-                .filter(Boolean);
+        .replace(TAG_RE, (whole, long: string | undefined, short: string | undefined) => {
+            const inner = long ?? short ?? "";
+            // A tag's parts are split by "·"; a reminder keeps its own spaces and commas
+            const parts: string[] = [];
+            for (const segment of inner.split(/[·・|｜]+/).map((p) => p.trim()).filter(Boolean)) {
+                if (KEYED.test(segment)) parts.push(segment);
+                else parts.push(...segment.split(/[、,，\s]+/).map((p) => p.trim()).filter(Boolean));
+            }
             // Square brackets are also ordinary punctuation: only treat them as a tag if every part is known
-            const known = parts.filter((p) => isEmotion(p) || isAction(p) || p === "静默" || /^去[=＝:：]/.test(p));
-            if (known.length === 0 || (whole[0] !== "〔" && known.length !== parts.length)) return whole;
+            const known = parts.filter((p) => isEmotion(p) || isAction(p) || FLAGS.has(p) || /^去[=＝:：]/.test(p) || KEYED.test(p));
+            if (known.length === 0 || (long === undefined && known.length !== parts.length)) return whole;
             sawTag = true;
             for (const p of parts) {
+                const keyed = p.match(KEYED);
                 if (p === "静默") silent = true;
-                else if (!emotion && isEmotion(p)) emotion = p;
+                else if (p === "吐槽") teased = true;
+                else if (p === "今晚不催") commands.push({ kind: "skip_tonight" });
+                else if (keyed) {
+                    const c = readCommand(keyed[1]!, keyed[2]!.trim(), now);
+                    if (c) commands.push(c);
+                } else if (!emotion && isEmotion(p)) emotion = p;
                 else if (!action && isAction(p)) action = p;
                 else if (!goTo && /^去[=＝:：]/.test(p)) {
                     const place = p.slice(2).trim();
@@ -106,7 +155,12 @@ export function parseSentence(raw: string, furniture: readonly string[] | null):
         })
         .replace(/\s+/g, " ")
         .trim();
-    return { display: sawTag ? display : raw.trim(), emotion, action, goTo, silent };
+    return { display: sawTag ? display : raw.trim(), emotion, action, goTo, silent, teased, commands };
+}
+
+/** Replies (raw, with tags) in which she was teasing */
+export function teasedIn(raw: string): boolean {
+    return /〔[^〔〕]*吐槽[^〔〕]*〕/.test(raw);
 }
 
 // ---------- the text the voice reads ----------
