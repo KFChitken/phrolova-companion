@@ -902,13 +902,17 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     m = await media();
     check(m.file === "别处的动作" && m.faces.join() === "face" && m.toast.includes("叠在"), "a face-only .vmd goes on top of the motion playing");
 
-    // × takes them away
+    // × takes them away. The rows are drawn again a frame later, and that frame resizes the view (the timeline is a row
+    // shorter), which is slow under software rendering with ambient occlusion on: wait for the rows, not a fixed time.
+    const rowsGo = (selector) =>
+        ws.waitForFunction((sel) => !document.querySelector(sel), selector, { timeout: 15_000, polling: 100 }).catch(() => {});
     await click(label("music").locator('button[data-act="remove"]'));
-    await sleep(800);
+    await rowsGo('#tl-labels .tl-label[data-media="music"]');
     await click(label("camera").locator('button[data-act="remove"]'));
-    await sleep(500);
+    await rowsGo("#tl-labels .tl-label[data-media]");
     m = await media();
-    check(!m.camera && !m.music && m.active === "camera" && (await ws.locator("#tl-labels .tl-label[data-media]").count()) === 0, "× takes the camera and the music away (their rows go)");
+    const rowsLeft = await ws.locator("#tl-labels .tl-label[data-media]").count();
+    check(!m.camera && !m.music && m.active === "camera" && rowsLeft === 0, `× takes the camera and the music away (their rows go) (${m.camera}, ${m.music}, ${m.active}, ${rowsLeft} rows)`);
 
     // 「取出这一帧」 ends the dance: its camera and music go too
     await click(ws.locator('.lib-item[data-file="舞蹈包/dance.vmd"]'));
