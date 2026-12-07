@@ -1058,6 +1058,96 @@ try {
         await history.emulateMedia({ colorScheme: null });
     }
 
+    // ---------- 「她能看到的」: the app you use, Spotify, the browser's tab (a fake Mac) ----------
+    console.log("what she can see");
+    const eyesPromise = run.app.waitForEvent("window");
+    await rights.locator("#open-eyes").click();
+    const eyes = await eyesPromise;
+    run.watch(eyes, "eyes");
+    await eyes.waitForSelector("#eyes:not([hidden])", { timeout: 10_000 });
+    check((await eyes.locator("#eyes-state").innerText()) === "她现在什么都看不到", "every layer is off at first");
+    const fakeMac = {
+        front: { name: "CapCut", bundleId: "com.lemon.lvoverseas", pid: 1 },
+        running: ["com.spotify.client", "com.google.Chrome"],
+        spotify: { ok: true, value: { title: "Lacrimosa", artist: "Mozart", album: "Requiem", durationSec: 190, positionSec: 25, playing: true, id: "spotify:track:1" } },
+        tabs: { "com.google.Chrome": { ok: true, value: { title: "(2) 【4K】小提琴独奏_哔哩哔哩_bilibili", url: "https://www.bilibili.com/video/BV1abc/?spm_id_from=1", private: "no" } } }
+    };
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
+    await eyes.locator('label:has(#layer-app)').click();
+    await eyes.waitForSelector("#eye-intro:not([hidden])", { timeout: 5000 });
+    check((await eyes.locator("#eye-intro-text").innerText()).includes("只有她开口时"), "turning a layer on the first time says what she will know and what goes to Claude");
+    await eyes.locator("#eye-intro-yes").click();
+    for (const layer of ["spotify", "browser"]) {
+        await eyes.locator(`label:has(#layer-${layer})`).click();
+        await eyes.waitForSelector("#eye-intro:not([hidden])", { timeout: 5000 });
+        await eyes.locator("#eye-intro-yes").click();
+        await sleep(200);
+    }
+    const senseConfig = readConfig().life?.sense;
+    check(senseConfig?.app === true && senseConfig?.spotify === true && senseConfig?.browser === true && senseConfig?.nowPlaying === false && senseConfig?.introduced?.length === 3, "the three layers are on and saved");
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac); // the lyrics have arrived by now
+    await eyes.waitForFunction(() => document.getElementById("val-browser")?.textContent?.includes("小提琴独奏"), null, { timeout: 5000 });
+    const values = await eyes.evaluate(() => ["app", "spotify", "browser", "lyric"].map((k) => document.getElementById(`val-${k}`)?.textContent ?? ""));
+    check(values[0].includes("CapCut") && values[1].includes("Lacrimosa") && values[2].includes("bilibili.com") && values[3].includes("Lacrimosa 第"), `the panel shows what she sees right now (${values.join(" | ")})`);
+    check((await eyes.locator("#eyes-state").innerText()).includes("开着"), "the panel says her eyes are open");
+
+    await mainHooks(`h.chat.script(["〔微笑〕……这首我也喜欢。"])`);
+    let reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("你听这首");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
+    let seeReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    let seeUser = seeReq.messages.at(-1).content;
+    check(
+        seeUser.includes("<sense>") && seeUser.includes("正在用：CapCut") && seeUser.includes("Spotify：在放《Lacrimosa》") && seeUser.includes("https://www.bilibili.com/video/BV1abc") && !seeUser.includes("spm_id_from"),
+        `the message to Claude carries what she sees, cleaned (${seeUser.slice(0, 300).replace(/\n/g, " / ")})`
+    );
+    check(seeReq.system[0].text.includes("# 对方允许你看到的"), "her rules say what you allow her to see");
+    await eyes.waitForSelector("#sent-list .sent-item", { timeout: 5000 });
+    check((await eyes.locator("#sent-list .sent-item").first().innerText()).includes("CapCut"), "the panel lists what went to Claude today");
+
+    // the never list: an app she doesn't look at
+    await eyes.locator("#never-apps").fill("1Password\nCapCut");
+    await eyes.locator("#never-apps").dispatchEvent("change");
+    await sleep(300);
+    const hidden = await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
+    check(hidden?.layers.app.state === "hidden" && readConfig().life?.sense?.neverApps?.includes("CapCut"), "an app put on the never list is not seen");
+
+    // pausing: she knows she can't see
+    await eyes.locator("#eyes-pause").click();
+    await eyes.waitForFunction(() => document.getElementById("eyes-state")?.textContent?.includes("暂停到"), null, { timeout: 5000 });
+    await mainHooks(`h.chat.script(["〔平静〕嗯。"])`);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("现在呢");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
+    seeReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    seeUser = seeReq.messages.at(-1).content;
+    check(seeUser.includes("暂时关掉了你的「眼睛」") && !seeUser.includes("Lacrimosa》，"), "paused: the message says she can't see, and nothing else");
+    await eyes.locator("#eyes-pause").click();
+    await eyes.waitForFunction(() => !document.getElementById("eyes-state")?.textContent?.includes("暂停到"), null, { timeout: 5000 });
+    await eyes.locator("#never-apps").fill("1Password");
+    await eyes.locator("#never-apps").dispatchEvent("change");
+    await sleep(300);
+    await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
+    if (shots) {
+        const eyesHeight = await eyes.evaluate(() => document.body.scrollHeight);
+        await run.app.evaluate(({ BrowserWindow }, h) => {
+            BrowserWindow.getAllWindows().find((w) => w.getTitle() === "她能看到的 · 弗洛洛")?.setContentSize(420, h);
+        }, eyesHeight);
+        await sleep(300);
+        for (const theme of ["light", "dark"]) {
+            await eyes.emulateMedia({ colorScheme: theme });
+            await sleep(400);
+            await eyes.screenshot({ path: join(shots, `eyes${theme === "dark" ? "-dark" : ""}.png`) });
+        }
+        await eyes.emulateMedia({ colorScheme: null });
+    }
+    for (const layer of ["app", "spotify", "browser"]) await eyes.locator(`label:has(#layer-${layer})`).click();
+    await sleep(300);
+    check(!["app", "spotify", "browser"].some((l) => readConfig().life?.sense?.[l]), "every layer can be turned off again");
+
     if (shots) {
         const fullHeight = await rights.evaluate(() => document.body.scrollHeight);
         await run.app.evaluate(({ BrowserWindow }, h) => {

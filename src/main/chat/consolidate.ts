@@ -100,7 +100,8 @@ function transcript(entries: LogEntry[]): string {
 export function buildConsolidationRequest(
     memory: MemoryStore,
     entries: LogEntry[],
-    signature: string | null = null
+    signature: string | null = null,
+    listened: string[] = []
 ): { system: SystemBlock[]; user: string; days: string[] } {
     const days = daysOf(entries);
     const diaries = days
@@ -125,6 +126,14 @@ export function buildConsolidationRequest(
         "<current_signature>",
         signature?.trim() || "（还没有签名）",
         "</current_signature>",
+        ...(listened.length
+            ? [
+                  "<music_heard>",
+                  "对方这段时间放过的歌（对方允许你记住）。可以写进日记；常听的、对方说过喜欢的，可以记进「关于你」。不用每首都写。",
+                  ...listened.slice(0, 40).map((l) => `- ${l}`),
+                  "</music_heard>"
+              ]
+            : []),
         `<diaries_to_write days="${days.join(",")}">`,
         diaries,
         "</diaries_to_write>",
@@ -161,7 +170,8 @@ export async function consolidate(
     memory: MemoryStore,
     provider: ChatProvider,
     model: ModelId,
-    signature: string | null = null
+    signature: string | null = null,
+    listened: string[] = []
 ): Promise<{ usage: TokenUsage; extras: ConsolidationExtras } | null> {
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
@@ -171,7 +181,7 @@ export async function consolidate(
         memory.markConsolidated(upTo);
         return null;
     }
-    const req = buildConsolidationRequest(memory, entries, signature);
+    const req = buildConsolidationRequest(memory, entries, signature, listened);
     const { value, usage } = await provider.json<ConsolidationResult>({
         model,
         system: req.system,

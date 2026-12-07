@@ -2,6 +2,8 @@
 // her outings on the web and the avatar and signature she picks for herself. Plain data shared by the main
 // process, the settings window and the tests.
 
+import { DEFAULT_SENSE, normalizeSense, type SenseSettings } from "./sense.ts";
+
 /** The steps of a night: half an hour before, at bedtime, 20 minutes past (notification, dimming), an hour past */
 export type BedtimeStep = "soon" | "now" | "late" | "last";
 
@@ -37,6 +39,8 @@ export interface LifeSettings {
     outings: OutingSettings;
     /** You locked her avatar: she doesn't change it */
     avatarLocked: boolean;
+    /** What she may see of what you are doing (「她能看到的」) */
+    sense: SenseSettings;
 }
 
 /** Models she can browse with (her thoughts on what she read always use the chat model) */
@@ -71,7 +75,8 @@ export const DEFAULT_LIFE: LifeSettings = {
     sitMinutes: 90,
     teasing: "gradual",
     outings: { perDay: 1, when: "away", times: ["18:00", "12:00"], model: "claude-sonnet-5-5", dailyCapUsd: 0.6, forYou: "" },
-    avatarLocked: false
+    avatarLocked: false,
+    sense: DEFAULT_SENSE
 };
 
 export const SIT_CHOICES = [0, 60, 90, 120];
@@ -121,7 +126,8 @@ export function normalizeLife(raw: unknown): LifeSettings {
             dailyCapUsd: Number.isFinite(cap) && cap > 0 ? Math.min(5, Math.round(cap * 100) / 100) : DEFAULT_LIFE.outings.dailyCapUsd,
             forYou: typeof o["forYou"] === "string" ? o["forYou"].trim().slice(0, 200) : ""
         },
-        avatarLocked: r["avatarLocked"] === true
+        avatarLocked: r["avatarLocked"] === true,
+        sense: normalizeSense(r["sense"])
     };
 }
 

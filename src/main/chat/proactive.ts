@@ -30,9 +30,11 @@ export interface ProactiveInput {
     quiet?: boolean;
     /** She has something from today's outing to tell you */
     shareReady?: boolean;
+    /** A new song or video has been on for a while, and you let her bring such things up (「她能看到的」) */
+    sense?: { what: string } | null;
 }
 
-export type ProactiveDecision = Extract<ProactiveCue, { reason: "startup" | "return" | "late_night" | "share" }>;
+export type ProactiveDecision = Extract<ProactiveCue, { reason: "startup" | "return" | "late_night" | "share" | "sense" }>;
 
 export class ProactiveScheduler {
     private startupDone = false;
@@ -88,6 +90,9 @@ export class ProactiveScheduler {
                 return this.fire(i, { reason: "late_night" });
             }
         }
+
+        // Something new on (a song, a video) that she may remark on: counts as one of her openings
+        if (i.sense && active && this.allowed(i)) return this.fire(i, { reason: "sense", what: i.sense.what });
         return null;
     }
 }

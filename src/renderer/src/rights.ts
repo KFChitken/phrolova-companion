@@ -54,6 +54,7 @@ export function setupRights(): void {
     const life = lifeApi();
     $("rights").hidden = false;
     document.title = "她的权利 · 弗洛洛";
+    $("open-eyes").addEventListener("click", () => (window as unknown as { companion: CompanionApi }).companion.sense.openPanel());
 
     const level = $<HTMLSelectElement>("bed-level");
     for (const l of BEDTIME_LEVELS) {
