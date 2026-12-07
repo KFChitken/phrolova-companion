@@ -10,6 +10,7 @@ import type { MmdRuntimeAnimationHandle } from "babylon-mmd/esm/Runtime/mmdRunti
 import { facing, lineUp, type LineUp, MAX_CAST, nextSpot, type Placement, wrapYaw, yawToward } from "../../../shared/cast";
 import type { ChestMode, ChestStrength } from "../../../shared/chest";
 import type { ArmPose } from "../../../shared/config";
+import { cleanPartChoice } from "../../../shared/parts";
 import { clonePose, emptyPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
@@ -334,11 +335,11 @@ export class Cast {
             const r = new Rig(loaded);
             r.autoBlink = s.autoBlink;
             r.gaze = a.member.gaze;
-            r.switchesOn = new Set(s.switchesOn[path] ?? []);
+            const choice = cleanPartChoice(loaded.parts, { switchesOn: s.switchesOn[path], hidden: s.hiddenParts[path] });
+            r.switchesOn = new Set(choice.switchesOn);
             this.deps.scene.place(loaded, a.member.place);
             if (a.member.hidden) loaded.mesh.setEnabled(false);
-            const hidden = new Set(s.hiddenParts[path] ?? []);
-            for (const [key, meshes] of loaded.partMeshes) for (const m of meshes) m.isVisible = !hidden.has(key);
+            r.setHiddenParts(choice.hidden);
 
             let pose: PoseData;
             if (a.member.pose) {

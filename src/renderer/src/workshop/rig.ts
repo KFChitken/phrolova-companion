@@ -57,6 +57,7 @@ export class Rig {
     /** A motion is playing: it moves the bones, the pose is not written */
     playing = false;
     switchesOn = new Set<string>();
+    private hiddenParts = new Set<string>();
     autoBlink = true;
     gaze: Gaze = "fixed";
     /** Where "look at the camera / the mouse / the other one" looks, in the scene */
@@ -121,6 +122,7 @@ export class Rig {
         morph.update = (): void => {
             this.tick();
             original();
+            this.syncPartVisibility();
         };
 
         const c = loaded.chest;
@@ -133,6 +135,19 @@ export class Rig {
                 b.physics = true;
                 b.posable = false;
             }
+        }
+    }
+
+    setHiddenParts(parts: readonly string[]): void {
+        this.hiddenParts = new Set(parts);
+        this.syncPartVisibility();
+    }
+
+    private syncPartVisibility(): void {
+        for (const [key, meshes] of this.loaded.partMeshes) {
+            const shown = !this.hiddenParts.has(key);
+            // A transparent outfit can still write depth and erase the body behind it.
+            for (const mesh of meshes) mesh.isVisible = shown && (mesh.material?.alpha ?? 1) > 0;
         }
     }
 
