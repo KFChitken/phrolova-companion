@@ -5,6 +5,7 @@ import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, MEMORY_MODELS } 
 import { type ChestMode, type ChestStrength, isChestMode, isChestStrength } from "./chest.ts";
 import type { ModelExtent } from "./fit.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
+import { DEFAULT_IDLE, type IdleSettings } from "./idle.ts";
 import { DEFAULT_LIFE, type LifeSettings } from "./life.ts";
 import { DEFAULT_PHONE, type PhoneSettings } from "./phone.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
@@ -21,8 +22,10 @@ export interface AppConfig {
     models: ModelEntry[];
     /** 当前穿的那一套 */
     currentModel: string | null;
-    /** 待机 VMD 动作；为空时用程序自带的呼吸/放下手臂 */
+    /** One standing VMD picked from the menu (the older way; the idle folder's 站着 motions join it) */
     idleMotion: string | null;
+    /** What she does on her own while idle: looking at the mouse, gestures, conducting and dancing (shared/idle.ts) */
+    idle: IdleSettings;
     physics: boolean;
     /** Push her forearms and hands back out when a motion puts them through her body (needs physics on) */
     bodyContact: boolean;
@@ -148,6 +151,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     models: [],
     currentModel: null,
     idleMotion: null,
+    idle: { ...DEFAULT_IDLE },
     physics: true,
     bodyContact: true,
     size: "M",

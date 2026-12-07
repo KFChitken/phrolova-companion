@@ -239,6 +239,10 @@ export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<str
     };
 }
 
+/**
+ * One standing motion on a loop, on its own (the phone call's window; the pet plays her idle motions through
+ * renderer/src/idle.ts).
+ */
 export async function loadIdleMotion(stage: Stage, vmdPath: string): Promise<void> {
     if (!stage.model) return;
     const loader = new VmdLoader(stage.scene);

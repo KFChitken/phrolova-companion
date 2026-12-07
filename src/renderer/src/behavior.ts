@@ -105,7 +105,7 @@ export interface Behavior {
     poke(): void;
     /** Blend her face to an emotion from a reply (平静 = neutral) */
     setEmotion(e: Emotion): void;
-    /** Nod, shake or tilt her head; the actions that need VMD motions are ignored for now */
+    /** Nod, shake, tilt or turn her head away; whole-body actions go to `bodyAction` */
     doAction(a: Action): void;
     /** 嘴巴张开程度 0..1，后面接语音时用 */
     setMouthOpen(v: number): void;
@@ -140,6 +140,10 @@ export interface BehaviorOptions {
     lookAt?: () => Vector3 | null;
     /** Extra poses (the home: walking, sitting, lying), applied after her own each frame */
     poseLayer?: (ctx: PoseContext) => void;
+    /** How much she follows the mouse right now, 0..1 (the pet: only when it comes near; default always) */
+    lookWeight?: () => number;
+    /** 抬手指挥 / 抱臂 / 行礼 in a reply: motions of her whole body (the pet plays them, see idle.ts) */
+    bodyAction?: (a: Action) => void;
 }
 
 export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
@@ -351,6 +355,10 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
             const away = Math.abs(rel) > 1.9;
             targetYaw = away ? 0 : clamp(rel, -0.7, 0.7);
             targetPitch = away ? 0 : clamp(-Math.atan2(dy, reach) * 0.8, -0.35, 0.4);
+            // she keeps to herself unless the mouse comes near her or you talk to her
+            const weight = opts.lookWeight ? clamp(opts.lookWeight(), 0, 1) : 1;
+            targetYaw *= weight;
+            targetPitch *= weight;
         }
         look.yaw += (targetYaw - look.yaw) * 0.08;
         look.pitch += (targetPitch - look.pitch) * 0.08;
@@ -460,7 +468,10 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         },
         doAction(a: Action): void {
             const kind = a === "点头" ? "nod" : a === "摇头" ? "shake" : a === "歪头" ? "tilt" : a === "别过脸" ? "away" : null;
-            if (!kind) return; // 抬手指挥 / 抱臂 / 行礼 need VMD motions (not yet)
+            if (!kind) {
+                opts.bodyAction?.(a); // 抬手指挥 / 抱臂 / 行礼: motions of her whole body
+                return;
+            }
             // away from the side she is looking at now (the mouse), or to her left when she looks straight ahead
             if (kind === "away") awaySide = look.yaw > 0.05 ? -1 : 1;
             actionKind = kind;

@@ -89,6 +89,8 @@ export interface LifeFeature {
     settings: () => LifeSettings;
     /** Focus time: she doesn't speak first on her own */
     focusing: () => boolean;
+    /** A meeting app was in front at the last look (every 30 s; only when meeting apps are listed) */
+    meeting: () => boolean;
     menuItems: () => MenuItemConstructorOptions[];
     /** Everything she tells you outside the bubble (the phone listens here too) */
     onNotice: (listener: (n: LifeNotice) => void) => () => void;
@@ -317,6 +319,7 @@ export function setupLife(host: LifeHost): LifeFeature {
     const turnText = new Map<number, string>();
 
     let ticking = false;
+    let lastMeeting = false;
     async function tick(): Promise<void> {
         if (ticking) return;
         ticking = true;
@@ -324,6 +327,7 @@ export function setupLife(host: LifeHost): LifeFeature {
             const s = settings();
             const app = s.bedtime.quietApps.length ? await frontApp() : null;
             const meeting = !!app && s.bedtime.quietApps.some((q) => q.toLowerCase() === app.toLowerCase());
+            lastMeeting = meeting;
             const now = new Date();
             const idleSec = powerMonitor.getSystemIdleTime();
             engine.tick({ now, idleSec, meeting, busy: host.busy() });
@@ -466,6 +470,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         settings,
         focusing: () => engine.focusing(new Date()),
+        meeting: () => lastMeeting,
         onNotice: (l) => {
             listeners.add(l);
             return () => listeners.delete(l);
