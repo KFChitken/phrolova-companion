@@ -9,11 +9,12 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 
-import { type ClipName, postureOf, type ResolvedPoint, type Vec3 } from "../../../shared/home";
+import { CLIP_NAMES, type ClipName, postureOf, type ResolvedPoint, type Vec3 } from "../../../shared/home";
 import { Activity, type ActivityEvent, defaultDuration, type Goal } from "../../../shared/homeActivity";
 import { createArmPoser } from "../armPose";
 import { attachBehavior, type Behavior } from "../behavior";
 import type { ArmPose } from "../../../shared/config";
+import { centreAt, lowestCentre, walkSpeed } from "./clipInfo";
 import { Mixer } from "./mixer";
 import { createPoser, type PoseAmounts, type Poser } from "./poses";
 import type { Stage } from "../stage";
@@ -33,6 +34,8 @@ export interface HerOptions {
     /** Where she looks when she looks at you (the camera) */
     viewer: () => Vector3;
     start: { pos: Vec3; yaw: number };
+    /** Height of the seat at a sit / piano point (world y), null = not found */
+    seatTop?: (p: ResolvedPoint) => number | null;
 }
 
 export interface Her {
@@ -58,6 +61,10 @@ export interface Her {
     readonly height: number;
     /** Loads the VMD of a "custom" point (once) */
     prepareCustom(path: string): Promise<void>;
+    /** How far in front of a seat she stands before she sits down with her motion file (null = the usual) */
+    approachDistance(kind: ResolvedPoint["kind"]): number | null;
+    /** Where her body is put in the room this frame (moves with the point while she sits down / gets up) */
+    readonly origin: Vec3;
     onEvent(cb: (e: ActivityEvent) => void): void;
 }
 
@@ -89,8 +96,8 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
     const idlePath = opts.clips.idle ?? opts.idleMotion;
     const loads: Promise<unknown>[] = [];
     if (idlePath) loads.push(mixer.add("idle", idlePath, true));
-    const LOOPS: ClipName[] = ["walk", "sitIdle", "lieIdle", "piano"];
-    for (const name of ["walk", "sitDown", "sitIdle", "standUp", "lieDown", "lieIdle", "getUp", "piano"] as ClipName[]) {
+    const LOOPS: ClipName[] = ["walk", "sitIdle", "lieIdle", "piano", "violin"];
+    for (const name of CLIP_NAMES.filter((c) => c !== "idle")) {
         const path = opts.clips[name];
         if (path) loads.push(mixer.add(name, path, LOOPS.includes(name)));
     }
@@ -116,6 +123,8 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
                 return { enter: has("sitDown"), hold: has("piano") ?? has("sitIdle") ?? has("sitDown"), exit: has("standUp") };
             case "lie":
                 return { enter: has("lieDown"), hold: has("lieIdle") ?? has("lieDown"), exit: has("getUp") };
+            case "violin":
+                return { enter: has("violinUp"), hold: has("violin") ?? has("idle"), exit: has("violinDown") };
             case "custom":
                 return { enter: null, hold: p.motion && mixer.has(`custom:${p.motion}`) ? `custom:${p.motion}` : has("idle"), exit: null };
             default:
@@ -123,9 +132,35 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
         }
     };
 
+    // ---- what her motion files do with her body ----
+    // a walk's own pace: she walks a little slower than it, and the clip runs at her speed (no sliding feet)
+    const walkAnim = mixer.animation("walk");
+    const clipWalkSpeed = (walkAnim && walkSpeed(walkAnim)) || null;
+    const herWalkSpeed = clipWalkSpeed ? Math.max(10, Math.min(17, clipWalkSpeed * 0.8)) : 13;
+    // sitting down with a motion file: her hips move back from where she stood onto the seat
+    const startOffset = (clip: string | null): Vec3 => {
+        const a = clip ? mixer.animation(clip) : null;
+        return a ? centreAt(a, "first") : [0, 0, 0];
+    };
+    const endOffset = (clip: string | null): Vec3 => {
+        const a = clip ? mixer.animation(clip) : null;
+        return a ? centreAt(a, "last") : [0, 0, 0];
+    };
+    // how low each sitting clip puts her hips: rest hip height + its lowest センター offset
+    const legBone = stage.model!.runtimeBones.find((b) => b.name === "左足") ?? null;
+    const restLeg = legBone ? legBone.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation().y : poser.hipHeight;
+    const SEATED: ClipName[] = ["sitDown", "sitIdle", "standUp", "piano"];
+    const seatedHips = new Map<string, number>();
+    for (const c of SEATED) {
+        const a = mixer.animation(c);
+        if (a) seatedHips.set(c, restLeg + lowestCentre(a));
+    }
+    const seatCache = new Map<string, number | null>();
+
     const activity = new Activity({
         pos: opts.start.pos,
         yaw: opts.start.yaw,
+        walkSpeed: herWalkSpeed,
         planPath: opts.planPath,
         duration: (p, which) => {
             const c = clipsFor(p)[which];
@@ -133,7 +168,12 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
         }
     });
 
-    const amounts: PoseAmounts = { walk: 0, walkPhase: 0, sit: 0, piano: 0, time: 0, lie: 0 };
+    const amounts: PoseAmounts = { walk: 0, walkPhase: 0, sit: 0, piano: 0, time: 0, lie: 0, drop: 0 };
+    const origin: Vec3 = [...opts.start.pos];
+    const turnY = (v: Vec3, yawDeg: number): Vec3 => {
+        const w = Vector3.TransformNormal(new Vector3(v[0], 0, v[2]), Matrix.RotationY(yawDeg * DEG));
+        return [w.x, 0, w.z];
+    };
     let lookWeight = 1;
     let lyingFor = 0;
     const listeners: ((e: ActivityEvent) => void)[] = [];
@@ -169,7 +209,7 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
     shadow.metadata = { herShadow: true };
 
     function applyTransform(): void {
-        body.position.set(activity.pos[0], activity.pos[1], activity.pos[2]);
+        body.position.set(origin[0], origin[1], origin[2]);
         body.rotation.y = activity.yaw * DEG;
         // lying on her back: head toward where she came from, face up, back resting at the point's height
         lieNode.rotation.x = amounts.lie * (Math.PI / 2);
@@ -177,6 +217,52 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
         lieNode.position.z = amounts.lie * restHead.y * 0.02;
     }
     applyTransform();
+
+    /**
+     * Where her body goes this frame. Built-in poses: where the activity puts her. A sitting / lying motion file
+     * moves her hips itself (back onto the seat, down onto the bed), so her body stays put relative to the seat:
+     * at the start of sitting down her hips are where she stood, at the end on the seat (and the other way round
+     * when she gets up).
+     */
+    function placeBody(phase: string, point: ResolvedPoint | null, clips: ReturnType<typeof clipsFor> | null, into: number): void {
+        const pos = activity.pos;
+        const settling = point && (point.kind === "sit" || point.kind === "piano" || point.kind === "lie");
+        const clip = phase === "enter" ? clips?.enter : phase === "exit" ? clips?.exit : phase === "hold" ? (clips?.enter ?? null) : null;
+        if (!settling || !point || !clip) {
+            origin[0] = pos[0];
+            origin[1] = pos[1];
+            origin[2] = pos[2];
+            return;
+        }
+        const stand = activity.standSpot;
+        const hips = turnY(phase === "exit" ? endOffset(clip) : startOffset(clip), point.yaw);
+        const k = 1 - into;
+        // onto a bed the body rises at the start (she sits on its edge first) and comes down at the very end
+        const ky = point.kind === "lie" ? 1 - ease(Math.min(1, into * 3)) : k;
+        origin[0] = point.pos[0] + (stand[0] - hips[0] - point.pos[0]) * k;
+        origin[1] = point.pos[1] + (stand[1] - point.pos[1]) * ky;
+        origin[2] = point.pos[2] + (stand[2] - hips[2] - point.pos[2]) * k;
+    }
+
+    /** How much lower than her sitting motion she has to sit on this seat (units) */
+    function seatDrop(point: ResolvedPoint): number {
+        if (!opts.seatTop) return 0;
+        const key = `${point.id}:${point.pos.join(",")}`;
+        if (!seatCache.has(key)) seatCache.set(key, opts.seatTop(point));
+        const top = seatCache.get(key);
+        if (top === null || top === undefined) return 0;
+        // the hip joint sits about an eighth of a leg above the seat
+        const want = top - point.pos[1] + restLeg * 0.12;
+        let drop = 0;
+        let weight = 0;
+        for (const [name, w] of mixer.weights()) {
+            const h = seatedHips.get(name);
+            if (h === undefined) continue;
+            drop += (h - want) * w;
+            weight += w;
+        }
+        return weight > 0 ? Math.max(-1.5, Math.min(3, drop / weight)) : 0;
+    }
 
     let last = performance.now();
     let timeScale = 1;
@@ -199,7 +285,7 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
 
             // ---- motion files ----
             if (phase === "walk") {
-                if (mixer.has("walk")) mixer.play("walk", { rate: Math.max(0.6, Math.min(1.4, activity.speed / 13)) });
+                if (mixer.has("walk")) mixer.play("walk", { rate: Math.max(0.5, Math.min(1.4, activity.speed / (clipWalkSpeed ?? 13))) });
                 else mixer.play("idle");
             } else if (phase === "enter" && clips?.enter) {
                 mixer.play(clips.enter, { restart: true });
@@ -227,16 +313,18 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
             amounts.piano = kind === "piano" && !mixer.has("piano") ? (phase === "hold" ? approach(amounts.piano, 1, 3, dt) : into * amounts.piano) : 0;
             const lieFromFile = kind === "lie" && !!clips?.hold && clips.hold !== "idle";
             amounts.lie = kind === "lie" && !lieFromFile ? into : 0;
+            amounts.drop = sitFromFile && point ? seatDrop(point) * into : 0;
+            placeBody(phase, point, clips, into);
 
             // ---- where she looks, and sleep ----
             // she watches you, except lying down, looking out of the window, or with her eyes on the keys
-            const lookAtYou = posture !== "lie" && !((kind === "window" || kind === "piano") && phase === "hold");
+            const lookAtYou = posture !== "lie" && !((kind === "window" || kind === "piano" || kind === "violin") && phase === "hold");
             lookWeight = approach(lookWeight, lookAtYou ? 1 : 0, 3, dt);
             lyingFor = posture === "lie" && phase === "hold" ? lyingFor + dt : 0;
             behavior.setEyesClosed(lyingFor > 4);
 
             applyTransform();
-            shadow.position.set(activity.pos[0], activity.pos[1] + 0.06, activity.pos[2]);
+            shadow.position.set(origin[0], origin[1] + 0.06, origin[2]);
         },
         undefined,
         true
@@ -271,6 +359,9 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
         },
         teleport(pos, yaw) {
             activity.teleport(pos, yaw);
+            origin[0] = pos[0];
+            origin[1] = pos[1];
+            origin[2] = pos[2];
             applyTransform();
             body.computeWorldMatrix(true);
             lieNode.computeWorldMatrix(true);
@@ -292,6 +383,18 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
             // when she lies down her feet are where her hips were; the capsule follows her body either way
             const r = restHead.y * 0.13;
             return { a: [feet.x, feet.y, feet.z], b: [top.x, top.y + r * 0.6, top.z], r };
+        },
+        approachDistance(kind) {
+            // sitting down with a motion file starts where its hips start, in front of the seat
+            if (kind !== "sit") return null;
+            const clip = clipsFor({ kind } as ResolvedPoint).enter;
+            if (!clip) return null;
+            const off = startOffset(clip);
+            const d = Math.hypot(off[0], off[2]);
+            return d > 0.5 ? d : null;
+        },
+        get origin() {
+            return origin;
         },
         async prepareCustom(path) {
             const name = `custom:${path}`;

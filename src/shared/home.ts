@@ -80,6 +80,18 @@ export function normalizeHome(raw: unknown): HomeSettings {
 export const ROOM_FILE = /\.(pmx|glb|gltf)$/i;
 export const MUSIC_FILE = /\.(mp3|m4a|aac|wav|ogg|flac)$/i;
 
+/** Music for the violin is named so; everything else in the music folder is piano music */
+const VIOLIN_MUSIC = /小提琴|violin|viola|fiddle|ヴァイオリン|バイオリン/i;
+
+/** The pieces in the music folder for one instrument (the piano gets everything when nothing is named for it) */
+export function musicFor(files: string[], instrument: "piano" | "violin"): string[] {
+    const name = (f: string): string => f.split(/[\\/]/).pop() ?? f;
+    const violin = files.filter((f) => VIOLIN_MUSIC.test(name(f)));
+    if (instrument === "violin") return violin;
+    const piano = files.filter((f) => !VIOLIN_MUSIC.test(name(f)));
+    return piano.length ? piano : files;
+}
+
 export function fileStem(path: string): string {
     const name = path.split(/[\\/]/).pop() ?? path;
     return name.replace(/\.[^.]+$/, "") || name;
@@ -100,7 +112,10 @@ export const CLIPS = {
     lieDown: ["躺下.vmd", "lie_down.vmd"],
     lieIdle: ["躺着.vmd", "lying.vmd"],
     getUp: ["起床.vmd", "get_up.vmd"],
-    piano: ["弹琴.vmd", "piano.vmd"]
+    piano: ["弹琴.vmd", "piano.vmd"],
+    violinUp: ["举起小提琴.vmd", "violin_up.vmd"],
+    violin: ["拉小提琴.vmd", "violin.vmd"],
+    violinDown: ["放下小提琴.vmd", "violin_down.vmd"]
 } as const;
 export type ClipName = keyof typeof CLIPS;
 export const CLIP_NAMES = Object.keys(CLIPS) as ClipName[];
@@ -123,11 +138,12 @@ export function findClips(files: string[]): Partial<Record<ClipName, string>> {
 
 // ---------- interaction points ----------
 
-export type PointKind = "sit" | "piano" | "lie" | "window" | "stand" | "custom";
+export type PointKind = "sit" | "piano" | "violin" | "lie" | "window" | "stand" | "custom";
 
 export const POINT_KINDS: { id: PointKind; label: string; verb: string; doing: string }[] = [
     { id: "sit", label: "坐", verb: "坐一会儿", doing: "坐在{name}上" },
     { id: "piano", label: "弹琴", verb: "弹一曲", doing: "坐在{name}前弹琴" },
+    { id: "violin", label: "拉小提琴", verb: "拉一曲小提琴", doing: "站在{name}拉小提琴" },
     { id: "lie", label: "躺", verb: "躺一会儿", doing: "躺在{name}上" },
     { id: "window", label: "看窗外", verb: "看看窗外", doing: "站在{name}看外面" },
     { id: "stand", label: "站着", verb: "站在这里", doing: "站在{name}" },
@@ -182,7 +198,7 @@ export interface PlacedFurniture {
     scale: number;
 }
 
-export type LightPresetId = "moon" | "dusk" | "candle" | "day";
+export type LightPresetId = "moon" | "dusk" | "candle" | "day" | "city" | "afternoon" | "film";
 
 export interface Lighting {
     preset: LightPresetId | "custom";
@@ -202,15 +218,51 @@ export interface Lighting {
     fog: number;
     /** Her shadow on the floor, 0–1 */
     shadow: number;
+    // ---- atmosphere ----
+    /** The shadow she casts in the main light's direction (onto the floor, the sofa, the bed), 0–1 */
+    castShadow: number;
+    /** Darker corners, creases and the places where things meet (ambient occlusion), 0–1 */
+    ao: number;
+    /** How brightly the room's glowing surfaces (windows, screens, fireplace, lamps; see RoomLayout.glowing) shine, 0–1 */
+    selfLit: number;
+    /** Background out of focus, she stays sharp (depth of field), 0–1 */
+    dof: number;
+    /** Darker picture edges, 0–1 */
+    vignette: number;
+    /** Film grain, 0–1 */
+    grain: number;
+    /** Film colour: teal shadows and warm highlights, 0–1 */
+    film: number;
+    /** Specks of dust floating in the light, 0–1 */
+    dust: number;
     /** She has her own lights, so her face stays clear however dark the room is */
     separate: boolean;
 }
 
+/** The atmosphere settings that are off in the plain presets */
+const PLAIN = { castShadow: 0, ao: 0, selfLit: 0, dof: 0, vignette: 0, grain: 0, film: 0, dust: 0 };
+
 export const LIGHT_PRESETS: { id: LightPresetId; label: string; lighting: Omit<Lighting, "preset" | "separate"> }[] = [
-    { id: "moon", label: "深夜月光", lighting: { brightness: 0.55, warmth: -0.65, sunAngle: 150, sunHeight: 35, ambient: 0.2, glow: 0.55, fog: 0.25, shadow: 0.6 } },
-    { id: "dusk", label: "黄昏暖光", lighting: { brightness: 1.0, warmth: 0.6, sunAngle: 240, sunHeight: 15, ambient: 0.4, glow: 0.4, fog: 0.12, shadow: 0.55 } },
-    { id: "candle", label: "烛光", lighting: { brightness: 0.6, warmth: 0.9, sunAngle: 60, sunHeight: 25, ambient: 0.15, glow: 0.75, fog: 0.18, shadow: 0.7 } },
-    { id: "day", label: "白天", lighting: { brightness: 1.15, warmth: 0.05, sunAngle: 200, sunHeight: 50, ambient: 0.7, glow: 0.15, fog: 0, shadow: 0.4 } }
+    { id: "moon", label: "深夜月光", lighting: { brightness: 0.55, warmth: -0.65, sunAngle: 150, sunHeight: 35, ambient: 0.2, glow: 0.55, fog: 0.25, shadow: 0.6, ...PLAIN } },
+    { id: "dusk", label: "黄昏暖光", lighting: { brightness: 1.0, warmth: 0.6, sunAngle: 240, sunHeight: 15, ambient: 0.4, glow: 0.4, fog: 0.12, shadow: 0.55, ...PLAIN } },
+    { id: "candle", label: "烛光", lighting: { brightness: 0.6, warmth: 0.9, sunAngle: 60, sunHeight: 25, ambient: 0.15, glow: 0.75, fog: 0.18, shadow: 0.7, ...PLAIN } },
+    { id: "day", label: "白天", lighting: { brightness: 1.15, warmth: 0.05, sunAngle: 200, sunHeight: 50, ambient: 0.7, glow: 0.15, fog: 0, shadow: 0.4, ...PLAIN } },
+    // with atmosphere: real shadows, darker corners, glowing windows, a film look
+    {
+        id: "city",
+        label: "城市夜景",
+        lighting: { brightness: 0.8, warmth: 0.55, sunAngle: 210, sunHeight: 40, ambient: 0.15, glow: 0.75, fog: 0.12, shadow: 0.45, castShadow: 1, ao: 0.7, selfLit: 1, dof: 0.5, vignette: 0.65, grain: 0.15, film: 0.4, dust: 0.5 }
+    },
+    {
+        id: "afternoon",
+        label: "午后阳光",
+        lighting: { brightness: 1.2, warmth: 0.7, sunAngle: 230, sunHeight: 28, ambient: 0.35, glow: 0.55, fog: 0.1, shadow: 0.25, castShadow: 1, ao: 0.6, selfLit: 0.2, dof: 0.3, vignette: 0.3, grain: 0.06, film: 0.2, dust: 0.5 }
+    },
+    {
+        id: "film",
+        label: "电影感",
+        lighting: { brightness: 0.85, warmth: 0.25, sunAngle: 120, sunHeight: 18, ambient: 0.2, glow: 0.6, fog: 0.1, shadow: 0.4, castShadow: 1, ao: 0.8, selfLit: 0.6, dof: 0.7, vignette: 0.8, grain: 0.35, film: 1, dust: 0.2 }
+    }
 ];
 
 export function presetLighting(id: LightPresetId, separate = true): Lighting {
@@ -221,7 +273,7 @@ export function presetLighting(id: LightPresetId, separate = true): Lighting {
 export const DEFAULT_LIGHTING: Lighting = presetLighting("dusk");
 
 /** Slider ranges in the lighting panel */
-export const LIGHT_SLIDERS: { key: keyof Omit<Lighting, "preset" | "separate">; label: string; min: number; max: number; step: number }[] = [
+export const LIGHT_SLIDERS: { key: keyof Omit<Lighting, "preset" | "separate">; label: string; min: number; max: number; step: number; group?: string }[] = [
     { key: "brightness", label: "亮度", min: 0.3, max: 1.8, step: 0.01 },
     { key: "warmth", label: "冷暖", min: -1, max: 1, step: 0.01 },
     { key: "sunAngle", label: "主光方向", min: 0, max: 360, step: 1 },
@@ -229,7 +281,16 @@ export const LIGHT_SLIDERS: { key: keyof Omit<Lighting, "preset" | "separate">; 
     { key: "ambient", label: "环境光", min: 0, max: 1, step: 0.01 },
     { key: "glow", label: "光晕", min: 0, max: 1, step: 0.01 },
     { key: "fog", label: "雾", min: 0, max: 1, step: 0.01 },
-    { key: "shadow", label: "她的影子", min: 0, max: 1, step: 0.01 }
+    { key: "shadow", label: "她的影子", min: 0, max: 1, step: 0.01 },
+    // atmosphere
+    { key: "castShadow", label: "投影", min: 0, max: 1, step: 0.01, group: "氛围" },
+    { key: "ao", label: "角落暗影", min: 0, max: 1, step: 0.01, group: "氛围" },
+    { key: "selfLit", label: "窗和屏幕发光", min: 0, max: 1, step: 0.01, group: "氛围" },
+    { key: "dof", label: "背景虚化", min: 0, max: 1, step: 0.01, group: "氛围" },
+    { key: "vignette", label: "暗角", min: 0, max: 1, step: 0.01, group: "氛围" },
+    { key: "grain", label: "胶片颗粒", min: 0, max: 1, step: 0.01, group: "氛围" },
+    { key: "film", label: "电影色调", min: 0, max: 1, step: 0.01, group: "氛围" },
+    { key: "dust", label: "浮尘", min: 0, max: 1, step: 0.01, group: "氛围" }
 ];
 
 export function normalizeLighting(raw: unknown): Lighting {
@@ -255,10 +316,12 @@ export interface RoomLayout {
     points: InteractionPoint[];
     furniture: PlacedFurniture[];
     lighting: Lighting;
+    /** Room materials that give off light (windows, screens, a fireplace, lamps): they shine with Lighting.selfLit */
+    glowing: string[];
 }
 
 export function emptyLayout(room: string): RoomLayout {
-    return { version: 1, room, door: null, points: [], furniture: [], lighting: { ...DEFAULT_LIGHTING } };
+    return { version: 1, room, door: null, points: [], furniture: [], lighting: { ...DEFAULT_LIGHTING }, glowing: [] };
 }
 
 const vec = (v: unknown, fallback: Vec3 = [0, 0, 0]): Vec3 =>
@@ -325,6 +388,12 @@ export function normalizeLayout(raw: unknown, room: string): RoomLayout {
         }
     }
     out.lighting = normalizeLighting(r["lighting"]);
+    if (Array.isArray(r["glowing"])) {
+        for (const g of r["glowing"]) {
+            const name = str(g);
+            if (name && name.length <= 200 && !out.glowing.includes(name) && out.glowing.length < 200) out.glowing.push(name);
+        }
+    }
     return out;
 }
 
@@ -397,25 +466,27 @@ export interface ResolvedPoint {
     yaw: number;
     box: PointBox;
     motion: string | null;
+    /** The piece of furniture it belongs to (a violin point: the violin she picks up) */
+    furniture?: string | null;
 }
 
 export function resolvePoint(p: InteractionPoint, layout: Pick<RoomLayout, "furniture">): ResolvedPoint {
     const f = p.furniture ? layout.furniture.find((x) => x.id === p.furniture) : undefined;
     const pos = f ? toWorld(f, p.pos) : ([...p.pos] as Vec3);
     const yaw = f ? wrap180(p.yaw + f.yaw) : p.yaw;
-    return { id: p.id, name: p.name, kind: p.kind, pos, yaw, box: p.box, motion: p.motion };
+    return { id: p.id, name: p.name, kind: p.kind, pos, yaw, box: p.box, motion: p.motion, furniture: f ? f.id : null };
 }
 
 /** How far in front of a point she stands before she sits down */
-export const APPROACH_DISTANCE: Record<PointKind, number> = { sit: 7, piano: 7, lie: 3, window: 0, stand: 0, custom: 0 };
+export const APPROACH_DISTANCE: Record<PointKind, number> = { sit: 7, piano: 7, violin: 0, lie: 3, window: 0, stand: 0, custom: 0 };
 
 /**
  * Where she may stand before she settles into a point, best first (the home picks the first she can walk to;
  * the nav mesh may move it a little). A sofa from the front, a piano bench from behind (the keys are in front
  * of her), a bed from either side or its foot end.
  */
-export function approachSpots(p: { kind: PointKind; pos: Vec3; yaw: number; box?: PointBox }): Vec3[] {
-    const d = APPROACH_DISTANCE[p.kind];
+export function approachSpots(p: { kind: PointKind; pos: Vec3; yaw: number; box?: PointBox }, distance?: number): Vec3[] {
+    const d = distance ?? APPROACH_DISTANCE[p.kind];
     if (p.kind === "lie") {
         const box = p.box ?? defaultBox("lie");
         const side = box.size[0] / 2 + d;
@@ -504,6 +575,8 @@ export function kindWeight(kind: PointKind, hour: number): number {
             return night ? 3 : 1;
         case "piano":
             return afternoon ? 4 : night ? 0.5 : 1;
+        case "violin":
+            return afternoon || night ? 2 : 1;
         case "sit":
             return afternoon ? 1.5 : 1;
         case "stand":

@@ -3,12 +3,14 @@
 // you are at home the desktop pet steps aside; swiping to another desktop takes her along as the pet (when
 // "followOut" is on), swiping back she walks in through the door again.
 // Rooms and furniture stay on this computer (never in the app or the repository). Each room has a layout file
-// in userData/rooms/ with its interaction points, placed furniture, door and lighting.
+// in userData/rooms/ with its interaction points, placed furniture, door and lighting. A room may come with a
+// suggested layout beside it ("<room>.home.json", furniture paths relative to the room's folder): it is used
+// until something is marked, and the layout mode can switch to it.
 import { app, BrowserWindow, dialog, ipcMain, Menu, type MenuItemConstructorOptions, screen, systemPreferences } from "electron";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { AppConfig } from "../shared/config";
 import {
@@ -49,6 +51,8 @@ export interface HomeState {
     /** Piano pieces she may play */
     music: string[];
     platform: NodeJS.Platform;
+    /** The room came with a suggested layout (and the one in use is not it) */
+    suggested: boolean;
 }
 
 export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "vmd";
@@ -94,12 +98,50 @@ export function layoutFile(room: string): string {
     return join(app.getPath("userData"), "rooms", `${id}.json`);
 }
 
-export function readLayout(room: string): RoomLayout {
+/** The layout that may come with a room: "<room>.home.json" in the room's folder */
+export function suggestedFile(room: string): string {
+    return join(dirname(room), `${fileStem(room)}.home.json`);
+}
+
+/** The room's suggested layout, its furniture paths made absolute (null when it has none) */
+export function readSuggested(room: string): RoomLayout | null {
+    let raw: unknown;
     try {
-        return normalizeLayout(JSON.parse(readFileSync(layoutFile(room), "utf8")), room);
+        raw = JSON.parse(readFileSync(suggestedFile(room), "utf8"));
     } catch {
-        return normalizeLayout(null, room);
+        return null;
     }
+    if (raw && typeof raw === "object" && Array.isArray((raw as { furniture?: unknown }).furniture)) {
+        for (const f of (raw as { furniture: unknown[] }).furniture) {
+            const item = f as { path?: unknown };
+            if (item && typeof item.path === "string" && !isAbsolute(item.path)) item.path = resolve(dirname(room), item.path);
+        }
+    }
+    return normalizeLayout(raw, room);
+}
+
+const marked = (l: RoomLayout): boolean => l.points.length > 0 || l.furniture.length > 0 || !!l.door;
+
+export function readLayout(room: string): RoomLayout {
+    let saved: RoomLayout | null = null;
+    let savedGlowing = false;
+    try {
+        const raw: unknown = JSON.parse(readFileSync(layoutFile(room), "utf8"));
+        saved = normalizeLayout(raw, room);
+        savedGlowing = !!raw && typeof raw === "object" && "glowing" in raw;
+    } catch {
+        saved = null;
+    }
+    // nothing marked yet: start from the layout that came with the room (keeping a lighting already chosen)
+    const suggested = readSuggested(room);
+    if (!saved || !marked(saved)) {
+        if (suggested && marked(suggested)) return saved ? { ...suggested, lighting: saved.lighting } : suggested;
+    }
+    if (!saved) return normalizeLayout(null, room);
+    // what glows is part of the room, not of where things are: a layout saved before glowing surfaces could be
+    // marked takes them from the room's own layout
+    if (!savedGlowing && suggested) saved.glowing = [...suggested.glowing];
+    return saved;
 }
 
 function writeLayout(layout: RoomLayout): void {
@@ -144,7 +186,9 @@ export function setupHome(host: HomeHost): HomeFeature {
         const music = listDir(home().musicFolder)
             .filter((f) => MUSIC_FILE.test(f))
             .map((f) => join(home().musicFolder!, f));
-        return { config: config(), room, layout, clips, music, platform: process.platform };
+        const suggested = room ? readSuggested(room.path) : null;
+        const same = !!suggested && !!layout && JSON.stringify({ ...suggested, lighting: null }) === JSON.stringify({ ...layout, lighting: null });
+        return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same };
     }
 
     function roots(): string[] {
@@ -379,6 +423,17 @@ export function setupHome(host: HomeHost): HomeFeature {
         const layout = normalizeLayout(raw, room.path);
         layoutCache = layout;
         writeLayout(layout);
+    });
+    // the layout mode's "use the room's own layout": its points, furniture and door replace the marked ones
+    ipcMain.on("home:use-suggested", (e) => {
+        const room = currentRoom();
+        if (!fromHome(e) || !room) return;
+        const suggested = readSuggested(room.path);
+        if (!suggested) return;
+        const layout = { ...suggested, lighting: readLayout(room.path).lighting };
+        layoutCache = layout;
+        writeLayout(layout);
+        win?.webContents.reload();
     });
     ipcMain.handle("home:set-settings", (e, patch: Partial<HomeSettings>) => {
         if (!fromHome(e) || !patch || typeof patch !== "object") return home();

@@ -158,6 +158,8 @@ const home = {
     /** Settings, the room, its layout, her motion files and piano pieces */
     getState: (): Promise<HomeState | null> => ipcRenderer.invoke("home:get-state"),
     saveLayout: (layout: RoomLayout): void => ipcRenderer.send("home:save-layout", layout),
+    /** Replaces the marked points, furniture and door with the room's own suggested layout, and reloads */
+    useSuggested: (): void => ipcRenderer.send("home:use-suggested"),
     setSettings: (patch: Partial<HomeSettings>): Promise<HomeSettings> => ipcRenderer.invoke("home:set-settings", patch),
     /** Open a file / folder dialog; resolves to the path (null = cancelled) */
     pick: (kind: HomePick): Promise<string | null> => ipcRenderer.invoke("home:pick", kind),

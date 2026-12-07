@@ -1397,6 +1397,25 @@ try {
     check(JSON.parse(readFileSync(layoutFile, "utf8")).lighting?.preset === "day", "the lighting is saved with the room");
     if (shots) await homePage.screenshot({ path: join(shots, "home-day.png") });
 
+    // atmosphere: a surface marked as glowing, then a preset with shadows, corners, glow, blur and dust; and back
+    const glowName = await homePage.evaluate(() => window.__home.room.meshes.find((m) => m.material)?.material.name ?? null);
+    await homePage.evaluate((name) => window.__home.layoutMode.test.toggleGlow(name), glowName);
+    await homePage.locator("#btn-settings").click();
+    await homePage.locator('#light-presets button[data-preset="city"]').click();
+    await sleep(2500);
+    const atmo = await homePage.evaluate(() => window.__home.lighting.active);
+    check(atmo.shadows && atmo.ao && atmo.dof && atmo.dust && atmo.glowing >= 1 && atmo.glowLights >= 1, `城市夜景 turns the atmosphere on (${JSON.stringify(atmo)})`);
+    const city = await homePixels();
+    check(city.mean > 3, `the room still draws with the atmosphere on (mean ${city.mean.toFixed(0)})`);
+    if (shots) await homePage.screenshot({ path: join(shots, "home-city.png") });
+    await homePage.locator('#light-presets button[data-preset="day"]').click();
+    await sleep(1500);
+    const plain = await homePage.evaluate(() => window.__home.lighting.active);
+    check(!plain.shadows && !plain.ao && !plain.dof && !plain.dust && plain.glowing === 0 && plain.glowLights === 0, "白天 turns it all off again");
+    await homePage.locator("#settings-close").click();
+    await sleep(1200);
+    check(JSON.stringify(JSON.parse(readFileSync(layoutFile, "utf8")).glowing) === JSON.stringify([glowName]), "the glowing surface is saved with the room");
+
     // swiping to another desktop: she comes along as the pet and the home stops drawing; swiping back she walks in
     const frameId = () => homePage.evaluate(() => window.__home.stage.scene.getFrameId());
     await homeHooks("h.home.away()");

@@ -1,6 +1,6 @@
 // The home's settings panel (设置): lighting (presets and sliders, saved with the room), picture quality, and what
 // she does (walking about on her own, following you out, her motion files, piano pieces).
-import { CLIP_NAMES, type ClipName, type HomeSettings, LIGHT_PRESETS, LIGHT_SLIDERS, type Lighting, presetLighting } from "../../../shared/home";
+import { CLIP_NAMES, type ClipName, type HomeSettings, LIGHT_PRESETS, LIGHT_SLIDERS, type Lighting, musicFor, presetLighting } from "../../../shared/home";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -13,7 +13,10 @@ const CLIP_LABELS: Record<ClipName, string> = {
     lieDown: "躺下",
     lieIdle: "躺着",
     getUp: "起床",
-    piano: "弹琴"
+    piano: "弹琴",
+    violinUp: "举起小提琴",
+    violin: "拉小提琴",
+    violinDown: "放下小提琴"
 };
 
 export interface SettingsHost {
@@ -59,7 +62,20 @@ export function setupSettings(host: SettingsHost): SettingsPanel {
     }
     const sliders = $("light-sliders");
     const inputs = new Map<string, { input: HTMLInputElement; value: HTMLElement }>();
+    let group: string | undefined;
     for (const s of LIGHT_SLIDERS) {
+        if (s.group && s.group !== group) {
+            const h = document.createElement("h4");
+            h.textContent = s.group;
+            sliders.appendChild(h);
+            if (s.group === "氛围") {
+                const note = document.createElement("div");
+                note.className = "note";
+                note.textContent = "投影、角落暗影、虚化越多越吃显卡；卡的话先关这几个。窗和屏幕发光要先在「布置 → 标发光的东西」里点出来。";
+                sliders.appendChild(note);
+            }
+        }
+        group = s.group;
         const row = document.createElement("div");
         row.className = "slider";
         const label = document.createElement("span");
@@ -130,7 +146,10 @@ export function setupSettings(host: SettingsHost): SettingsPanel {
         $("her-motions-status").textContent = !h.motionFolder
             ? "还没选。没有动作文件时，她用程序自带的简单姿势走路、坐下和躺下。"
             : `${h.motionFolder}\n找到：${found.join("、") || "（没有）"}${missing.length ? `；没有：${missing.join("、")}（用自带姿势代替）` : ""}`;
-        $("her-music-status").textContent = !h.musicFolder ? "还没选。她弹琴时只有动作，没有声音。" : `${h.musicFolder}\n${host.music().length} 首`;
+        const violin = musicFor(host.music(), "violin").length;
+        $("her-music-status").textContent = !h.musicFolder
+            ? "还没选。她弹琴、拉小提琴时只有动作，没有声音。文件名带「小提琴」或 violin 的曲子在她拉小提琴时放，其余在弹钢琴时放。"
+            : `${h.musicFolder}\n钢琴 ${musicFor(host.music(), "piano").length} 首，小提琴 ${violin} 首${violin ? "" : "（文件名带「小提琴」或 violin 的才算）"}`;
     }
 
     function toggle(on = !open): void {
