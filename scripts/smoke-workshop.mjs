@@ -1747,6 +1747,18 @@ export async function bundleSmoke(t, ws, { click, sleep }) {
         await click(ws.locator("#lib-view"));
         await sleep(500);
     }
+    // back to one person standing still, for what comes next
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+        w.media.clearMusic();
+        w.media.clearCamera();
+        for (const a of w.cast.actors) w.timeline.stopFileMotion(a);
+        for (const a of w.cast.actors.slice(1)) w.cast.remove(a, true);
+        w.cast.select(w.cast.actors[0]);
+        w.cast.setPlace(w.cast.actors[0], { x: 0, z: 0, yaw: 0 }, true);
+    });
+    await sleep(1500);
 }
 
 export { cameraVmd, dancerVmd, faceVmd, wav };
