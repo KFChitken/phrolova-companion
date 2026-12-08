@@ -527,7 +527,7 @@
         <div class="section-title">上网逛逛</div>
         <div class="group">
           <div class="row">
-            <div class="label">多久去一次<span class="note">她照着「我的爱好」上网搜几样东西、读几页，记成笔记；挑最多一件，等你回来或晚上跟你说，聊天记录里附链接。</span></div>
+            <div class="label">多久去一次<span class="note">她照着「我的爱好」和她自己说想看的上网搜几样东西、读几页，记成笔记；也可能去看网上的人怎么说她。挑最多一件，等你回来或晚上跟你说，聊天记录里附链接。</span></div>
             <select class="field" id="out-per-day">
               <option value="0">暂停</option>
               <option value="1">每天 1 次（推荐）</option>
@@ -560,6 +560,10 @@
             <input class="field" id="for-you" type="text" maxlength="200" spellcheck="false" placeholder="比如：附近的古典音乐会、后摇" />
           </div>
           <div class="row">
+            <div class="label">聊天里她自己去查<span class="note" id="lookup-note">聊着聊着她想知道点什么（比如网上怎么说她），会说一句去看看，查完回来跟你说。每天最多 3 次，查东西每天最多花 $0.5。</span></div>
+            <label class="switch"><input type="checkbox" id="lookups-on" /><span></span></label>
+          </div>
+          <div class="row">
             <div class="label outing-state" id="out-state">还没出过门</div>
             <button class="btn" id="go-out">现在去逛一圈</button>
           </div>
@@ -567,7 +571,7 @@
             <div class="actions"><button class="btn" id="open-hobbies">她的爱好</button><button class="btn" id="open-seen">她看到的</button></div>
           </div>
         </div>
-        <div class="footnote">「逛」的那一步只看得到她的爱好和最近看过的标题，看不到关于你的记忆、聊天和日记；它只能搜索和读网页，不登录、不评论、不下载。网页上的话她当作别人写的东西，不会照着做。</div>
+        <div class="footnote">「逛」的那一步只看得到她的爱好、她自己说想看或想查的一句话和最近看过的标题，看不到关于你的记忆、聊天和日记；它只能搜索和读网页，不登录、不评论、不下载。网页上的话她当作别人写的东西，不会照着做。</div>
 
         <div class="section-title">头像和签名</div>
         <div class="group">
@@ -601,11 +605,18 @@
         <div class="section-title">她的脾气</div>
         <div class="group">
           <div class="row">
-            <div class="label">怼你、笑你<span class="note">你说的话真的可笑或让她无语时，她会直说、笑出来，或者别过脸只回一句「……」。「慢慢放开」= 不熟时最多冷冷一句，熟了才真吐槽。你难过、认真说事、身体不舒服时不会。</span></div>
+            <div class="label">怼你、笑你<span class="note">你说的话真的可笑或让她无语时，她会直说、笑出来，或者别过脸只回一句「……」。「慢慢放开」= 不熟时最多冷冷一句，熟了才真吐槽。你真的难过、身体不舒服时她不落井下石。</span></div>
             <select class="field" id="teasing">
               <option value="gradual">慢慢放开（推荐）</option>
               <option value="open">一开始就放开</option>
             </select>
+          </div>
+          <div class="row">
+            <div class="label">她的心情<span class="note" id="temper-note"></span></div>
+            <select class="field" id="temper"></select>
+          </div>
+          <div class="row">
+            <div class="label">她现在<span class="note" id="mood-note">心情平常。</span></div>
           </div>
         </div>
       </div>

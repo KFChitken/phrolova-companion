@@ -80,8 +80,10 @@ export interface LifeFeature {
     /** She tagged a sentence 「分享」: the link for the card under it */
     takeShare: () => SeenLink | null;
     /** Memory was reorganised: her signature, whether she wants a new avatar */
-    onConsolidated: (extras: { signature: string; avatarWish: string }) => void;
+    onConsolidated: (extras: { signature: string; avatarWish: string; mood: string; outingWish: string }) => void;
     signature: () => string | null;
+    /** Her mood in a line, for reorganising her memory */
+    moodText: () => string;
     /** Her avatar and signature (the phone shows them too) */
     profile: () => ProfileView;
     /** Calls back when her avatar or signature changed; returns the unsubscribe */
@@ -314,6 +316,35 @@ export function setupLife(host: LifeHost): LifeFeature {
         changed: changedProfile,
         log: (m) => console.log(m)
     });
+    // ---------- looking something up from the chat (「去查=…」) ----------
+
+    /** She is back from a look-up and has to tell you: tried every few seconds until she can speak */
+    let backFromLookUp: { cue: Extract<ProactiveCue, { reason: "lookup" }>; since: number } | null = null;
+    let lookUpTimer: ReturnType<typeof setInterval> | null = null;
+    const LOOKUP_TELL_MS = 20 * 60_000;
+    function tellLookUp(): void {
+        const p = backFromLookUp;
+        if (!p) return;
+        if (Date.now() - p.since > LOOKUP_TELL_MS) {
+            host.logEvent(`查完了「${p.cue.topic}」，但一直没机会跟对方说。`);
+            backFromLookUp = null;
+        } else if (!host.busy() && host.speak(p.cue, { count: false }) !== null) {
+            backFromLookUp = null;
+        }
+        if (!backFromLookUp && lookUpTimer) {
+            clearInterval(lookUpTimer);
+            lookUpTimer = null;
+        }
+    }
+    function lookUp(topic: string): void {
+        void outings.lookUp(topic).then((r) => {
+            const why = r.ok || r.costUsd > 0 ? "" : r.note.startsWith("出错了") ? "网上没连上" : r.note;
+            backFromLookUp = { cue: { reason: "lookup", topic, found: r.found, ...(why ? { failed: why } : {}) }, since: Date.now() };
+            if (!lookUpTimer) lookUpTimer = setInterval(tellLookUp, 5_000);
+            tellLookUp();
+        });
+    }
+
     /** Turns in which she shared a link: her words go out as a notice with the link (the phone shows it) */
     const shares = new Map<number, { link: SeenLink; text: string }>();
     const turnText = new Map<number, string>();
@@ -426,6 +457,7 @@ export function setupLife(host: LifeHost): LifeFeature {
             return [
                 ...engine.context(now),
                 ...(settings().outings.perDay > 0 || cue?.reason === "share" ? outings.context(cue, now) : []),
+                ...outings.lookUpContext(),
                 ...avatar.context(),
                 ...sense.contextLines(viaPhone)
             ];
@@ -437,8 +469,9 @@ export function setupLife(host: LifeHost): LifeFeature {
         addVisionCost: (usd) => sense.addVisionCost(usd),
         onCommands: (commands) => {
             if (commands.some((c) => c.kind === "new_avatar") && avatar.request()) void avatar.pick("asked");
+            for (const c of commands) if (c.kind === "look_up") lookUp(c.topic);
             engine.onCommands(
-                commands.filter((c) => c.kind !== "new_avatar"),
+                commands.filter((c) => c.kind !== "new_avatar" && c.kind !== "look_up"),
                 new Date()
             );
         },
@@ -461,8 +494,11 @@ export function setupLife(host: LifeHost): LifeFeature {
         onConsolidated: (extras) => {
             avatar.applyConsolidation(extras);
             sense.clearListened();
+            if (extras.mood) engine.applyMoodText(extras.mood, new Date());
+            if (extras.outingWish) outings.setWish(extras.outingWish);
         },
         signature: () => avatar.signature(),
+        moodText: () => engine.moodText(new Date()),
         profile: () => avatar.view(),
         onProfile: (l) => {
             profileListeners.add(l);
@@ -502,11 +538,13 @@ export function setupLife(host: LifeHost): LifeFeature {
             dim: (level) => applyDim(level),
             settle: async () => {
                 await outings.current;
+                await outings.currentLookUp;
                 await avatar.current;
             }
         },
         dispose: () => {
             outings.dispose();
+            if (lookUpTimer) clearInterval(lookUpTimer);
             sense.dispose();
             clearInterval(timer);
             clearTimeout(first);

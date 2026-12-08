@@ -47,6 +47,8 @@ export interface CoreDeps {
     onConsolidated?: (extras: ConsolidationExtras) => void;
     /** Her signature now (she sees it when reorganising memory) */
     signature?: () => string | null;
+    /** Her mood now, in a line (she looks at it again when reorganising memory) */
+    mood?: () => string | null;
     /** What a turn that carried a picture cost (pictures have their own daily cap) */
     onImageCost?: (usd: number) => void;
     now?: () => Date;
@@ -234,7 +236,13 @@ export class ChatCore {
         } catch (err) {
             this.deps.log?.(`[记忆] 读听过的歌出错：${(err as Error).message}`);
         }
-        this.consolidating = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened)
+        let mood: string | null = null;
+        try {
+            mood = this.deps.mood?.() ?? null;
+        } catch (err) {
+            this.deps.log?.(`[记忆] 读心情出错：${(err as Error).message}`);
+        }
+        this.consolidating = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened, mood)
             .then((done) => {
                 if (done) {
                     this.deps.ledger.add(costOf(model, done.usage));
@@ -353,7 +361,8 @@ export class ChatCore {
             relationship: this.deps.memory.readRelationship(),
             thoughts: this.deps.memory.readThoughts(),
             recentDiaries: this.deps.memory.recentDiaries(7),
-            seenOnline: this.deps.memory.seenDigest(7)
+            seenOnline: this.deps.memory.seenDigest(7),
+            selfView: this.deps.memory.readSelfView()
         }, this.deps.memory.readPastOverview(), this.deps.getLife?.() ?? null);
 
         const withImage = this.history.some((m) => m.image);

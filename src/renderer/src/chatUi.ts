@@ -63,6 +63,8 @@ export function setupChatUi(els: {
     actor: () => Actor | null;
     /** Where typed messages come from (the pet, or her home) */
     source?: ChatSource;
+    /** Her face when she is not talking (her mood's, or 平静) */
+    restingFace?: () => Emotion;
 }): ChatUi {
     const api = window.companion.chat;
     const { bubble, form, input, accessories, hint } = els;
@@ -91,7 +93,7 @@ export function setupChatUi(els: {
         hideTimer = window.setTimeout(() => {
             bubble.classList.remove("show");
             showing = null;
-            els.actor()?.setEmotion("平静");
+            els.actor()?.setEmotion(els.restingFace?.() ?? "平静");
         }, ms);
     }
 

@@ -1,7 +1,7 @@
 // After a conversation ends, one Claude call folds it into her memory: it rewrites 关于你, 我们的关系, 我的心事 and
 // 我的爱好, and writes (or extends) the diary of each day the conversation touched. Old versions go to 备份/.
 // She is asked to judge as a person would: what she is sure of, what she guesses, what she doubts.
-// She may also change her signature, and say she wants a new avatar (the program decides when).
+// She may also change her signature, say she wants a new avatar (the program decides when), and look again at her mood.
 import type { LogEntry, ModelId } from "../../shared/chat";
 import { dayKey, type MemoryStore } from "./memory";
 import { characterText, formatTime, type SystemBlock } from "./prompt";
@@ -18,12 +18,20 @@ export interface ConsolidationResult {
     signature: string;
     /** Why she wants a new avatar, or "" */
     avatar_wish: string;
+    /** Her mood now that she has thought it over (「懒得理他，2，又熬到三点」 / 「平常」), or "" to leave it */
+    mood?: string;
+    /** What she wants to look at on her next outing, or "" */
+    outing_wish?: string;
 }
 
 /** What the program does with beyond the memory files: her signature and avatar */
 export interface ConsolidationExtras {
     signature: string;
     avatarWish: string;
+    /** "" = her mood stays as it is */
+    mood: string;
+    /** "" = no new wish for her next outing */
+    outingWish: string;
 }
 
 export const CONSOLIDATION_SCHEMA = {
@@ -35,6 +43,8 @@ export const CONSOLIDATION_SCHEMA = {
         hobbies: { type: "string", description: "我的爱好.md 的完整新内容（Markdown）" },
         signature: { type: "string", description: "新的个性签名；不换就留空" },
         avatar_wish: { type: "string", description: "想换头像的理由；不想换就留空" },
+        mood: { type: "string", description: "回想之后你现在的心情：「词，强弱，原因」或「平常」；不变就留空" },
+        outing_wish: { type: "string", description: "下次出门上网最想看的，一句话；没有就留空" },
         diaries: {
             type: "array",
             items: {
@@ -48,7 +58,7 @@ export const CONSOLIDATION_SCHEMA = {
             }
         }
     },
-    required: ["profile", "relationship", "thoughts", "hobbies", "diaries", "signature", "avatar_wish"],
+    required: ["profile", "relationship", "thoughts", "hobbies", "diaries", "signature", "avatar_wish", "mood", "outing_wish"],
     additionalProperties: false
 } as const;
 
@@ -75,9 +85,12 @@ const INSTRUCTIONS = `# 现在要做的事：整理记忆
    - 如果这一天已经有日记，在原有内容上续写或改写成一篇完整的，不要丢掉原来记下的事。
 5. hobbies：「我的爱好.md」的完整新内容，你出门上网时照着它找东西看。
    - 保留原来的结构和对方写进去的东西。对方聊起、你也起了好奇的话题，可以加进「最近好奇的」；淡了的可以删。
+   - 「我自己」那一节是你对自己的好奇（网上的人怎么写你、怎么说你）：想多看就写具体些，看腻了就删，都由你。
    - 不加关于对方隐私的东西（名字、住址、学校、公司），也不加「不去看的」里的东西。多数时候原样返回。
 6. signature：你的个性签名，像聊天软件名字旁边那一行，一句话，不超过 20 字（比如「今日休止。」）。心情变了才换，多数时候留空，表示不换。现在的签名见 <current_signature>。
 7. avatar_wish：你想换头像时，写一句为什么（心情变了、关系变了、看腻了）；程序会找几张图给你挑。多数时候留空。
+8. mood：回想完这段对话，你现在的心情（现在的见 <current_mood>）。还是那样就留空。变了就用自己的话写「词，强弱 1 到 3，原因」，例如「懒得理他，2，答应早睡又没做到」「有点得意，1，他夸我的曲子」；过去了就写「平常」。生不生气、气多久、消不消气，都由你自己按性格决定，不用因为对方道歉或讨好就消气，也不用硬找理由生气。
+9. outing_wish：下次出门上网你最想看的，一句话（爱好里的、聊天里起了好奇的、或者网上的人怎么说你，都行），例如「玩家怎么评价我的新皮肤」。不写对方的名字、住址、学校、公司这些隐私。没有特别想看的就留空。
 
 对话里没有新信息时，profile、relationship、thoughts 和 hobbies 原样返回即可。`;
 
@@ -101,7 +114,8 @@ export function buildConsolidationRequest(
     memory: MemoryStore,
     entries: LogEntry[],
     signature: string | null = null,
-    listened: string[] = []
+    listened: string[] = [],
+    mood: string | null = null
 ): { system: SystemBlock[]; user: string; days: string[] } {
     const days = daysOf(entries);
     const diaries = days
@@ -126,6 +140,9 @@ export function buildConsolidationRequest(
         "<current_signature>",
         signature?.trim() || "（还没有签名）",
         "</current_signature>",
+        "<current_mood>",
+        mood?.trim() || "平常，没有特别的心情。",
+        "</current_mood>",
         ...(listened.length
             ? [
                   "<music_heard>",
@@ -171,7 +188,8 @@ export async function consolidate(
     provider: ChatProvider,
     model: ModelId,
     signature: string | null = null,
-    listened: string[] = []
+    listened: string[] = [],
+    mood: string | null = null
 ): Promise<{ usage: TokenUsage; extras: ConsolidationExtras } | null> {
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
@@ -181,7 +199,7 @@ export async function consolidate(
         memory.markConsolidated(upTo);
         return null;
     }
-    const req = buildConsolidationRequest(memory, entries, signature, listened);
+    const req = buildConsolidationRequest(memory, entries, signature, listened, mood);
     const { value, usage } = await provider.json<ConsolidationResult>({
         model,
         system: req.system,
@@ -191,5 +209,8 @@ export async function consolidate(
     applyConsolidation(memory, value, req.days);
     memory.markConsolidated(upTo);
     const one = (v: unknown, n: number): string => (typeof v === "string" ? Array.from(v.replace(/\s+/g, " ").trim()).slice(0, n).join("") : "");
-    return { usage, extras: { signature: one(value.signature, 24), avatarWish: one(value.avatar_wish, 80) } };
+    return {
+        usage,
+        extras: { signature: one(value.signature, 24), avatarWish: one(value.avatar_wish, 80), mood: one(value.mood, 60), outingWish: one(value.outing_wish, 60) }
+    };
 }

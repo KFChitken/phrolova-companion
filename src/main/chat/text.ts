@@ -1,7 +1,7 @@
 // Text handling for replies: cutting the stream into sentences, reading the 〔情绪·动作〕 tags,
 // and making the version of a sentence that the voice should read out.
 import { type Action, type Emotion, isAction, isEmotion } from "../../shared/chat";
-import { cleanDateTime, cleanTime, type LifeCommand } from "../../shared/life";
+import { cleanDateTime, cleanTime, type LifeCommand, readMoodValue } from "../../shared/life";
 
 // ---------- sentences ----------
 
@@ -83,7 +83,7 @@ export interface ParsedSentence {
 
 /** 〔…〕 can hold a reminder, so it may be long; other brackets are ordinary punctuation more often than tags */
 const TAG_RE = /〔([^〔〕]{1,80})〕|[【［\[]([^〔〕【】［］\[\]]{1,24})[】］\]]/g;
-const KEYED = /^(提醒|问|睡觉|专注)[=＝:：]\s*(.+)$/;
+const KEYED = /^(提醒|问|睡觉|专注|心情|去查)[=＝:：]\s*(.+)$/;
 const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像"]);
 
 /** A "key=value" part of a tag as a command, or null when the value makes no sense */
@@ -108,6 +108,11 @@ function readCommand(key: string, value: string, now: Date): LifeCommand | null 
             else weekday = weekend = t;
         }
         return weekday || weekend ? { kind: "bedtime", weekday, weekend } : null;
+    }
+    if (key === "心情") return readMoodValue(value);
+    if (key === "去查") {
+        const topic = Array.from(value.trim()).slice(0, 40).join("");
+        return topic ? { kind: "look_up", topic } : null;
     }
     if (key === "专注") {
         const minutes = Number(value.match(/\d+/)?.[0]);
@@ -162,6 +167,8 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
         })
         .replace(/\s+/g, " ")
         .trim();
+    // a mood takes the face of the sentence she set it in
+    for (const c of commands) if (c.kind === "mood" && !c.face) c.face = emotion;
     return { display: sawTag ? display : raw.trim(), emotion, action, goTo, silent, teased, shared, commands };
 }
 

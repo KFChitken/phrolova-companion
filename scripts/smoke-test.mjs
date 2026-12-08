@@ -1161,6 +1161,34 @@ try {
     await rights.waitForFunction(() => document.getElementById("focus-state")?.textContent?.includes("没有在专注"), null, { timeout: 5000 });
     check(true, "focus time can be ended");
 
+    // her mood: set in her tags, kept, shown on the rights page, told to her next time, let go when she says so
+    check(sys0.includes("# 你的心情") && sys0.includes("不拿「我要走了」"), "her rules say her moods are hers, with the few lines she doesn't cross");
+    await mainHooks(`h.chat.script(["〔不悦·抱臂·心情=懒得理他，2，又熬到三点〕……哦。", "〔不悦〕嗯。", "〔平静·心情=平常〕算了，不跟你计较。"])`);
+    await history.locator("#text").fill("我昨晚三点才睡");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("……哦。"), null, { timeout: 10_000 });
+    check(!(await history.locator("#log").innerText()).includes("心情="), "her mood tag never shows in the chat");
+    await rights.waitForFunction(() => document.getElementById("mood-note")?.textContent?.includes("懒得理他"), null, { timeout: 5000 }).catch(() => undefined);
+    const moodNote = await rights.locator("#mood-note").innerText();
+    check(moodNote.includes("懒得理他（挺明显）") && moodNote.includes("又熬到三点"), `the rights page shows her mood and why (${moodNote})`);
+    const moodBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("还生气吗");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= moodBefore; i++) await sleep(100);
+    const moodUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
+    check(moodUser.includes("你现在的心情：懒得理他（挺明显，2/3），因为又熬到三点"), `the next message tells her the mood she is in (${moodUser.slice(0, 300).replace(/\n/g, " / ")})`);
+    await rights.locator("#temper").selectOption("mild");
+    await sleep(400);
+    check(readConfig().life?.temper === "mild" && (await rights.locator("#temper-note").innerText()).includes("半天"), "the temper switch is saved and says what it does");
+    await rights.waitForFunction(() => document.getElementById("mood-note")?.textContent?.includes("淡淡的"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#mood-note").innerText()).includes("淡淡的"), "a milder temper caps the mood she is in");
+    await rights.locator("#temper").selectOption("free");
+    await history.locator("#text").fill("好啦");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("不跟你计较"), null, { timeout: 10_000 });
+    await rights.waitForFunction(() => document.getElementById("mood-note")?.textContent?.includes("心情平常"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#mood-note").innerText()).includes("心情平常"), "she lets her mood go when she says so");
+
     // the dimmer and the snooze bar
     await mainHooks("h.life.dim(0.3)");
     let snooze = null;
@@ -1253,6 +1281,34 @@ try {
     check(readConfig().life?.avatarLocked === true && (await rights.locator("#new-avatar").isDisabled()), "locking her avatar is saved, and the button is off");
     await rights.locator("label:has(#avatar-free)").click();
     await sleep(200);
+
+    // she may look herself up: her hobbies have a section about her, and in the chat she goes and looks
+    check(readFileSync(join(userData, "弗洛洛的记忆", "我的爱好.md"), "utf8").includes("## 我自己"), "her hobbies have a section about herself, not a ban");
+    check(await rights.locator("#lookups-on").isChecked(), "looking things up from the chat is on by default");
+    const aboutHer = {
+        notes: { items: [{ title: "玩家热议弗洛洛的强度", url: "https://example.com/tier", source: "Example 论坛", summary: "有玩家说她排不进第一梯队。", why: "她自己" }] },
+        sources: [{ url: "https://example.com/tier", title: "Tier" }]
+    };
+    await rights.evaluate((script) => window.companion.life.testOuting(script), {
+        browse: [aboutHer],
+        json: [{ thoughts: ["他们懂什么。"], share: 1, opener: "", self_view: "# 别人眼里的我\n\n- 有人说我排不进第一梯队。可笑。" }]
+    });
+    await mainHooks(`h.chat.script(["〔思考·去查=玩家怎么评价我的强度〕……我去看看。", "〔不悦·分享〕网上有人说我排不进第一梯队。〔平静〕……他们懂什么。"])`);
+    const cardsBefore = await history.locator(".link-card").count();
+    await history.locator("#text").fill("网上都说你强度一般");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("我去看看"), null, { timeout: 10_000 });
+    check(!(await history.locator("#log").innerText()).includes("去查="), "her look-up tag never shows in the chat");
+    await history.waitForFunction((n) => document.querySelectorAll(".link-card").length > n, cardsBefore, { timeout: 30_000 }).catch(() => undefined);
+    const lookCard = await history.locator(".link-card").last().innerText();
+    // the card comes with her first sentence; the rest follows a moment later
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("他们懂什么"), null, { timeout: 15_000 }).catch(() => undefined);
+    const lookLog = await history.locator("#log").innerText();
+    check(lookCard.includes("玩家热议弗洛洛的强度") && lookLog.includes("他们懂什么"), `she comes back from looking it up and tells you, with the link (${lookCard.replace(/\n/g, " ")} | ${lookLog.slice(-80).replace(/\n/g, " ")})`);
+    const selfView = join(userData, "弗洛洛的记忆", "别人眼里的我.md");
+    check(existsSync(selfView) && readFileSync(selfView, "utf8").includes("可笑。"), "what she makes of how others see her is kept in 别人眼里的我.md");
+    await rights.waitForFunction(() => document.getElementById("lookup-note")?.textContent?.includes("今天查了 1 次"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#lookup-note").innerText()).includes("今天查了 1 次"), "the rights page counts today's look-ups");
 
     if (shots) {
         await history.locator(".link-card").last().scrollIntoViewIfNeeded();
