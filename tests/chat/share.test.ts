@@ -154,7 +154,7 @@ describe("reorganising memory", () => {
             ]
         });
         const done = await consolidate(m, provider, "claude-opus-5-5", "旧签名");
-        expect(done?.extras).toEqual({ signature: "今日休止。", avatarWish: "", mood: "" });
+        expect(done?.extras).toEqual({ signature: "今日休止。", avatarWish: "", mood: "", outingWish: "" });
         expect(m.readHobbies()).toContain("后摇");
         const user = provider.requests[0]!.messages[0]!.content;
         expect(user).toContain("<current_hobbies>");

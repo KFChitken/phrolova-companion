@@ -75,7 +75,13 @@ export interface OutingSettings {
     dailyCapUsd: number;
     /** Things you allow her to look out for on your behalf (your city, your hobbies); empty = only her own hobbies */
     forYou: string;
+    /** In the chat she may go and look something up herself (「去查=…」), a few times a day */
+    lookUps: boolean;
 }
+
+/** Look-ups from the chat: at most this many a day, and this much money a day (USD) */
+export const LOOKUPS_PER_DAY = 3;
+export const LOOKUP_CAP_USD = 0.5;
 
 export const OUTING_CAPS = [0.3, 0.6, 1, 1.5];
 
@@ -87,7 +93,7 @@ export const DEFAULT_LIFE: LifeSettings = {
     sitMinutes: 90,
     teasing: "gradual",
     temper: "free",
-    outings: { perDay: 1, when: "away", times: ["18:00", "12:00"], model: "claude-sonnet-5-5", dailyCapUsd: 0.6, forYou: "" },
+    outings: { perDay: 1, when: "away", times: ["18:00", "12:00"], model: "claude-sonnet-5-5", dailyCapUsd: 0.6, forYou: "", lookUps: true },
     avatarLocked: false,
     sense: DEFAULT_SENSE
 };
@@ -138,7 +144,8 @@ export function normalizeLife(raw: unknown): LifeSettings {
             times: [times[0] ?? DEFAULT_LIFE.outings.times[0]!, times[1] ?? DEFAULT_LIFE.outings.times[1]!],
             model: o["model"] === "claude-haiku-5-5" ? "claude-haiku-5-5" : "claude-sonnet-5-5",
             dailyCapUsd: Number.isFinite(cap) && cap > 0 ? Math.min(5, Math.round(cap * 100) / 100) : DEFAULT_LIFE.outings.dailyCapUsd,
-            forYou: typeof o["forYou"] === "string" ? o["forYou"].trim().slice(0, 200) : ""
+            forYou: typeof o["forYou"] === "string" ? o["forYou"].trim().slice(0, 200) : "",
+            lookUps: o["lookUps"] !== false
         },
         avatarLocked: r["avatarLocked"] === true,
         sense: normalizeSense(r["sense"])
@@ -227,6 +234,10 @@ export interface OutingStatus {
     /** Her memory folder's 我的爱好.md and 她看到的/ (to open them) */
     hobbiesFile: string;
     seenDir: string;
+    /** Look-ups from the chat today, and what she is looking up right now (null when nothing) */
+    lookUps: { today: number; spentToday: number; running: string | null };
+    /** What she said she wants to look at on her next outing, or null */
+    wish: string | null;
 }
 
 /** The avatar she picked: the file in her memory folder's 头像/ and where the picture came from */
@@ -271,7 +282,9 @@ export type LifeCommand =
     /** Her mood changed (〔不悦·心情=懒得理他，2，又熬到三点〕); `face` is the emotion of the same tag */
     | { kind: "mood"; word: string; strength: number; reason: string; face: Emotion | null }
     /** Her mood passed (〔心情=平常〕) */
-    | { kind: "mood_clear" };
+    | { kind: "mood_clear" }
+    /** She goes to look something up on the web, from the chat (〔思考·去查=网上怎么说我的强度〕) */
+    | { kind: "look_up"; topic: string };
 
 /** Words that mean her mood has passed */
 const MOOD_GONE = /^(平常|平静|正常|没事了?|消气了?|气消了|好了|无)$/;

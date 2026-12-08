@@ -1278,6 +1278,34 @@ try {
     await rights.locator("label:has(#avatar-free)").click();
     await sleep(200);
 
+    // she may look herself up: her hobbies have a section about her, and in the chat she goes and looks
+    check(readFileSync(join(userData, "弗洛洛的记忆", "我的爱好.md"), "utf8").includes("## 我自己"), "her hobbies have a section about herself, not a ban");
+    check(await rights.locator("#lookups-on").isChecked(), "looking things up from the chat is on by default");
+    const aboutHer = {
+        notes: { items: [{ title: "玩家热议弗洛洛的强度", url: "https://example.com/tier", source: "Example 论坛", summary: "有玩家说她排不进第一梯队。", why: "她自己" }] },
+        sources: [{ url: "https://example.com/tier", title: "Tier" }]
+    };
+    await rights.evaluate((script) => window.companion.life.testOuting(script), {
+        browse: [aboutHer],
+        json: [{ thoughts: ["他们懂什么。"], share: 1, opener: "", self_view: "# 别人眼里的我\n\n- 有人说我排不进第一梯队。可笑。" }]
+    });
+    await mainHooks(`h.chat.script(["〔思考·去查=玩家怎么评价我的强度〕……我去看看。", "〔不悦·分享〕网上有人说我排不进第一梯队。〔平静〕……他们懂什么。"])`);
+    const cardsBefore = await history.locator(".link-card").count();
+    await history.locator("#text").fill("网上都说你强度一般");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("我去看看"), null, { timeout: 10_000 });
+    check(!(await history.locator("#log").innerText()).includes("去查="), "her look-up tag never shows in the chat");
+    await history.waitForFunction((n) => document.querySelectorAll(".link-card").length > n, cardsBefore, { timeout: 30_000 }).catch(() => undefined);
+    const lookCard = await history.locator(".link-card").last().innerText();
+    // the card comes with her first sentence; the rest follows a moment later
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("他们懂什么"), null, { timeout: 15_000 }).catch(() => undefined);
+    const lookLog = await history.locator("#log").innerText();
+    check(lookCard.includes("玩家热议弗洛洛的强度") && lookLog.includes("他们懂什么"), `she comes back from looking it up and tells you, with the link (${lookCard.replace(/\n/g, " ")} | ${lookLog.slice(-80).replace(/\n/g, " ")})`);
+    const selfView = join(userData, "弗洛洛的记忆", "别人眼里的我.md");
+    check(existsSync(selfView) && readFileSync(selfView, "utf8").includes("可笑。"), "what she makes of how others see her is kept in 别人眼里的我.md");
+    await rights.waitForFunction(() => document.getElementById("lookup-note")?.textContent?.includes("今天查了 1 次"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#lookup-note").innerText()).includes("今天查了 1 次"), "the rights page counts today's look-ups");
+
     if (shots) {
         await history.locator(".link-card").last().scrollIntoViewIfNeeded();
         for (const theme of ["light", "dark"]) {

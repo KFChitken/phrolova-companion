@@ -361,7 +361,8 @@ export class ChatCore {
             relationship: this.deps.memory.readRelationship(),
             thoughts: this.deps.memory.readThoughts(),
             recentDiaries: this.deps.memory.recentDiaries(7),
-            seenOnline: this.deps.memory.seenDigest(7)
+            seenOnline: this.deps.memory.seenDigest(7),
+            selfView: this.deps.memory.readSelfView()
         }, this.deps.memory.readPastOverview(), this.deps.getLife?.() ?? null);
 
         const withImage = this.history.some((m) => m.image);
