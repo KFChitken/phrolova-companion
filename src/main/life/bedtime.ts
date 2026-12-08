@@ -13,7 +13,7 @@ const LATE_MS = 20 * MIN;
 /** Past bedtime by this much: the last reminder (and in strict mode the display goes off) */
 const LAST_MS = 60 * MIN;
 /** No reminders this long after bedtime (still up at 4:30 means you decided to stay up) */
-const WINDOW_END_MS = 4 * 60 * MIN;
+export const WINDOW_END_MS = 4 * 60 * MIN;
 /** Steps never come closer together than this */
 const SPACING_MS = 10 * MIN;
 export const SNOOZE_MS = 15 * MIN;
@@ -222,6 +222,12 @@ export class BedtimePlanner {
     snoozesLeft(now: Date, s: LifeSettings["bedtime"]): number {
         if (!s.enabled || this.state?.night !== nightPlan(now, s).night) return MAX_SNOOZES;
         return Math.max(0, MAX_SNOOZES - this.state.snoozes);
+    }
+
+    /** The night the planner is keeping, as it stands (null when it is not `now`'s night, or there is nothing to say) */
+    current(now: Date, s: LifeSettings["bedtime"]): NightSummary | null {
+        if (!s.enabled || !this.state || this.state.night !== nightPlan(now, s).night) return null;
+        return this.summary(this.state, s);
     }
 
     /** Steps said so far tonight */

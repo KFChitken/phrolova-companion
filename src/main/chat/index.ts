@@ -167,6 +167,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         takeShare: () => life?.takeShare() ?? null,
         onConsolidated: (extras) => life?.onConsolidated(extras),
         signature: () => life?.signature() ?? null,
+        mood: () => life?.moodText() ?? null,
         onImageCost: (usd) => life?.addVisionCost(usd),
         log: (m) => console.log(m)
     });

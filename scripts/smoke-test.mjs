@@ -1157,6 +1157,34 @@ try {
     await rights.waitForFunction(() => document.getElementById("focus-state")?.textContent?.includes("没有在专注"), null, { timeout: 5000 });
     check(true, "focus time can be ended");
 
+    // her mood: set in her tags, kept, shown on the rights page, told to her next time, let go when she says so
+    check(sys0.includes("# 你的心情") && sys0.includes("不拿「我要走了」"), "her rules say her moods are hers, with the few lines she doesn't cross");
+    await mainHooks(`h.chat.script(["〔不悦·抱臂·心情=懒得理他，2，又熬到三点〕……哦。", "〔不悦〕嗯。", "〔平静·心情=平常〕算了，不跟你计较。"])`);
+    await history.locator("#text").fill("我昨晚三点才睡");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("……哦。"), null, { timeout: 10_000 });
+    check(!(await history.locator("#log").innerText()).includes("心情="), "her mood tag never shows in the chat");
+    await rights.waitForFunction(() => document.getElementById("mood-note")?.textContent?.includes("懒得理他"), null, { timeout: 5000 }).catch(() => undefined);
+    const moodNote = await rights.locator("#mood-note").innerText();
+    check(moodNote.includes("懒得理他（挺明显）") && moodNote.includes("又熬到三点"), `the rights page shows her mood and why (${moodNote})`);
+    const moodBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("还生气吗");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= moodBefore; i++) await sleep(100);
+    const moodUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
+    check(moodUser.includes("你现在的心情：懒得理他（挺明显，2/3），因为又熬到三点"), `the next message tells her the mood she is in (${moodUser.slice(0, 300).replace(/\n/g, " / ")})`);
+    await rights.locator("#temper").selectOption("mild");
+    await sleep(400);
+    check(readConfig().life?.temper === "mild" && (await rights.locator("#temper-note").innerText()).includes("半天"), "the temper switch is saved and says what it does");
+    await rights.waitForFunction(() => document.getElementById("mood-note")?.textContent?.includes("淡淡的"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#mood-note").innerText()).includes("淡淡的"), "a milder temper caps the mood she is in");
+    await rights.locator("#temper").selectOption("free");
+    await history.locator("#text").fill("好啦");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("不跟你计较"), null, { timeout: 10_000 });
+    await rights.waitForFunction(() => document.getElementById("mood-note")?.textContent?.includes("心情平常"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#mood-note").innerText()).includes("心情平常"), "she lets her mood go when she says so");
+
     // the dimmer and the snooze bar
     await mainHooks("h.life.dim(0.3)");
     let snooze = null;

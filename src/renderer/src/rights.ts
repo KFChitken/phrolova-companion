@@ -10,10 +10,23 @@ import {
     prettyAt,
     type ProfileView,
     SIT_CHOICES,
-    type TeasingMode
+    type TeasingMode,
+    TEMPERS,
+    type TemperMode
 } from "../../shared/life";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+/** 「懒得理他（挺明显）：又熬到三点。从昨天 09:10 起」 */
+function describeMood(s: LifeStatus): string {
+    const m = s.mood;
+    if (!m) return "心情平常。";
+    const level = ["", "淡淡的", "挺明显", "很强"][m.strength] ?? "";
+    const since = new Date(m.since);
+    const today = new Date().toDateString() === since.toDateString();
+    const at = `${today ? "今天" : `${since.getMonth() + 1}月${since.getDate()}日`} ${String(since.getHours()).padStart(2, "0")}:${String(since.getMinutes()).padStart(2, "0")}`;
+    return `${m.word}（${level}${m.strength < m.setStrength ? "，已经淡了一些" : ""}）${m.reason ? `：${m.reason}` : ""}。从${at}起。`;
+}
 const short = (t: string): string => t.replace(/^0(\d)/, "$1");
 
 function lifeApi(): CompanionApi["life"] {
@@ -71,6 +84,9 @@ export function setupRights(): void {
         sit.appendChild(o);
     }
 
+    const temper = $<HTMLSelectElement>("temper");
+    for (const t of TEMPERS) temper.append(new Option(t.label, t.id));
+
     const outModel = $<HTMLSelectElement>("out-model");
     for (const m of OUTING_MODELS) outModel.append(new Option(m.label, m.id));
     const outCap = $<HTMLSelectElement>("out-cap");
@@ -107,6 +123,9 @@ export function setupRights(): void {
         renderFocus();
         sit.value = String(SIT_CHOICES.includes(s.settings.sitMinutes) ? s.settings.sitMinutes : 90);
         $<HTMLSelectElement>("teasing").value = s.settings.teasing;
+        temper.value = s.settings.temper;
+        $("temper-note").textContent = `${TEMPERS.find((t) => t.id === s.settings.temper)?.note ?? ""}。会不会生气、什么时候消气，由她自己决定；她不会拿「要走」吓你，托她的提醒照样提醒。`;
+        $("mood-note").textContent = describeMood(s);
         renderOutings(s);
     }
 
@@ -275,6 +294,7 @@ export function setupRights(): void {
     $("proposal-no").addEventListener("click", () => void life.answerProposal(false).then(render));
     $<HTMLInputElement>("reminders-on").addEventListener("change", (e) => void life.setSettings({ reminders: (e.target as HTMLInputElement).checked }).then(render));
     sit.addEventListener("change", () => void life.setSettings({ sitMinutes: Number(sit.value) }).then(render));
+    temper.addEventListener("change", () => void life.setSettings({ temper: temper.value as TemperMode }).then(render));
     $<HTMLSelectElement>("teasing").addEventListener("change", (e) => void life.setSettings({ teasing: (e.target as HTMLSelectElement).value as TeasingMode }).then(render));
 
     // ---- outings ----

@@ -156,7 +156,7 @@ describe("bedtime through her", () => {
         expect(t.dims[t.dims.length - 1]).toBeGreaterThan(0);
         t.engine.onCommands([{ kind: "skip_tonight" }], new Date("2026-12-08T00:52:00"));
         expect(t.dims[t.dims.length - 1]).toBe(0);
-        expect(t.engine.context(new Date("2026-12-08T00:53:00"))).toContain("对方说过今晚别催睡觉。");
+        expect(t.engine.context(new Date("2026-12-08T00:53:00"))).toContain("对方说过今晚别催睡觉，你答应了：今晚不再催对方去睡。别的话想说就说。");
         const before = t.spoken.length;
         t.tick("2026-12-08T01:40:00");
         expect(t.spoken.length).toBe(before);
