@@ -31,6 +31,9 @@
 //      sofa when it is clicked, goes to the piano when her reply says so, lies on the bed, looks out of the window,
 //      the chat knows where she is, lighting presets, swiping away and back, going out brings the pet back;
 //      with motion files (synthetic 走路.vmd / 坐着.vmd) they play instead of the built-in poses
+//  15b. a study (scripts/smoke-study.mjs): a room rendered in Blender (a synthetic .study.json, picture, stand-ins
+//      and props): the camera of the picture, she sits at her desk, picks up her cup and puts it back, writes with a
+//      pen, 一起学习 starts and ends focus time, her light is the scene's lamp
 //  16. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
 //      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; several
 //      people on the stage (moving, turning, line-ups, 看对方, copying poses, playing together); the pet and its
@@ -52,6 +55,7 @@ import { makeTestModel } from "./make-test-model.mjs";
 import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
+import { studySmoke } from "./smoke-study.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
@@ -2135,6 +2139,10 @@ try {
     await closedAgain;
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
+
+    // ---------- a study: a room rendered in Blender, her drawn live at her desk ----------
+    console.log("study");
+    await studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, shots });
 
     // ---------- the workshop ----------
     console.log("workshop");

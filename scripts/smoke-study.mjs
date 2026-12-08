@@ -1,0 +1,141 @@
+// Smoke test of a study (part of `npm run smoke`): her home as a room rendered in Blender, her drawn live at her desk.
+//   a .study.json as the room opens the study page full screen instead of the walk-around home; the camera is the
+//   one the picture was rendered from; she sits on the seat marked in the scene (her hips come down onto it)
+//   the props in the scene are found (cup, book); a room without a pen gets one; tea: the cup leaves the desk for
+//   her hand and goes back to where it was; writing: the pen is in her hand, and the chat knows what she is doing
+//   focus time started from the study's timer (her life engine's focus): the clock and the chat know; 结束 ends it
+//   her light comes from the scene's own lamp; 出门 closes the window
+import { join } from "node:path";
+
+import { makeTestStudy, TEST_STUDY } from "./make-test-study.mjs";
+
+export async function studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, shots }) {
+    const studyPath = makeTestStudy(join(work, "study"));
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "测试模型（有腿）", path: modelPath }], currentModel: modelPath, home: { rooms: [{ name: "测试书房", path: studyPath }], currentRoom: studyPath } }, null, 2)
+    );
+    const run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    const hooks = (fn) => run.app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
+    const opened = run.app.waitForEvent("window");
+    await hooks("h.home.open()");
+    const page = await opened;
+    run.watch(page, "study");
+    await page.waitForFunction(() => !!window.__study || document.getElementById("message")?.style.display === "block", null, { timeout: 90_000 });
+    const msg = await page.evaluate(() => (window.__study ? null : document.getElementById("message").innerText));
+    check(!msg, `a .study.json room opens the study page${msg ? `: ${msg}` : ""}`);
+    if (msg) {
+        await run.app.close();
+        return;
+    }
+    const hs = await hooks("return h.home.state()");
+    check(hs.open && hs.fullScreen && /study\.json$/.test(hs.room ?? ""), "the study opens full screen");
+    await sleep(1500);
+    await page.evaluate(() => window.__study.freeze(true));
+    // her time in steps (software rendering is slow); a frame at a time so the GPU keeps up
+    const run_ = (seconds, dt = 0.25) =>
+        page.evaluate(
+            async ([s, d]) => {
+                for (let t = 0; t < s; t += d) {
+                    window.__study.step(d);
+                    await new Promise((r) => requestAnimationFrame(() => r()));
+                }
+            },
+            [seconds, dt]
+        );
+
+    const cam = await page.evaluate(() => window.__study.stage.camera.position.asArray());
+    check(Math.hypot(cam[0] + 15, cam[1] - 15.625, cam[2] - 25) < 0.05, `the camera is where the picture was rendered from (${cam.map((v) => v.toFixed(1)).join(", ")})`);
+
+    await run_(1);
+    const hipY = await page.evaluate(() => {
+        const S = window.__study;
+        const b = S.stage.model.runtimeBones.find((x) => x.name === "左足");
+        const m = S.stage.mesh.getWorldMatrix();
+        return b.worldMatrix[13] + m.m[13];
+    });
+    const seatTop = TEST_STUDY.seat[2] * 12.5;
+    check(hipY > seatTop && hipY < seatTop + 3, `she sits on the seat (hips at ${hipY.toFixed(1)}, seat ${seatTop.toFixed(1)})`);
+
+    const props = await page.evaluate(() => [...window.__study.props.props.values()].map((p) => `${p.name}${p.made ? "(made)" : ""}`).sort());
+    check(props.join(",") === "book,cup,pen(made)", `her cup and book are found, and she gets a pen (${props.join(", ")})`);
+
+    // tea: the cup in her hand a few seconds in, back on the desk at the end
+    await page.evaluate(() => window.__study.start("tea", 15));
+    await run_(4);
+    // (how far each of her hands is from the middle of a thing, and how big the thing is)
+    await page.evaluate(() => {
+        window.__handGap = (name) => {
+            const S = window.__study;
+            const prop = S.props.props.get(name);
+            const m = prop.meshes[0];
+            m.computeWorldMatrix(true);
+            m.refreshBoundingInfo();
+            const c = m.getBoundingInfo().boundingBox.centerWorld;
+            const W = S.stage.mesh.getWorldMatrix().m;
+            const world = (n) => {
+                const b = S.stage.model.runtimeBones.find((x) => x.name === n);
+                const v = c.clone();
+                b.getWorldTranslationToRef(v);
+                return [v.x * W[0] + v.y * W[4] + v.z * W[8] + W[12], v.x * W[1] + v.y * W[5] + v.z * W[9] + W[13], v.x * W[2] + v.y * W[6] + v.z * W[10] + W[14]];
+            };
+            const gap = (lr) => {
+                const a = world(lr + "手首");
+                const b = world(lr + "中指１");
+                return Math.hypot((a[0] + b[0]) / 2 - c.x, (a[1] + b[1]) / 2 - c.y, (a[2] + b[2]) / 2 - c.z);
+            };
+            const size = m.getBoundingInfo().boundingBox.extendSizeWorld;
+            return { R: gap("右"), L: gap("左"), size: 2 * Math.max(size.x, size.y, size.z) };
+        };
+    });
+    const cupHeld = await page.evaluate(() => {
+        const S = window.__study;
+        const p = S.props.props.get("cup").meshes[0].position;
+        return { held: S.poser.pose.cup.held, moved: Math.hypot(p.x, p.y, p.z), gap: window.__handGap("cup") };
+    });
+    check(cupHeld.held === 1 && cupHeld.moved > 2, `she picks up her cup (moved ${cupHeld.moved.toFixed(1)})`);
+    const cupGap = Math.min(cupHeld.gap.R, cupHeld.gap.L);
+    check(cupGap < cupHeld.gap.size, `the cup is in her hand, not beside it (hand ${cupGap.toFixed(2)} from its middle; cup ${cupHeld.gap.size.toFixed(2)} across)`);
+    if (shots) await page.screenshot({ path: join(shots, "study-tea.png") });
+    await run_(12);
+    const cupBack = await page.evaluate(() => {
+        const S = window.__study;
+        const p = S.props.props.get("cup").meshes[0].position;
+        return { activity: S.poser.activity, moved: Math.hypot(p.x, p.y, p.z) };
+    });
+    check(cupBack.moved < 0.01, `the cup goes back where it was (${cupBack.moved.toFixed(3)} off, now ${cupBack.activity})`);
+
+    // reading: the book held up in both hands
+    await page.evaluate(() => window.__study.start("read", 14));
+    await run_(5);
+    const reading = await page.evaluate(() => ({ held: window.__study.poser.pose.book.held, gap: window.__handGap("book") }));
+    check(reading.held === 1 && Math.max(reading.gap.R, reading.gap.L) < reading.gap.size, `she holds her book up in both hands (hands ${reading.gap.R.toFixed(2)} and ${reading.gap.L.toFixed(2)} from its middle; book ${reading.gap.size.toFixed(2)} across)`);
+    await run_(10);
+
+    // writing: pen in hand, and the chat knows
+    await page.evaluate(() => window.__study.start("write", 20));
+    await run_(3);
+    const writing = await page.evaluate(() => ({ pen: window.__study.poser.pose.pen, context: window.__study.context() }));
+    check(writing.pen === 1 && writing.context.includes("写谱子"), `she writes with her pen; the chat is told (${writing.context})`);
+    if (shots) await page.screenshot({ path: join(shots, "study-write.png") });
+
+    // studying together: the timer starts her life engine's focus time
+    await page.locator("#timer-btn").click();
+    await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
+    const focus = await page.evaluate(() => ({ mode: window.__study.clock().mode, label: document.getElementById("timer-label").textContent, context: window.__study.context() }));
+    check(focus.mode === "focus" && focus.label === "专注" && focus.context.includes("专注"), `一起学习 starts focus time (${focus.label}; ${focus.context})`);
+    await page.locator("#timer-btn").click();
+    await page.waitForFunction(() => window.__study.clock().mode === "free", null, { timeout: 10_000 }).catch(() => undefined);
+    check((await page.evaluate(() => window.__study.clock().mode)) === "free", "结束 ends it");
+
+    const light = await page.evaluate(() => ({ key: window.__study.lights.key, n: window.__study.lights.lights.length, shadow: !!window.__study.lights.shadow, lamp: window.__study.lights.lamp?.kind ?? null }));
+    check(light.key === "台灯" && light.shadow, `her light is the scene's lamp, and it casts her shadow (${light.key}, ${light.n} light(s))`);
+    check(light.lamp === 0, `the stand-ins darken her shadow by the desk lamp's share of the light (lamp kind ${light.lamp})`);
+
+    await page.evaluate(() => window.__study.freeze(false));
+    const closed = page.waitForEvent("close", { timeout: 40_000 });
+    await page.locator("#btn-out").click();
+    await closed;
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+}

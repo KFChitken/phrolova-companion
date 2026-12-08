@@ -20,7 +20,8 @@ export default defineConfig({
         build: {
             target: "esnext",
             // Pages: the pet itself, the tuning panel, the hide-parts window, the chat history / chat settings windows,
-            // the speech bubble beside her head, her full-screen home, the workshop and the 「手机」 window
+            // the speech bubble beside her head, her full-screen home (a room she walks round, or a study rendered in
+            // Blender), the workshop and the 「手机」 window
             rollupOptions: {
                 input: {
                     index: page("index"),
@@ -29,6 +30,7 @@ export default defineConfig({
                     chat: page("chat"),
                     bubble: page("bubble"),
                     home: page("home"),
+                    study: page("study"),
                     workshop: page("workshop"),
                     phonelink: page("phonelink"),
                     call: page("call")

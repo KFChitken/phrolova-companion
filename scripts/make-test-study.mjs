@@ -1,0 +1,205 @@
+// A tiny study for the smoke test, written the way tools/blender/study_export.py writes one: a picture (a plain
+// gradient PNG), stand-ins (desk, chair seat, floor) and props (a cup and a book) as GLB, and the .study.json with
+// one camera, one lighting with a desk lamp, and her seat and desk marked. Blender space: metres, Z up; she sits at
+// the origin facing +X (the empty's -Y turned by 90°); the camera looks at her from her left, a little in front.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
+
+function png(width, height, pixel) {
+    const raw = Buffer.alloc((width * 3 + 1) * height);
+    for (let y = 0; y < height; y++) {
+        raw[y * (width * 3 + 1)] = 0;
+        for (let x = 0; x < width; x++) {
+            const [r, g, b] = pixel(x, y);
+            const o = y * (width * 3 + 1) + 1 + x * 3;
+            raw[o] = r;
+            raw[o + 1] = g;
+            raw[o + 2] = b;
+        }
+    }
+    const chunk = (type, data) => {
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(data.length);
+        const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(crc32(td) >>> 0);
+        return Buffer.concat([len, td, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+/** Axis-aligned boxes in Blender space (min, max corners), as glTF (Y up: x, z, -y) */
+function boxMesh(boxes) {
+    const positions = [];
+    const normals = [];
+    const indices = [];
+    for (const [a, b] of boxes) {
+        const g = (x, y, z) => [x, z, -y];
+        const faces = [
+            [[1, 0, 0], [[b[0], a[1], a[2]], [b[0], b[1], a[2]], [b[0], b[1], b[2]], [b[0], a[1], b[2]]]],
+            [[-1, 0, 0], [[a[0], b[1], a[2]], [a[0], a[1], a[2]], [a[0], a[1], b[2]], [a[0], b[1], b[2]]]],
+            [[0, 1, 0], [[b[0], b[1], a[2]], [a[0], b[1], a[2]], [a[0], b[1], b[2]], [b[0], b[1], b[2]]]],
+            [[0, -1, 0], [[a[0], a[1], a[2]], [b[0], a[1], a[2]], [b[0], a[1], b[2]], [a[0], a[1], b[2]]]],
+            [[0, 0, 1], [[a[0], a[1], b[2]], [b[0], a[1], b[2]], [b[0], b[1], b[2]], [a[0], b[1], b[2]]]],
+            [[0, 0, -1], [[a[0], b[1], a[2]], [b[0], b[1], a[2]], [b[0], a[1], a[2]], [a[0], a[1], a[2]]]]
+        ];
+        for (const [n, quad] of faces) {
+            const base = positions.length;
+            for (const p of quad) {
+                positions.push(g(...p));
+                normals.push(g(...n));
+            }
+            indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        }
+    }
+    return { positions, normals, indices };
+}
+
+/** A GLB with one node per object: { name, boxes, color } */
+function glb(objects) {
+    const chunks = [];
+    const bufferViews = [];
+    const accessors = [];
+    let offset = 0;
+    const push = (buf, target) => {
+        const pad = (4 - (buf.length % 4)) % 4;
+        chunks.push(buf, Buffer.alloc(pad));
+        bufferViews.push({ buffer: 0, byteOffset: offset, byteLength: buf.length, target });
+        offset += buf.length + pad;
+        return bufferViews.length - 1;
+    };
+    const meshes = objects.map((o, i) => {
+        const m = boxMesh(o.boxes);
+        const pos = Buffer.alloc(m.positions.length * 12);
+        const nor = Buffer.alloc(m.normals.length * 12);
+        const min = [Infinity, Infinity, Infinity];
+        const max = [-Infinity, -Infinity, -Infinity];
+        m.positions.forEach((v, k) =>
+            v.forEach((c, j) => {
+                pos.writeFloatLE(c, k * 12 + j * 4);
+                min[j] = Math.min(min[j], c);
+                max[j] = Math.max(max[j], c);
+            })
+        );
+        m.normals.forEach((v, k) => v.forEach((c, j) => nor.writeFloatLE(c, k * 12 + j * 4)));
+        const idx = Buffer.alloc(m.indices.length * 4);
+        m.indices.forEach((v, k) => idx.writeUInt32LE(v, k * 4));
+        accessors.push({ bufferView: push(pos, 34962), componentType: 5126, count: m.positions.length, type: "VEC3", min, max });
+        accessors.push({ bufferView: push(nor, 34962), componentType: 5126, count: m.normals.length, type: "VEC3" });
+        accessors.push({ bufferView: push(idx, 34963), componentType: 5125, count: m.indices.length, type: "SCALAR" });
+        return { name: o.name, primitives: [{ attributes: { POSITION: accessors.length - 3, NORMAL: accessors.length - 2 }, indices: accessors.length - 1, material: i }] };
+    });
+    const bin = Buffer.concat(chunks);
+    const gltf = {
+        asset: { version: "2.0", generator: "phrolova-companion test" },
+        scene: 0,
+        scenes: [{ nodes: objects.map((_, i) => i) }],
+        nodes: objects.map((o, i) => ({ name: o.name, mesh: i })),
+        meshes,
+        materials: objects.map((o) => ({ name: o.name, pbrMetallicRoughness: { baseColorFactor: o.color ?? [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 0.6 } })),
+        accessors,
+        bufferViews,
+        buffers: [{ byteLength: bin.length }]
+    };
+    let json = Buffer.from(JSON.stringify(gltf), "utf8");
+    json = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 0x20)]);
+    const header = Buffer.alloc(12);
+    header.write("glTF", 0);
+    header.writeUInt32LE(2, 4);
+    header.writeUInt32LE(12 + 8 + json.length + 8 + bin.length, 8);
+    const jh = Buffer.alloc(8);
+    jh.writeUInt32LE(json.length, 0);
+    jh.write("JSON", 4);
+    const bh = Buffer.alloc(8);
+    bh.writeUInt32LE(bin.length, 0);
+    bh.write("BIN\0", 4);
+    return Buffer.concat([header, jh, json, bh, bin]);
+}
+
+/** Row-major 4×4 matrix: a translation and a turn about Z (degrees), times an optional 3×3 */
+const trs = (t, rot = [1, 0, 0, 0, 1, 0, 0, 0, 1]) => [rot[0], rot[1], rot[2], t[0], rot[3], rot[4], rot[5], t[1], rot[6], rot[7], rot[8], t[2], 0, 0, 0, 1];
+
+/** A camera matrix looking from `eye` at `at` (Blender: the camera looks down its -Z, +Y up) */
+function lookAt(eye, at) {
+    const f = at.map((v, i) => v - eye[i]);
+    const fl = Math.hypot(...f);
+    const z = f.map((v) => -v / fl); // camera +Z points backwards
+    const up = [0, 0, 1];
+    let x = [up[1] * z[2] - up[2] * z[1], up[2] * z[0] - up[0] * z[2], up[0] * z[1] - up[1] * z[0]];
+    const xl = Math.hypot(...x);
+    x = x.map((v) => v / xl);
+    const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    // columns are the camera's axes
+    return trs(eye, [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]]);
+}
+
+export const TEST_STUDY = {
+    seat: [0, 0, 0.46],
+    desk: [0.45, 0, 0.75],
+    cup: [0.42, -0.25, 0.75],
+    book: [0.45, 0.3, 0.75]
+};
+
+/** Writes the study into `dir`; returns the .study.json path */
+export function makeTestStudy(dir) {
+    mkdirSync(join(dir, "plates"), { recursive: true });
+    // a warm room: darker at the top, a lit desk-coloured band low down
+    writeFileSync(
+        join(dir, "plates", "书桌旁-夜里.png"),
+        png(320, 180, (x, y) => {
+            const k = y / 180;
+            return [Math.round(40 + 90 * k), Math.round(30 + 60 * k), Math.round(30 + 30 * k)];
+        })
+    );
+    const { seat, desk, cup, book } = TEST_STUDY;
+    writeFileSync(
+        join(dir, "proxies.glb"),
+        glb([
+            { name: "OCC_desk_top", boxes: [[[0.3, -0.6, 0.73], [0.9, 0.6, 0.75]]] },
+            { name: "OCC_chair_seat", boxes: [[[-0.2, -0.2, 0.42], [0.2, 0.2, 0.46]]] },
+            { name: "floor", boxes: [[[-2, -2, -0.02], [2, 2, 0]]] }
+        ])
+    );
+    writeFileSync(
+        join(dir, "props.glb"),
+        glb([
+            { name: "杯子", boxes: [[[cup[0] - 0.04, cup[1] - 0.04, cup[2]], [cup[0] + 0.04, cup[1] + 0.04, cup[2] + 0.09]]], color: [0.9, 0.9, 0.88, 1] },
+            { name: "书", boxes: [[[book[0] - 0.15, book[1] - 0.1, book[2]], [book[0] + 0.15, book[1] + 0.1, book[2] + 0.03]]], color: [0.4, 0.1, 0.1, 1] }
+        ])
+    );
+    // lights shine down their -Z, like a camera looks
+    const lamp = lookAt([0.6, 0.35, 1.3], [0.1, 0, 0.9]);
+    const study = {
+        version: 1,
+        name: "测试书房",
+        views: [
+            {
+                id: "书桌旁",
+                name: "书桌旁",
+                camera: { matrix: lookAt([1.2, -2.0, 1.25], [0.2, 0, 0.85]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+                width: 320,
+                height: 180,
+                plates: [{ variant: "夜里", file: "plates/书桌旁-夜里.png" }]
+            }
+        ],
+        variants: [{ id: "夜里", name: "夜里", hours: null, ambient: [0.02, 0.02, 0.04] }],
+        lights: [{ name: "台灯", type: "SPOT", variant: "夜里", matrix: lamp, color: [1, 0.7, 0.45], energy: 120, spotSize: 2.0, spotBlend: 0.3, radius: 0.04 }],
+        anchors: {
+            // she faces the empty's -Y; turned 90° about Z, -Y points along +X (to the desk)
+            座位: { matrix: trs(seat, [0, -1, 0, 1, 0, 0, 0, 0, 1]) },
+            书桌: { matrix: trs(desk) }
+        },
+        proxies: "proxies.glb",
+        props: "props.glb",
+        floor: 0
+    };
+    const path = join(dir, "测试书房.study.json");
+    writeFileSync(path, JSON.stringify(study, null, 1));
+    return path;
+}
