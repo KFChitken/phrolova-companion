@@ -28,7 +28,7 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
         await run.app.close();
         return;
     }
-    const hs = await hooks("return h.home.test.state()");
+    const hs = await hooks("return h.home.state()");
     check(hs.open && hs.fullScreen && /study\.json$/.test(hs.room ?? ""), "the study opens full screen");
     await sleep(1500);
     await page.evaluate(() => window.__study.freeze(true));
