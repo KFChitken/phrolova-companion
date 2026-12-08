@@ -47,7 +47,25 @@ export interface HandPose {
     /** Wrist turn (pitch, yaw, roll) in the hand's own frame */
     wrist: Vector3;
     curl: Curl;
+    /**
+     * Instead of `wrist`, as much as `w`: the way the hand points (wrist to middle knuckle) and its palm faces, in
+     * her space; the wrist turns to whatever that takes after the arm is placed
+     */
+    aim?: HandAim;
 }
+
+export interface HandAim {
+    along: Vector3;
+    palm: Vector3;
+    w: number;
+}
+
+const mixAim = (a: HandAim | undefined, b: HandAim | undefined, t: number): HandAim | undefined => {
+    if (!a && !b) return undefined;
+    if (!a) return { ...b!, w: b!.w * t };
+    if (!b) return { ...a, w: a.w * (1 - t) };
+    return { along: mixV(a.along, b.along, t), palm: mixV(a.palm, b.palm, t), w: lerp(a.w, b.w, t) };
+};
 
 export interface DeskPose {
     /** Forward bend of 上半身 / 上半身2 (negative = forward) */
@@ -75,7 +93,8 @@ const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
     at: mixV(a.at, b.at, t),
     pole: mixV(a.pole, b.pole, t),
     wrist: mixV(a.wrist, b.wrist, t),
-    curl: mixCurl(a.curl, b.curl, t)
+    curl: mixCurl(a.curl, b.curl, t),
+    aim: mixAim(a.aim, b.aim, t)
 });
 export function mixPose(a: DeskPose, b: DeskPose, t: number): DeskPose {
     if (t <= 0) return a;
@@ -369,7 +388,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const penHome = places.pen ?? D.add(V(-2.4 * s, 0.05 * s, 1.2 * s));
 
     // writing: lines across the page, left to right as she sees it (her left is +X), moving down the page
-    const writeAt = D.add(V(-0.55 * s, 0, 1.9 * s));
+    const writeAt = D.add(V(-0.55 * s, 0, 1.25 * s));
     const stroke = (t: number): { at: Vector3; pause: number } => {
         // every ~20 s she stops for a moment and thinks
         const cycle = t % 21;
@@ -398,9 +417,17 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const into = seg(t, 1.2, 2.3) * (1 - seg(t, T - 2.3, T - 1.2));
         const grab = seg(t, 0, 1.2) * (1 - seg(t, T - 1.2, T));
         const penGrip: HandPose = { at: penHome.add(V(-0.2 * s, 0.7 * s, 0.9 * s)), pole: poleR, wrist: V(-0.1, 0.35, 0.25), curl: SHAPE.pinch };
-        const writing: HandPose = { at: sw.at.add(V(-0.35 * s, 0.55 * s, 0.85 * s)), pole: V(-1, -0.4, 0.8), wrist: V(-0.18, 0.3, 0.35), curl: SHAPE.pen };
+        // her forearm across the page, the hand on its little finger's side: palm down and a little in, so the pen leans
+        // back over her knuckles toward her shoulder with its tip on the paper
+        const writing: HandPose = {
+            at: sw.at.add(V(-0.35 * s, 0.55 * s, 0.6 * s)),
+            pole: V(-1, -0.4, 0.8),
+            wrist: V(-0.18, 0.3, 0.35),
+            curl: SHAPE.pen,
+            aim: { along: V(0.42, -0.28, -0.86), palm: V(0.32, -0.94, 0.05), w: 1 }
+        };
         p.R = mixHand(mixHand(p.R, penGrip, grab), writing, into);
-        p.L = mixHand(p.L, { at: D.add(V(2.0 * s, 0.38 * s, 1.9 * s)), pole: V(1, -0.9, 0.5), wrist: V(0.05, -0.2, -0.1), curl: SHAPE.flat }, seg(t, 0.6, 2.0) * (1 - seg(t, T - 2, T - 0.6)));
+        p.L = mixHand(p.L, { at: D.add(V(2.0 * s, 0.38 * s, 1.45 * s)), pole: V(1, -0.9, 0.5), wrist: V(0.05, -0.2, -0.1), curl: SHAPE.flat }, seg(t, 0.6, 2.0) * (1 - seg(t, T - 2, T - 0.6)));
         p.pen = t > 1.1 && t < T - 1.1 ? 1 : 0;
         const k = into;
         p.lean = lerp(p.lean, -0.24, k);
@@ -560,6 +587,25 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     let from: DeskPose | null = null;
     let fade = 1;
 
+    /** The wrist's turn: `wrist` as given, or, as much as `aim.w`, whatever points the hand as `aim` says */
+    const wristTurn = (side: "R" | "L", h: HandPose, sol: { arm: Quaternion; elbow: Quaternion }, bend: Bend): Quaternion => {
+        const given = qPYR(h.wrist);
+        const info = hands[side === "R" ? "右" : "左"];
+        if (!h.aim || h.aim.w < 1e-3 || !info) return given;
+        // the aim in her upper body's rest space (the arm was solved there)
+        const back = Quaternion.Inverse(bend.q1);
+        const back2 = Quaternion.Inverse(bend.q2);
+        const unturn = (v: Vector3): Vector3 => v.rotateByQuaternionToRef(back, new Vector3()).rotateByQuaternionToRef(back2, new Vector3()).normalize();
+        const along = unturn(h.aim.along);
+        const palm = unturn(h.aim.palm);
+        // the palm square to the hand's direction
+        palm.subtractInPlace(along.scale(Vector3.Dot(palm, along))).normalize();
+        const restPalm = info.palm.subtract(info.along.scale(Vector3.Dot(info.palm, info.along))).normalize();
+        const whole = frameRotation(info.along, along, restPalm, palm);
+        const wrist = Quaternion.Inverse(sol.arm.multiply(sol.elbow)).multiply(whole);
+        return Quaternion.Slerp(given, wrist, Math.min(1, h.aim.w));
+    };
+
     const apply = (ctx: PoseContext): void => {
         const p = pose;
         const look = 1 - poser.attention * 0.85;
@@ -581,7 +627,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             poser.debug.reachable[side] = Vector3.Distance(target, arm.S) / armLen;
             ctx.set(arm.arm, sol.arm);
             ctx.set(arm.elbow, sol.elbow);
-            ctx.set(wrists[side], qPYR(h.wrist));
+            ctx.set(wrists[side], wristTurn(side, h, sol, bend));
             for (const f of fingers[side]) {
                 const i = FINGERS.indexOf(f.finger);
                 const angles = curlAngles(f.finger, h.curl[i]!, f.bones.length);
