@@ -2036,12 +2036,26 @@ try {
     // a model with legs, leg and toe IK, eyes and face morphs, and a second character that lacks some of them
     const wsModel = join(work, "workshop-models", "工坊测试模型.pmx");
     const litePath = join(work, "workshop-models", "测试模型二号.pmx");
+    // and one in a see-through top and a skirt, for ambient occlusion
+    const sheerPath = join(work, "workshop-models", "薄纱测试模型.pmx");
     mkdirSync(dirname(wsModel), { recursive: true });
     makeTestModel(wsModel, { legs: true, face: true, toes: true });
     makeTestModel(litePath, { legs: true, face: true, lite: true });
+    makeTestModel(sheerPath, { legs: true, face: true, round: true, sheer: true });
     writeFileSync(
         configPath,
-        JSON.stringify({ models: [{ name: "工坊测试模型", path: wsModel }, { name: "测试模型二号", path: litePath }], currentModel: wsModel }, null, 2)
+        JSON.stringify(
+            {
+                models: [
+                    { name: "工坊测试模型", path: wsModel },
+                    { name: "测试模型二号", path: litePath },
+                    { name: "薄纱测试模型", path: sheerPath }
+                ],
+                currentModel: wsModel
+            },
+            null,
+            2
+        )
     );
     const workshopDir = join(work, "workshop");
     // 找回镜头和音乐 looks here instead of 下载 / 桌面 / 文稿
@@ -2051,7 +2065,7 @@ try {
     // where the pet stands and how big its models measure are the pet's own doing
     const petState = (c) => JSON.stringify({ ...c, windowPos: undefined, modelExtents: undefined });
     const petConfig = petState(readConfig());
-    await workshopSmoke({ run, check, sleep, workshopDir, searchDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle, readConfig });
+    await workshopSmoke({ run, check, sleep, workshopDir, searchDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, sheerPath, shots, armAngle, readConfig });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
     // (胸部晃动 in the workshop is the pet's own per-model setting: the smoke sets it and puts it back to auto)
