@@ -25,7 +25,7 @@ function describeMood(s: LifeStatus): string {
     const since = new Date(m.since);
     const today = new Date().toDateString() === since.toDateString();
     const at = `${today ? "今天" : `${since.getMonth() + 1}月${since.getDate()}日`} ${String(since.getHours()).padStart(2, "0")}:${String(since.getMinutes()).padStart(2, "0")}`;
-    return `${m.word}（${level}${m.strength < m.setStrength ? "，已经淡了一些" : ""}）${m.reason ? `：${m.reason}` : ""}。从${at}起。`;
+    return `${m.word}（${level}${m.strength < m.setStrength ? "，已经淡了一些" : ""}）${m.reason ? `：${m.reason}` : ""}。从 ${at} 起。`;
 }
 const short = (t: string): string => t.replace(/^0(\d)/, "$1");
 
