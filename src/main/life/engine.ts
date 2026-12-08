@@ -185,7 +185,7 @@ export class LifeEngine {
                 screenOff: false
             });
         } else if (br.sit !== null) {
-            // her own nudge: counts toward the day's limit, and if she can't say it nothing else happens
+            // her own nudge: if she can't say it now (busy, hidden), nothing else happens
             this.deps.out.speak({ reason: "break", kind: "sit", minutes: br.sit }, { count: true });
         }
         if (focusBefore !== this.breaks.state.focus) this.deps.out.changed();

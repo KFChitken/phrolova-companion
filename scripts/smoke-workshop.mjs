@@ -10,6 +10,8 @@
 //   transparent background: the screenshot is a PNG with see-through pixels, at 2× the view
 //   looks (一键效果): 柔光写实 swaps every toon texture for the soft gradient, turns on self-shadow and ambient
 //   occlusion (before the colour grading), the grey backdrop is shown as picked; the 描边 box works; MMD 原样 undoes it all
+//   ambient occlusion reads the pre-pass (MMD 原样 leaves it off); on a model in a see-through top lying on her skin
+//   and facing inward, and a skirt whose inside shows from below, it darkens almost nothing (it used to darken them all)
 //   switching to a second model keeps the pose (and the look) and lists what it lacks (惊); the pet is left alone
 //   several people: ＋加角色 puts a second one beside her, each gets a timeline row and a ring at her feet; dragging
 //   the ring moves her, the arrow turns her; 并排站 / 面对面; 看对方 turns her head to the other; copying the other's
@@ -205,7 +207,7 @@ function wav(seconds) {
     return out;
 }
 
-/** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, searchDir: string, settingsFile: string, modelPath: string, litePath: string, shots?: string, armAngle: (pet: any) => Promise<number>, readConfig: () => any }} t */
+/** @param {{ run: any, check: (ok: boolean, m: string) => void, sleep: (ms: number) => Promise<void>, workshopDir: string, searchDir: string, settingsFile: string, modelPath: string, litePath: string, sheerPath: string, shots?: string, armAngle: (pet: any) => Promise<number>, readConfig: () => any }} t */
 export async function workshopSmoke(t) {
     const { run, check, sleep, workshopDir, settingsFile, modelPath, litePath, shots } = t;
     const petArm = await t.armAngle(run.pet);
@@ -535,6 +537,8 @@ export async function workshopSmoke(t) {
                 eyeReceive: meshes.filter((m) => eye(m.material) && m.receiveShadows).length,
                 sunShadow: s.sun.shadowEnabled,
                 post: s.camera._postProcesses.filter(Boolean).map((p) => p.name),
+                prepass: !!s.scene.prePassRenderer?.enabled,
+                gbuffer: !!s.scene.geometryBufferRenderer,
                 clear: [cc.r, cc.g, cc.b],
                 on: Array.from(document.querySelectorAll("#panel-body .btns button.on")).map((b) => b.textContent)
             };
@@ -551,6 +555,7 @@ export async function workshopSmoke(t) {
     check(real.receive === real.meshes && real.sunShadow, "her body receives shadows");
     const aoAt = real.post.indexOf("ssao");
     check(aoAt >= 0 && aoAt < real.post.indexOf("imageProcessing"), `ambient occlusion runs before the colour grading (${real.post.join(" → ")})`);
+    check(real.prepass && !real.gbuffer, "ambient occlusion reads the pre-pass (the scene's own depth, see-through pixels left out), not the old 16-bit geometry buffer");
     check(real.clear.every((c) => Math.abs(c - 0.0513) < 0.01), `the backdrop is the grey that was picked (linear ${real.clear.map((c) => c.toFixed(3)).join(", ")})`);
     check(real.on.includes("柔光写实"), "its button is marked");
     if (shots) await ws.screenshot({ path: join(shots, "workshop-look.png") });
@@ -564,6 +569,7 @@ export async function workshopSmoke(t) {
     const mmd = await lookState();
     check(mmd.ramps === 0 && mmd.settings[0] === "toon", "「MMD 原样」 gives the model its own toon textures back");
     check(mmd.receive === 0 && !mmd.post.includes("ssao") && mmd.outlines > 0, `…and takes self-shadow and ambient occlusion away (${mmd.post.join(" → ")})`);
+    check(!mmd.prepass && !mmd.gbuffer, "…and the pre-pass with it: MMD 原样 draws as it always did");
     await click(ws.locator("#look-soft-real"));
     await sleep(2000);
 
@@ -638,6 +644,7 @@ export async function workshopSmoke(t) {
     await groupSmoke(t, ws, { click, sleep });
     await recoverSmoke(t, ws, { click, sleep });
     await pairSmoke(t, ws, { click, sleep });
+    await aoSmoke(t, ws, { click, sleep });
     return ws;
 }
 
@@ -928,13 +935,17 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     m = await media();
     check(m.file === "别处的动作" && m.faces.join() === "face" && m.toast.includes("叠在"), "a face-only .vmd goes on top of the motion playing");
 
-    // × takes them away
+    // × takes them away. The rows are drawn again a frame later, and that frame resizes the view (the timeline is a row
+    // shorter), which is slow under software rendering with ambient occlusion on: wait for the rows, not a fixed time.
+    const rowsGo = (selector) =>
+        ws.waitForFunction((sel) => !document.querySelector(sel), selector, { timeout: 15_000, polling: 100 }).catch(() => {});
     await click(label("music").locator('button[data-act="remove"]'));
-    await sleep(800);
+    await rowsGo('#tl-labels .tl-label[data-media="music"]');
     await click(label("camera").locator('button[data-act="remove"]'));
-    await sleep(500);
+    await rowsGo("#tl-labels .tl-label[data-media]");
     m = await media();
-    check(!m.camera && !m.music && m.active === "camera" && (await ws.locator("#tl-labels .tl-label[data-media]").count()) === 0, "× takes the camera and the music away (their rows go)");
+    const rowsLeft = await ws.locator("#tl-labels .tl-label[data-media]").count();
+    check(!m.camera && !m.music && m.active === "camera" && rowsLeft === 0, `× takes the camera and the music away (their rows go) (${m.camera}, ${m.music}, ${m.active}, ${rowsLeft} rows)`);
 
     // 「取出这一帧」 ends the dance: its camera and music go too
     await click(ws.locator('.lib-item[data-file="舞蹈包/dance.vmd"]'));
@@ -1295,4 +1306,77 @@ async function pairSmoke(t, ws, { click, sleep }) {
     m = await state();
     check(m.faces.join() === "来一次 动作 表情" && m.music === "来一次 动作 音乐" && m.camera === "来一次 镜头", "opened again, the camera, face file and song all come with it");
     await stop();
+}
+
+/** Ambient occlusion on a see-through top lying on her skin and on the inside of a skirt (on the sheer test model) */
+async function aoSmoke(t, ws, { click, sleep }) {
+    const { check, sheerPath, shots } = t;
+    // 薄纱 lies a hair's breadth over her torso, see-through and facing inward (as linings do); 裙's inside shows from
+    // below. The old geometry buffer took them as solid (and, at 16 bits, could not tell them from the skin under
+    // them) and their hidden side's normal sent the occlusion behind them: both went dark, in patches
+    await ws.locator("#model-select").selectOption(sheerPath);
+    await ws.waitForFunction((p) => window.__workshop.rig?.loaded.path === p, sheerPath, { timeout: 60_000 });
+    await click(ws.locator('#panel-tabs button[data-tab="render"]'));
+    await sleep(400);
+    await click(ws.locator("#look-soft-real"));
+    await sleep(3000);
+    const fitted = await ws.evaluate(() =>
+        window.__workshop.scene.models.every((m) => m.materials.every((x) => !!x.material.pluginManager?.getPlugin("PhrolovaAoFacingNormal")))
+    );
+    check(fitted, "every material turns its hidden side's normal toward the camera for the ambient occlusion");
+    /** Share of the view that ambient occlusion darkens by more than 15 %, from [alpha, beta, radius, target height] */
+    const darkened = async ([alpha, beta, radius, y]) => {
+        await ws.evaluate(
+            ([alpha, beta, radius, y]) => {
+                const w = window.__workshop;
+                const c = w.scene.camera;
+                const at = w.rig.loaded.mesh.position;
+                c.alpha = alpha;
+                c.beta = beta;
+                c.radius = radius;
+                c.target.set(at.x, y, at.z);
+            },
+            [alpha, beta, radius, y]
+        );
+        const grab = (key) =>
+            ws.evaluate((key) => {
+                const c = window.__workshop.scene.scene.getEngine().getRenderingCanvas();
+                const out = document.createElement("canvas");
+                out.width = c.width;
+                out.height = c.height;
+                const g = out.getContext("2d");
+                g.drawImage(c, 0, 0);
+                window[key] = g.getImageData(0, 0, out.width, out.height).data;
+            }, key);
+        const setAo = (on) =>
+            ws.evaluate((on) => {
+                const w = window.__workshop;
+                const r = w.settings.render;
+                w.scene.applyRender({ ...r, snowbreak: { ...r.snowbreak }, ao: on ? r.ao : 0 });
+            }, on);
+        await sleep(2500);
+        await grab("__aoOn");
+        await setAo(false);
+        await sleep(2500);
+        await grab("__aoOff");
+        await setAo(true);
+        await sleep(1500);
+        return ws.evaluate(() => {
+            const on = window.__aoOn;
+            const off = window.__aoOff;
+            let dark = 0;
+            for (let i = 0; i < on.length; i += 4) {
+                const a = on[i] + on[i + 1] + on[i + 2] + 3;
+                const b = off[i] + off[i + 1] + off[i + 2] + 3;
+                if (a < b * 0.85) dark++;
+            }
+            return dark / (on.length / 4);
+        });
+    };
+    const top = await darkened([-Math.PI / 2, 1.5, 8, 13]);
+    check(top < 0.02, `the see-through top lying on her skin does not go dark (${(top * 100).toFixed(1)} % of the view darkened)`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-ao-sheer.png") });
+    const skirt = await darkened([-Math.PI / 2, 2.25, 10, 8.3]);
+    check(skirt < 0.02, `nor does the inside of her skirt, seen from below (${(skirt * 100).toFixed(1)} %)`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-ao-skirt.png") });
 }

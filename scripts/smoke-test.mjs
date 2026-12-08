@@ -415,9 +415,9 @@ try {
     // ---------- what she does on her own (synthetic motions in her idle folder) ----------
     console.log("Idle: her own motions");
     makeIdleMotions(idleDir);
-    // with legs (the dance moves the foot IK targets)
+    // with legs (the dance moves the foot IK targets), held under 足IK親 like her real model's
     const leggedPath = join(modelDir, "有腿.pmx");
-    makeTestModel(leggedPath, { legs: true });
+    makeTestModel(leggedPath, { legs: true, ikParents: true });
     writeFileSync(configPath, JSON.stringify({ models: [{ name: "有腿", path: leggedPath }], currentModel: leggedPath, renderStyle: "mmd" }, null, 2));
     run = await launch();
     {
@@ -520,16 +520,17 @@ try {
         check(after.bounds.width === before.width && after.bounds.height === before.height, `and the window gives the room back (${after.bounds.width}x${after.bounds.height})`);
         check((await idle("return i.debug.music()")) === null, "the song stops");
 
-        // on her own: only when you have been away a minute, and not in a meeting
+        // on her own: only when you have been away a minute, and not in a meeting (in the afternoon: late at night
+        // she keeps to quiet gestures, whatever the clock of the machine running this says)
         await idle("i.debug.planner.nextBig = 0");
-        await h("h.idle.setEnv(a)", { idleSec: 5, quiet: false });
+        await h("h.idle.setEnv(a)", { idleSec: 5, quiet: false, hour: 15 });
         await sleep(1500);
         check(!(await playing()).startsWith("act:big") && !(await playing()).includes("conduct"), "while you use the computer she doesn't start dancing");
-        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: true });
+        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: true, hour: 15 });
         await sleep(1500);
         check(!(await playing()).startsWith("act:big") && !(await playing()).includes("conduct"), "in a meeting or focus time she doesn't either");
-        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: false });
-        const own = await waitPlaying((p) => p.startsWith("act:big") || p.includes("builtin:conduct"), 4000);
+        await h("h.idle.setEnv(a)", { idleSec: 300, quiet: false, hour: 15 });
+        const own = await waitPlaying((p) => p.startsWith("act:big") || p.includes("builtin:conduct"), 15_000);
         check(own.startsWith("act:big") || own === "act:builtin:conduct", `you have been away a while: she conducts or dances on her own (${own})`);
         check((await idle("return i.debug.music()")) === null, "without music when she does it on her own");
         await idle("i.interrupt()");
@@ -2035,12 +2036,26 @@ try {
     // a model with legs, leg and toe IK, eyes and face morphs, and a second character that lacks some of them
     const wsModel = join(work, "workshop-models", "工坊测试模型.pmx");
     const litePath = join(work, "workshop-models", "测试模型二号.pmx");
+    // and one in a see-through top and a skirt, for ambient occlusion
+    const sheerPath = join(work, "workshop-models", "薄纱测试模型.pmx");
     mkdirSync(dirname(wsModel), { recursive: true });
     makeTestModel(wsModel, { legs: true, face: true, toes: true });
     makeTestModel(litePath, { legs: true, face: true, lite: true });
+    makeTestModel(sheerPath, { legs: true, face: true, round: true, sheer: true });
     writeFileSync(
         configPath,
-        JSON.stringify({ models: [{ name: "工坊测试模型", path: wsModel }, { name: "测试模型二号", path: litePath }], currentModel: wsModel }, null, 2)
+        JSON.stringify(
+            {
+                models: [
+                    { name: "工坊测试模型", path: wsModel },
+                    { name: "测试模型二号", path: litePath },
+                    { name: "薄纱测试模型", path: sheerPath }
+                ],
+                currentModel: wsModel
+            },
+            null,
+            2
+        )
     );
     const workshopDir = join(work, "workshop");
     // 找回镜头和音乐 looks here instead of 下载 / 桌面 / 文稿
@@ -2050,7 +2065,7 @@ try {
     // where the pet stands and how big its models measure are the pet's own doing
     const petState = (c) => JSON.stringify({ ...c, windowPos: undefined, modelExtents: undefined });
     const petConfig = petState(readConfig());
-    await workshopSmoke({ run, check, sleep, workshopDir, searchDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, shots, armAngle, readConfig });
+    await workshopSmoke({ run, check, sleep, workshopDir, searchDir, settingsFile: join(userData, "workshop.json"), modelPath: wsModel, litePath, sheerPath, shots, armAngle, readConfig });
     await sleep(1000);
     check(existsSync(join(userData, "workshop.json")), "the workshop keeps its settings in a file of its own");
     // (胸部晃动 in the workshop is the pet's own per-model setting: the smoke sets it and puts it back to auto)

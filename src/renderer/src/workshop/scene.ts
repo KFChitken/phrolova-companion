@@ -9,7 +9,7 @@ import "@babylonjs/core/Culling/ray"; // scene.createPickingRay (posing, zoom to
 import "@babylonjs/core/Rendering/depthRendererSceneComponent";
 import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import "@babylonjs/core/PostProcesses/RenderPipeline/postProcessRenderPipelineManagerSceneComponent";
-import "@babylonjs/core/Rendering/geometryBufferRendererSceneComponent"; // ambient occlusion reads depth and normals
+import "@babylonjs/core/Rendering/prePassRendererSceneComponent"; // ambient occlusion reads depth and normals from the pre-pass
 
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import type { Camera } from "@babylonjs/core/Cameras/camera";
@@ -58,6 +58,7 @@ import { partsOf, toLocalUrl } from "../stage";
 import { PMX_CAST_SELF_SHADOW, PMX_GROUND_SHADOW, PMX_RECEIVE_SELF_SHADOW } from "../../../shared/shading";
 import { FollowBounds } from "./bounds";
 import { SoftShading } from "./shading";
+import { useFacingNormalsForAo } from "./aoNormals";
 
 RegisterPmxLoader();
 RegisterMmdOutlineRenderer();
@@ -243,7 +244,7 @@ export class WorkshopScene {
         this.pipeline.addCamera(cam);
         // ambient occlusion has to come before the others: made again with every camera
         if (this.ssao && this.renderSettings) {
-            this.ssao.dispose(true);
+            this.ssao.dispose();
             this.ssao = null;
             this.applyAo(this.renderSettings);
         }
@@ -361,6 +362,7 @@ export class WorkshopScene {
                 if ("outlineColor" in mat) {
                     const flag = flags.get(mat) ?? PMX_GROUND_SHADOW | PMX_CAST_SELF_SHADOW | PMX_RECEIVE_SELF_SHADOW;
                     materials.push({ material: mat, color: mat.outlineColor.clone(), width: mat.outlineWidth, outline: mat.renderOutline, flag });
+                    useFacingNormalsForAo(mat);
                 }
             }
             // a part casts a shadow if its author let it cast one, on the floor or on the model
@@ -592,7 +594,10 @@ export class WorkshopScene {
             if (!this.ssao) {
                 const cams = this.viewCameras;
                 mgr.detachCamerasFromRenderPipeline(this.pipeline.name, cams);
-                this.ssao = new SSAO2RenderingPipeline("ao", this.scene, { ssaoRatio: 1, blurRatio: 1 }, cams, true);
+                // Depth and normals come from the pre-pass, written by each material's own shader: a see-through pixel
+                // (alpha 0.4 or less) leaves them alone. The old geometry buffer wrote whole triangles of see-through
+                // feathers, hair cards and lace, so their invisible parts cast triangle-shaped dark patches.
+                this.ssao = new SSAO2RenderingPipeline("ao", this.scene, { ssaoRatio: 1, blurRatio: 1 }, cams);
                 mgr.attachCamerasToRenderPipeline(this.pipeline.name, cams);
                 this.ssao.samples = 16;
                 this.ssao.expensiveBlur = true;
@@ -603,7 +608,7 @@ export class WorkshopScene {
             this.ssao.maxZ = 2000;
             this.ssao.textureSamples = r.antialias === "msaa" ? 4 : 1;
         } else if (this.ssao) {
-            this.ssao.dispose(true);
+            this.ssao.dispose();
             this.ssao = null;
         }
     }

@@ -20,6 +20,7 @@ import {
     isNight,
     keepInPlace,
     lookWeight,
+    pinFollowers,
     rootWander,
     normalizeIdle,
     PACE,
@@ -297,6 +298,27 @@ test("dances stay in place: steps across the floor are taken out, the feet follo
     assert.deepEqual(Array.from(foot.positions), [1, 0, 0, 1, 0, 0, 1, 0, 0]);
     assert.deepEqual(Array.from(arm.positions), [0.3, 0.3, 0.3].map(Math.fround), "other bones untouched");
     assert.equal(highestLift([center, foot]), 0.5);
+});
+
+test("the feet follow the centre on models that hold the foot IK under 足IK親 too", () => {
+    const bone = (name: string, parent: string | null) => ({ name, parent });
+    const legs = (ikParent: boolean) => [
+        bone("全ての親", null),
+        bone("センター", "全ての親"),
+        bone("センター2", "センター"),
+        bone("グルーブ", "センター2"),
+        bone("下半身", "グルーブ"),
+        bone("左足", "下半身"),
+        ...(ikParent ? [bone("左足IK親", "全ての親"), bone("左足ＩＫ", "左足IK親")] : [bone("左足ＩＫ", "全ての親")]),
+        bone("左つま先ＩＫ", "左足ＩＫ"),
+        bone("右足ＩＫ", null)
+    ];
+    const keyed = new Set(["全ての親", "センター", "グルーブ", "左足", "左足ＩＫ", "左つま先ＩＫ", "右足ＩＫ", "無い骨"]);
+    // hers: 足IK親 isn't keyed, so 足ＩＫ under it is the one that follows (つま先ＩＫ moves with it)
+    assert.deepEqual([...pinFollowers(legs(true), keyed)].sort(), ["右足ＩＫ", "左足ＩＫ"]);
+    assert.deepEqual([...pinFollowers(legs(false), keyed)].sort(), ["右足ＩＫ", "左足ＩＫ"]);
+    // a dance that keys 足IK親 as well: only the topmost moves, or the feet would move twice
+    assert.deepEqual([...pinFollowers(legs(true), new Set([...keyed, "左足IK親"]))].sort(), ["右足ＩＫ", "左足IK親"]);
 });
 
 test("the window makes room for her arms before a dance", () => {
