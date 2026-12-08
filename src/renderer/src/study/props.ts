@@ -7,7 +7,7 @@
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
-import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
+import { CreateLathe } from "@babylonjs/core/Meshes/Builders/latheBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
@@ -38,12 +38,18 @@ export interface Prop {
     cup?: { r: number; h: number; handle: Vector3 | null; reach: number };
     /** Book: its size across its pages (w), along its spine (h) and thickness (t); `across` is level (world) */
     book?: { w: number; h: number; t: number; across: Vector3 };
+    /**
+     * Pen (its axis then points to its tip): its radius where she holds it (a tenth to a quarter of the way up from
+     * its tip) and of its barrel, and the way its clip sticks out (world, square to the axis), if it has one
+     */
+    pen?: { r: number; R: number; clip: Vector3 | null };
 }
 
 /** The shapes desk.ts places her hands by, in her space (see `toHerSpace`) */
 export interface PropShapes {
     cup: { r: number; h: number; handle: Vector3 | null } | null;
     book: { w: number; h: number; t: number; across: Vector3 } | null;
+    pen: { r: number; R: number; length: number } | null;
 }
 
 /** The props of a room: the top nodes under the loaded glTF whose names say what they are */
@@ -115,7 +121,7 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
     }
     const centre = min.add(max).scale(0.5);
     let pivot = name === "cup" ? new Vector3(centre.x, min.y, centre.z) : centre;
-    const axis = mainAxis(points, centre);
+    let axis = mainAxis(points, centre);
     let length = 0;
     for (const p of points) length = Math.max(length, Math.abs(Vector3.Dot(p.subtract(centre), axis)) * 2);
     let cup: Prop["cup"];
@@ -124,6 +130,12 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
         const m = measureCup(points, min.y, max.y);
         pivot = m.bottom;
         cup = { r: m.r, h: max.y - min.y, handle: m.handle, reach: m.reach };
+    }
+    let pen: Prop["pen"];
+    if (name === "pen" && points.length) {
+        const m = measurePen(points, centre, axis);
+        axis = m.axis;
+        pen = { r: m.r, R: m.R, clip: m.clip };
     }
     if (name === "book" && points.length) {
         // it lies on the desk: the smallest level rectangle round it; across its pages is the longer side (an open
@@ -162,7 +174,47 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
             m.material.useGLTFLightFalloff = false;
         }
     }
-    return { name, meshes, pivot, axis, length, made, cup, book };
+    return { name, meshes, pivot, axis, length, made, cup, book, pen };
+}
+
+/**
+ * A pen from its points, turned on a lathe: the radius of each slice along it (the middle radius, so a clip does not
+ * count); its narrower end is its tip; its grip is from a tenth to a quarter of the way up from there; anything
+ * standing off the barrel is its clip
+ */
+export function measurePen(points: Vector3[], centre: Vector3, axis: Vector3): { axis: Vector3; r: number; R: number; clip: Vector3 | null } {
+    const N = 20;
+    let lo = Infinity;
+    let hi = -Infinity;
+    const at = points.map((p) => {
+        const d = p.subtract(centre);
+        const t = Vector3.Dot(d, axis);
+        lo = Math.min(lo, t);
+        hi = Math.max(hi, t);
+        return { t, off: d.subtract(axis.scale(t)) };
+    });
+    const slices: number[][] = Array.from({ length: N }, () => []);
+    for (const a of at) slices[Math.min(N - 1, Math.floor(((a.t - lo) / Math.max(hi - lo, 1e-9)) * N))]!.push(a.off.length());
+    const mid = (xs: number[]): number => {
+        if (!xs.length) return 0;
+        const s = [...xs].sort((x, y) => x - y);
+        return s[Math.floor(s.length / 2)]!;
+    };
+    const radius = slices.map(mid);
+    const tipLow = radius[0]! <= radius[N - 1]!;
+    const fromTip = tipLow ? radius : [...radius].reverse();
+    const r = Math.max(...fromTip.slice(Math.round(N * 0.1), Math.round(N * 0.25)), 1e-4);
+    const R = Math.max(...radius, r);
+    let clip: Vector3 | null = null;
+    let far = R * 1.15;
+    for (const a of at) {
+        const l = a.off.length();
+        if (l > far) {
+            far = l;
+            clip = a.off.scale(1 / l);
+        }
+    }
+    return { axis: tipLow ? axis.negate() : axis.clone(), r, R, clip };
 }
 
 /**
@@ -198,9 +250,15 @@ export function measureCup(points: Vector3[], minY: number, maxY: number): { bot
     return { bottom: new Vector3(cx, minY, cz), r: Math.max(r, 1e-3), handle, reach: handle ? far - r : 0 };
 }
 
-/** A plain dark pen on the desk, for rooms without one */
+/** A plain dark pen on the desk, for rooms without one: turned on a lathe, a cone at its tip, a rounded end */
 export function makePen(stage: Stage, at: Vector3, yawDeg: number, unit: number): AbstractMesh {
-    const pen = CreateCylinder("study-pen", { height: 0.14 * unit, diameter: 0.009 * unit, tessellation: 12 }, stage.scene);
+    // (radius, height from the tip) in metres
+    const profile: [number, number][] = [
+        [0, 0], [0.0008, 0.0012], [0.0033, 0.01], [0.0038, 0.015], [0.0036, 0.024], [0.004, 0.034], [0.0045, 0.035],
+        [0.0045, 0.124], [0.004, 0.133], [0.003, 0.137], [0.0014, 0.1392], [0, 0.14]
+    ];
+    const shape = profile.map(([r, y]) => new Vector3(r * unit, (y - 0.07) * unit, 0));
+    const pen = CreateLathe("study-pen", { shape, tessellation: 24 }, stage.scene);
     const mat = new PBRMaterial("study-pen", stage.scene);
     mat.albedoColor = new Color3(0.03, 0.03, 0.035);
     mat.metallic = 0.3;
@@ -264,6 +322,17 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
         const dir = (grip?.dir ?? info.along.scale(0.62).add(info.palm.scale(0.72)).add(info.across.scale(-0.12))).normalize();
         const q = new Quaternion();
         Quaternion.FromUnitVectorsToRef(p.axis, dir, q);
+        // its clip (if any) turned away from her palm, up over her hand
+        const clip = p.pen?.clip;
+        if (clip) {
+            const now = clip.rotateByQuaternionToRef(q, new Vector3());
+            const want = info.palm.scale(-1);
+            want.subtractInPlace(dir.scale(Vector3.Dot(want, dir)));
+            if (want.lengthSquared() > 1e-6) {
+                const angle = Math.atan2(Vector3.Dot(Vector3.Cross(now, want), dir), Vector3.Dot(now, want));
+                q.copyFrom(Quaternion.RotationAxis(dir, angle).multiply(q));
+            }
+        }
         const r = Matrix.FromQuaternionToRef(q, new Matrix());
         const bone = Matrix.FromArray(hand.worldMatrix);
         const toModel = Matrix.Translation(-wrist.x, -wrist.y, -wrist.z).multiply(bone);
@@ -315,9 +384,11 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
             };
             const c = props.get("cup")?.cup;
             const b = props.get("book")?.book;
+            const pen = props.get("pen");
             return {
                 cup: c ? { r: c.r, h: c.h, handle: c.handle ? flat(c.handle) : null } : null,
-                book: b ? { w: b.w, h: b.h, t: b.t, across: flat(b.across) } : null
+                book: b ? { w: b.w, h: b.h, t: b.t, across: flat(b.across) } : null,
+                pen: pen?.pen ? { r: pen.pen.r, R: pen.pen.R, length: pen.length } : null
             };
         },
         update(dt) {

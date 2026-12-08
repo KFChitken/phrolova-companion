@@ -210,7 +210,8 @@ async function boot(): Promise<void> {
         pen: propAt.pen ?? null,
         seatY,
         cupShape: shapes.cup,
-        bookShape: shapes.book
+        bookShape: shapes.book,
+        penShape: shapes.pen
     };
     const poser: DeskPoser = createDeskPoser(stage, places);
     {

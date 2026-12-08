@@ -1,9 +1,9 @@
 // The study's cup: its body and handle are measured from its points, so her hand can wrap round the body and keep
-// clear of the handle.
+// clear of the handle. Her pen: which end is its tip, how thick it is where she holds it, and where its clip is.
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { describe, expect, test } from "vitest";
 
-import { measureCup } from "../../src/renderer/src/study/props";
+import { measureCup, measurePen } from "../../src/renderer/src/study/props";
 
 /** A mug: a cylinder (radius r, height h) standing at `at`, with a loop of a handle sticking out `reach` along `dir` */
 function mug(at: Vector3, r: number, h: number, dir: Vector3 | null, reach = 0.35): Vector3[] {
@@ -39,5 +39,48 @@ describe("measureCup", () => {
         expect(m.handle).toBeNull();
         expect(m.reach).toBe(0);
         expect(m.r).toBeCloseTo(0.4, 2);
+    });
+});
+
+/** A pen along `axis` (its tip at the far end of `axis`): a cone to the tip, a grip, a thicker barrel, a clip along `clip` */
+function pen(axis: Vector3, clip: Vector3 | null): Vector3[] {
+    const side = Vector3.Cross(axis, Math.abs(axis.y) < 0.9 ? Vector3.Up() : Vector3.Right()).normalize();
+    const up = Vector3.Cross(side, axis).normalize();
+    const pts: Vector3[] = [];
+    const ring = (t: number, r: number): void => {
+        for (let i = 0; i < 24; i++) {
+            const a = (i / 24) * Math.PI * 2;
+            pts.push(axis.scale(t).add(side.scale(r * Math.cos(a))).add(up.scale(r * Math.sin(a))));
+        }
+    };
+    // from the tip (t = +0.7) back to the end (t = -0.7)
+    ring(0.7, 0.005);
+    ring(0.62, 0.035);
+    for (let t = 0.55; t > 0.2; t -= 0.05) ring(t, 0.04);
+    for (let t = 0.2; t >= -0.65; t -= 0.05) ring(t, 0.046);
+    ring(-0.7, 0.02);
+    if (clip) for (let t = -0.6; t <= -0.1; t += 0.05) pts.push(axis.scale(t).add(clip.scale(0.07)));
+    return pts;
+}
+
+describe("measurePen", () => {
+    const axis = new Vector3(0.3, 0.1, -0.95).normalize();
+    test("points its axis at the tip, whichever way it was found", () => {
+        const pts = pen(axis, null);
+        expect(Vector3.Dot(measurePen(pts, Vector3.Zero(), axis).axis, axis)).toBeGreaterThan(0.999);
+        expect(Vector3.Dot(measurePen(pts, Vector3.Zero(), axis.negate()).axis, axis)).toBeGreaterThan(0.999);
+    });
+
+    test("measures its grip and its barrel, and finds its clip", () => {
+        const clip = Vector3.Cross(axis, Vector3.Up()).normalize();
+        const m = measurePen(pen(axis, clip), Vector3.Zero(), axis);
+        expect(m.r).toBeCloseTo(0.04, 3);
+        expect(m.R).toBeCloseTo(0.046, 3);
+        expect(m.clip).not.toBeNull();
+        expect(Vector3.Dot(m.clip!, clip)).toBeGreaterThan(0.99);
+    });
+
+    test("a pen without a clip has none", () => {
+        expect(measurePen(pen(axis, null), Vector3.Zero(), axis).clip).toBeNull();
     });
 });

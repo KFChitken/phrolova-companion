@@ -49,6 +49,8 @@ export interface HandPose {
     curl: Curl;
     /** Her thumb turned across toward her fingers (radians about the hand's length), for a pinch */
     thumbOpp?: number;
+    /** How a finger's curl is shared out over its joints (knuckle, middle, last), as factors of the usual share */
+    profile?: Partial<Record<Finger, readonly number[]>>;
     /**
      * Instead of `wrist`, as much as `w`: the way the hand points (wrist to middle knuckle) and its palm faces, in
      * her space; the wrist turns to whatever that takes after the arm is placed
@@ -108,12 +110,28 @@ const mixHeld = (a: Held, b: Held, t: number): Held => ({
     grip: { R: lerp(a.grip.R, b.grip.R, t), L: lerp(a.grip.L, b.grip.L, t) }
 });
 const mixCurl = (a: Curl, b: Curl, t: number): Curl => a.map((v, i) => lerp(v, b[i]!, t)) as Curl;
+const mixProfile = (a: HandPose["profile"], b: HandPose["profile"], t: number): HandPose["profile"] => {
+    if (!a && !b) return undefined;
+    const out: Partial<Record<Finger, number[]>> = {};
+    for (const f of FINGERS) {
+        const x = a?.[f];
+        const y = b?.[f];
+        if (x || y) out[f] = [0, 1, 2].map((j) => lerp(x?.[j] ?? 1, y?.[j] ?? 1, t));
+    }
+    return out;
+};
+/** A finger's joint angles for a curl, shared out by a profile (degrees, knuckle first) */
+const jointAngles = (finger: Finger, curl: number, joints: number, profile?: readonly number[]): number[] => {
+    const angles = curlAngles(finger, curl, joints);
+    return profile ? angles.map((d, j) => d * (profile[j + 3 - angles.length] ?? 1)) : angles;
+};
 const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
     at: mixV(a.at, b.at, t),
     pole: mixV(a.pole, b.pole, t),
     wrist: mixV(a.wrist, b.wrist, t),
     curl: mixCurl(a.curl, b.curl, t),
     thumbOpp: lerp(a.thumbOpp ?? 0, b.thumbOpp ?? 0, t),
+    profile: mixProfile(a.profile, b.profile, t),
     aim: mixAim(a.aim, b.aim, t)
 });
 export function mixPose(a: DeskPose, b: DeskPose, t: number): DeskPose {
@@ -150,6 +168,8 @@ export interface DeskPlaces {
     /** The cup's body (radius, height) and the way its handle points; the book's size and the way across its pages (level) */
     cupShape?: { r: number; h: number; handle: Vector3 | null } | null;
     bookShape?: { w: number; h: number; t: number; across: Vector3 } | null;
+    /** The pen's radius at its grip and its barrel, and its length */
+    penShape?: { r: number; R: number; length: number } | null;
 }
 
 // ---------- the model ----------
@@ -239,6 +259,10 @@ export interface DeskPoser {
 
 /** How far her pen's tip sticks out past her pinching fingertips, in lengths of her palm (about 2.5 cm) */
 const PEN_TIP_OUT = 0.32;
+/** Her index finger round a pen: bent mostly at the knuckle and the middle joint, its last joint nearly straight */
+const PEN_INDEX = [1.15, 0.9, 0.3] as const;
+/** How much the pen leaning ~45° out from her hand counts (against fitting her fingers) */
+const PEN_LEAN_WEIGHT = 1;
 
 export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const bones = stage.model!.runtimeBones;
@@ -299,7 +323,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         pen: moved(fromSeat.pen),
         seatY: fromSeat.seatY,
         cupShape: fromSeat.cupShape ?? null,
-        bookShape: fromSeat.bookShape ?? null
+        bookShape: fromSeat.bookShape ?? null,
+        penShape: fromSeat.penShape ?? null
     };
 
     const findArm = (side: "左" | "右"): Arm | null => {
@@ -359,33 +384,76 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const wrists = { R: find("右手首", "右手腕"), L: find("左手首", "左手腕") };
 
     // ---------- her pen grip, solved once for this model's hand ----------
-    // A finger's joints (and its tip) in her hand's rest space for a curl, the thumb turned across by `opp`: each
-    // bone's turn is about its own joint, carried down the finger
+    // A finger posed for a curl, the thumb turned across by `opp` (hand rest space): each bone's turn is about its own
+    // joint, carried down the finger; its joints (and tip) and each bone's turn from rest
     const fingerTurn = (f: FingerRig, j: number, deg: number, opp: number, along: Vector3): Quaternion => {
         const q = Quaternion.RotationAxis(f.axis, (deg * Math.PI) / 180);
         return f.finger === "親指" && j === 0 && opp !== 0 ? Quaternion.RotationAxis(along, opp).multiply(q) : q;
     };
-    const fingerPoints = (side: "左" | "右", f: FingerRig, curl: number, opp: number): Vector3[] => {
-        const along = hands[side]?.along ?? V(side === "右" ? -1 : 1, 0, 0);
+    const fingerRest = (side: "左" | "右", f: FingerRig): Vector3[] => {
         const rest = f.bones.map((b) => restPos(b)!);
-        const tipBone = find(`${side}${f.finger}先`);
         const last = rest[rest.length - 1]!;
-        const tipRest = restPos(tipBone) ?? last.add(last.subtract(rest[rest.length - 2] ?? last).scale(0.8));
-        const angles = curlAngles(f.finger, curl, f.bones.length);
-        const out = [rest[0]!];
-        let turn = Quaternion.Identity();
-        for (let j = 0; j < rest.length; j++) {
-            turn = turn.multiply(fingerTurn(f, j, angles[j]!, opp, along));
-            const next = j + 1 < rest.length ? rest[j + 1]! : tipRest;
-            out.push(out[j]!.add(next.subtract(rest[j]!).rotateByQuaternionToRef(turn, new Vector3())));
-        }
-        return out;
+        rest.push(restPos(find(`${side}${f.finger}先`)) ?? last.add(last.subtract(rest[rest.length - 2] ?? last).scale(0.8)));
+        return rest;
     };
+    const fingerPose = (side: "左" | "右", f: FingerRig, curl: number, opp: number, profile?: readonly number[]): { joints: Vector3[]; turns: Quaternion[] } => {
+        const along = hands[side]?.along ?? V(side === "右" ? -1 : 1, 0, 0);
+        const rest = fingerRest(side, f);
+        const angles = jointAngles(f.finger, curl, f.bones.length, profile);
+        const joints = [rest[0]!];
+        const turns: Quaternion[] = [];
+        let turn = Quaternion.Identity();
+        for (let j = 0; j < f.bones.length; j++) {
+            turn = turn.multiply(fingerTurn(f, j, angles[j]!, opp, along));
+            turns.push(turn);
+            joints.push(joints[j]!.add(rest[j + 1]!.subtract(rest[j]!).rotateByQuaternionToRef(turn, new Vector3())));
+        }
+        return { joints, turns };
+    };
+
+    // Her right hand's skin in rest space, each vertex with the bone that moves it most (the palm with the wrist bone)
+    const handSkin = ((): { palm: Float32Array; bone: Map<IMmdRuntimeBone, Float32Array> } | null => {
+        const wrist = wrists.R;
+        if (!wrist || !stage.mesh) return null;
+        const ours = new Set<IMmdRuntimeBone>([wrist, ...fingers.R.flatMap((f) => f.bones)]);
+        const byLinked = new Map<unknown, IMmdRuntimeBone>(bones.map((b) => [b.linkedBone, b]));
+        const lists = new Map<IMmdRuntimeBone, number[]>();
+        for (const mesh of stage.mesh.getChildMeshes()) {
+            const sk = mesh.skeleton;
+            const pos = mesh.getVerticesData("position");
+            const idx = mesh.getVerticesData("matricesIndices");
+            const wt = mesh.getVerticesData("matricesWeights");
+            if (!sk || !pos || !idx || !wt) continue;
+            const map = sk.bones.map((b) => byLinked.get(b) ?? null);
+            for (let v = 0; v < pos.length / 3; v++) {
+                let best = -1;
+                let bw = 0;
+                for (let k = 0; k < 4; k++) {
+                    if (wt[v * 4 + k]! > bw) {
+                        bw = wt[v * 4 + k]!;
+                        best = idx[v * 4 + k]!;
+                    }
+                }
+                const b = map[best];
+                if (!b || !ours.has(b)) continue;
+                let list = lists.get(b);
+                if (!list) lists.set(b, (list = []));
+                list.push(pos[v * 3]!, pos[v * 3 + 1]!, pos[v * 3 + 2]!);
+            }
+        }
+        if (!lists.size) return null;
+        const bone = new Map<IMmdRuntimeBone, Float32Array>();
+        for (const [b, l] of lists) if (b !== wrist) bone.set(b, new Float32Array(l));
+        return { palm: new Float32Array(lists.get(wrist) ?? []), bone };
+    })();
+
     /**
-     * Her pen pinched between the pads of her thumb and index finger, lying back through the web between them and out
-     * over the back of her hand, her middle finger under it: the curls (and the thumb's turn) that bring her thumb and
-     * index tips to either side of it a pen's width apart with the line through them leaning out from her hand, and
-     * where the pen then lies (hand rest space)
+     * Her pen pinched between the pads of her thumb and index finger, lying back through the web between her thumb
+     * and her index knuckle and out over her hand, her middle finger under it. First, from her finger bones alone:
+     * the curls (and the thumb's turn) that put her thumb and index pads a pen's width apart (with their flesh) on
+     * either side of a line through that web, her thumb on its thumb side, leaning out ~45° from her hand. Then the
+     * best few are tried against her hand's real skin: the pen moved square to itself to sit evenly between the
+     * pads, scored by how deep any of her skin goes into it and how far the pads are from touching it.
      */
     const solvePenGrip = (): {
         curl: Curl;
@@ -393,6 +461,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         pinch: Vector3;
         dir: Vector3;
         tip: Vector3;
+        fit: { into: number; palmInto: number; inside: number; thumb: number; index: number; middle: number };
         points: Record<string, Vector3[]>;
     } | null => {
         const info = hands.右;
@@ -403,68 +472,278 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const middle = rig.find((f) => f.finger === "中指");
         if (!info || !wrist || !thumb || !index) return null;
         const L = info.length;
-        const width = 0.13 * L; // a pen, and the flesh of two finger pads
-        const I0 = restPos(index.bones[0]!)!;
-        // the web: behind her index knuckle on its thumb side, halfway through her hand
-        const web = I0.subtract(info.along.scale(0.15 * L))
-            .add(info.across.scale(0.17 * L))
-            .subtract(info.palm.scale(Vector3.Dot(I0.subtract(wrist), info.palm)));
+        const rGrip = places.penShape?.r ?? 0.047;
+        const rBarrel = places.penShape?.R ?? 0.056;
+        const penLen = places.penShape?.length ?? 1.75;
+        const tipOut = PEN_TIP_OUT * L;
+        // how thick each finger bone's flesh is round it (the middle of its skin's distances from the bone)
+        const fleshOf = new Map<IMmdRuntimeBone, number>();
+        const flesh = (f: FingerRig, j: number): number => {
+            const known = fleshOf.get(f.bones[j]!);
+            if (known !== undefined) return known;
+            const r = measureFlesh(f, j);
+            fleshOf.set(f.bones[j]!, r);
+            return r;
+        };
+        const measureFlesh = (f: FingerRig, j: number): number => {
+            const pts = handSkin?.bone.get(f.bones[j]!);
+            const rest = fingerRest("右", f);
+            if (!pts || pts.length < 9) return 0.09 * L;
+            const a = rest[j]!;
+            const d = rest[j + 1]!.subtract(a);
+            const dd = d.lengthSquared() || 1e-9;
+            const ds: number[] = [];
+            for (let i = 0; i < pts.length; i += 3) {
+                const px = pts[i]! - a.x;
+                const py = pts[i + 1]! - a.y;
+                const pz = pts[i + 2]! - a.z;
+                const t = Math.max(0, Math.min(1, (px * d.x + py * d.y + pz * d.z) / dd));
+                ds.push(Math.hypot(px - d.x * t, py - d.y * t, pz - d.z * t));
+            }
+            ds.sort((x, y) => x - y);
+            return ds[Math.floor(ds.length / 2)]!;
+        };
+        const nT = thumb.bones.length;
+        const nI = index.bones.length;
+        const padGap = 2 * rGrip + flesh(thumb, nT - 1) + flesh(index, nI - 1);
+        const knuckleR = (f: FingerRig, j: number): number => rBarrel + flesh(f, j);
         const offLine = (p: Vector3, from: Vector3, dir: Vector3): number => {
             const d = p.subtract(from);
             return d.subtract(dir.scale(Vector3.Dot(d, dir))).length();
         };
+        const pad = (P: Vector3[]): Vector3 => Vector3.Lerp(P[P.length - 2]!, P[P.length - 1]!, 0.6);
         const COS = Math.cos((45 * Math.PI) / 180);
-        const indexAt: { ci: number; I: Vector3[] }[] = [];
-        for (let ci = 0.05; ci <= 0.8001; ci += 0.05) indexAt.push({ ci, I: fingerPoints("右", index, ci, 0) });
-        let best: { score: number; ct: number; opp: number; ci: number } | null = null;
+
+        // ---- first: her bones ----
+        interface Try {
+            ct: number;
+            opp: number;
+            ci: number;
+            u: number;
+        }
+        const thumbAt = new Map<string, Vector3[]>();
+        const indexAt = new Map<string, Vector3[]>();
+        const posedThumb = (ct: number, opp: number): Vector3[] => {
+            const key = `${ct.toFixed(3)} ${opp.toFixed(3)}`;
+            let P = thumbAt.get(key);
+            if (!P) thumbAt.set(key, (P = fingerPose("右", thumb, ct, opp).joints));
+            return P;
+        };
+        const posedIndex = (ci: number): Vector3[] => {
+            const key = ci.toFixed(3);
+            let P = indexAt.get(key);
+            if (!P) indexAt.set(key, (P = fingerPose("右", index, ci, 0, PEN_INDEX).joints));
+            return P;
+        };
+        const line = (c: Try): { score: number; pinch: Vector3; web: Vector3; dir: Vector3 } => {
+            const T = posedThumb(c.ct, c.opp);
+            const I = posedIndex(c.ci);
+            const pt = pad(T);
+            const pi = pad(I);
+            const pinch = pt.add(pi).scale(0.5);
+            const across = pt.subtract(pi);
+            const gap = across.length();
+            const radial = Math.max(0, 0.3 * gap - Vector3.Dot(across, info.across));
+            // the web: between her index knuckle and the root of her thumb's first bone
+            const web = Vector3.Lerp(I[0]!, T[1]!, c.u);
+            const dir = pinch.subtract(web).normalize();
+            const side = Vector3.Dot(across.scale(1 / (gap || 1)), dir);
+            let clear = 0;
+            for (const [f, P, js] of [
+                [index, I, [0, 1]],
+                [thumb, T, [1, nT - 2]]
+            ] as const) {
+                for (const j of js) {
+                    if (j < 0 || j >= P.length - 1) continue;
+                    clear += Math.max(0, knuckleR(f, j) - offLine(Vector3.Lerp(P[j]!, P[j + 1]!, 0.5), web, dir)) ** 2;
+                }
+            }
+            const score =
+                (gap - padGap) ** 2 + 0.05 * side ** 2 + radial ** 2 + PEN_LEAN_WEIGHT * (Vector3.Dot(dir, info.along) - COS) ** 2 + 2 * clear + 0.01 * (c.ci - 0.35) ** 2;
+            return { score, pinch, web, dir };
+        };
+        const tries: { score: number; c: Try }[] = [];
         for (let ct = 0; ct <= 1.0001; ct += 0.05) {
             for (let opp = -0.9; opp <= 0.9001; opp += 0.1) {
-                const T = fingerPoints("右", thumb, ct, opp);
-                const tt = T[T.length - 1]!;
-                for (const { ci, I } of indexAt) {
-                    const it = I[I.length - 1]!;
-                    const pinch = tt.add(it).scale(0.5);
-                    const dir = pinch.subtract(web).normalize();
-                    const across = tt.subtract(it);
-                    const gap = across.length();
-                    // the tips on either side of it (not one behind the other along it), her thumb on its thumb side
-                    // (not tucked under her index finger), the pen leaning out ~45° from her hand
-                    const side = Vector3.Dot(across.scale(1 / (gap || 1)), dir);
-                    const radial = Math.max(0, 0.5 * width - Vector3.Dot(across, info.across));
-                    // and the line clear of her other knuckles (the bones run through the middle of each finger)
-                    let clear = 0;
-                    for (const q of [I[1]!, I[2]!, T[1]!, T[2]!]) clear += Math.max(0, 0.12 * L - offLine(q, web, dir)) ** 2;
-                    const score =
-                        (gap - width) ** 2 + 0.05 * side ** 2 + radial ** 2 + 0.1 * (Vector3.Dot(dir, info.along) - COS) ** 2 + 2 * clear + 0.01 * (ci - 0.35) ** 2;
-                    if (!best || score < best.score) best = { score, ct, opp, ci };
+                for (let ci = 0.05; ci <= 0.8001; ci += 0.05) {
+                    for (const u of [0.3, 0.5, 0.7]) {
+                        const c = { ct, opp, ci, u };
+                        tries.push({ score: line(c).score, c });
+                    }
                 }
+            }
+        }
+        tries.sort((x, y) => x.score - y.score);
+
+        // ---- then: her skin ----
+        // the pen's radius at a distance from its tip (a short cone, its grip, its barrel)
+        const radiusAt = (t: number): number => (t < 0 || t > penLen ? -1 : t < 0.07 * penLen ? (rGrip * t) / (0.07 * penLen) : t < 0.26 * penLen ? rGrip : rBarrel);
+        const posed = (pts: Float32Array, a: Vector3, b: Vector3, q: Quaternion, each: (x: number, y: number, z: number) => void): void => {
+            const x = q.x;
+            const y = q.y;
+            const z = q.z;
+            const w = q.w;
+            const m = [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];
+            for (let i = 0; i < pts.length; i += 3) {
+                const px = pts[i]! - a.x;
+                const py = pts[i + 1]! - a.y;
+                const pz = pts[i + 2]! - a.z;
+                each(b.x + m[0]! * px + m[1]! * py + m[2]! * pz, b.y + m[3]! * px + m[4]! * py + m[5]! * pz, b.z + m[6]! * px + m[7]! * py + m[8]! * pz);
+            }
+        };
+        // a hand pose's skin against the pen (tip at `tip`, pointing `dir`): the deepest her fingers and her palm go
+        // in, how much of them does, and how far her thumb's, index and middle fingers' last bones are from it (with
+        // the nearest point of the thumb's and the index finger's)
+        interface Fit {
+            into: number;
+            palmInto: number;
+            inside: number;
+            thumb: number;
+            index: number;
+            middle: number;
+            nearT: Vector3;
+            nearI: Vector3;
+        }
+        const skinFit = (c: Try, cm: number, tip: Vector3, dir: Vector3): Fit => {
+            const fit: Fit = { into: 0, palmInto: 0, inside: 0, thumb: Infinity, index: Infinity, middle: Infinity, nearT: tip, nearI: tip };
+            let which: "thumb" | "index" | "middle" | "palm" | null = null;
+            const at = (x: number, y: number, z: number): void => {
+                const px = x - tip.x;
+                const py = y - tip.y;
+                const pz = z - tip.z;
+                const t = -(px * dir.x + py * dir.y + pz * dir.z); // up the pen from its tip
+                const r = radiusAt(t);
+                if (r < 0) return;
+                const d = Math.hypot(px + dir.x * t, py + dir.y * t, pz + dir.z * t) - r;
+                if (d < 0) {
+                    fit.inside++;
+                    if (which === "palm") fit.palmInto = Math.max(fit.palmInto, -d);
+                    else fit.into = Math.max(fit.into, -d);
+                }
+                if (which && which !== "palm" && d < fit[which]) {
+                    fit[which] = d;
+                    if (which === "thumb") fit.nearT = new Vector3(x, y, z);
+                    else if (which === "index") fit.nearI = new Vector3(x, y, z);
+                }
+            };
+            if (handSkin) {
+                which = "palm";
+                posed(handSkin.palm, Vector3.Zero(), Vector3.Zero(), Quaternion.Identity(), at);
+            }
+            for (const f of rig) {
+                const [curl, opp] =
+                    f === thumb ? [c.ct, c.opp] : f === index ? [c.ci, 0] : f === middle ? [cm, 0] : [f.finger === "薬指" ? 0.78 : 0.88, 0];
+                const { joints, turns } = fingerPose("右", f, curl, opp, f === index ? PEN_INDEX : undefined);
+                const rest = fingerRest("右", f);
+                f.bones.forEach((b, j) => {
+                    const pts = handSkin?.bone.get(b);
+                    if (!pts) return;
+                    which = j === f.bones.length - 1 ? (f === thumb ? "thumb" : f === index ? "index" : f === middle ? "middle" : null) : null;
+                    posed(pts, rest[j]!, joints[j]!, turns[j]!, at);
+                });
+            }
+            return fit;
+        };
+        // a try, the pen sat evenly between her pads (moved square to itself toward the one further off), scored
+        const CM = 0.6;
+        const judge = (c: Try): { score: number; pinch: Vector3; dir: Vector3; fit: Fit } => {
+            const l = line(c);
+            let pinch = l.pinch;
+            let dir = l.dir;
+            let fit = skinFit(c, CM, pinch.add(dir.scale(tipOut)), dir);
+            for (let k = 0; k < 2; k++) {
+                const toT = fit.nearT.subtract(pinch);
+                toT.subtractInPlace(dir.scale(Vector3.Dot(toT, dir)));
+                if (toT.lengthSquared() < 1e-9 || !isFinite(fit.thumb) || !isFinite(fit.index)) break;
+                pinch = pinch.add(toT.normalize().scale((fit.thumb - fit.index) / 2));
+                dir = pinch.subtract(l.web).normalize();
+                fit = skinFit(c, CM, pinch.add(dir.scale(tipOut)), dir);
+            }
+            const touch = 0.004; // just touching: a little give in her finger pads
+            const score =
+                3000 * fit.into ** 2 +
+                300 * Math.max(0, fit.palmInto - 0.01) ** 2 +
+                0.001 * fit.inside +
+                30 * ((fit.thumb + touch) ** 2 + (fit.index + touch) ** 2) +
+                l.score;
+            return { score, pinch, dir, fit };
+        };
+        type Judged = { c: Try } & ReturnType<typeof judge>;
+        let best: Judged | null = null;
+        if (!handSkin) {
+            const c = tries[0]!.c;
+            const l = line(c);
+            best = { c, score: 0, pinch: l.pinch, dir: l.dir, fit: { into: 0, palmInto: 0, inside: 0, thumb: 0, index: 0, middle: 0, nearT: l.pinch, nearI: l.pinch } };
+        } else {
+            // from a few of the best by her bones (not all neighbours), climb on her skin
+            const starts: Try[] = [];
+            for (const t of tries) {
+                if (starts.length >= 6) break;
+                if (starts.some((s) => Math.abs(s.ct - t.c.ct) < 0.12 && Math.abs(s.opp - t.c.opp) < 0.25 && Math.abs(s.ci - t.c.ci) < 0.12)) continue;
+                starts.push(t.c);
+            }
+            for (const start of starts) {
+                let cur: Judged = { c: start, ...judge(start) };
+                for (const step of [1, 0.5]) {
+                    for (let it = 0; it < 30; it++) {
+                        let moved = false;
+                        for (const [k, d, lo, hi] of [
+                            ["ct", 0.05, 0, 1],
+                            ["opp", 0.1, -1, 1],
+                            ["ci", 0.05, 0, 0.9],
+                            ["u", 0.1, 0.1, 0.9]
+                        ] as const) {
+                            for (const sgn of [-1, 1]) {
+                                const v = cur.c[k] + sgn * d * step;
+                                if (v < lo - 1e-6 || v > hi + 1e-6) continue;
+                                const c = { ...cur.c, [k]: v };
+                                const j = judge(c);
+                                if (j.score < cur.score - 1e-7) {
+                                    cur = { c, ...j };
+                                    moved = true;
+                                }
+                            }
+                        }
+                        if (!moved) break;
+                    }
+                }
+                if (!best || cur.score < best.score) best = cur;
             }
         }
         if (!best) return null;
-        const T = fingerPoints("右", thumb, best.ct, best.opp);
-        const I = fingerPoints("右", index, best.ci, 0);
-        const pinch = T[T.length - 1]!.add(I[I.length - 1]!).scale(0.5);
-        const dir = pinch.subtract(web).normalize();
-        // her middle finger curls round under it: the curl that brings its last joint against the pen
-        let cm = 0.58;
-        let M: Vector3[] = [];
-        if (middle) {
-            let near = Infinity;
-            for (let c = 0.3; c <= 1.0001; c += 0.05) {
-                const Mc = fingerPoints("右", middle, c, 0);
-                const off = offLine(Mc[Mc.length - 2]!, pinch, dir);
-                if (Math.abs(off - width) < near) {
-                    near = Math.abs(off - width);
-                    cm = c;
-                    M = Mc;
+        // her middle finger: curled until it nearly touches it from below, never into it
+        let cm = CM;
+        if (middle && handSkin) {
+            const tipAt = best.pinch.add(best.dir.scale(tipOut));
+            let bestM = Infinity;
+            for (let m = 0.2; m <= 1.0001; m += 0.05) {
+                const f = skinFit(best.c, m, tipAt, best.dir);
+                const sc = 3000 * Math.max(0, f.into - best.fit.into) ** 2 + (Math.max(0, f.middle) - 0.003) ** 2;
+                if (sc < bestM) {
+                    bestM = sc;
+                    cm = m;
                 }
             }
+            best.fit = skinFit(best.c, cm, tipAt, best.dir);
         }
-        // its tip a little past her fingertips (~2.5 cm)
-        const tip = pinch.add(dir.scale(PEN_TIP_OUT * L));
-        return { curl: [best.ct, best.ci, cm, 0.78, 0.88], thumbOpp: best.opp, pinch, dir, tip, points: { T, I, M, web: [web] } };
+        const T = posedThumb(best.c.ct, best.c.opp);
+        const I = posedIndex(best.c.ci);
+        const M = middle ? fingerPose("右", middle, cm, 0).joints : [];
+        const tip = best.pinch.add(best.dir.scale(tipOut));
+        const { into, palmInto, inside, thumb: gapT, index: gapI, middle: gapM } = best.fit;
+        return {
+            curl: [best.c.ct, best.c.ci, cm, 0.78, 0.88],
+            thumbOpp: best.c.opp,
+            pinch: best.pinch,
+            dir: best.dir,
+            tip,
+            fit: { into, palmInto, inside, thumb: gapT, index: gapI, middle: gapM },
+            points: { T, I, M }
+        };
     };
+    const solveStart = performance.now();
     const penGrip = solvePenGrip();
+    const penSolveMs = performance.now() - solveStart;
 
     // ---------- her body, posed: rest space <-> where things are after sitting and leaning ----------
     interface Bend {
@@ -659,7 +938,17 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const grab = seg(t, 0, 1.2) * (1 - seg(t, T - 1.2, T));
         const penCurl = penGrip?.curl ?? SHAPE.pen;
         const penOpp = penGrip?.thumbOpp ?? 0;
-        const takePen: HandPose = { at: penHome.add(V(-0.2 * s, 0.7 * s, 0.9 * s)), pole: poleR, wrist: V(-0.1, 0.35, 0.25), curl: penCurl, thumbOpp: penOpp };
+        const penProfile = penGrip ? { 人指: PEN_INDEX } : undefined;
+        // her fingers open on the way to it, close round it as she takes it (and open again as she puts it down)
+        const close = seg(t, 0.75, 1.15) * (1 - seg(t, T - 1.15, T - 0.75));
+        const takePen: HandPose = {
+            at: penHome.add(V(-0.2 * s, 0.7 * s, 0.9 * s)),
+            pole: poleR,
+            wrist: V(-0.1, 0.35, 0.25),
+            curl: mixCurl(SHAPE.relaxed, penCurl, close),
+            thumbOpp: penOpp * close,
+            profile: mixProfile(undefined, penProfile, close)
+        };
         // her forearm across the page, the hand rolled onto its little finger's side (palm to her left and down, thumb
         // up), the pen leaning back toward her right shoulder with its tip on the paper: the hand is placed from the tip
         const writing: HandPose = {
@@ -667,7 +956,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             pole: V(-1, -0.4, 0.8),
             wrist: V(0, 0, 0),
             curl: penCurl,
-            thumbOpp: penOpp
+            thumbOpp: penOpp,
+            profile: penProfile
         };
         p.R = mixHand(mixHand(p.R, takePen, grab), writing, into);
         // her left hand flat on the left page, holding it down
@@ -907,7 +1197,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             const along = hands[side === "R" ? "右" : "左"]?.along ?? V(1, 0, 0);
             for (const f of fingers[side]) {
                 const i = FINGERS.indexOf(f.finger);
-                const angles = curlAngles(f.finger, h.curl[i]!, f.bones.length);
+                const angles = jointAngles(f.finger, h.curl[i]!, f.bones.length, h.profile?.[f.finger]);
                 f.bones.forEach((b, j) => ctx.set(b, fingerTurn(f, j, angles[j]!, h.thumbOpp ?? 0, along)));
             }
         }
@@ -938,7 +1228,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             hand: hands,
             pen: penGrip ? { pinch: penGrip.pinch, dir: penGrip.dir, tip: penGrip.tip } : null
         },
-        debug: { reachable: { R: 0, L: 0 }, pen: penGrip },
+        debug: { reachable: { R: 0, L: 0 }, pen: penGrip ? { ...penGrip, ms: penSolveMs } : null },
         can(a: DeskActivity): boolean {
             if (a === "tea") return !!places.cup;
             if (a === "read") return !!places.book;

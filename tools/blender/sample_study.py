@@ -96,6 +96,71 @@ def sphere(name, r, loc, mat=None, scale=(1, 1, 1), seg=24):
 def plane(name, sx, sy, loc, mat=None, rot=(0, 0, 0)):
     return box(name, (sx, sy, 0.0005), loc, mat, rot)
 
+def make_pen(name, loc, rot=(0, 0, 0), seg=32):
+    """A pen turned on a lathe along its local Z, its point at -Z: a steel point, a dark grey grip, gold rings, a black
+    lacquer barrel with a rounded end, and a gold clip down its back half; one object, several materials"""
+    mats = {
+        "tip": principled("pen_tip", (0.75, 0.75, 0.78), 0.18, metal=1.0),
+        "grip": principled("pen_grip", (0.045, 0.045, 0.05), 0.6),
+        "gold": principled("pen_gold", (0.86, 0.62, 0.28), 0.22, metal=1.0),
+        "barrel": principled("pen_barrel", (0.012, 0.012, 0.015), 0.08, coat=0.6),
+    }
+    order = list(mats)
+    L = 0.14
+    # (distance from the point, radius, what the band up to here is made of); a step is two stations at one height
+    prof = [
+        (0.0000, 0.0004, "tip"), (0.0012, 0.0008, "tip"), (0.0050, 0.0021, "tip"), (0.0100, 0.0033, "tip"),
+        (0.0100, 0.0036, "grip"), (0.0150, 0.0038, "grip"), (0.0240, 0.0036, "grip"), (0.0330, 0.0039, "grip"),
+        (0.0340, 0.0040, "grip"),
+        (0.0340, 0.0045, "gold"), (0.0380, 0.0045, "gold"),
+        (0.0380, 0.0043, "barrel"), (0.0700, 0.0045, "barrel"), (0.1240, 0.0044, "barrel"),
+        (0.1240, 0.0046, "gold"), (0.1275, 0.0046, "gold"),
+        (0.1275, 0.0043, "barrel"), (0.1330, 0.0040, "barrel"), (0.1370, 0.0030, "barrel"), (0.1392, 0.0014, "barrel"),
+    ]
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    rings = []
+    for z, r, _ in prof:
+        rings.append([bm.verts.new((r * math.cos(2 * math.pi * k / seg), r * math.sin(2 * math.pi * k / seg), z - L / 2)) for k in range(seg)])
+    faces = []
+    for i in range(1, len(rings)):
+        a, b = rings[i - 1], rings[i]
+        for k in range(seg):
+            f = bm.faces.new((a[k], a[(k + 1) % seg], b[(k + 1) % seg], b[k]))
+            f.material_index = order.index(prof[i][2])
+    # the point and the end, closed with a fan
+    for ring, z, mat, flip in ((rings[0], -L / 2 - 0.0002, "tip", True), (rings[-1], L / 2, "barrel", False)):
+        c = bm.verts.new((0, 0, z))
+        for k in range(seg):
+            vs = (ring[k], c, ring[(k + 1) % seg]) if flip else (ring[(k + 1) % seg], c, ring[k])
+            bm.faces.new(vs).material_index = order.index(mat)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    # the clip: a thin strip standing off the barrel, a ball at its lower end, a bridge to the barrel at the top
+    def clip_box(z0, z1, r0, r1, w):
+        vs = [bm.verts.new((x, y, z)) for z in (z0, z1) for y in (r0, r1) for x in (-w / 2, w / 2)]
+        idx = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+        for q in idx:
+            bm.faces.new([vs[i] for i in q]).material_index = order.index("gold")
+    clip_box(0.093 - L / 2, 0.1335 - L / 2, 0.0050, 0.0059, 0.0026)
+    clip_box(0.1295 - L / 2, 0.1335 - L / 2, 0.0040, 0.0051, 0.0026)
+    ball = bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=0.0011)
+    for v in ball["verts"]:
+        v.co += Vector((0, 0.0058, 0.094 - L / 2))
+    for f in {f for v in ball["verts"] for f in v.link_faces}:
+        f.material_index = order.index("gold")
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(ob)
+    for m in order:
+        ob.data.materials.append(mats[m])
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    me.set_sharp_from_angle(angle=math.radians(40))
+    ob.location = loc
+    ob.rotation_euler = rot
+    return ob
+
 # ---------------------------------------------------------------- materials
 def wood_mat(name, c1, c2, scale=6.0, planks=False, rough=0.45):
     m, nt, b = node_mat(name)
@@ -331,7 +396,6 @@ M = {
     "curtain": principled("curtain", (0.60, 0.55, 0.48), 0.9, sss=0.25, sheen=0.5),
     "chair": wood_mat("chair", (0.12, 0.07, 0.04), (0.22, 0.13, 0.07), scale=5, rough=0.4),
     "cushion": principled("cushion", (0.35, 0.30, 0.42), 0.9, sheen=0.6),
-    "pen": principled("pen", (0.02, 0.02, 0.02), 0.2, metal=0.3),
     "clock": principled("clockface", (0.85, 0.82, 0.74), 0.4),
     "vinyl": principled("vinyl", (0.01, 0.01, 0.01), 0.15),
     "sky_glow": emissive("sky_glow", (0.30, 0.14, 0.22), 1.6),
@@ -510,7 +574,7 @@ nb = HER + Vector((0.50, -0.02, DESK_Z + 0.004))
 for side, dy in ((0, -0.11), (1, 0.11)):
     p = plane(f"notebook_page{side}", 0.24, 0.21, nb + Vector((0, dy, 0.002 + 0.004 * side)), M["paper"], rot=(0.04 * (1 if side else -1), 0, math.radians(90)))
 box("notebook_cover", (0.25, 0.45, 0.006), nb + Vector((0, 0, -0.001)), principled("cover", (0.12, 0.05, 0.06), 0.6), rot=(0, 0, 0))
-cyl("pen", 0.0045, 0.14, nb + Vector((-0.06, 0.16, 0.012)), M["pen"], rot=(math.pi / 2, 0, math.radians(30)), verts=12)
+make_pen("pen", nb + Vector((-0.06, 0.16, 0.012)), rot=(math.pi / 2, 0, math.radians(30)))
 for k in range(4):
     plane(f"score{k}", 0.297, 0.21, Vector((1.12 + 0.01 * k, 0.48 + 0.02 * k, DESK_Z + 0.002 + 0.001 * k)), M["score"], rot=(0, 0, math.radians(80 + 9 * k)))
 # book stacks on the desk
