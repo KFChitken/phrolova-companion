@@ -5,23 +5,24 @@ import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 
 import type { CompanionApi } from "../../../preload/index";
 import type { Side } from "../../../shared/bones";
-import { cleanPose, mirrorPose, type PoseData } from "../../../shared/pose";
+import { clonePose, cleanPose, emptyPose, mirrorPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
-import { emptyTimeline } from "../../../shared/timeline";
+import { emptyTimeline, type TimelineData } from "../../../shared/timeline";
 import { groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
 import { newCastMember, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
-import { type Actor, Cast } from "./cast";
+import { type Actor, Cast, type FileMotion } from "./cast";
 import { Combos } from "./combo";
 import { PoseEditor } from "./editor";
 import { PoseGizmo } from "./gizmo";
 import { Library, nameList } from "./library";
-import { StageMedia } from "./media";
+import { type ParkedMedia, StageMedia } from "./media";
 import { Panels } from "./panels";
 import { onViewPlane } from "./poseMath";
 import { toQuat } from "./rig";
 import { WorkshopScene } from "./scene";
 import { TimelineUi } from "./timelineUi";
+import { type TweakState, Tweaks } from "./tweak";
 import { toast } from "./ui";
 
 declare global {
@@ -43,6 +44,7 @@ const redoBtn = $<HTMLButtonElement>("redo");
 const fovInput = $<HTMLInputElement>("fov");
 const shotScale = $<HTMLSelectElement>("shot-scale");
 const allBtn = $<HTMLButtonElement>("frame-all");
+const resetBtn = $<HTMLButtonElement>("reset-all");
 
 type FrameKind = "all" | "full" | "half" | "face" | "hand";
 
@@ -83,6 +85,9 @@ async function start(): Promise<void> {
     let panels: Panels | null = null;
     let gizmo: PoseGizmo | null = null;
     let timeline: TimelineUi | null = null;
+    let tweaks: Tweaks | null = null;
+    /** 撤销「还原」 (until something else changes) */
+    let resetUndo: (() => Promise<void>) | null = null;
 
     const fillModels = (): void => {
         const option = ({ item: m, label }: { item: (typeof models)[number]; label: string }): HTMLOptionElement => {
@@ -116,8 +121,10 @@ async function start(): Promise<void> {
         modelSelect.title = cast.actors.length > 1 ? "选中的这个人换成哪个模型（姿势和关键帧跟过去）" : "衣柜里的模型；「打开其他 PMX…」只在工坊里试，不进衣柜";
     };
     const syncUndo = (): void => {
-        undoBtn.disabled = !editor.canUndo;
-        redoBtn.disabled = !editor.canRedo;
+        // 边播边调: while a motion from a file is on her, ⌘Z goes back through the face changes made on top of it
+        const tw = tweaks?.active() ? tweaks : null;
+        undoBtn.disabled = !resetUndo && !(tw ? tw.canUndo : editor.canUndo);
+        redoBtn.disabled = !(tw ? tw.canRedo : editor.canRedo);
     };
     /** The timeline grows a row per person (and for the camera and the music) */
     const layout = (): void => {
@@ -154,7 +161,11 @@ async function start(): Promise<void> {
             syncUndo();
             layout();
         },
-        placed: () => panels?.sync(),
+        placed: (a) => {
+            // moved while a dance is on her: it goes with that play of it (边播边调)
+            if (a.fileMotion) tweaks?.moved(a);
+            panels?.sync();
+        },
         posing: () => !!gizmo?.active,
         busy: (text) => {
             busy.hidden = text === null;
@@ -192,13 +203,31 @@ async function start(): Promise<void> {
             save();
         },
         media,
-        attach: () => void library.attach(null)
+        attach: () => void library.attach(null),
+        motionChanged: (a, same) => {
+            tweaks?.motionChanged(a, same);
+            if (!same) resetUndo = null;
+            gizmo?.reset();
+            panels?.sync();
+            syncUndo();
+        }
+    });
+
+    tweaks = new Tweaks({
+        api,
+        cast,
+        timeline: () => timeline,
+        changed: () => {
+            panels?.sync();
+            syncUndo();
+        }
     });
 
     gizmo = new PoseGizmo({
         scene,
-        // someone hidden is not posed by the mouse (her dots would float in the air)
-        rig: () => (cast.selected && !cast.selected.member.hidden ? cast.rig : null),
+        // someone hidden is not posed by the mouse (her dots would float in the air), nor someone a motion from a file
+        // moves (her pose does not show: 「取出这一帧」 first)
+        rig: () => (cast.selected && !cast.selected.member.hidden && !cast.selected.fileMotion ? cast.rig : null),
         editor,
         localAxes: () => settings.localAxes,
         allBones: () => settings.allBones,
@@ -310,7 +339,9 @@ async function start(): Promise<void> {
             },
             others: () => cast.actors.filter((a) => a !== cast.selected && a.rig).map((a) => ({ id: a.id, name: cast.nameOf(a), color: a.color })),
             copyPose
-        }
+        },
+        tweak: tweaks,
+        playingName: () => cast.selected?.fileMotion?.name ?? null
     });
 
     const showTimeline = (on = true): void => {
@@ -357,7 +388,8 @@ async function start(): Promise<void> {
             cast.renderBar();
         },
         thumbnail: (): Promise<Uint8Array | undefined> => library.thumbnail(),
-        showTimeline: () => showTimeline(true)
+        showTimeline: () => showTimeline(true),
+        tweaks
     });
 
     const library: Library = new Library({
@@ -390,12 +422,15 @@ async function start(): Promise<void> {
         showTimeline: () => showTimeline(true),
         screenshot,
         cast,
-        combos
+        combos,
+        models: () => models
     });
 
     // ---------- the pose follows the editor ----------
 
-    editor.onChange(() => {
+    editor.onChange((why) => {
+        // changed by hand since 「还原」: ⌘Z goes back through those first
+        if (why !== "reset" && why !== "load" && why !== "show") resetUndo = null;
         const a = cast.selected;
         if (a) {
             if (a.rig) a.rig.pose = editor.pose;
@@ -443,6 +478,16 @@ async function start(): Promise<void> {
             document.execCommand(what);
             return;
         }
+        if (what === "undo" && resetUndo) {
+            const back = resetUndo;
+            resetUndo = null;
+            void back();
+            return;
+        }
+        if (tweaks?.active()) {
+            tweaks.undo(what);
+            return;
+        }
         if (timeline?.playing) timeline.pause();
         if (what === "undo") editor.undo();
         else editor.redo();
@@ -450,6 +495,106 @@ async function start(): Promise<void> {
     undoBtn.addEventListener("click", () => undo("undo"));
     redoBtn.addEventListener("click", () => undo("redo"));
     api.onUndo(undo);
+
+    // ---------- 还原 ----------
+
+    interface Before {
+        a: Actor;
+        fileMotion: FileMotion | null;
+        pose: PoseData;
+        timeline: TimelineData;
+        motionName: string | null;
+        tweak: TweakState;
+    }
+    /** The camera and music the last 「还原」 put aside (let go at the next one, unless they came back) */
+    let parkedLast: ParkedMedia | null = null;
+
+    /**
+     * 「还原」: everyone stops her motion and pose (keyframes and opened dances come off, expressions go to 0, she
+     * stands as her model is made) and the dance's camera and music go; where each one stands stays. 撤销 (or ⌘Z
+     * before anything else changes) puts it all back.
+     */
+    const resetAll = (): void => {
+        const tl = timeline;
+        const tw = tweaks;
+        if (!tl || !tw) return;
+        const wasPlaying = tl.playing;
+        const frameAt = tl.frame;
+        const before: Before[] = cast.actors.map((a) => ({
+            a,
+            fileMotion: a.fileMotion,
+            pose: a === cast.selected ? clonePose(editor.pose) : clonePose(a.member.pose ?? emptyPose()),
+            timeline: structuredClone(a.member.timeline),
+            motionName: a.member.motionName,
+            tweak: a.tweak
+        }));
+        const posed = (p: PoseData): boolean => Object.keys(p.bones).length > 0 || Object.keys(p.morphs).length > 0 || !!p.ikOff?.length;
+        if (!before.some((b) => b.fileMotion || b.timeline.keys.length || posed(b.pose)) && !media.camera && !media.music) {
+            toast("大家已经是默认的样子了");
+            return;
+        }
+        tl.pause();
+        if (parkedLast) media.letGo(parkedLast);
+        const parked = media.park();
+        parkedLast = parked;
+        for (const a of cast.actors) {
+            tl.stopFileMotion(a);
+            a.member.timeline = { ...emptyTimeline(), loop: a.member.timeline.loop, speed: a.member.timeline.speed };
+            a.member.motionName = null;
+            if (a === cast.selected) editor.replace(emptyPose(), "reset");
+            else {
+                a.member.pose = emptyPose();
+                if (a.rig) a.rig.pose = a.member.pose;
+            }
+        }
+        tl.seek(0);
+        save();
+        gizmo?.reset();
+        panels?.sync();
+        layout();
+
+        let done = false;
+        const back = async (): Promise<void> => {
+            if (done) return;
+            done = true;
+            tl.pause();
+            for (const b of before) {
+                const a = b.a;
+                if (!cast.actors.includes(a)) continue;
+                a.member.timeline = b.timeline;
+                a.member.motionName = b.motionName;
+                if (a === cast.selected) editor.replace(b.pose, "reset");
+                else {
+                    a.member.pose = b.pose;
+                    if (a.rig) a.rig.pose = b.pose;
+                }
+                if (b.fileMotion && a.rig) {
+                    await tl.openFileMotion(b.fileMotion, a, false);
+                    tw.restore(a, b.tweak);
+                }
+            }
+            media.unpark(parked);
+            if (parkedLast === parked) parkedLast = null;
+            tl.seek(frameAt);
+            if (wasPlaying) await tl.play();
+            save();
+            gizmo?.reset();
+            panels?.sync();
+            layout();
+            syncUndo();
+            toast("撤销了「还原」，回到刚才的样子");
+        };
+        resetUndo = back;
+        syncUndo();
+        toast("都还原了：大家停下动作和姿势，回到默认站姿（站的位置没变）", 7000, {
+            label: "撤销",
+            run: () => {
+                if (resetUndo === back) resetUndo = null;
+                void back();
+            }
+        });
+    };
+    resetBtn.addEventListener("click", resetAll);
 
     // ---------- camera ----------
 
@@ -795,6 +940,7 @@ async function start(): Promise<void> {
         library,
         combos,
         media,
+        tweaks,
         settings,
         openModel,
         frame,

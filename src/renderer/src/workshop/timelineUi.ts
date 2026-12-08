@@ -34,6 +34,8 @@ export interface TimelineDeps {
     media: StageMedia;
     /** 「镜头/表情/音乐…」: files picked by hand for the dance playing (or the stage) */
     attach: () => void;
+    /** A motion from a file came on someone or went (`same`: the same one again, with a face file put on top) */
+    motionChanged: (a: Actor, same: boolean) => void;
 }
 
 /** An opened motion's name, with the face files played on top of it */
@@ -609,11 +611,13 @@ export class TimelineUi {
         if (!a?.rig) return;
         this.pause();
         // the same dance again (a face file put on top of it): its camera and music stay
-        this.dropFileMotion(a, !!a.fileMotion && motionKey(a.fileMotion) === motionKey(motion));
+        const same = !!a.fileMotion && motionKey(a.fileMotion) === motionKey(motion);
+        this.dropFileMotion(a, same, false);
         a.fileMotion = motion.faces?.length ? motion : { ...motion, faces: undefined };
         this.frame = 0;
         this.selected = null;
         this.attach(a, motion.animation, true);
+        this.deps.motionChanged(a, same);
         this.render();
         if (play) await this.play();
     }
@@ -635,12 +639,19 @@ export class TimelineUi {
     }
 
     /** Her opened motion comes off her, and (unless `keepMedia`) the camera and music that came with it go */
-    private dropFileMotion(a: Actor, keepMedia = false): void {
+    private dropFileMotion(a: Actor, keepMedia = false, tell = true): void {
         const gone = a.fileMotion;
         if (!gone) return;
         this.detach(a);
         a.fileMotion = null;
         if (!keepMedia) this.deps.media.release({ actor: a.id, motion: motionKey(gone) });
+        if (tell) this.deps.motionChanged(a, false);
+    }
+
+    /** Work the frame out again where the playhead is (paused: something on top of a motion changed) */
+    refresh(): void {
+        if (this.playingNow) return;
+        if (this.deps.actors().some((a) => a.fileMotion && a.handle)) void this.deps.scene.runtime.seekAnimation(this.frame, true);
     }
 
     /** 「取出这一帧」: the pose the selected one shows now goes to the editor */

@@ -15,6 +15,7 @@ import { nameList } from "./library";
 import type { MediaOwner, StageMedia } from "./media";
 import type { WorkshopScene } from "./scene";
 import type { TimelineUi } from "./timelineUi";
+import { newTweak, type Tweaks } from "./tweak";
 import { toast } from "./ui";
 
 type WorkshopApi = CompanionApi["workshop"];
@@ -32,6 +33,7 @@ export interface ComboDeps {
     modelsChanged: (models: WorkshopState["models"]) => void;
     thumbnail: () => Promise<Uint8Array | undefined>;
     showTimeline: () => void;
+    tweaks: Tweaks;
 }
 
 export interface ComboDraft {
@@ -93,7 +95,9 @@ export class Combos {
                 keys,
                 motionName: a.member.motionName,
                 dance,
-                faces
+                faces,
+                // her spot is kept above already: only the face changed on top of her dance
+                ...(dance && Object.keys(a.tweak.morphs).length ? { tweak: { morphs: { ...a.tweak.morphs } } } : {})
             };
         });
         const cam = media.camera;
@@ -199,6 +203,7 @@ export class Combos {
                 a,
                 false
             );
+            if (p.tweak) this.deps.tweaks.restore(a, { ...newTweak(), morphs: { ...p.tweak.morphs } });
         }
 
         // the dance's camera and music, as they were: they go with the first one's dance (as 「一键分给大家」 gives them)

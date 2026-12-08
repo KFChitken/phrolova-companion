@@ -72,6 +72,8 @@ export class Rig {
     private readonly chest: ChestDriver | null;
     private chestWritten = new Map<IMmdRuntimeBone, { base: Quaternion; out: Quaternion }>();
     private lastTick = -1;
+    /** 边播边调: expressions set by hand on top of the motion (null: none) */
+    private tweak: [number, number][] = [];
     private readonly morphIndex = new Map<string, number>();
     private readonly tmp = new Matrix();
     private readonly tmp2 = new Matrix();
@@ -219,6 +221,23 @@ export class Rig {
         return pose;
     }
 
+    /**
+     * 边播边调: these expressions take the place of the motion's own while it is on her (null: none). One that is no
+     * longer set goes back to 0 now; the motion sets it again when its frame is worked out.
+     */
+    setTweak(morphs: Record<string, number> | null): void {
+        const next: [number, number][] = [];
+        for (const [name, w] of Object.entries(morphs ?? {})) {
+            const i = this.morphIndex.get(name);
+            if (i !== undefined && !this.switchNames.has(name)) next.push([i, w]);
+        }
+        const morph = this.loaded.model.morph;
+        for (const [i] of this.tweak) {
+            if (!next.some(([j]) => j === i)) morph.setMorphWeightFromIndex(i, 0);
+        }
+        this.tweak = next;
+    }
+
     /** Before a motion starts: every bone back to rest and every expression to 0, so the motion starts clean */
     resetToRest(): void {
         for (const b of this.bones) {
@@ -247,6 +266,8 @@ export class Rig {
             }
             const off = new Set(pose.ikOff ?? []);
             for (const b of this.ikBones()) model.ikSolverStates[b.rt.ikSolverIndex] = off.has(b.name) ? 0 : 1;
+        } else {
+            for (const [i, w] of this.tweak) morph.setMorphWeightFromIndex(i, w);
         }
         for (const name of this.switchNames) {
             const i = this.morphIndex.get(name);

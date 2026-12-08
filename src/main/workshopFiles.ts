@@ -1,12 +1,13 @@
 // The workshop's library folder (~/Documents/弗洛洛工坊/): where each kind of file goes, and the checks that keep
 // every read and write inside it. No Electron here, so the tests can run it directly.
-import { closeSync, constants, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 
 import {
     AUDIO_EXTS,
     byName,
+    emptyTweak,
     LIBRARY_DEPTH,
     LIBRARY_EXT,
     LIBRARY_FOLDERS,
@@ -14,9 +15,12 @@ import {
     LIBRARY_LIST_EXT,
     type LibraryFolder,
     type LibraryKind,
+    normalizeTweak,
     safeFileName,
+    type SavedTweak,
     sortLibrary,
-    THUMB_EXT
+    THUMB_EXT,
+    TWEAK_SUFFIX
 } from "../shared/workshop.ts";
 import type { FolderParts } from "../shared/dancers.ts";
 import { decodeSjis } from "../shared/sjis.ts";
@@ -187,6 +191,15 @@ export interface FolderListing {
  * One folder of a tab, the way the library browses a big pack: the folders in it (with how many files each holds)
  * and its own files, not everything at once. Presets and screenshots have no folders.
  */
+/** Nothing in it (hidden files aside) */
+function emptyFolder(dir: string): boolean {
+    try {
+        return readdirSync(dir).every((n) => n.startsWith("."));
+    } catch {
+        return false;
+    }
+}
+
 export function listFolder(root: string, kind: LibraryKind, rel: string): FolderListing {
     let folder = LIBRARY_DEPTH[kind] > 0 ? rel : "";
     let dir = libraryFolder(root, kind, folder);
@@ -214,7 +227,9 @@ export function listFolder(root: string, kind: LibraryKind, rel: string): Folder
         if (entry.isDirectory()) {
             if (depth < LIBRARY_DEPTH[kind] && !SKIP_FOLDERS.has(name)) {
                 const count = countFiles(file, exts, LIBRARY_DEPTH[kind] - depth - 1);
-                if (count) folders.push({ name, path: folder ? `${folder}/${name}` : name, count });
+                // a folder with none of these in it is someone's textures or the like; one with nothing at all was
+                // just made here (新建文件夹), to drag things into
+                if (count || emptyFolder(file)) folders.push({ name, path: folder ? `${folder}/${name}` : name, count });
             }
             continue;
         }
@@ -382,11 +397,40 @@ export function isCopiedCompanion(name: string, names: Set<string>): boolean {
     return !!m && names.has(`${name.slice(0, m.index).toLowerCase()}.vmd`);
 }
 
-/** What was copied next to a motion (they go to the trash with it) */
+/** What was copied or kept next to a motion (they go to the trash with it) */
 export function copiedBeside(file: string): string[] {
     const stem = join(dirname(file), basename(file, extname(file)));
     const faces = Array.from({ length: FACES_MAX }, (_, i) => join(dirname(file), faceFileName(basename(file, extname(file)), i + 1)));
-    return [`${stem}${CAMERA_SUFFIX}.vmd`, ...faces, ...AUDIO_EXTS.map((ext) => `${stem}${MUSIC_SUFFIX}${ext}`)].filter((f) => existsSync(f));
+    return [`${stem}${CAMERA_SUFFIX}.vmd`, ...faces, ...AUDIO_EXTS.map((ext) => `${stem}${MUSIC_SUFFIX}${ext}`), tweakFile(file)].filter((f) => existsSync(f));
+}
+
+// ---------- 存进这个动作 ----------
+
+/** Where 「存进这个动作」 keeps what was changed while a motion played: 「<motion> 调整.json」 beside it */
+export function tweakFile(file: string): string {
+    return join(dirname(file), `${basename(file, extname(file))}${TWEAK_SUFFIX}.json`);
+}
+
+const TWEAK_MAX_BYTES = 256 * 1024;
+
+/** What was kept for a motion, or null (none, or not ours) */
+export function readTweak(file: string): SavedTweak | null {
+    const f = tweakFile(file);
+    try {
+        if (!existsSync(f) || statSync(f).size > TWEAK_MAX_BYTES) return null;
+        const raw = JSON.parse(readFileSync(f, "utf8")) as Record<string, unknown>;
+        if (raw["app"] !== "phrolova-workshop" || raw["kind"] !== "tweak") return null;
+        const t = normalizeTweak(raw);
+        return t && !emptyTweak(t) ? t : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Keep it beside the motion (replacing what was kept before) */
+export function writeTweak(file: string, t: SavedTweak): void {
+    const body = { app: "phrolova-workshop", version: 1, kind: "tweak", morphs: t.morphs, ...(t.place ? { place: t.place } : {}) };
+    writeFileSync(tweakFile(file), JSON.stringify(body, null, 2));
 }
 
 // The words that say what a file of a dance is, at the end of its name: 「来一次 动作」 goes with 「来一次 镜头」,

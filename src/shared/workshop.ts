@@ -3,6 +3,7 @@ import { readOutfitChoice, type OutfitChoice } from "./outfits.ts";
 // Its settings live in userData/workshop.json, apart from config.json; nothing here changes the pet.
 // Pure data and checks (no Electron / Babylon) so the main process, the window and the tests share them.
 
+import type { BundleInfo } from "./bundle.ts";
 import { HOME_PLACE, MAX_CAST, normalizePlacement, type Placement } from "./cast.ts";
 import type { ChestMode, ChestStrength } from "./chest.ts";
 import type { ArmPose } from "./config.ts";
@@ -636,6 +637,40 @@ export interface StageCompanion {
     ref: string;
 }
 
+// ---------- 边播边调 ----------
+
+/** File beside a motion of 动作 that keeps what was changed while it played (「存进这个动作」) */
+export const TWEAK_SUFFIX = " 调整";
+
+/**
+ * What was changed on top of a motion from a file while it played: expressions set by hand (each one overrides the
+ * motion's own) and, if she was moved meanwhile, where she stands. Kept with that play of it; 「存进这个动作」 writes
+ * it beside the file.
+ */
+export interface SavedTweak {
+    morphs: Record<string, number>;
+    place?: Placement;
+}
+
+const TWEAK_MAX_MORPHS = 500;
+
+export function normalizeTweak(raw: unknown): SavedTweak | null {
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw as Record<string, unknown>;
+    const morphs: Record<string, number> = {};
+    if (r["morphs"] && typeof r["morphs"] === "object") {
+        for (const [k, v] of Object.entries(r["morphs"] as Record<string, unknown>).slice(0, TWEAK_MAX_MORPHS)) {
+            if (k && k.length <= 64 && typeof v === "number" && Number.isFinite(v) && v > 0) morphs[k] = Math.min(1, v);
+        }
+    }
+    const out: SavedTweak = { morphs };
+    if (r["place"] && typeof r["place"] === "object") out.place = normalizePlacement(r["place"]);
+    return out;
+}
+
+/** Nothing changed: no file is kept */
+export const emptyTweak = (t: SavedTweak | null | undefined): boolean => !t || (!Object.keys(t.morphs).length && !t.place);
+
 /** 「配镜头/表情/音乐…」: what was picked for a dance */
 export interface AttachReply {
     /** What goes with it now (camera first, then face files, then music) */
@@ -666,6 +701,8 @@ export interface LibraryItem {
     /** There is a picture beside it (or, for a screenshot, it is one) */
     hasThumb: boolean;
     mtime: number;
+    /** A motion: what opens with it (named like it or copied for it) and whether 「存进这个动作」 kept changes for it */
+    extras?: { camera: boolean; music: boolean; faces: number; tweak: boolean };
 }
 
 /** A folder inside 姿势 / 动作, as the library shows it */
@@ -675,6 +712,8 @@ export interface LibraryFolder {
     path: string;
     /** Poses / motions in it and in the folders inside it */
     count: number;
+    /** It is one dance (or one pose for a few people) with what goes with it: shown as one item */
+    bundle?: BundleInfo | null;
 }
 
 /** One folder of a tab: the folders in it, then its own files */

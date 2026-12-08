@@ -405,6 +405,7 @@ export async function workshopSmoke(t) {
     // ---- downloads: a folder dropped into 姿势, a one-frame .vmd pose in it, a camera-only .vmd ----
     mkdirSync(join(workshopDir, "姿势", "网上的姿势包", "__MACOSX"), { recursive: true });
     writeFileSync(join(workshopDir, "姿势", "网上的姿势包", "01.vmd"), oneFrameVmd());
+    writeFileSync(join(workshopDir, "姿势", "网上的姿势包", "02.vmd"), oneFrameVmd());
     writeFileSync(join(workshopDir, "姿势", "网上的姿势包", "__MACOSX", "._01.vmd"), "x");
     writeFileSync(join(motionDir, "镜头.vmd"), cameraVmd());
     await click(ws.locator('#lib-tabs button[data-kind="pose"]'));
@@ -644,6 +645,8 @@ export async function workshopSmoke(t) {
     await groupSmoke(t, ws, { click, sleep });
     await recoverSmoke(t, ws, { click, sleep });
     await pairSmoke(t, ws, { click, sleep });
+    await playEditSmoke(t, ws, { click, sleep });
+    await bundleSmoke(t, ws, { click, sleep });
     await aoSmoke(t, ws, { click, sleep });
     return ws;
 }
@@ -844,12 +847,16 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
 
     await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
     await sleep(1000);
-    await click(ws.locator('.lib-folder[data-path="舞蹈包"]'));
-    await sleep(800);
-    await click(ws.locator('.lib-item[data-file="舞蹈包/dance.vmd"]'));
+    const card = ws.locator('.lib-item.bundle[data-bundle="舞蹈包"]');
+    const marks = await card.locator(".thumb .mark").allInnerTexts();
+    check(
+        (await ws.locator('.lib-folder[data-path="舞蹈包"]').count()) === 0 && (await card.count()) === 1 && ["镜头", "音乐", "表情"].every((x) => marks.includes(x)),
+        `a folder with one dance's files shows as one dance, marked with what is in it (${marks.join(" ")})`
+    );
+    await click(card);
     await sleep(2500);
     let m = await media();
-    check(m.file === "dance" && m.camera === "camera" && m.music === "music" && m.faces.join() === "face", `opening a dance brings its camera, lip-sync file and music from its folder (${m.camera}, ${m.faces.join()}, ${m.music})`);
+    check(m.file === "dance" && m.camera === "camera" && m.music === "music" && m.faces.join() === "face", `clicking it opens the dance with its camera, lip-sync file and music (${m.camera}, ${m.faces.join()}, ${m.music})`);
     check(m.toast.includes("一起打开了") && m.toast.includes("音乐「music」"), "…and says what came along");
     check((await label("camera").count()) === 1 && (await label("music").count()) === 1, "the timeline gets 镜头 and 音乐 rows");
     check(m.playing && m.following && m.active === "dance-camera", "it plays with the view following the dance's camera");
@@ -902,8 +909,6 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     check(!m.playing && m.paused, "pausing pauses the music too");
 
     // another motion: the camera and music that came with the dance go with it
-    await click(ws.locator('#lib-path .crumb[title="回到「动作」"]'));
-    await sleep(800);
     await click(ws.locator('.lib-item[data-name="别处的动作"]'));
     await sleep(2000);
     m = await media();
@@ -913,8 +918,13 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     );
     if (shots) await ws.screenshot({ path: join(shots, "workshop-dance-switch.png") });
     // a camera file opened on its own (the music in its folder comes too) belongs to no dance: it stays
-    await click(ws.locator('.lib-folder[data-path="舞蹈包"]'));
+    await card.click({ button: "right" });
+    await sleep(400);
+    const menu = await ws.locator(".ctx-menu button").allInnerTexts();
+    check(["打开", "选角色打开…", "看里面的文件", "当成普通文件夹"].every((x) => menu.includes(x)), `a dance's folder has a right-click menu (${menu.join(" / ")})`);
+    await click(ws.locator(".ctx-menu button", { hasText: "看里面的文件" }));
     await sleep(800);
+    check((await ws.locator('.lib-item[data-file="舞蹈包/camera.vmd"]').count()) === 1, "「看里面的文件」 shows its files one by one");
     await click(ws.locator('.lib-item[data-file="舞蹈包/camera.vmd"]'));
     await sleep(2000);
     await click(ws.locator('#lib-path .crumb[title="回到「动作」"]'));
@@ -928,7 +938,7 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     await sleep(2000);
     m = await media();
     check(m.file === "别处的动作" && m.camera === "camera" && m.music === "music" && m.toast.includes("之前打开的"), "…and when another motion opens, which says they are from before");
-    await click(ws.locator('.lib-folder[data-path="舞蹈包"]'));
+    await ws.evaluate(() => window.__workshop.library.goTo("舞蹈包"));
     await sleep(800);
     await click(ws.locator('.lib-item[data-file="舞蹈包/face.vmd"]'));
     await sleep(2000);
@@ -1005,18 +1015,37 @@ async function groupSmoke(t, ws, { click, sleep }) {
     await sleep(800);
     await click(ws.locator('#lib-path .crumb[title="回到「动作」"]'));
     await sleep(800);
-    await click(ws.locator('.lib-folder[data-path="双人舞"]'));
-    await sleep(1200);
-    check((await assignBar.isVisible()) && (await assignBar.innerText()).includes("2 个人的动作"), `a folder of a dance for two offers 「一键分给大家」 (${await assignBar.innerText()})`);
-    await click(assignBar);
+    const duo = ws.locator('.lib-item.bundle[data-bundle="双人舞"]');
+    check((await duo.locator(".thumb .mark", { hasText: "2 人" }).count()) === 1, "a folder of a dance for two shows as one dance, marked 「2 人」");
+    await click(duo);
+    const sheet = ws.locator('.sheet[data-sheet="dancers"]');
+    await sheet.waitFor({ state: "visible", timeout: 10_000 });
+    const rows = await sheet.locator(".file-row").evaluateAll((rs) => rs.map((r) => [r.dataset.part, r.querySelector("select").value]));
+    const ids = await ws.evaluate(() => window.__workshop.cast.actors.map((a) => a.id));
+    check(
+        rows.length === 2 && rows[0][0] === "双人舞/dance_A.vmd" && rows[0][1] === `p:${ids[0]}` && rows[1][0] === "双人舞/dance_B.vmd" && rows[1][1] === `p:${ids[1]}`,
+        `clicking it asks who dances which, A to the first and B to the second at first (${JSON.stringify(rows)})`
+    );
+    // the same person for both is refused
+    await sheet.locator(".file-row").nth(1).locator("select").selectOption(`p:${ids[0]}`);
+    check((await sheet.locator("button.primary").isDisabled()) && (await sheet.locator(".warn-text").innerText()).includes("同一个人"), "the same person for both files is refused");
+    await sheet.locator(".file-row").nth(1).locator("select").selectOption(`p:${ids[1]}`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-bundle-dancers.png") });
+    await click(sheet.locator("button.primary"));
     await ws.waitForFunction(() => window.__workshop.cast.actors.every((a) => a.fileMotion), null, { timeout: 30_000 });
     await sleep(2500);
     let s = await stage();
-    check(s.people[0].file === "dance_A" && s.people[1].file === "dance_B", `「一键分给大家」 gives A to the first and B to the second (${s.people.map((p) => p.file).join(", ")})`);
+    check(s.people[0].file === "dance_A" && s.people[1].file === "dance_B", `A goes to the first and B to the second (${s.people.map((p) => p.file).join(", ")})`);
     check(s.people[0].faces.join() === "lip_A" && s.people[1].faces.length === 0, "A's lip-sync file goes on top of hers only");
     check(s.camera === "camera" && s.music === "music" && s.playing, "the dance's camera and music come along, and it plays");
     check(s.people.every((p) => p.place.x === 0 && p.place.z === 0), "the motions put each one at her side, so both stand at the stage's centre");
-    check(s.toast.includes("分好了") && s.toast.includes("A / B") && s.selected === 1, `it says who got what and keeps the one being edited (${s.toast.slice(0, 60)}…)`);
+    check(s.toast.includes("分好了") && s.selected === 1, `it says who got what and keeps the one being edited (${s.toast.slice(0, 60)}…)`);
+    // looking inside, 「一键分给大家」 is there as before
+    await ws.evaluate(() => window.__workshop.library.goTo("双人舞"));
+    await sleep(1200);
+    check((await assignBar.isVisible()) && (await assignBar.innerText()).includes("2 个人的动作"), `inside it, 「一键分给大家」 is offered as before (${await assignBar.innerText()})`);
+    await ws.evaluate(() => window.__workshop.library.goTo(""));
+    await sleep(600);
     if (shots) await ws.screenshot({ path: join(shots, "workshop-assign.png") });
 
     // ---- 存组合 ----
@@ -1112,20 +1141,27 @@ async function recoverSmoke(t, ws, { click, sleep }) {
     writeFileSync(join(searchDir, "另一个舞.zip"), zipOf({ "另一个舞/压缩包里的.vmd": dancerVmd(3), "另一个舞/cam.vmd": cameraVmd(), "另一个舞/song.wav": wav(2) }));
     const before = readdirSync(searchDir, { recursive: true }).sort().join();
     const report = ws.locator("#lib-report");
-    const row = ws.locator("#lib-recover-row");
+    const plus = async () => {
+        await click(ws.locator("#lib-add"));
+        await sleep(400);
+        const list = await ws.locator(".ctx-menu button").allInnerTexts();
+        return list;
+    };
 
     await click(ws.locator('#lib-tabs button[data-kind="pose"]'));
     await sleep(500);
-    check(!(await row.isVisible()), "「找回镜头和音乐」 is not offered on the 姿势 tab");
+    let entries = await plus();
+    check(!entries.some((e) => e.includes("找回")) && entries.some((e) => e.includes("新建文件夹")), `「找回镜头和音乐」 is not offered on the 姿势 tab (${entries.join(" / ")})`);
+    await ws.keyboard.press("Escape");
+    await ws.mouse.click(700, 300);
+    await sleep(300);
     await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
     await ws.evaluate(() => window.__workshop.library.goTo(""));
     await sleep(800);
-    check(await row.isVisible(), "…but on the 动作 tab");
-    await click(ws.locator("#lib-recover"));
-    await sleep(400);
-    const entries = await ws.locator(".ctx-menu button").allInnerTexts();
-    check(entries.join() === "在「下载」「桌面」「文稿」里找,选一个文件夹找…", `it asks where to look (${entries.join(" / ")})`);
-    await click(ws.locator(".ctx-menu button").first());
+    entries = await plus();
+    const finds = entries.filter((e) => e.includes("找回"));
+    check(finds.length === 2 && finds[0].includes("下载、桌面、文稿") && finds[1].includes("选一个文件夹"), `…but on the 动作 tab, in 「＋」, asking where to look (${entries.join(" / ")})`);
+    await click(ws.locator(".ctx-menu button", { hasText: "下载、桌面、文稿" }));
     await report.waitFor({ state: "visible", timeout: 60_000 });
     await sleep(1500);
     const text = await report.innerText();
@@ -1380,3 +1416,349 @@ async function aoSmoke(t, ws, { click, sleep }) {
     check(skirt < 0.02, `nor does the inside of her skirt, seen from below (${(skirt * 100).toFixed(1)} %)`);
     if (shots) await ws.screenshot({ path: join(shots, "workshop-ao-skirt.png") });
 }
+
+/**
+ * 边播边调 and 还原: while a dance is on her, the face tab and her ring still work, on top of the dance; 存进这个动作
+ * keeps it beside the file and it comes back next time; 还原 takes everyone back to standing still, 撤销 brings it all back
+ */
+export async function playEditSmoke(t, ws, { click, sleep }) {
+    const { check, workshopDir, shots } = t;
+    const motions = join(workshopDir, "动作");
+    writeFileSync(join(motions, "边播边调.vmd"), dancerVmd(0));
+    writeFileSync(join(motions, "边播边调 表情.vmd"), faceVmd());
+    writeFileSync(join(motions, "边播边调 镜头.vmd"), cameraVmd([[0, -50], [60, -30]]));
+    const live = () =>
+        ws.evaluate(() => {
+            const w = window.__workshop;
+            const a = w.cast.selected;
+            const morph = w.rig.loaded.model.morph;
+            return {
+                file: a.fileMotion?.name ?? null,
+                tweak: { ...a.tweak.morphs },
+                moved: a.tweak.moved,
+                place: { ...a.member.place },
+                surprise: morph.getMorphWeight("困る"),
+                ah: morph.getMorphWeight("あ"),
+                camera: w.media.camera?.name ?? null,
+                keys: a.member.timeline.keys.length,
+                poseBones: Object.keys(w.editor.pose.bones).length,
+                banner: document.querySelector("#panel-body .tweak-banner:not([hidden])")?.textContent ?? "",
+                dots: document.querySelectorAll("#overlay circle.dot, #overlay .handle").length,
+                toast: document.getElementById("toast").textContent
+            };
+        });
+    const slide = async (morph, at) => {
+        const input = ws.locator(`.morph-row[data-morph="${morph}"] input[type=range]`);
+        await input.scrollIntoViewIfNeeded();
+        const b = await input.boundingBox();
+        await ws.mouse.click(b.x + b.width * at, b.y + b.height / 2);
+        await sleep(500);
+    };
+
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await ws.evaluate(() => window.__workshop.library.refresh());
+    await sleep(800);
+    await click(ws.locator('.lib-item[data-file="边播边调.vmd"]'));
+    await sleep(2500);
+    await click(ws.locator('#panel-tabs button[data-tab="face"]'));
+    await sleep(600);
+    let s = await live();
+    check(s.file === "边播边调" && s.banner.includes("正在播「边播边调」"), `a dance on her: the face tab says changes go on top of it (${s.banner.slice(0, 30)}…)`);
+
+    // a face slider while it plays: on top of the dance, not into her pose
+    await slide("困る", 0.7);
+    await sleep(800);
+    s = await live();
+    check(Math.abs((s.tweak["困る"] ?? 0) - 0.7) < 0.05 && Math.abs(s.surprise - (s.tweak["困る"] ?? 0)) < 0.02, `「困る」 set while she dances shows on her (${s.surprise.toFixed(2)})`);
+    check(s.file === "边播边调", "…and the dance keeps playing");
+    if (t.shots) await ws.screenshot({ path: join(t.shots, "workshop-play-edit-face.png") });
+    // an expression the dance itself moves (あ, from its face file): the slider wins
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+        w.timeline.seek(30);
+    });
+    await sleep(800);
+    const ahDance = (await live()).ah;
+    await slide("あ", 0.3);
+    await sleep(800);
+    s = await live();
+    check(ahDance > 0.9 && Math.abs(s.ah - 0.3) < 0.05, `paused, 「あ」 set by hand takes the place of the dance's own (${ahDance.toFixed(2)} → ${s.ah.toFixed(2)})`);
+    // ⌘Z goes back through the face changes made on top of it
+    await click(ws.locator("#undo"));
+    await sleep(800);
+    s = await live();
+    check(s.tweak["あ"] === undefined && s.ah > 0.9, `undo: 「あ」 follows the dance again (${s.ah.toFixed(2)})`);
+
+    // her ring moves her while she dances; no bone dots (her pose does not show)
+    await click(ws.locator('#panel-tabs button[data-tab="pose"]'));
+    await sleep(600);
+    s = await live();
+    check(s.banner.includes("拖脚下的圈") && s.dots === 0, `the pose tab says how to move her while she dances, without bone dots (${s.dots})`);
+    await ws.evaluate(() => window.__workshop.cast.setPlace(window.__workshop.cast.selected, { x: 6, z: -2, yaw: 30 }, true));
+    await sleep(500);
+    s = await live();
+    check(s.moved && s.file === "边播边调", "moving her keeps the dance and counts as a change on top of it");
+    if (t.shots) await ws.screenshot({ path: join(shots, "workshop-play-edit.png") });
+
+    // 存进这个动作
+    await click(ws.locator('#panel-tabs button[data-tab="face"]'));
+    await sleep(500);
+    await click(ws.locator("#panel-body .tweak-banner button", { hasText: "存进这个动作" }));
+    await sleep(1200);
+    const keptFile = join(motions, "边播边调 调整.json");
+    const kept = existsSync(keptFile) ? JSON.parse(readFileSync(keptFile, "utf8")) : null;
+    check(kept?.kind === "tweak" && Math.abs((kept.morphs?.["困る"] ?? 0) - 0.7) < 0.05 && kept.place?.x === 6 && kept.place?.yaw === 30, `「存进这个动作」 keeps it beside the file (${JSON.stringify(kept?.morphs)})`);
+    check(readFileSync(join(motions, "边播边调.vmd")).equals(dancerVmd(0)), "…the motion's file is not changed");
+    check((await ws.locator('.lib-item[data-file="边播边调 调整.json"]').count()) === 0, "…and the kept file is not listed");
+
+    // opened again (from somewhere else on the stage): it comes back, and she goes where she was
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        w.timeline.stopFileMotion(w.cast.selected);
+        w.cast.setPlace(w.cast.selected, { x: 0, z: 0, yaw: 0 }, true);
+    });
+    await sleep(500);
+    s = await live();
+    check(s.file === null && Object.keys(s.tweak).length === 0 && s.surprise < 0.01, "stopping the dance takes the changes off her");
+    await click(ws.locator('.lib-item[data-file="边播边调.vmd"]'));
+    await sleep(2500);
+    s = await live();
+    check(Math.abs((s.tweak["困る"] ?? 0) - 0.7) < 0.05 && s.place.x === 6 && s.place.yaw === 30, `opened again, what was kept comes back (困る ${s.tweak["困る"]}, x ${s.place.x})`);
+
+    // ---- 还原 ----
+    await click(ws.locator("#reset-all"));
+    await sleep(1200);
+    s = await live();
+    check(s.file === null && s.camera === null && s.keys === 0 && s.poseBones === 0 && s.surprise < 0.01, `还原: the dance, its camera and her pose are gone (${s.file}, ${s.camera})`);
+    check(s.place.x === 6 && s.toast.includes("都还原了"), "…where she stands stays, and it says so with 撤销");
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-reset.png") });
+    await click(ws.locator("#toast button", { hasText: "撤销" }));
+    await sleep(2500);
+    s = await live();
+    check(s.file === "边播边调" && s.camera === "边播边调 镜头" && Math.abs((s.tweak["困る"] ?? 0) - 0.7) < 0.05, `撤销「还原」: the dance, its camera and the changes on top come back (${s.file}, ${s.camera})`);
+    // ⌘Z right after 还原 undoes it too
+    await click(ws.locator("#reset-all"));
+    await sleep(1200);
+    await ws.keyboard.press("Meta+z");
+    await sleep(2500);
+    s = await live();
+    check(s.file === "边播边调", "⌘Z right after 还原 brings it back too");
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+        w.media.clearCamera();
+        w.timeline.stopFileMotion(w.cast.selected);
+        w.cast.setPlace(w.cast.selected, { x: 0, z: 0, yaw: 0 }, true);
+    });
+    await sleep(500);
+}
+
+/** A .vmd moving bones that no dancer has (a stage's light or a prop): 「ステージ」 turns over three seconds */
+function propVmd() {
+    const keys = [
+        ["stage_light", 0],
+        ["stage_light", 90]
+    ];
+    const out = Buffer.alloc(30 + 20 + 4 + keys.length * 111 + 4 * 5);
+    out.write("Vocaloid Motion Data 0002", 0, "latin1");
+    let at = 50;
+    out.writeUInt32LE(keys.length, at);
+    at += 4;
+    for (const [name, frame] of keys) {
+        out.write(name, at, "latin1");
+        out.writeUInt32LE(frame, at + 15);
+        REST.forEach((v, i) => out.writeFloatLE(v, at + 31 + i * 4));
+        for (let i = 0; i < 64; i++) out[at + 47 + i] = i % 8 < 4 ? 20 : 107;
+        at += 111;
+    }
+    return out;
+}
+
+/**
+ * The library's folders: 列表 / 大图, 「＋」's 新建文件夹, dragging a motion (with its camera) into a folder,
+ * 导入 MMD 项目 (each file said to be what it is, copied in as one folder that opens as one dance for two), and
+ * 当成普通文件夹 / 当成一个动作.
+ */
+export async function bundleSmoke(t, ws, { click, sleep }) {
+    const { check, workshopDir, shots } = t;
+    const app = t.run.app;
+    const motions = join(workshopDir, "动作");
+    writeFileSync(join(motions, "拖我.vmd"), dancerVmd(1));
+    writeFileSync(join(motions, "拖我 镜头.vmd"), cameraVmd());
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await ws.evaluate(() => window.__workshop.library.goTo(""));
+    await sleep(800);
+    const listed = () => ws.locator("#lib-items").evaluate((n) => n.classList.contains("list"));
+
+    // ---- 列表 / 大图 ----
+    check(await listed(), "动作 shows as a list at first (small pictures)");
+    await click(ws.locator("#lib-view"));
+    await sleep(500);
+    const big = await ws.locator("#lib-items .lib-item .thumb").first().boundingBox();
+    check(!(await listed()) && big && big.width > 60, `「▦」 shows big pictures (${big?.width.toFixed(0)} px)`);
+    await click(ws.locator("#lib-view"));
+    await sleep(500);
+    const small = await ws.locator("#lib-items .lib-item .thumb").first().boundingBox();
+    check((await listed()) && small && small.width <= 32, `「☰」 folds them away into a list again (${small?.width.toFixed(0)} px)`);
+    check((await ws.evaluate(() => localStorage.getItem("workshop.libraryView") ?? "")).includes('"motion":"list"'), "…and it is remembered");
+
+    // ---- 「＋」 → 新建文件夹 ----
+    await click(ws.locator("#lib-add"));
+    await sleep(400);
+    const entries = await ws.locator(".ctx-menu button").allInnerTexts();
+    check(
+        ["新建文件夹", "打开 .vpd / .vmd", "导入 MMD 项目文件夹", "找回镜头"].every((x) => entries.some((e) => e.includes(x))),
+        `「＋」 holds what the buttons under the list did (${entries.join(" / ")})`
+    );
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-library-plus.png") });
+    await click(ws.locator(".ctx-menu button", { hasText: "新建文件夹" }));
+    const ask = ws.locator('.sheet[data-sheet="name"]');
+    await ask.waitFor({ state: "visible", timeout: 5000 });
+    await ask.locator("input").fill("我的舞");
+    await click(ask.locator("button.primary"));
+    await sleep(1000);
+    check(
+        existsSync(join(motions, "我的舞")) && (await ws.locator('.lib-folder[data-path="我的舞"]').count()) === 1,
+        `新建文件夹 makes the folder and shows it (${await ws.locator("#toast").textContent()})`
+    );
+
+    // ---- dragging a motion onto it: its copied camera goes along ----
+    await ws.locator('.lib-item[data-file="拖我.vmd"]').dragTo(ws.locator('.lib-folder[data-path="我的舞"]'));
+    await sleep(1200);
+    check(
+        existsSync(join(motions, "我的舞", "拖我.vmd")) && existsSync(join(motions, "我的舞", "拖我 镜头.vmd")) && !existsSync(join(motions, "拖我.vmd")),
+        "dragging a motion onto a folder moves it there, with its camera"
+    );
+    check((await ws.locator('.lib-item.bundle[data-bundle="我的舞"]').count()) === 1, "…and a folder with one dance in it now shows as that dance");
+
+    // ---- 导入 MMD 项目 ----
+    const src = join(t.searchDir ?? join(workshopDir, ".."), "Catch Me 配布");
+    mkdirSync(join(src, "motion"), { recursive: true });
+    writeFileSync(join(src, "motion", "Catch_A.vmd"), dancerVmd(-6));
+    writeFileSync(join(src, "motion", "Catch_B.vmd"), dancerVmd(6));
+    writeFileSync(join(src, "motion", "表情_B.vmd"), faceVmd());
+    writeFileSync(join(src, "camera.vmd"), cameraVmd([[0, -75], [240, -40]]));
+    writeFileSync(join(src, "stage_light.vmd"), propVmd());
+    writeFileSync(join(src, "Catch Me.wav"), wav(4));
+    writeFileSync(join(src, "ReadMe.txt"), "编舞：…");
+    writeFileSync(join(src, "舞台.pmx"), "pmx");
+    const before = readdirSync(src, { recursive: true }).sort().join();
+    await app.evaluate(({ dialog }, path) => {
+        globalThis.__smokeOpenDialog ??= dialog.showOpenDialog;
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, src);
+    try {
+        await click(ws.locator("#lib-add"));
+        await sleep(400);
+        await click(ws.locator(".ctx-menu button", { hasText: "导入 MMD 项目文件夹" }));
+        const sheet = ws.locator('.sheet[data-sheet="import"]');
+        await sheet.waitFor({ state: "visible", timeout: 10_000 });
+        const roles = Object.fromEntries(await sheet.locator(".file-row").evaluateAll((rs) => rs.map((r) => [r.dataset.rel, r.querySelector("select").value])));
+        check(
+            roles["motion/Catch_A.vmd"] === "body:1" &&
+                roles["motion/Catch_B.vmd"] === "body:2" &&
+                roles["motion/表情_B.vmd"] === "face:2" &&
+                roles["camera.vmd"] === "camera" &&
+                roles["stage_light.vmd"] === "scene" &&
+                roles["Catch Me.wav"] === "music" &&
+                roles["ReadMe.txt"] === "note" &&
+                !("舞台.pmx" in roles),
+            `导入 MMD 项目 lists each file with a first guess of what it is (${JSON.stringify(roles)})`
+        );
+        check((await sheet.locator(".sub").innerText()).includes("1 个 .pmx"), "…and says what it leaves out");
+        // two files for the same 角色 is refused
+        await sheet.locator('.file-row[data-rel="motion/Catch_B.vmd"] select').selectOption("body:1");
+        check(await sheet.locator("button.primary").isDisabled(), "two files for the same 角色 is refused");
+        await sheet.locator('.file-row[data-rel="motion/Catch_B.vmd"] select').selectOption("body:2");
+        await sheet.locator('.file-row[data-rel="stage_light.vmd"] select').selectOption("prop");
+        await sheet.locator("input[type=text]").fill("Catch Me");
+        if (shots) await ws.screenshot({ path: join(shots, "workshop-import-project.png") });
+        await click(sheet.locator("button.primary"));
+        await sleep(1500);
+    } finally {
+        await app.evaluate(({ dialog }) => {
+            if (globalThis.__smokeOpenDialog) dialog.showOpenDialog = globalThis.__smokeOpenDialog;
+        });
+    }
+    const dest = join(motions, "Catch Me");
+    const copied = existsSync(dest) ? readdirSync(dest).sort() : [];
+    check(
+        copied.join() === [".workshop.json", "Catch Me.wav", "Catch_A.vmd", "Catch_B.vmd", "ReadMe.txt", "camera.vmd", "stage_light.vmd", "表情_B.vmd"].sort().join(),
+        `the chosen files are copied into a new folder of 动作 (${copied.join(", ")})`
+    );
+    check(readdirSync(src, { recursive: true }).sort().join() === before, "the downloaded folder is left as it was");
+    const manifest = existsSync(join(dest, ".workshop.json")) ? JSON.parse(readFileSync(join(dest, ".workshop.json"), "utf8")) : null;
+    check(manifest?.roles?.["stage_light.vmd"]?.kind === "prop" && manifest?.roles?.["表情_B.vmd"]?.person === 2, "what each file is, as chosen, is kept with it");
+    const card = ws.locator('.lib-item.bundle[data-bundle="Catch Me"]');
+    const marks = (await card.locator(":scope > .marks .mark").allInnerTexts()).join(" ");
+    check((await card.count()) === 1 && ["2 人", "镜头", "音乐", "道具"].every((x) => marks.includes(x)), `it shows as one dance, marked with what is in it (${marks})`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-library-list.png") });
+
+    // ---- opening it: one person on the stage, so the second file brings someone on ----
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+    });
+    const people = await ws.evaluate(() => window.__workshop.cast.actors.length);
+    await click(card);
+    const dancers = ws.locator('.sheet[data-sheet="dancers"]');
+    await dancers.waitFor({ state: "visible", timeout: 10_000 });
+    const picks = await dancers.locator(".file-row select").evaluateAll((ss) => ss.map((s) => s.value));
+    check(people === 1 && picks[0].startsWith("p:") && picks[1].startsWith("add:"), `with one person on the stage, the second file brings someone on (${picks.join(", ")})`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-bundle-choose.png") });
+    await click(dancers.locator("button.primary"));
+    await ws.waitForFunction(() => window.__workshop.cast.actors.length === 2 && window.__workshop.cast.actors.every((a) => a.rig && a.fileMotion), null, { timeout: 90_000 });
+    await sleep(2500);
+    const s = await ws.evaluate(() => {
+        const w = window.__workshop;
+        return {
+            files: w.cast.actors.map((a) => a.fileMotion?.name ?? null),
+            faces: w.cast.actors.map((a) => (a.fileMotion?.faces ?? []).join()),
+            camera: w.media.camera?.name ?? null,
+            music: w.media.music?.name ?? null,
+            toast: document.getElementById("toast").textContent
+        };
+    });
+    check(s.files.join() === "Catch_A,Catch_B" && s.faces.join("|") === "|表情_B", `each one dances hers, the face file on the second's (${s.files.join()}, ${s.faces.join("|")})`);
+    check(s.camera === "camera" && s.music === "Catch Me", `the camera and the song come along (${s.camera}, ${s.music})`);
+    check(s.toast.includes("场景/道具 1 个先存着"), `it says the prop is kept for later (${s.toast})`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-import-opened.png") });
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+    });
+
+    // ---- 当成普通文件夹 / 当成一个动作 ----
+    await card.click({ button: "right" });
+    await sleep(400);
+    await click(ws.locator(".ctx-menu button", { hasText: "当成普通文件夹" }));
+    await sleep(1000);
+    check((await ws.locator('.lib-folder[data-path="Catch Me"]').count()) === 1 && (await card.count()) === 0, "「当成普通文件夹」 shows it as a folder");
+    await ws.locator('.lib-folder[data-path="Catch Me"]').click({ button: "right" });
+    await sleep(400);
+    await click(ws.locator(".ctx-menu button", { hasText: "当成一个动作" }));
+    await sleep(1000);
+    check((await card.count()) === 1, "…and 「当成一个动作」 back");
+    if (shots) {
+        await click(ws.locator("#lib-view"));
+        await sleep(1500);
+        await ws.screenshot({ path: join(shots, "workshop-library-grid.png") });
+        await click(ws.locator("#lib-view"));
+        await sleep(500);
+    }
+    // back to one person standing still, for what comes next
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+        w.media.clearMusic();
+        w.media.clearCamera();
+        for (const a of w.cast.actors) w.timeline.stopFileMotion(a);
+        for (const a of w.cast.actors.slice(1)) w.cast.remove(a, true);
+        w.cast.select(w.cast.actors[0]);
+        w.cast.setPlace(w.cast.actors[0], { x: 0, z: 0, yaw: 0 }, true);
+    });
+    await sleep(1500);
+}
+
+export { cameraVmd, dancerVmd, faceVmd, wav };
