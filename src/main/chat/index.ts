@@ -21,7 +21,7 @@ import { ChatCore } from "./core";
 import { MemoryStore } from "./memory";
 import defaultHobbies from "../life/hobbies-default.md?raw";
 import defaultPersona from "./persona-default.md?raw";
-import { MAX_PER_DAY, ProactiveScheduler } from "./proactive";
+import { ProactiveScheduler } from "./proactive";
 import { AnthropicProvider, type ChatProvider, FakeProvider, testKey } from "./provider";
 import { KeyStore } from "./secrets";
 import { UsageLedger } from "./usage";
@@ -179,7 +179,6 @@ export function setupChat(host: ChatHost): ChatFeature {
         // her rights speak even when 主动说话 is off (they have their own switches); hidden, she sends a notification instead
         speak: (cue, opts) => {
             if (host.isHidden()) return null;
-            if (opts.count && memory.proactiveCount() >= MAX_PER_DAY) return null;
             return core.proactive(cue, opts);
         },
         busy: () => core.busy(),
@@ -371,7 +370,6 @@ export function setupChat(host: ChatHost): ChatFeature {
         now: new Date(),
         idleSec: powerMonitor.getSystemIdleTime(),
         enabled: settings().proactive && status().hasKey && !host.isHidden(),
-        countToday: memory.proactiveCount(),
         busy: core.busy(),
         lastChatAt: core.lastChat(),
         // bedtime does the 1 AM line's job when it is on; focus time keeps her quiet

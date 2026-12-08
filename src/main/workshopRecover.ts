@@ -1,16 +1,29 @@
-// 找回镜头和音乐: the user kept only a dance's motion in 动作 and left the rest of the download out. The download is
-// usually still there, unzipped in 下载 / 桌面 / 文稿 or as a .zip: the motion's original is found by its bytes (same
-// size and content; in a .zip, an entry of the same size and CRC-32), and the camera and music that sat beside it
-// (looked for the way an opened dance's are) are copied next to the motion in 动作, named after it
-// (「<motion> 镜头.vmd」, 「<motion> 音乐.wav」), so they open with it from then on. Where they came from is never
-// changed. No Electron here, so the tests can run it directly.
+// 找回镜头、表情和音乐: the user kept only a dance's motion in 动作 and left the rest of the download out. The download
+// is usually still there, unzipped in 下载 / 桌面 / 文稿 or as a .zip: the motion's original is found by its bytes
+// (same size and content; in a .zip, an entry of the same size and CRC-32), and the camera, face files and music that
+// sat beside it (looked for the way an opened dance's are) are copied next to the motion in 动作, named after it
+// (「<motion> 镜头.vmd」, 「<motion> 表情.vmd」, 「<motion> 音乐.wav」), so they open with it from then on. Where they
+// came from is never changed. No Electron here, so the tests can run it directly.
 import { closeSync, constants, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { crc32, inflateRawSync } from "node:zlib";
 
 import { AUDIO_EXTS } from "../shared/workshop.ts";
-import { CAMERA_SUFFIX, COMPANION_MAX_VMD, findCompanions, isCameraVmd, kindFolder, listKind, MUSIC_SUFFIX, namedCompanions, readSidecar, vmdCounts } from "./workshopFiles.ts";
+import {
+    CAMERA_SUFFIX,
+    COMPANION_MAX_VMD,
+    faceFileName,
+    FACES_MAX,
+    findCompanions,
+    isCameraVmd,
+    kindFolder,
+    listKind,
+    MUSIC_SUFFIX,
+    namedCompanions,
+    readSidecar,
+    vmdCounts
+} from "./workshopFiles.ts";
 
 /** Entries (files and folders) looked at in one search at most: a whole disk is not walked */
 export const SEARCH_MAX_ENTRIES = 400_000;
@@ -190,9 +203,17 @@ function safeParts(name: string): string[] | null {
 
 // ---------- finding and copying ----------
 
+/** What a dance lacks: a camera (unless it has its own), music, face files (only some dances come with them) */
+export interface Need {
+    camera: boolean;
+    music: boolean;
+    face: boolean;
+}
+
 export interface Found {
     camera: string | null;
     music: string | null;
+    faces: string[];
     /** Where the original was: a folder, or a .zip */
     from: string;
 }
@@ -227,19 +248,27 @@ export function downloadedDance(file: string): boolean {
     }
 }
 
-/** What a motion of the library still lacks (null: not a downloaded dance, or it has both) */
-export function lacking(file: string, top: string): { camera: boolean; music: boolean } | null {
+/** What a motion of the library still lacks (null: not a downloaded dance, or it has everything) */
+export function lacking(file: string, top: string): Need | null {
     return downloadedDance(file) ? missing(file, top) : null;
 }
 
-/** What a dance lacks: a camera (unless it has its own) and music, beside it or copied for it */
-function missing(file: string, top: string): { camera: boolean; music: boolean } | null {
+/** What a dance lacks: a camera (unless it has its own), music and face files, beside it or copied for it */
+function missing(file: string, top: string): Need | null {
     const c = vmdCounts(file);
     if (!c) return null;
     const own = dirname(resolve(file)) === resolve(top) ? namedCompanions(file) : findCompanions(file, top);
-    const need = { camera: c.cameras === 0 && !own.some((x) => x.kind === "camera"), music: !own.some((x) => x.kind === "audio") };
-    return need.camera || need.music ? need : null;
+    const need = {
+        camera: c.cameras === 0 && !own.some((x) => x.kind === "camera"),
+        music: !own.some((x) => x.kind === "audio"),
+        // a dance with expressions of its own does not look for a face file
+        face: c.morphs === 0 && !own.some((x) => x.kind === "face")
+    };
+    return need.camera || need.music || need.face ? need : null;
 }
+
+/** Only face files were wanted (most dances come without one: not finding any is no loss) */
+const faceOnlyNeed = (n: Need): boolean => !n.camera && !n.music;
 
 /** Words of a file name (lower case, two letters or more) */
 function nameWords(file: string): string[] {
@@ -262,13 +291,16 @@ function related(a: string, b: string): boolean {
  * The camera and music beside an original (looked for as for an opened dance, never above `top`). Loose in a searched
  * folder itself (a .vmd right in 下载), what lies around it is anyone's: only files named like it count.
  */
-function besideOriginal(original: string, top: string, need: { camera: boolean; music: boolean }, loose: boolean): { camera: string | null; music: string | null } {
+function besideOriginal(original: string, top: string, need: Need, loose: boolean): Omit<Found, "from"> {
     const found = findCompanions(original, top).filter((c) => !loose || related(c.file, original));
     return {
         camera: need.camera ? (found.find((c) => c.kind === "camera")?.file ?? null) : null,
-        music: need.music ? (found.find((c) => c.kind === "audio")?.file ?? null) : null
+        music: need.music ? (found.find((c) => c.kind === "audio")?.file ?? null) : null,
+        faces: need.face ? found.filter((c) => c.kind === "face").map((c) => c.file) : []
     };
 }
+
+const anything = (f: Omit<Found, "from">): boolean => !!f.camera || !!f.music || f.faces.length > 0;
 
 /** The root of the search a file is in (a pack's camera is never looked for above it) */
 function rootOf(index: SearchIndex, file: string): string | undefined {
@@ -281,11 +313,11 @@ function rootOf(index: SearchIndex, file: string): string | undefined {
  */
 export function findOriginal(
     file: string,
-    need: { camera: boolean; music: boolean },
+    need: Need,
     index: SearchIndex,
     work: string,
     zipCache: Map<string, ZipEntry[] | null>
-): { camera: string | null; music: string | null; from: string } | null {
+): Found | null {
     const data = readFileSync(file);
     const self = resolve(file);
     for (const original of index.vmds.get(data.length) ?? []) {
@@ -297,7 +329,7 @@ export function findOriginal(
         }
         const root = rootOf(index, original) ?? dirname(original);
         const got = besideOriginal(original, root, need, dirname(resolve(original)) === root);
-        if (got.camera || got.music) return { ...got, from: dirname(original) };
+        if (anything(got)) return { ...got, from: dirname(original) };
     }
     const crc = crc32(data);
     for (const zip of index.zips) {
@@ -342,14 +374,14 @@ export function findOriginal(
             const original = join(tree, ...parts);
             if (!existsSync(original)) continue;
             const got = besideOriginal(original, out, need, false);
-            if (got.camera || got.music) return { ...got, from: zip };
+            if (anything(got)) return { ...got, from: zip };
         }
     }
     return null;
 }
 
-/** Copies a found camera / music next to the motion, named after it; an existing file is never replaced */
-export function copyBeside(file: string, found: { camera: string | null; music: string | null }): { camera: string | null; music: string | null } {
+/** Copies a found camera / music / face files next to the motion, named after it; an existing file is never replaced */
+export function copyBeside(file: string, found: Omit<Found, "from">): { camera: string | null; music: string | null; faces: string[] } {
     const dir = dirname(file);
     const stem = basename(file, extname(file));
     const put = (src: string | null, name: string): string | null => {
@@ -364,7 +396,11 @@ export function copyBeside(file: string, found: { camera: string | null; music: 
     };
     return {
         camera: put(found.camera, `${stem}${CAMERA_SUFFIX}.vmd`),
-        music: found.music ? put(found.music, `${stem}${MUSIC_SUFFIX}${extname(found.music).toLowerCase()}`) : null
+        music: found.music ? put(found.music, `${stem}${MUSIC_SUFFIX}${extname(found.music).toLowerCase()}`) : null,
+        faces: found.faces
+            .slice(0, FACES_MAX)
+            .map((f, i) => put(f, faceFileName(stem, i + 1)))
+            .filter((n): n is string => !!n)
     };
 }
 
@@ -375,13 +411,14 @@ export interface RecoverResult {
     /** What was copied next to it (file names), null when nothing of that kind */
     camera: string | null;
     music: string | null;
+    faces: string[];
     /** Where it came from (a folder or a .zip), when found */
     from: string | null;
 }
 
 export interface RecoverSummary {
     results: RecoverResult[];
-    /** Dances that had a camera and music already */
+    /** Dances that had a camera and music already (and no face file to be found) */
     complete: number;
     /** The search stopped early (too many files) */
     capped: boolean;
@@ -398,7 +435,7 @@ export interface RecoverSummary {
 export function recoverCompanions(library: string, roots: string[], only?: string): RecoverSummary {
     const top = resolve(kindFolder(library, "motion"));
     const motions = listKind(library, "motion").filter((m) => !only || m.rel === only);
-    const todo: { m: (typeof motions)[number]; need: { camera: boolean; music: boolean } }[] = [];
+    const todo: { m: (typeof motions)[number]; need: Need }[] = [];
     let complete = 0;
     for (const m of motions) {
         if (!downloadedDance(m.file)) continue;
@@ -422,8 +459,11 @@ export function recoverCompanions(library: string, roots: string[], only?: strin
             } catch {
                 found = null;
             }
-            const copied = found ? copyBeside(m.file, found) : { camera: null, music: null };
-            summary.results.push({ motion: m.rel, name: m.name, ...copied, from: found && (copied.camera || copied.music) ? found.from : null });
+            const copied = found ? copyBeside(m.file, found) : { camera: null, music: null, faces: [] };
+            const got = !!copied.camera || !!copied.music || copied.faces.length > 0;
+            // it had its camera and music, and its download came without a face file: nothing was missing
+            if (!got && faceOnlyNeed(need)) summary.complete++;
+            else summary.results.push({ motion: m.rel, name: m.name, ...copied, from: got && found ? found.from : null });
         }
     } finally {
         rmSync(work, { recursive: true, force: true });

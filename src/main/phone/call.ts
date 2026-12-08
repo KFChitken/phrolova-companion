@@ -4,7 +4,19 @@
 // is cut (the phone was locked, or switched to another app) the call waits a minute for it to come back.
 import { BrowserWindow, ipcMain } from "electron";
 
-import { CALL_QUALITY, type CallControl, CallKind, nextQuality, packControl } from "../../shared/call";
+import {
+    bitsFor,
+    CALL_QUALITY,
+    type CallControl,
+    CallKind,
+    type CallSize,
+    callSize,
+    DEFAULT_DISTANCE,
+    nextQuality,
+    packControl,
+    validCallSize,
+    validDistance
+} from "../../shared/call";
 import type { CallSetup } from "../../shared/phone";
 import type { ChatBridge } from "../chat";
 
@@ -18,13 +30,15 @@ export interface CallSink {
 
 /** The call as the phone service sees it */
 export interface CallBackend {
-    start: (o: { codecs: string[]; background: string }) => { ok: true } | { ok: false; status: number; error: string };
+    start: (o: { codecs: string[]; background: string; size?: unknown; distance?: unknown }) => { ok: true } | { ok: false; status: number; error: string };
     /** The phone opened the call stream; returns the function that detaches it */
     attach: (sink: CallSink) => () => void;
     end: () => void;
     /** The phone's decoder lost its place: send a whole picture next */
     keyframe: () => void;
     background: (id: string) => void;
+    /** How near the camera is (CALL_DISTANCES) */
+    framing: (distance: number) => void;
     active: () => boolean;
 }
 
@@ -40,15 +54,15 @@ export interface CallHost {
 
 /** With no phone watching for this long, the call ends */
 const NO_VIEWER_MS = 60_000;
-/** The phone is this far behind: skip pictures until the next whole one */
-const SKIP_BACKLOG = 1_000_000;
+/** The phone is this far behind (seconds of picture, and at least 1 MB): skip pictures until the next whole one */
+const SKIP_SECONDS = 2;
 /** The window gets this long to load her before the call gives up */
 const LOAD_TIMEOUT_MS = 90_000;
 
 export class CallService implements CallBackend {
     private win: BrowserWindow | null = null;
     private sink: CallSink | null = null;
-    private setupNow: CallSetup = { codecs: [], background: "", quality: 1 };
+    private setupNow: CallSetup = { codecs: [], background: "", quality: 1, ...callSize({ width: 390, height: 844, dpr: 3 }), distance: DEFAULT_DISTANCE };
     private step = 1;
     private calm = 0;
     private skipping = false;
@@ -78,19 +92,28 @@ export class CallService implements CallBackend {
         return !!this.win && !this.win.isDestroyed();
     }
 
-    start(o: { codecs: string[]; background: string }): { ok: true } | { ok: false; status: number; error: string } {
+    start(o: { codecs: string[]; background: string; size?: unknown; distance?: unknown }): { ok: true } | { ok: false; status: number; error: string } {
         const codecs = o.codecs.filter((c) => typeof c === "string" && c.length < 40).slice(0, 8);
         if (!codecs.length) return { ok: false, status: 400, error: "no-codecs" };
-        this.setupNow = { codecs, background: String(o.background ?? ""), quality: this.step };
-        if (this.active()) return { ok: true }; // the phone came back to a call that is still on
+        const distance = validDistance(o.distance);
+        if (this.active()) {
+            // the phone came back to a call that is still on: same picture size, the rest as the phone has it now
+            this.background(String(o.background ?? ""));
+            this.framing(distance);
+            return { ok: true };
+        }
+        // (an older phone page sends no size: the picture it was made for)
+        const size: CallSize = validCallSize(o.size) ?? { width: 720, height: 1280 };
+        this.setupNow = { codecs, background: String(o.background ?? ""), quality: this.step, ...size, distance };
         if (!this.host.hasModel()) return { ok: false, status: 409, error: "no-model" };
 
         this.petWasShown = this.host.pet.visible();
         if (this.petWasShown) this.host.pet.hide();
+        // the window is small; the picture is drawn at its full size inside it (see renderer/src/call)
         const win = new BrowserWindow({
             show: false,
             width: 360,
-            height: 640,
+            height: Math.round((360 * size.height) / size.width),
             useContentSize: true,
             frame: false,
             skipTaskbar: true,
@@ -127,7 +150,7 @@ export class CallService implements CallBackend {
         }, LOAD_TIMEOUT_MS);
         this.ticker = setInterval(() => this.adjust(), 1000);
         this.waitForViewer();
-        this.host.log?.(`[通话] 开始（${codecs.join("、")}）`);
+        this.host.log?.(`[通话] 开始（${size.width}×${size.height}，${codecs.join("、")}）`);
         return { ok: true };
     }
 
@@ -175,6 +198,11 @@ export class CallService implements CallBackend {
         if (this.active()) this.win!.webContents.send("call:background", id);
     }
 
+    framing(distance: number): void {
+        this.setupNow.distance = validDistance(distance);
+        if (this.active()) this.win!.webContents.send("call:framing", this.setupNow.distance);
+    }
+
     private waitForViewer(): void {
         if (this.noViewer) clearTimeout(this.noViewer);
         this.noViewer = setTimeout(() => {
@@ -197,12 +225,13 @@ export class CallService implements CallBackend {
         if (!sink) return;
         if (bytes[0] === CallKind.Video) {
             const key = bytes[5] === 1;
-            if (!this.skipping && sink.backlog() > SKIP_BACKLOG) {
+            const skipAt = Math.max(1_000_000, (bitsFor(this.step, this.setupNow) / 8) * SKIP_SECONDS);
+            if (!this.skipping && sink.backlog() > skipAt) {
                 this.skipping = true;
                 this.keyframe();
             }
             if (this.skipping && !key) return;
-            if (this.skipping && sink.backlog() > SKIP_BACKLOG / 2) return this.keyframe();
+            if (this.skipping && sink.backlog() > skipAt / 2) return this.keyframe();
             this.skipping = false;
         }
         sink.write(bytes);
@@ -213,10 +242,11 @@ export class CallService implements CallBackend {
         const win = this.win;
         if (!win || win.isDestroyed() || !this.sink) return;
         const backlog = this.sink.backlog();
-        this.calm = backlog < 20_000 ? this.calm + 1 : 0;
-        const next = nextQuality(this.step, backlog, this.calm);
+        const seconds = (backlog * 8) / bitsFor(this.step, this.setupNow);
+        this.calm = seconds < 0.08 ? this.calm + 1 : 0;
+        const next = nextQuality(this.step, seconds, this.calm);
         if (next === this.step) return;
-        this.host.log?.(`[通话] 画质 ${this.step} → ${next}（积压 ${Math.round(backlog / 1000)} KB）`);
+        this.host.log?.(`[通话] 画质 ${this.step} → ${next}（积压 ${Math.round(backlog / 1000)} KB，${seconds.toFixed(1)} 秒）`);
         this.step = next;
         this.calm = 0;
         win.webContents.setFrameRate(CALL_QUALITY[next]!.fps);

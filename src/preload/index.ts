@@ -27,7 +27,7 @@ import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
-import type { LibraryKind, LibraryListing, RecoverReport, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { AttachReply, LibraryKind, LibraryListing, RecoverReport, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -174,8 +174,11 @@ const workshop = {
     importFile: (): Promise<WorkshopFile | null> => ipcRenderer.invoke("workshop:import"),
     /** The bytes of a file that came with a motion (its camera, face file or music), or of picked music */
     companion: (ref: string): Promise<Uint8Array | null> => ipcRenderer.invoke("workshop:companion", ref),
-    /** 「音乐…」: pick a song from anywhere */
-    pickAudio: (): Promise<StageCompanion | null> => ipcRenderer.invoke("workshop:pick-audio"),
+    /**
+     * 「配镜头/表情/音乐…」: pick camera / face / music files for a motion of 动作 (`rel`, as listed), the dance playing
+     * (`ref`), or the stage (neither). Null when nothing was picked.
+     */
+    attach: (target: { rel?: string; ref?: string | null } = {}): Promise<AttachReply | { error: string } | null> => ipcRenderer.invoke("workshop:attach", target),
     /** One folder of a tab ("" for the top): its folders and its own files; pictures come from thumbs() */
     list: (kind: LibraryKind, folder = ""): Promise<LibraryListing | null> => ipcRenderer.invoke("workshop:list", kind, folder),
     /** Small pictures (data: URLs) for listed files, null where there is none */
@@ -436,6 +439,10 @@ const api = {
         },
         onBackground: (cb: (id: string) => void): void => {
             ipcRenderer.on("call:background", (_e, id: string) => cb(id));
+        },
+        /** How near the camera is (CALL_DISTANCES) */
+        onFraming: (cb: (distance: number) => void): void => {
+            ipcRenderer.on("call:framing", (_e, distance: number) => cb(distance));
         },
         /** A phone (re)connected: say the decoder settings again */
         onViewer: (cb: () => void): void => {

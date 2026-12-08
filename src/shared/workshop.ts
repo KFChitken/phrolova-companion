@@ -636,6 +636,20 @@ export interface StageCompanion {
     ref: string;
 }
 
+/** 「配镜头/表情/音乐…」: what was picked for a dance */
+export interface AttachReply {
+    /** What goes with it now (camera first, then face files, then music) */
+    companions: StageCompanion[];
+    /** Picked files it could not take: someone's motion, not a camera / face / music file, a fourth face file */
+    rejected: { name: string; why: "body" | "unknown" | "full" }[];
+    /** Copied next to the motion in 动作: they open with it from now on */
+    saved: boolean;
+    /** The motion in 动作 (as listed), when it is one */
+    rel: string | null;
+    /** The motion's name (null: none, they go on the stage) */
+    motion: string | null;
+}
+
 /** Music the workshop plays (what Chromium can decode) */
 export const AUDIO_EXTS: readonly string[] = [".wav", ".mp3", ".ogg", ".m4a", ".aac", ".flac", ".opus"];
 
@@ -675,11 +689,11 @@ export interface LibraryListing {
 }
 
 /**
- * 找回镜头和音乐: for the motions of 动作 that lacked a camera or music, what was copied next to them from their
+ * 找回镜头、表情和音乐: for the motions of 动作 that lacked a camera, music or face file, what was copied next to them from their
  * original download, and which originals were not found. Folders are shown as the user knows them (「下载/某舞蹈」).
  */
 export interface RecoverReport {
-    found: { name: string; motion: string; camera: boolean; music: boolean; from: string }[];
+    found: { name: string; motion: string; camera: boolean; music: boolean; face: boolean; from: string }[];
     missing: { name: string; motion: string }[];
     /** Motions that had a camera and music already */
     complete: number;

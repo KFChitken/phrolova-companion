@@ -10,21 +10,72 @@
 //   kind 2  her voice: time (8 bytes, float64 ms) + sample rate (4 bytes) + 16-bit little-endian mono PCM
 // Times are the call window's performance.now(): the phone plays the picture and the voice on one timeline.
 
-export const CALL_WIDTH = 720;
-export const CALL_HEIGHT = 1280;
 export const CALL_FPS = 30;
 
-/** Codecs the phone may ask for, best first: H.264 is decoded in hardware on the iPhone */
-export const CALL_CODECS = ["avc1.42E01F", "avc1.4D401F", "vp09.00.10.08", "vp8"] as const;
+/**
+ * Codecs the phone may ask for, best first: H.264 (decoded in hardware on the iPhone), High, Main or Baseline
+ * profile, level 5.1 (big enough for a phone-sized picture at 30 frames a second); then VP9 and VP8.
+ */
+export const CALL_CODECS = ["avc1.640033", "avc1.4D4033", "avc1.42E033", "vp09.00.41.08", "vp8"] as const;
 
-/** Picture quality steps: the Mac steps down when the connection can't keep up, and back up when it can */
+/** How sharp the picture is: as sharp as the phone's screen (up to 2560 on the long side), or half that to save data */
+export const CALL_SHARPNESS = { sharp: 2560, saver: 1280 } as const;
+export type CallSharpness = keyof typeof CALL_SHARPNESS;
+export const DEFAULT_SHARPNESS: CallSharpness = "sharp";
+
+export interface CallSize {
+    width: number;
+    height: number;
+}
+
+const down16 = (n: number): number => Math.max(16, Math.floor(n / 16) * 16);
+
+/**
+ * The picture's size for a phone screen (CSS pixels and device pixel ratio): upright, the screen's shape, as many
+ * pixels as the screen has (up to the sharpness's long side), in multiples of 16.
+ */
+export function callSize(screen: { width: number; height: number; dpr: number }, sharpness: CallSharpness = DEFAULT_SHARPNESS): CallSize {
+    const w = Number.isFinite(screen.width) && screen.width > 0 ? screen.width : 390;
+    const h = Number.isFinite(screen.height) && screen.height > 0 ? screen.height : 844;
+    const dpr = Number.isFinite(screen.dpr) && screen.dpr > 0 ? Math.min(screen.dpr, 4) : 2;
+    const aspect = Math.min(0.75, Math.max(0.4, Math.min(w, h) / Math.max(w, h)));
+    const long = Math.min(CALL_SHARPNESS[sharpness] ?? CALL_SHARPNESS.sharp, Math.max(640, Math.max(w, h) * dpr));
+    return { width: down16(long * aspect), height: down16(long) };
+}
+
+/** A size the phone asked for, if it is one the Mac will draw */
+export function validCallSize(size: unknown): CallSize | null {
+    const s = size as Partial<CallSize> | null;
+    const width = Number(s?.width);
+    const height = Number(s?.height);
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width % 16 || height % 16) return null;
+    if (width < 240 || height < 320 || height > CALL_SHARPNESS.sharp || width > height) return null;
+    return { width, height };
+}
+
+/**
+ * Picture quality steps: the Mac steps down when the connection can't keep up, and back up when it can. Each is a
+ * share of the bitrate the picture's size gets at its best (bitsFor).
+ */
 export const CALL_QUALITY = [
-    { bitrate: 2_000_000, fps: 30 },
-    { bitrate: 1_200_000, fps: 30 },
-    { bitrate: 700_000, fps: 24 },
-    { bitrate: 400_000, fps: 20 },
-    { bitrate: 250_000, fps: 15 }
+    { share: 1, fps: 30 },
+    { share: 0.6, fps: 30 },
+    { share: 0.38, fps: 24 },
+    { share: 0.22, fps: 20 },
+    { share: 0.12, fps: 15 }
 ] as const;
+
+/** Bits a second for a picture of this size at a quality step: about 0.09 bit a pixel at the best */
+export function bitsFor(step: number, size: CallSize): number {
+    const q = CALL_QUALITY[Math.max(0, Math.min(CALL_QUALITY.length - 1, step))]!;
+    const best = Math.min(12_000_000, Math.max(1_500_000, size.width * size.height * CALL_FPS * 0.09));
+    return Math.round(best * q.share);
+}
+
+/** How near the camera is: 0 = her face and shoulders, like a video call; 1 = down to her waist; 2 = further */
+export const CALL_DISTANCES = ["近", "中", "远"] as const;
+export const DEFAULT_DISTANCE = 0;
+export const validDistance = (d: unknown): number => (Number.isInteger(d) && (d as number) >= 0 && (d as number) < CALL_DISTANCES.length ? (d as number) : DEFAULT_DISTANCE);
 
 export interface CallBackground {
     id: string;
@@ -166,14 +217,14 @@ export function pcm16ToFloat(pcm: Uint8Array): Float32Array<ArrayBuffer> {
 }
 
 /**
- * Which picture quality to use next, from how far behind the connection is (bytes waiting to be sent) and the
- * current step. Steps down at once when it falls behind, and up again only after it has kept up for a while.
+ * Which picture quality to use next, from how far behind the connection is (seconds of picture waiting to be sent)
+ * and the current step. Steps down at once when it falls behind, and up again only after it has kept up for a while.
  */
-export function nextQuality(step: number, backlogBytes: number, calmSeconds: number): number {
+export function nextQuality(step: number, backlogSeconds: number, calmSeconds: number): number {
     const last = CALL_QUALITY.length - 1;
-    if (backlogBytes > 400_000) return Math.min(last, step + 2);
-    if (backlogBytes > 150_000) return Math.min(last, step + 1);
-    if (backlogBytes < 20_000 && calmSeconds >= 10) return Math.max(0, step - 1);
+    if (backlogSeconds > 1.5) return Math.min(last, step + 2);
+    if (backlogSeconds > 0.5) return Math.min(last, step + 1);
+    if (backlogSeconds < 0.08 && calmSeconds >= 8) return Math.max(0, step - 1);
     return step;
 }
 

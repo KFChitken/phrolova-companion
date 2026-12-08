@@ -5,16 +5,21 @@
 import {
     CALL_BACKGROUNDS,
     CALL_CODECS,
-    CALL_HEIGHT,
-    CALL_WIDTH,
+    CALL_DISTANCES,
     CallClock,
     type CallControl,
     CallKind,
     type CallMessage,
     CallReader,
+    type CallSharpness,
+    type CallSize,
+    callSize,
     DEFAULT_BACKGROUND,
     DEFAULT_CALL_PAUSE,
-    pcm16ToFloat
+    DEFAULT_DISTANCE,
+    DEFAULT_SHARPNESS,
+    pcm16ToFloat,
+    validDistance
 } from "../shared/call";
 import { cleanHeard, Downsampler, FRAME_SAMPLES, type Heard, inSpokenLanguage, LISTEN_RATE, rms, toPcm16, userEmotionFrom, Vad } from "../shared/listen";
 import { api, ApiError, auth } from "./api";
@@ -23,17 +28,25 @@ import { microphoneOn } from "./session";
 const PAUSE_KEY = "phrolova.phone.callPause";
 const BG_KEY = "phrolova.phone.callBackground";
 const CAPTIONS_KEY = "phrolova.phone.captions";
+const SHARP_KEY = "phrolova.phone.callSharpness";
+const DISTANCE_KEY = "phrolova.phone.callDistance";
 
 export const callPause = (): number => Number(localStorage.getItem(PAUSE_KEY)) || DEFAULT_CALL_PAUSE;
 export const setCallPause = (s: number): void => localStorage.setItem(PAUSE_KEY, String(s));
+export const callSharpness = (): CallSharpness => (localStorage.getItem(SHARP_KEY) === "saver" ? "saver" : DEFAULT_SHARPNESS);
+export const setCallSharpness = (s: CallSharpness): void => localStorage.setItem(SHARP_KEY, s);
 
-/** Codecs this phone can decode, best first (empty: no video calls here) */
-export async function decodableCodecs(): Promise<string[]> {
+/** The picture's size for this phone's screen */
+export const screenCallSize = (): CallSize =>
+    callSize({ width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 2 }, callSharpness());
+
+/** Codecs this phone can decode at this size, best first (empty: no video calls here) */
+export async function decodableCodecs(size: CallSize): Promise<string[]> {
     if (typeof VideoDecoder === "undefined") return [];
     const out: string[] = [];
     for (const codec of CALL_CODECS) {
         try {
-            if ((await VideoDecoder.isConfigSupported({ codec, codedWidth: CALL_WIDTH, codedHeight: CALL_HEIGHT })).supported) out.push(codec);
+            if ((await VideoDecoder.isConfigSupported({ codec, codedWidth: size.width, codedHeight: size.height })).supported) out.push(codec);
         } catch {
             // unknown here
         }
@@ -77,6 +90,7 @@ interface Ui {
     mute: HTMLButtonElement;
     captions: HTMLButtonElement;
     background: HTMLButtonElement;
+    distance: HTMLButtonElement;
     hangUp: HTMLButtonElement;
     toast: (text: string) => void;
 }
@@ -118,7 +132,9 @@ export class PhoneCall {
     /** Ends the microphone's hold on the audio session */
     private micOff: (() => void) | null = null;
     /** What came and went in this call (for the tests, and for looking into a bad call) */
-    readonly stats = { codec: "", video: 0, drawn: 0, audio: 0, captions: [] as string[], sent: [] as string[] };
+    readonly stats = { codec: "", size: "", offered: [] as string[], video: 0, drawn: 0, audio: 0, captions: [] as string[], sent: [] as string[] };
+    private size: CallSize = { width: 720, height: 1280 };
+    private distance = validDistance(Number(localStorage.getItem(DISTANCE_KEY) ?? DEFAULT_DISTANCE));
 
     constructor(
         private readonly ui: Ui,
@@ -148,6 +164,14 @@ export class PhoneCall {
             ui.captions.setAttribute("aria-pressed", String(!off));
             localStorage.setItem(CAPTIONS_KEY, off ? "off" : "on");
         });
+        ui.distance.addEventListener("click", () => {
+            this.distance = (this.distance + 1) % CALL_DISTANCES.length;
+            localStorage.setItem(DISTANCE_KEY, String(this.distance));
+            this.showDistance();
+            ui.toast(["近一点：像视频通话", "中间：到她的腰", "远一点"][this.distance]!);
+            void api("/api/call/framing", { distance: this.distance }).catch(() => undefined);
+        });
+        this.showDistance();
         ui.background.addEventListener("click", () => {
             const i = CALL_BACKGROUNDS.findIndex((b) => b.id === this.bg);
             const next = CALL_BACKGROUNDS[(i + 1) % CALL_BACKGROUNDS.length]!;
@@ -171,6 +195,11 @@ export class PhoneCall {
         return this.open;
     }
 
+    private showDistance(): void {
+        const label = this.ui.distance.querySelector(".label");
+        if (label) label.textContent = CALL_DISTANCES[this.distance]!;
+    }
+
     /** From a tap: sound and the microphone may only start from one on a phone */
     async start(): Promise<void> {
         if (this.open) return;
@@ -180,7 +209,9 @@ export class PhoneCall {
             this.gain = this.ctx.createGain();
             this.gain.connect(this.ctx.destination);
         }
-        this.codecs = await decodableCodecs();
+        this.size = screenCallSize();
+        this.codecs = await decodableCodecs(this.size);
+        this.stats.offered = [...this.codecs];
         if (!this.codecs.length) return this.hooks.closed("这台手机的浏览器播不了视频（要 iOS 16.4 以上）");
         this.open = true;
         this.ui.view.hidden = false;
@@ -296,7 +327,7 @@ export class PhoneCall {
     }
 
     private async run(ac: AbortController): Promise<void> {
-        await api("/api/call/start", { codecs: this.codecs, background: this.bg });
+        await api("/api/call/start", { codecs: this.codecs, background: this.bg, size: this.size, distance: this.distance });
         const res = await fetch("/api/call/stream", { headers: authHeaders(), signal: ac.signal, cache: "no-store" });
         if (!res.ok || !res.body) throw new ApiError(res.status, "stream");
         const reader = res.body.getReader();
@@ -351,12 +382,19 @@ export class PhoneCall {
         const ctx = this.ctx!;
         if (c.type === "config") {
             this.stats.codec = c.codec;
+            this.stats.size = `${c.width}×${c.height}`;
+            // the canvas is the picture's own size (the page scales it to the screen)
+            if (this.ui.video.width !== c.width || this.ui.video.height !== c.height) {
+                this.ui.video.width = c.width;
+                this.ui.video.height = c.height;
+            }
             this.resetVideo();
             const dec = new VideoDecoder({
                 output: (frame) => {
                     this.frames.push({ frame, at: frame.timestamp / 1000 });
                     // far behind (the phone was busy): keep only the newest pictures
-                    while (this.frames.length > 45) this.frames.shift()!.frame.close();
+                    // (a decoder has only so many pictures to hand out: holding on to many stops it)
+                    while (this.frames.length > 12) this.frames.shift()!.frame.close();
                 },
                 error: (err) => {
                     console.warn("[call] decoder", err.message);

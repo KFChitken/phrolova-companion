@@ -1,13 +1,12 @@
 // When she may speak first: once at startup, when the user comes back after 30+ minutes away, and once
 // after 1 AM if they are still up (unless bedtime is on: then the bedtime steps speak for her at night).
-// At most 5 times a day, never twice within 20 minutes, never while a reply is running or you are focusing,
-// and not at all when the user turned it off.
+// There is no daily limit (Breeze asked for none, 2026-12-07); she never speaks twice within 20 minutes,
+// never while a reply is running or you are focusing, and not at all when the user turned it off.
 // When she has something from her outing to tell you and none of those lets her speak, coming back after
-// 20+ minutes is enough for that alone: it doesn't count toward the 5, and her outings have their own switch.
+// 20+ minutes is enough for that alone; her outings have their own switch.
 import { dayKey } from "./memory";
 import type { ProactiveCue } from "./prompt";
 
-export const MAX_PER_DAY = 5;
 const AWAY_MS = 30 * 60_000;
 /** Back after this long, she may tell you what she saw on the web */
 const SHARE_AWAY_MS = 20 * 60_000;
@@ -20,7 +19,6 @@ export interface ProactiveInput {
     /** Seconds since the last keyboard / mouse input anywhere on the computer */
     idleSec: number;
     enabled: boolean;
-    countToday: number;
     /** A reply is being written or spoken */
     busy: boolean;
     lastChatAt: Date | null;
@@ -43,10 +41,10 @@ export class ProactiveScheduler {
     private lastFiredAt = -Infinity;
 
     private allowed(i: ProactiveInput): boolean {
-        return i.enabled && !i.busy && !i.quiet && i.countToday < MAX_PER_DAY && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
+        return i.enabled && !i.busy && !i.quiet && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
     }
 
-    /** Telling you about her outing: not limited by the switch or the daily count, only by timing */
+    /** Telling you about her outing: not limited by the 主动说话 switch, only by timing */
     private shareAllowed(i: ProactiveInput): boolean {
         return !!i.shareReady && !i.busy && !i.quiet && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
     }
@@ -91,7 +89,7 @@ export class ProactiveScheduler {
             }
         }
 
-        // Something new on (a song, a video) that she may remark on: counts as one of her openings
+        // Something new on (a song, a video) that she may remark on
         if (i.sense && active && this.allowed(i)) return this.fire(i, { reason: "sense", what: i.sense.what });
         return null;
     }

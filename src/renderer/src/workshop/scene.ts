@@ -9,7 +9,7 @@ import "@babylonjs/core/Culling/ray"; // scene.createPickingRay (posing, zoom to
 import "@babylonjs/core/Rendering/depthRendererSceneComponent";
 import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import "@babylonjs/core/PostProcesses/RenderPipeline/postProcessRenderPipelineManagerSceneComponent";
-import "@babylonjs/core/Rendering/geometryBufferRendererSceneComponent"; // ambient occlusion reads depth and normals
+import "@babylonjs/core/Rendering/prePassRendererSceneComponent"; // ambient occlusion reads depth and normals from the pre-pass
 
 import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import type { Camera } from "@babylonjs/core/Cameras/camera";
@@ -56,12 +56,18 @@ import type { LightSettings, RenderSettings } from "../../../shared/workshop";
 import { applySnowbreakStyle, defaultTuning, type StyleHandle, type StyleTuning } from "../renderStyle";
 import { partsOf, toLocalUrl } from "../stage";
 import { PMX_CAST_SELF_SHADOW, PMX_GROUND_SHADOW, PMX_RECEIVE_SELF_SHADOW } from "../../../shared/shading";
+import { FollowBounds } from "./bounds";
 import { SoftShading } from "./shading";
+import { useFacingNormalsForAo } from "./aoNormals";
 
 RegisterPmxLoader();
 RegisterMmdOutlineRenderer();
 
 const DEG = Math.PI / 180;
+/** The floor's side, and the grid: lines every unit out to GRID_INNER, every 5 fading out by GRID_OUTER */
+const FLOOR_SIZE = 600;
+const GRID_INNER = 30;
+const GRID_OUTER = 80;
 
 export interface BoneMeta {
     name: string;
@@ -111,6 +117,8 @@ export interface LoadedModel {
     height: number;
     /** What moves her chest: her own physics, the simulated spring (driven by the rig), or nothing */
     chest: ChestSetup;
+    /** Her bounding boxes, kept around her wherever a dance takes her (else she is not drawn out there) */
+    bounds: FollowBounds;
 }
 
 const hex = (c: string): Color3 => Color3.FromHexString(c);
@@ -203,7 +211,8 @@ export class WorkshopScene {
         this.sun.shadowMinZ = 0.1;
         this.sun.shadowMaxZ = 200;
 
-        this.ground = CreateGround("floor", { width: 120, height: 120 }, scene);
+        // dances walk far (50 units and more): the floor reaches well past the grid
+        this.ground = CreateGround("floor", { width: FLOOR_SIZE, height: FLOOR_SIZE }, scene);
         const floorMaterial = new StandardMaterial("floor", scene);
         floorMaterial.specularColor = new Color3(0, 0, 0);
         this.ground.material = floorMaterial;
@@ -235,7 +244,7 @@ export class WorkshopScene {
         this.pipeline.addCamera(cam);
         // ambient occlusion has to come before the others: made again with every camera
         if (this.ssao && this.renderSettings) {
-            this.ssao.dispose(true);
+            this.ssao.dispose();
             this.ssao = null;
             this.applyAo(this.renderSettings);
         }
@@ -255,6 +264,10 @@ export class WorkshopScene {
         }
         ws.runtime.loggingEnabled = true;
         ws.runtime.register(ws.scene);
+        // after the runtime moved the bones (and physics moved hair and skirts), before Babylon picks what to draw
+        ws.scene.onBeforeRenderObservable.add(() => {
+            for (const m of ws.models) m.bounds.update();
+        });
         ws.engine.runRenderLoop(() => {
             if (ws.rendering) ws.scene.render();
         });
@@ -266,16 +279,27 @@ export class WorkshopScene {
         return ws;
     }
 
+    /**
+     * Lines every unit over the middle of the stage, every 5 units around it, fading out toward the edge (so a dance
+     * that walks far still has the floor marked under her, and the stage has no hard border)
+     */
     private makeGrid(): LinesMesh {
         const lines: Vector3[][] = [];
         const colors: Color4[][] = [];
-        const size = 30;
-        for (let i = -size; i <= size; i++) {
+        const inner = GRID_INNER;
+        const outer = GRID_OUTER;
+        const fade = (d: number): number => (d <= inner ? 1 : Math.max(0, 1 - (d - inner) / (outer - inner)));
+        const along = (i: number, alpha: number, far: boolean): void => {
+            const stops = far ? [-outer, -inner, inner, outer] : [-inner, inner];
+            const color = (t: number): Color4 => new Color4(1, 1, 1, alpha * fade(Math.max(Math.abs(i), Math.abs(t))));
+            lines.push(stops.map((t) => new Vector3(i, 0.003, t)));
+            lines.push(stops.map((t) => new Vector3(t, 0.003, i)));
+            colors.push(stops.map(color), stops.map(color));
+        };
+        for (let i = -outer; i <= outer; i++) {
             const major = i % 5 === 0;
-            const c = new Color4(1, 1, 1, i === 0 ? 0.32 : major ? 0.18 : 0.08);
-            lines.push([new Vector3(i, 0.003, -size), new Vector3(i, 0.003, size)]);
-            lines.push([new Vector3(-size, 0.003, i), new Vector3(size, 0.003, i)]);
-            colors.push([c, c], [c, c]);
+            if (!major && Math.abs(i) > inner) continue;
+            along(i, i === 0 ? 0.32 : major ? 0.18 : 0.08, major);
         }
         const grid = CreateLineSystem("grid", { lines, colors, useVertexAlpha: true }, this.scene);
         grid.isPickable = false;
@@ -338,6 +362,7 @@ export class WorkshopScene {
                 if ("outlineColor" in mat) {
                     const flag = flags.get(mat) ?? PMX_GROUND_SHADOW | PMX_CAST_SELF_SHADOW | PMX_RECEIVE_SELF_SHADOW;
                     materials.push({ material: mat, color: mat.outlineColor.clone(), width: mat.outlineWidth, outline: mat.renderOutline, flag });
+                    useFacingNormalsForAo(mat);
                 }
             }
             // a part casts a shadow if its author let it cast one, on the floor or on the model
@@ -377,7 +402,8 @@ export class WorkshopScene {
             }
         }
         const height = maxY > minY ? maxY - minY : 20;
-        const loaded: LoadedModel = { path, mesh, model, bones, morphs, parts, partMeshes, info, materials, container, height, chest };
+        const bounds = new FollowBounds(model, mesh, height, () => this.physicsOn);
+        const loaded: LoadedModel = { path, mesh, model, bones, morphs, parts, partMeshes, info, materials, container, height, chest, bounds };
         this.models.push(loaded);
         this.physicsOf(loaded, this.physicsOn);
         if (this.renderSettings) this.applyRender(this.renderSettings, true);
@@ -568,7 +594,10 @@ export class WorkshopScene {
             if (!this.ssao) {
                 const cams = this.viewCameras;
                 mgr.detachCamerasFromRenderPipeline(this.pipeline.name, cams);
-                this.ssao = new SSAO2RenderingPipeline("ao", this.scene, { ssaoRatio: 1, blurRatio: 1 }, cams, true);
+                // Depth and normals come from the pre-pass, written by each material's own shader: a see-through pixel
+                // (alpha 0.4 or less) leaves them alone. The old geometry buffer wrote whole triangles of see-through
+                // feathers, hair cards and lace, so their invisible parts cast triangle-shaped dark patches.
+                this.ssao = new SSAO2RenderingPipeline("ao", this.scene, { ssaoRatio: 1, blurRatio: 1 }, cams);
                 mgr.attachCamerasToRenderPipeline(this.pipeline.name, cams);
                 this.ssao.samples = 16;
                 this.ssao.expensiveBlur = true;
@@ -579,7 +608,7 @@ export class WorkshopScene {
             this.ssao.maxZ = 2000;
             this.ssao.textureSamples = r.antialias === "msaa" ? 4 : 1;
         } else if (this.ssao) {
-            this.ssao.dispose(true);
+            this.ssao.dispose();
             this.ssao = null;
         }
     }
