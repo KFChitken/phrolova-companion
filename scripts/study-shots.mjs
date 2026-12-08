@@ -1,6 +1,7 @@
 // Pictures and a short video of her in a study, for checking how she looks at her desk.
-//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--only 写谱子,…] [--hands]
+//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--clip write:9,tea:16] [--only 写谱子,…] [--hands]
 // --hands adds a close-up of her hands (without the room) after each still where her hands do something.
+// --clip: what she does in the video, one after another (activity:seconds); default write:9,tea:16. --only - skips the stills.
 // Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched). On Linux
 // without a display it re-runs itself under xvfb-run at 1600×900. The video needs ffmpeg.
 import { spawnSync } from "node:child_process";
@@ -30,6 +31,10 @@ const flag = (name) => {
 };
 const hide = (flag("--hide") ?? "").split(",").filter(Boolean);
 const videoSeconds = Number(flag("--video") ?? 0);
+const clip = (flag("--clip") ?? "write:9,tea:16").split(",").map((x) => {
+    const [a, n] = x.split(":");
+    return [a, Number(n) || 20];
+});
 const only = (flag("--only") ?? "").split(",").filter(Boolean);
 const handsAt = args.indexOf("--hands");
 const hands = handsAt >= 0;
@@ -192,7 +197,7 @@ try {
     // stills: each activity, a few seconds in (and the cup at her lips, the book held up …)
     const STILLS = [
         ["write", 30, [4.5, 9], "写谱子"],
-        ["read", 40, [5, 21.5], "看书"],
+        ["read", 40, [5, 20], "看书"],
         ["tea", 18, [4.2, 9], "喝茶"],
         ["chin", 30, [4], "托腮"],
         ["window", 30, [5], "看窗外"],
@@ -223,20 +228,20 @@ try {
         }
     }
 
-    // a short video: write, then tea, then back to writing
+    // a short video: what --clip says, one thing after another
     if (videoSeconds > 0) {
         const frames = join(work, "frames");
         mkdirSync(frames, { recursive: true });
-        await page.evaluate(() => window.__study.start("write", 9));
+        await page.evaluate(([a, n]) => window.__study.start(a, n), clip[0]);
         await step(60);
-        let queued = false;
+        let next = 1;
         const fps = 30;
         for (let f = 0; f < videoSeconds * fps; f++) {
             await step(2);
-            const st = await page.evaluate(() => ({ a: window.__study.poser.activity, done: window.__study.poser.time > window.__study.poser.length - 0.2 }));
-            if (st.a === "write" && st.done && !queued) {
-                queued = true;
-                await page.evaluate(() => window.__study.start("tea", 16));
+            const done = await page.evaluate(() => window.__study.poser.time > window.__study.poser.length - 0.2);
+            if (done && next < clip.length) {
+                await page.evaluate(([a, n]) => window.__study.start(a, n), clip[next]);
+                next++;
             }
             await page.screenshot({ path: join(frames, `f${String(f).padStart(5, "0")}.png`), timeout: 180_000 });
             if (f % 30 === 0) console.log(`  frame ${f} / ${videoSeconds * fps}`);

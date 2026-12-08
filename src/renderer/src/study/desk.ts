@@ -79,15 +79,32 @@ export interface DeskPose {
     L: HandPose;
     /** 0..1 eyes closed */
     eyes: number;
-    /** Her cup: 0 on the desk, 1 in her hand; where it is (her space, bottom centre) and how far it tips to her */
-    cup: { held: number; at: Vector3; tilt: number };
-    /** Her book: 0 on the desk, 1 held up; centre (her space) and how far it is turned up toward her */
-    book: { held: number; at: Vector3; up: number };
+    /** Her cup: 0 on the desk, 1 in her hand; where it is (her space, middle of its bottom) and how it is turned from the desk */
+    cup: Held;
+    /** Her book: 0 on the desk, 1 held up; its middle (her space) and how it is turned from the desk */
+    book: Held;
     /** Her pen: 0 on the desk, 1 in her right hand */
     pen: number;
 }
 
+/**
+ * Something in her hands: 0 on the desk, 1 held; where it is and how it is turned (her space) from how it lies on the
+ * desk; and how much each hand holds it (it follows those hands wherever they really get to)
+ */
+export interface Held {
+    held: number;
+    at: Vector3;
+    turn: Quaternion;
+    grip: { R: number; L: number };
+}
+
 const mixV = (a: Vector3, b: Vector3, t: number): Vector3 => Vector3.Lerp(a, b, t);
+const mixHeld = (a: Held, b: Held, t: number): Held => ({
+    held: t < 0.5 ? a.held : b.held,
+    at: mixV(a.at, b.at, t),
+    turn: Quaternion.Slerp(a.turn, b.turn, t),
+    grip: { R: lerp(a.grip.R, b.grip.R, t), L: lerp(a.grip.L, b.grip.L, t) }
+});
 const mixCurl = (a: Curl, b: Curl, t: number): Curl => a.map((v, i) => lerp(v, b[i]!, t)) as Curl;
 const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
     at: mixV(a.at, b.at, t),
@@ -108,8 +125,8 @@ export function mixPose(a: DeskPose, b: DeskPose, t: number): DeskPose {
         R: mixHand(a.R, b.R, t),
         L: mixHand(a.L, b.L, t),
         eyes: lerp(a.eyes, b.eyes, t),
-        cup: { held: t < 0.5 ? a.cup.held : b.cup.held, at: mixV(a.cup.at, b.cup.at, t), tilt: lerp(a.cup.tilt, b.cup.tilt, t) },
-        book: { held: t < 0.5 ? a.book.held : b.book.held, at: mixV(a.book.at, b.book.at, t), up: lerp(a.book.up, b.book.up, t) },
+        cup: mixHeld(a.cup, b.cup, t),
+        book: mixHeld(a.book, b.book, t),
         pen: t < 0.5 ? a.pen : b.pen
     };
 }
@@ -127,6 +144,9 @@ export interface DeskPlaces {
     pen: Vector3 | null;
     /** The seat's top above the floor */
     seatY: number;
+    /** The cup's body (radius, height) and the way its handle points; the book's size and the way across its pages (level) */
+    cupShape?: { r: number; h: number; handle: Vector3 | null } | null;
+    bookShape?: { w: number; h: number; t: number; across: Vector3 } | null;
 }
 
 // ---------- the model ----------
@@ -266,7 +286,9 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         cup: moved(fromSeat.cup),
         book: moved(fromSeat.book),
         pen: moved(fromSeat.pen),
-        seatY: fromSeat.seatY
+        seatY: fromSeat.seatY,
+        cupShape: fromSeat.cupShape ?? null,
+        bookShape: fromSeat.bookShape ?? null
     };
 
     const findArm = (side: "左" | "右"): Arm | null => {
@@ -377,16 +399,96 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         head: V(-0.14, 0, 0),
         ...restHands(),
         eyes: 0,
-        cup: { held: 0, at: cupHome, tilt: 0 },
-        book: { held: 0, at: bookHome, up: 0 },
+        cup: { held: 0, at: cupHome, turn: Quaternion.Identity(), grip: { R: 0, L: 0 } },
+        book: { held: 0, at: bookHome, turn: Quaternion.Identity(), grip: { R: 0, L: 0 } },
         pen: 0
     });
     /** The cup hand is the one on its side; it holds the cup from the outside */
     const cupSide: "R" | "L" = cupHome.x <= 0 ? "R" : "L";
     const cupSign = cupSide === "R" ? -1 : 1;
-    const cupGrip = (at: Vector3): Vector3 => at.add(V(cupSign * 1.05 * s, 0.55 * s, 0.45 * s));
+
+    // ---------- holding things: a hand placed by where its palm touches, the way it points and its palm faces ----------
+    const UP = V(0, 1, 0);
+    const handLength = (side: "R" | "L"): number => hands[side === "R" ? "右" : "左"]?.length ?? 1.1 * s;
+    /** The wrist of a hand whose palm, in its middle, touches `contact` (her space) */
+    const wristAt = (side: "R" | "L", contact: Vector3, along: Vector3, palm: Vector3): Vector3 => {
+        const L = handLength(side);
+        return contact.subtract(along.scale(0.45 * L)).subtract(palm.scale(0.16 * L));
+    };
+    /** The palm of a hand pointing `along` whose thumb side is `thumb` (it wraps round something standing that way) */
+    const palmFor = (side: "R" | "L", along: Vector3, thumb: Vector3): Vector3 => (side === "R" ? Vector3.Cross(along, thumb) : Vector3.Cross(thumb, along)).normalize();
+    const flatten = (v: Vector3, n: Vector3): Vector3 => {
+        const out = v.subtract(n.scale(Vector3.Dot(v, n)));
+        return out.lengthSquared() < 1e-8 ? Vector3.Cross(n, Vector3.Right()).normalize() : out.normalize();
+    };
+
+    // her cup, held round its body: her palm against its side, her fingers round its front, thumb side up
+    const cupR = places.cupShape?.r ?? 0.5 * s;
+    const cupH = places.cupShape?.h ?? 1.1 * s;
+    /** The way her cup hand points: from her shoulder toward the cup, half way back to straight ahead, square to the cup */
+    const cupAlong = (at: Vector3, U: Vector3, b: Bend): Vector3 => {
+        const S = arms[cupSide]?.S;
+        const d = S ? at.subtract(posed(S, b)) : FORWARD;
+        return flatten(V(d.x * 0.5, 0, Math.min(d.z, -0.3 * Math.abs(d.x))), U);
+    };
+    // the handle keeps where it was in her hand when she took the cup up, unless that would put it into her palm
+    const cupHandle = ((): { along: number; palm: number } => {
+        const b0 = bendOf(base());
+        const along0 = cupAlong(cupHome, UP, b0);
+        const palm0 = palmFor(cupSide, along0, UP);
+        const h = places.cupShape?.handle ?? along0;
+        return { along: Vector3.Dot(h, along0), palm: Math.abs(Vector3.Dot(h, palm0)) };
+    })();
+    const handleDirOnDesk = places.cupShape?.handle ?? null;
+    /** Her cup at `at` (middle of its bottom) with its top tipped toward her by `tilt`: how it is turned, and her hand on it */
+    const holdCup = (at: Vector3, tilt: number, b: Bend): { turn: Quaternion; hand: HandPose } => {
+        const U = V(0, Math.cos(tilt), Math.sin(tilt));
+        const along = cupAlong(at, U, b);
+        const palm = palmFor(cupSide, along, U);
+        const ref0 = handleDirOnDesk ?? cupAlong(cupHome, UP, bendOf(base()));
+        const ref = along.scale(cupHandle.along).add(palm.scale(cupHandle.palm));
+        const turn = frameRotation(UP, U, ref0, flatten(ref, U));
+        const contact = at.add(U.scale(cupH * 0.5)).subtract(palm.scale(cupR));
+        return {
+            turn,
+            hand: { at: wristAt(cupSide, contact, along, palm), pole: V(cupSign, -0.8, 0.5), wrist: V(0, 0, 0), curl: SHAPE.cup, aim: { along, palm, w: 1 } }
+        };
+    };
+
+    // her book, open: on the desk her hand comes down on its edge; held up, her hands are behind its lower corners,
+    // her thumbs round its sides on the pages
+    const bookW = places.bookShape?.w ?? 3.2 * s;
+    const bookH = places.bookShape?.h ?? 2.4 * s;
+    const bookT = places.bookShape?.t ?? 0.25 * s;
+    const bookAcross = ((): Vector3 => {
+        const a = places.bookShape?.across ?? V(1, 0, 0);
+        return a.x < 0 ? a.scale(-1) : a.clone();
+    })();
+    /** How far a held book is turned up toward her face from lying flat */
+    const BOOK_UP = (62 * Math.PI) / 180;
+    const bookHeld = frameRotation(UP, V(0, Math.cos(BOOK_UP), Math.sin(BOOK_UP)), bookAcross, V(1, 0, 0));
+    const bookFrame = (lift: number): { turn: Quaternion; x: Vector3; y: Vector3; n: Vector3 } => {
+        const turn = Quaternion.Slerp(Quaternion.Identity(), bookHeld, lift);
+        const x = bookAcross.rotateByQuaternionToRef(turn, new Vector3());
+        const n = UP.rotateByQuaternionToRef(turn, new Vector3());
+        return { turn, x, n, y: Vector3.Cross(n, x) };
+    };
+    /** Her left hand on the book's left side or her right on its right: `lift` 0 on its edge on the desk, 1 holding it up */
+    const bookHand = (hand: "R" | "L", at: Vector3, f: ReturnType<typeof bookFrame>, lift: number): HandPose => {
+        const side = hand === "L" ? 1 : -1;
+        const L = handLength(hand);
+        // palm: down onto the page's edge, then round the side, then behind the book
+        const palm = f.x.scale(-side * lerp(0.7, 0.55, lift)).add(f.n.scale(lerp(-0.7, 0.85, lift))).normalize();
+        const along = flatten(f.y.add(f.x.scale(-side * 0.3 * lift)), palm);
+        const onTop = at.add(f.x.scale(side * (bookW / 2 - 0.5 * L))).add(f.n.scale(bookT / 2));
+        const behind = at.add(f.x.scale(side * (bookW / 2 - 0.42 * L))).subtract(f.n.scale(bookT / 2)).subtract(f.y.scale(bookH * 0.22));
+        const contact = Vector3.Lerp(onTop, behind, lift).add(f.x.scale(side * Math.sin(Math.PI * clamp(lift, 0, 1)) * 0.6 * L));
+        return { at: wristAt(hand, contact, along, palm), pole: V(side, -1.3, 0.2), wrist: V(0, 0, 0), curl: SHAPE.book, aim: { along, palm, w: 1 } };
+    };
     const penHome = places.pen ?? D.add(V(-2.4 * s, 0.05 * s, 1.2 * s));
 
+    /** How high her writing wrist is above the paper (her hand rests on its side) */
+    const WRITE_WRIST = 0.8;
     // writing: lines across the page, left to right as she sees it (her left is +X), moving down the page
     const writeAt = D.add(V(-0.55 * s, 0, 1.25 * s));
     const stroke = (t: number): { at: Vector3; pause: number } => {
@@ -399,8 +501,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const u = (w % lineLen) / lineLen;
         const across = u < 0.88 ? lerp(1.1, -1.5, u / 0.88) : lerp(-1.5, 1.1, ease((u - 0.88) / 0.12));
         const lift = (u < 0.88 ? 0.05 * Math.max(0, Math.sin(w * 7.1)) : 0.28 * Math.sin(((u - 0.88) / 0.12) * Math.PI)) + 0.45 * pause;
-        const wiggle = 0.07 * Math.sin(w * 23) + 0.04 * Math.sin(w * 31 + 1);
-        return { at: writeAt.add(V((across + wiggle) * s, (lift + 0.05 * Math.sin(w * 17)) * s, (line * 0.24 + 0.05 * Math.sin(w * 11)) * s)), pause };
+        const wiggle = 0.035 * Math.sin(w * 23) + 0.02 * Math.sin(w * 31 + 1);
+        return { at: writeAt.add(V((across + wiggle) * s, (lift + 0.025 * Math.sin(w * 17)) * s, (line * 0.24 + 0.03 * Math.sin(w * 11)) * s)), pause };
     };
 
     const head0 = posed(headRest, bendOf(base()));
@@ -417,17 +519,28 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const into = seg(t, 1.2, 2.3) * (1 - seg(t, T - 2.3, T - 1.2));
         const grab = seg(t, 0, 1.2) * (1 - seg(t, T - 1.2, T));
         const penGrip: HandPose = { at: penHome.add(V(-0.2 * s, 0.7 * s, 0.9 * s)), pole: poleR, wrist: V(-0.1, 0.35, 0.25), curl: SHAPE.pinch };
-        // her forearm across the page, the hand on its little finger's side: palm down and a little in, so the pen leans
-        // back over her knuckles toward her shoulder with its tip on the paper
+        // her forearm across the page, the hand rolled onto its little finger's side (palm to her left and down, thumb
+        // up), so the pen leans back over her knuckles toward her shoulder with its tip on the paper and her fingers
+        // stay above the desk
         const writing: HandPose = {
-            at: sw.at.add(V(-0.35 * s, 0.55 * s, 0.6 * s)),
+            at: sw.at.add(V(-0.35 * s, WRITE_WRIST * s, 0.6 * s)),
             pole: V(-1, -0.4, 0.8),
-            wrist: V(-0.18, 0.3, 0.35),
+            wrist: V(0, 0, 0),
             curl: SHAPE.pen,
-            aim: { along: V(0.42, -0.28, -0.86), palm: V(0.32, -0.94, 0.05), w: 1 }
+            aim: { along: V(0.3, -0.2, -0.93), palm: V(0.72, -0.68, 0.1), w: 1 }
         };
         p.R = mixHand(mixHand(p.R, penGrip, grab), writing, into);
-        p.L = mixHand(p.L, { at: D.add(V(2.0 * s, 0.38 * s, 1.45 * s)), pole: V(1, -0.9, 0.5), wrist: V(0.05, -0.2, -0.1), curl: SHAPE.flat }, seg(t, 0.6, 2.0) * (1 - seg(t, T - 2, T - 0.6)));
+        // her left hand flat on the left page, holding it down
+        const leftAlong = V(-0.3, 0, -0.95).normalize();
+        const leftPalm = V(-0.3, -0.95, 0).normalize(); // its thumb side a little up: her thumb hangs below her palm
+        const leftHand: HandPose = {
+            at: wristAt("L", D.add(V(2.0 * s, 0.24 * s, 0.7 * s)), leftAlong, leftPalm),
+            pole: V(1, -0.9, 0.5),
+            wrist: V(0, 0, 0),
+            curl: [0.1, 0.03, 0.04, 0.05, 0.06],
+            aim: { along: leftAlong, palm: leftPalm, w: 1 }
+        };
+        p.L = mixHand(p.L, leftHand, seg(t, 0.6, 2.0) * (1 - seg(t, T - 2, T - 0.6)));
         p.pen = t > 1.1 && t < T - 1.1 ? 1 : 0;
         const k = into;
         p.lean = lerp(p.lean, -0.24, k);
@@ -441,21 +554,31 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const p = base();
         const b0 = bendOf(p);
         // held up in front of her, below her eyes, turned up toward her face
-        const heldAt = posed(eyes, b0, true).add(V(0, -2.9 * s, -3.7 * s));
+        const heldAt = posed(eyes, b0, true).add(V(0, -3.1 * s, -3.3 * s));
         const lift = seg(t, 1.3, 2.9) * (1 - seg(t, T - 3.0, T - 1.4));
         const bookAt = Vector3.Lerp(bookHome, heldAt, lift);
-        const both = seg(t, 2.6, 3.5) * (1 - seg(t, T - 3.6, T - 2.9));
-        p.book = { held: t > 1.3 && t < T - 1.4 ? 1 : 0, at: bookAt, up: lift };
-        // the left hand on the left edge: on the desk from above, held up from the side
-        const gripL = (k: number): Vector3 => bookAt.add(V(lerp(0.6, 1.45, k) * s, lerp(0.85, -0.5, k) * s, lerp(0.7, 0.35, k) * s));
+        const f = bookFrame(lift);
         const reachL = seg(t, 0, 1.3) * (1 - seg(t, T - 1.4, T));
-        p.L = mixHand(p.L, { at: gripL(lift), pole: V(1, -1.3, 0.2), wrist: V(lerp(0.2, -0.1, lift), lerp(-0.2, -1.2, lift), 0), curl: SHAPE.book }, reachL);
-        // the right hand on the right edge; now and then it turns a page
+        const both = seg(t, 2.6, 3.5) * (1 - seg(t, T - 3.6, T - 2.9));
+        // her left hand takes it up by its left side; her right hand comes to its right side
+        p.L = mixHand(p.L, bookHand("L", bookAt, f, lift), reachL);
+        // now and then her right hand turns a page: round the side to the front of the right page, across, and back
         const tr = Math.max(0, t - 6);
         const page = tr % 16;
-        const turn = Math.sin(clamp((page - 13) / 2.2, 0, 1) * Math.PI);
-        const gripR = bookAt.add(V((-1.45 + 1.1 * turn) * s, (-0.5 + 1.2 * turn) * s, (0.35 - 0.5 * turn) * s));
-        p.R = mixHand(p.R, { at: gripR, pole: V(-1, -1.3, 0.2), wrist: V(-0.1, 1.2 - 0.5 * turn, 0), curl: turn > 0.3 ? SHAPE.pinch : SHAPE.book }, both);
+        const turn = Math.sin(clamp((page - 13) / 2.2, 0, 1) * Math.PI) * both;
+        const L = handLength("R");
+        const sweep = clamp((page - 13) / 2.2, 0, 1);
+        const turnPalm = f.n.scale(-1);
+        const turnAlong = flatten(f.y.scale(0.45).add(f.x.scale(0.9)), turnPalm);
+        // her fingers lie on the page, hardly curled (curled, they would go into it)
+        const onPage = bookAt.subtract(f.x.scale(bookW * lerp(0.34, 0.08, sweep))).add(f.n.scale(bookT / 2 + 0.45 * L)).add(f.y.scale(bookH * 0.12));
+        const turning: HandPose = { at: wristAt("R", onPage, turnAlong, turnPalm), pole: V(-1, -1.3, 0.2), wrist: V(0, 0, 0), curl: [0.3, 0.08, 0.1, 0.16, 0.22], aim: { along: turnAlong, palm: turnPalm, w: 1 } };
+        const gripR = bookHand("R", bookAt, f, lift);
+        const handR = mixHand(gripR, turning, turn);
+        // out round the book's edge on the way, not through it
+        handR.at = handR.at.subtract(f.x.scale(Math.sin(Math.PI * turn) * 0.9 * L));
+        p.R = mixHand(p.R, handR, both);
+        p.book = { held: t > 1.3 && t < T - 1.4 ? 1 : 0, at: bookAt, turn: f.turn, grip: { L: reachL, R: both * (1 - turn) } };
         p.lean = lerp(p.lean, -0.05, lift);
         p.head = mixV(p.head, V(-0.3, 0.04 * Math.sin(t * 0.9), 0.04), lift);
         p.neck = mixV(p.neck, V(-0.1, 0, 0), lift);
@@ -464,32 +587,42 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
 
     const tea: Timeline = (t, T) => {
         const p = base();
-        const b0 = bendOf(p);
-        const mouth = posed(mouthRest, b0, true);
-        const atMouth = mouth.add(V(0, -1.45 * s, -0.9 * s));
-        const atChest = posed(pivot2, b0).add(V(0, 1.2 * s, -3.6 * s));
         // reach 0-1.4, lift 1.4-3, sip 3-5.6, down to her chest 5.6-7, hold, (second sip), down T-6..T-4.6, back
         const holdEnd = T - 6;
         const second = holdEnd - 7 > 1.5 ? holdEnd - 4.2 : -1;
         const up = seg(t, 1.4, 3.0) * (1 - seg(t, 5.6, 7.0)) + (second > 0 ? seg(t, second, second + 1.1) * (1 - seg(t, second + 2.6, second + 3.6)) : 0);
         const toChest = seg(t, 5.6, 7.0) * (1 - seg(t, holdEnd, T - 4.6));
         const lifted = seg(t, 1.4, 2.4) * (1 - seg(t, T - 5.4, T - 4.6));
-        let at = Vector3.Lerp(cupHome, cupHome.add(V(0, 0.9 * s, 0)), lifted);
-        at = Vector3.Lerp(at, atChest, toChest);
-        at = Vector3.Lerp(at, atMouth, up);
         const sip = seg(t, 2.9, 3.6) * (1 - seg(t, 5.0, 5.6)) + (second > 0 ? seg(t, second + 1, second + 1.5) * (1 - seg(t, second + 2.2, second + 2.7)) : 0);
-        p.cup = { held: t > 1.4 && t < T - 4.6 ? 1 : 0, at, tilt: 0.55 * sip + 0.05 * up };
-        const reachK = seg(t, 0, 1.4) * (1 - seg(t, T - 4.6, T - 3.4));
-        const hand: HandPose = { at: cupGrip(at), pole: V(cupSign, -0.8, 0.5), wrist: V(0.1, -cupSign * 0.9, cupSign * 0.2), curl: SHAPE.cup };
-        if (cupSide === "R") p.R = mixHand(p.R, hand, reachK);
-        else p.L = mixHand(p.L, hand, reachK);
-        // the other hand comes under the cup while she holds it at her chest
-        const under: HandPose = { at: at.add(V(-cupSign * 0.6 * s, -0.2 * s, 0.5 * s)), pole: V(-cupSign, -0.8, 0.5), wrist: V(0.3, cupSign * 0.6, 0), curl: SHAPE.cup };
-        if (cupSide === "R") p.L = mixHand(p.L, under, toChest * (1 - up));
-        else p.R = mixHand(p.R, under, toChest * (1 - up));
         p.lean = lerp(p.lean, -0.02, Math.max(up, toChest));
         p.head = mixV(p.head, V(-0.08 + 0.12 * sip, 0, 0), Math.max(up, toChest));
         p.eyes = 0.55 * sip;
+        const b = bendOf(p);
+        const tilt = 0.6 * sip + 0.05 * up;
+        // sipping: the near side of its rim at her lower lip; before and after, a little lower and further out
+        const U = V(0, Math.cos(tilt), Math.sin(tilt));
+        const nearRim = V(0, -Math.sin(tilt), Math.cos(tilt));
+        const lip = posed(mouthRest, b, true).add(V(0, -0.12 * s, -0.08 * s));
+        const atMouth = lip.subtract(U.scale(cupH)).subtract(nearRim.scale(cupR)).add(V(0, -0.45 * s, -0.55 * s).scale(1 - sip));
+        const atChest = posed(pivot2, b).add(V(0, 1.2 * s, -3.6 * s));
+        let at = Vector3.Lerp(cupHome, cupHome.add(V(0, 0.9 * s, 0)), lifted);
+        at = Vector3.Lerp(at, atChest, toChest);
+        at = Vector3.Lerp(at, atMouth, up);
+        const reachK = seg(t, 0, 1.4) * (1 - seg(t, T - 4.6, T - 3.4));
+        const held = holdCup(at, tilt, b);
+        if (cupSide === "R") p.R = mixHand(p.R, held.hand, reachK);
+        else p.L = mixHand(p.L, held.hand, reachK);
+        // the other hand under the cup while she holds it at her chest: palm up under its bottom, fingers across
+        const other: "R" | "L" = cupSide === "R" ? "L" : "R";
+        const underAlong = flatten(V(cupSign * 0.55, 0, -0.85), U);
+        const underAt = wristAt(other, at.add(V(-cupSign * 0.12 * s, 0, 0)), underAlong, U);
+        const under: HandPose = { at: underAt, pole: V(-cupSign, -0.8, 0.5), wrist: V(0, 0, 0), curl: [0.25, 0.3, 0.35, 0.4, 0.45], aim: { along: underAlong, palm: U, w: 1 } };
+        const underK = toChest * (1 - up);
+        if (other === "L") p.L = mixHand(p.L, under, underK);
+        else p.R = mixHand(p.R, under, underK);
+        const grip = { R: 0, L: 0 };
+        grip[cupSide] = reachK;
+        p.cup = { held: t > 1.4 && t < T - 4.6 ? 1 : 0, at, turn: held.turn, grip };
         return p;
     };
 
@@ -586,6 +719,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     // a change of activity fades from where she was
     let from: DeskPose | null = null;
     let fade = 1;
+    /** Her breathing's clock (it goes on from one activity to the next) */
+    let breath = 0;
 
     /** The wrist's turn: `wrist` as given, or, as much as `aim.w`, whatever points the hand as `aim` says */
     const wristTurn = (side: "R" | "L", h: HandPose, sol: { arm: Quaternion; elbow: Quaternion }, bend: Bend): Quaternion => {
@@ -614,8 +749,9 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         ctx.move(B.ikL, V(0.3 * s, 0, -thigh * 0.92));
         ctx.move(B.ikR, V(-0.3 * s, 0, -thigh * 0.85));
         const bend = bendOf(p);
-        ctx.rotate(B.upper, bend.q1);
-        ctx.rotate(B.upper2, bend.q2);
+        // set, not added to: her breathing is in the pose (lean2), so her arms are solved for it and her hands stay put
+        ctx.set(B.upper, bend.q1);
+        ctx.set(B.upper2, bend.q2);
         ctx.rotate(B.neck, qPYR(p.neck.scale(look)));
         ctx.rotate(B.head, qPYR(p.head.scale(look)));
         for (const side of ["R", "L"] as const) {
@@ -678,10 +814,12 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         },
         update(dt: number): void {
             time += dt;
+            breath += dt;
             fade = Math.min(1, fade + dt / 1.2);
             const next = TIMELINES[current](Math.min(time, length), length);
             pose = from && fade < 1 ? mixPose(from, next, ease(fade)) : next;
             if (fade >= 1) from = null;
+            pose = { ...pose, lean2: pose.lean2 + 0.012 * Math.sin(breath * 1.6) };
         },
         apply
     };

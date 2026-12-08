@@ -724,15 +724,29 @@ bpy.ops.object.convert(target="MESH")
 bpy.ops.object.join()
 cup = bpy.context.view_layer.objects.active
 cup.name = "杯子"
-# an open book to her left on the desk: cover and a block of pages
+# an open paperback to her left on the desk: two halves, each a cover and a block of pages, opened in a shallow V
+# (so it reads as a book in her hands, not a board)
 BOOK = Vector((0.80, -0.22, DESK_Z))
-book_cover = box("书", (0.21, 0.30, 0.006), BOOK + Vector((0, 0, 0.003)), principled("book_cover", (0.18, 0.06, 0.07), 0.6), rot=(0, 0, math.radians(90 + 12)))
-pages = box("book_pages", (0.19, 0.28, 0.018), BOOK + Vector((0, 0, 0.015)), principled("pages", (0.85, 0.82, 0.74), 0.9), rot=(0, 0, math.radians(90 + 12)))
-for ob in (book_cover, pages):
+BOOK_YAW = math.radians(90 + 12)
+cover_m = principled("book_cover", (0.18, 0.06, 0.07), 0.6)
+pages_m = principled("pages", (0.85, 0.82, 0.74), 0.9)
+halves = []
+for side in (-1, 1):
+    tilt = math.radians(6) * -side  # each half's outer edge a little up
+    place = Matrix.Translation(BOOK) @ Matrix.Rotation(BOOK_YAW, 4, "Z") @ Matrix.Rotation(tilt, 4, "Y")
+    cov = box("书" if side < 0 else "book_cover_r", (0.13, 0.19, 0.003), (0, 0, 0), cover_m)
+    cov.matrix_world = place @ Matrix.Translation((side * 0.065, 0, 0.0015))
+    pg = box("book_pages_%d" % side, (0.124, 0.182, 0.009), (0, 0, 0), pages_m, bevel=0.002)
+    pg.matrix_world = place @ Matrix.Translation((side * 0.063, 0, 0.0075))
+    halves += [cov, pg]
+spine = cyl("book_spine", 0.006, 0.19, BOOK + Vector((0, 0, 0.004)), cover_m, rot=(math.radians(90), 0, BOOK_YAW))
+halves.append(spine)
+for ob in halves:
     move_to(ob, props)
 bpy.ops.object.select_all(action="DESELECT")
-book_cover.select_set(True)
-pages.select_set(True)
+for ob in halves:
+    ob.select_set(True)
+book_cover = halves[0]
 bpy.context.view_layer.objects.active = book_cover
 bpy.ops.object.convert(target="MESH")
 bpy.ops.object.join()

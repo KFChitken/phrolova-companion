@@ -201,13 +201,16 @@ async function boot(): Promise<void> {
     }
     const props = attachProps(stage, () => poser, propList);
     const propAt = props.herSpace(seatOrigin, seat.yaw);
+    const shapes = props.shapes(seat.yaw);
     const places: DeskPlaces = {
         desk: deskSpot,
         window: windowAnchor ? fromSeat(anchorPose(windowAnchor).pos) : null,
         cup: propAt.cup ?? null,
         book: propAt.book ?? null,
         pen: propAt.pen ?? null,
-        seatY
+        seatY,
+        cupShape: shapes.cup,
+        bookShape: shapes.book
     };
     const poser: DeskPoser = createDeskPoser(stage, places);
     {
@@ -221,7 +224,10 @@ async function boot(): Promise<void> {
     // ---------- talking and looking at you ----------
     let attention = 0;
     let attentionUntil = 0;
+    // her own clock: moves on with each frame's time (recording draws a frame far slower than it plays)
+    let herClock = performance.now();
     const behavior = attachBehavior(stage, {
+        clock: () => herClock,
         armPose: armPoseFor(config, config.currentModel),
         lookAt: () => (attention > 0.35 ? camera.position : null),
         poseLayer: (ctx) => poser.apply(ctx)
@@ -544,6 +550,7 @@ async function boot(): Promise<void> {
         attention += (wantAttention - attention) * Math.min(1, dt * (wantAttention ? 3 : 1.2));
         poser.attention = attention;
         frameDt = dt;
+        herClock += dt * 1000;
         poser.update(dt);
         if (poser.done) nextActivity();
         stage.scene.render();

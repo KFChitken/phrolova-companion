@@ -63,12 +63,39 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     // tea: the cup in her hand a few seconds in, back on the desk at the end
     await page.evaluate(() => window.__study.start("tea", 15));
     await run_(4);
+    // (how far each of her hands is from the middle of a thing, and how big the thing is)
+    await page.evaluate(() => {
+        window.__handGap = (name) => {
+            const S = window.__study;
+            const prop = S.props.props.get(name);
+            const m = prop.meshes[0];
+            m.computeWorldMatrix(true);
+            m.refreshBoundingInfo();
+            const c = m.getBoundingInfo().boundingBox.centerWorld;
+            const W = S.stage.mesh.getWorldMatrix().m;
+            const world = (n) => {
+                const b = S.stage.model.runtimeBones.find((x) => x.name === n);
+                const v = c.clone();
+                b.getWorldTranslationToRef(v);
+                return [v.x * W[0] + v.y * W[4] + v.z * W[8] + W[12], v.x * W[1] + v.y * W[5] + v.z * W[9] + W[13], v.x * W[2] + v.y * W[6] + v.z * W[10] + W[14]];
+            };
+            const gap = (lr) => {
+                const a = world(lr + "手首");
+                const b = world(lr + "中指１");
+                return Math.hypot((a[0] + b[0]) / 2 - c.x, (a[1] + b[1]) / 2 - c.y, (a[2] + b[2]) / 2 - c.z);
+            };
+            const size = m.getBoundingInfo().boundingBox.extendSizeWorld;
+            return { R: gap("右"), L: gap("左"), size: 2 * Math.max(size.x, size.y, size.z) };
+        };
+    });
     const cupHeld = await page.evaluate(() => {
         const S = window.__study;
         const p = S.props.props.get("cup").meshes[0].position;
-        return { held: S.poser.pose.cup.held, moved: Math.hypot(p.x, p.y, p.z) };
+        return { held: S.poser.pose.cup.held, moved: Math.hypot(p.x, p.y, p.z), gap: window.__handGap("cup") };
     });
     check(cupHeld.held === 1 && cupHeld.moved > 2, `she picks up her cup (moved ${cupHeld.moved.toFixed(1)})`);
+    const cupGap = Math.min(cupHeld.gap.R, cupHeld.gap.L);
+    check(cupGap < cupHeld.gap.size, `the cup is in her hand, not beside it (hand ${cupGap.toFixed(2)} from its middle; cup ${cupHeld.gap.size.toFixed(2)} across)`);
     if (shots) await page.screenshot({ path: join(shots, "study-tea.png") });
     await run_(12);
     const cupBack = await page.evaluate(() => {
@@ -77,6 +104,13 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
         return { activity: S.poser.activity, moved: Math.hypot(p.x, p.y, p.z) };
     });
     check(cupBack.moved < 0.01, `the cup goes back where it was (${cupBack.moved.toFixed(3)} off, now ${cupBack.activity})`);
+
+    // reading: the book held up in both hands
+    await page.evaluate(() => window.__study.start("read", 14));
+    await run_(5);
+    const reading = await page.evaluate(() => ({ held: window.__study.poser.pose.book.held, gap: window.__handGap("book") }));
+    check(reading.held === 1 && Math.max(reading.gap.R, reading.gap.L) < reading.gap.size, `she holds her book up in both hands (hands ${reading.gap.R.toFixed(2)} and ${reading.gap.L.toFixed(2)} from its middle; book ${reading.gap.size.toFixed(2)} across)`);
+    await run_(10);
 
     // writing: pen in hand, and the chat knows
     await page.evaluate(() => window.__study.start("write", 20));

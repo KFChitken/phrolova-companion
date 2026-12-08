@@ -1,7 +1,9 @@
 // What she picks up in a study: her pen, her cup and her book, drawn live (the room's pictures were rendered
 // without them). Each is baked into world space where it lies on the desk; while she holds it, it is moved there
-// from her pose: the pen sits in her right hand's fingers (it follows the hand bone), the cup and the book go where
-// desk.ts puts them (her hands are placed round them). A room without a pen gets a plain one.
+// from her pose: the pen sits in her right hand's fingers (it follows the hand bone, its tip kept out of the desk),
+// the cup and the book go where desk.ts puts them, her hands placed round them, and then follow wherever her
+// hands really got to (an arm that cannot quite reach takes the thing with it, so it never floats beside her
+// fingers). A room without a pen gets a plain one.
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
@@ -26,12 +28,22 @@ export const PROP_NAMES: Record<PropName, RegExp> = {
 export interface Prop {
     name: PropName;
     meshes: AbstractMesh[];
-    /** Where it lies (world): its pivot (pen and book: the middle; cup: the bottom) and, for the pen, its length axis */
+    /** Where it lies (world): its pivot (pen and book: the middle; cup: the middle of its bottom) and, for the pen, its length axis */
     pivot: Vector3;
     axis: Vector3;
     length: number;
     /** Made here (no pen in the room file) */
     made: boolean;
+    /** Cup: its body's radius and height, and the way its handle points (world, level) and how far it sticks out */
+    cup?: { r: number; h: number; handle: Vector3 | null; reach: number };
+    /** Book: its size across its pages (w), along its spine (h) and thickness (t); `across` is level (world) */
+    book?: { w: number; h: number; t: number; across: Vector3 };
+}
+
+/** The shapes desk.ts places her hands by, in her space (see `toHerSpace`) */
+export interface PropShapes {
+    cup: { r: number; h: number; handle: Vector3 | null } | null;
+    book: { w: number; h: number; t: number; across: Vector3 } | null;
 }
 
 /** The props of a room: the top nodes under the loaded glTF whose names say what they are */
@@ -102,10 +114,45 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
         max.maximizeInPlace(p);
     }
     const centre = min.add(max).scale(0.5);
-    const pivot = name === "cup" ? new Vector3(centre.x, min.y, centre.z) : centre;
+    let pivot = name === "cup" ? new Vector3(centre.x, min.y, centre.z) : centre;
     const axis = mainAxis(points, centre);
     let length = 0;
     for (const p of points) length = Math.max(length, Math.abs(Vector3.Dot(p.subtract(centre), axis)) * 2);
+    let cup: Prop["cup"];
+    let book: Prop["book"];
+    if (name === "cup" && points.length) {
+        const m = measureCup(points, min.y, max.y);
+        pivot = m.bottom;
+        cup = { r: m.r, h: max.y - min.y, handle: m.handle, reach: m.reach };
+    }
+    if (name === "book" && points.length) {
+        // it lies on the desk: the smallest level rectangle round it; across its pages is the longer side (an open
+        // book is wider than tall; its spine's many points would throw a spread-based axis)
+        let best = { area: Infinity, across: new Vector3(1, 0, 0), w: 0, h: 0 };
+        for (let k = 0; k < 90; k++) {
+            const a = (k * Math.PI) / 180;
+            const c = Math.cos(a);
+            const sn = Math.sin(a);
+            let lo1 = Infinity;
+            let hi1 = -Infinity;
+            let lo2 = Infinity;
+            let hi2 = -Infinity;
+            for (const p of points) {
+                const u = p.x * c + p.z * sn;
+                const v = -p.x * sn + p.z * c;
+                lo1 = Math.min(lo1, u);
+                hi1 = Math.max(hi1, u);
+                lo2 = Math.min(lo2, v);
+                hi2 = Math.max(hi2, v);
+            }
+            const e1 = hi1 - lo1;
+            const e2 = hi2 - lo2;
+            if (e1 * e2 < best.area - 1e-9) {
+                best = e1 >= e2 ? { area: e1 * e2, across: new Vector3(c, 0, sn), w: e1, h: e2 } : { area: e1 * e2, across: new Vector3(-sn, 0, c), w: e2, h: e1 };
+            }
+        }
+        book = { w: best.w, h: best.h, t: max.y - min.y, across: best.across };
+    }
     for (const m of meshes) {
         m.isPickable = false;
         m.alwaysSelectAsActiveMesh = true; // it moves: keep it out of frustum culling's stale bounds
@@ -115,7 +162,40 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
             m.material.useGLTFLightFalloff = false;
         }
     }
-    return { name, meshes, pivot, axis, length, made };
+    return { name, meshes, pivot, axis, length, made, cup, book };
+}
+
+/**
+ * A cup's body and handle from its points: the body's axis goes through the middle of its bottom (a handle is
+ * seldom that low), its radius is how far the bottom reaches; whatever sticks out further is the handle
+ */
+export function measureCup(points: Vector3[], minY: number, maxY: number): { bottom: Vector3; r: number; handle: Vector3 | null; reach: number } {
+    const h = Math.max(1e-6, maxY - minY);
+    let low = points.filter((p) => p.y < minY + h * 0.12);
+    if (low.length < 3) low = points;
+    const lo = new Vector3(Infinity, 0, Infinity);
+    const hi = new Vector3(-Infinity, 0, -Infinity);
+    for (const p of low) {
+        lo.x = Math.min(lo.x, p.x);
+        lo.z = Math.min(lo.z, p.z);
+        hi.x = Math.max(hi.x, p.x);
+        hi.z = Math.max(hi.z, p.z);
+    }
+    const cx = (lo.x + hi.x) / 2;
+    const cz = (lo.z + hi.z) / 2;
+    let r = 0;
+    for (const p of low) r = Math.max(r, Math.hypot(p.x - cx, p.z - cz));
+    let far = 0;
+    const dir = new Vector3();
+    for (const p of points) {
+        const d = Math.hypot(p.x - cx, p.z - cz);
+        if (d > far) {
+            far = d;
+            dir.set(p.x - cx, 0, p.z - cz);
+        }
+    }
+    const handle = far > r * 1.2 && dir.lengthSquared() > 0 ? dir.normalize() : null;
+    return { bottom: new Vector3(cx, minY, cz), r: Math.max(r, 1e-3), handle, reach: handle ? far - r : 0 };
 }
 
 /** A plain dark pen on the desk, for rooms without one */
@@ -136,13 +216,17 @@ export interface Props {
     readonly props: Map<PropName, Prop>;
     /** Where each lies, in her space (for desk.ts) */
     herSpace(origin: V3, yawDeg: number): Partial<Record<PropName, Vector3>>;
+    /** The cup's and the book's shapes, in her space */
+    shapes(yawDeg: number): PropShapes;
     /** Every frame, after her bones are posed */
     update(dt: number): void;
 }
 
 export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: Prop[]): Props {
     const props = new Map(list.map((p) => [p.name, p] as const));
-    const hand: IMmdRuntimeBone | null = stage.model?.runtimeBones.find((b) => b.name === "右手首" || b.name === "右手腕") ?? null;
+    const findBone = (...names: string[]): IMmdRuntimeBone | null => stage.model?.runtimeBones.find((b) => names.includes(b.name)) ?? null;
+    const hand = findBone("右手首", "右手腕");
+    const wristBones: Record<"R" | "L", IMmdRuntimeBone | null> = { R: hand, L: findBone("左手首", "左手腕") };
     const held: Record<PropName, number> = { pen: 0, cup: 0, book: 0 };
     const tmp = { m: new Matrix(), a: new Matrix(), b: new Matrix(), q: new Quaternion(), s: new Vector3(), t: new Vector3() };
 
@@ -171,11 +255,12 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
         const wrist = d?.rest.wrist["右"];
         if (!hand || !info || !wrist) return null;
         const L = info.length;
-        const centre = wrist
-            .add(info.along.scale(0.9 * L))
-            .add(info.across.scale(0.3 * L))
-            .add(info.palm.scale(0.3 * L));
-        // from its back end (up by the knuckles) to the tip (past the fingertips, toward the palm side)
+        // pinched between the pads of her thumb and index finger (curled round it)
+        const pinch = wrist
+            .add(info.along.scale(1.55 * L))
+            .add(info.across.scale(0.2 * L))
+            .add(info.palm.scale(0.55 * L));
+        // from its back end (up over her knuckles) to the tip (just past her fingertips, toward the palm side)
         const dir = info.along.scale(0.62).add(info.palm.scale(0.72)).add(info.across.scale(-0.12)).normalize();
         const q = new Quaternion();
         Quaternion.FromUnitVectorsToRef(p.axis, dir, q);
@@ -183,9 +268,34 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
         const r = Matrix.FromQuaternionToRef(q, new Matrix());
         const bone = Matrix.FromArray(hand.worldMatrix);
         const skin = Matrix.Translation(-wrist.x, -wrist.y, -wrist.z).multiply(bone).multiply(stage.mesh!.getWorldMatrix());
-        // the pen is centred a little past the fingers so its tip reaches the paper
-        const c = centre.add(dir.scale(p.length * 0.12));
+        // held near its tip: most of it lies back over her hand
+        const c = pinch.subtract(dir.scale(p.length * 0.3));
+        // ... but never through the desk: slide it back up through her fingers while its tip would be under the top
+        const toModel = Matrix.Translation(-wrist.x, -wrist.y, -wrist.z).multiply(bone);
+        const tip = Vector3.TransformCoordinates(c.add(dir.scale(p.length / 2)), toModel);
+        const down = -Vector3.TransformNormal(dir, toModel).y;
+        const top = d!.places.desk.y + p.length * 0.04;
+        if (tip.y < top && down > 0.15) c.subtractInPlace(dir.scale(Math.min(p.length * 0.4, (top - tip.y) / down)));
         return Matrix.Translation(-p.pivot.x, -p.pivot.y, -p.pivot.z).multiply(r).multiply(Matrix.Translation(c.x, c.y, c.z)).multiply(skin);
+    };
+    /**
+     * Where a held thing goes: where her pose puts it, moved by however far the hands holding it are from where the
+     * pose meant them to be (her space)
+     */
+    const followHands = (at: Vector3, grip: { R: number; L: number }): Vector3 => {
+        const d = poser();
+        if (!d) return at;
+        const off = new Vector3();
+        let sum = 0;
+        for (const side of ["R", "L"] as const) {
+            const b = wristBones[side];
+            const w = grip[side];
+            if (!b || w <= 0) continue;
+            b.getWorldTranslationToRef(tmp.t);
+            off.addInPlace(tmp.t.subtract(d.pose[side].at).scaleInPlace(w));
+            sum += w;
+        }
+        return sum > 0 ? at.add(off.scaleInPlace(1 / sum)) : at;
     };
 
     const ident = Matrix.Identity();
@@ -198,6 +308,18 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                 out[name] = new Vector3(h[0], h[1], h[2]);
             }
             return out;
+        },
+        shapes(yawDeg) {
+            const flat = (v: Vector3): Vector3 => {
+                const h = toHerSpace([0, 0, 0], yawDeg, [v.x, v.y, v.z]);
+                return new Vector3(h[0], h[1], h[2]);
+            };
+            const c = props.get("cup")?.cup;
+            const b = props.get("book")?.book;
+            return {
+                cup: c ? { r: c.r, h: c.h, handle: c.handle ? flat(c.handle) : null } : null,
+                book: b ? { w: b.w, h: b.h, t: b.t, across: flat(b.across) } : null
+            };
         },
         update(dt) {
             const d = poser();
@@ -215,8 +337,8 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                 }
                 let m: Matrix | null = null;
                 if (name === "pen") m = penInHand(p);
-                else if (name === "cup") m = toHer(p, pose.cup.at, Quaternion.RotationAxis(Vector3.Right(), pose.cup.tilt));
-                else m = toHer(p, pose.book.at, Quaternion.RotationAxis(Vector3.Right(), (pose.book.up * 65 * Math.PI) / 180));
+                else if (name === "cup") m = toHer(p, followHands(pose.cup.at, pose.cup.grip), pose.cup.turn);
+                else m = toHer(p, followHands(pose.book.at, pose.book.grip), pose.book.turn);
                 if (!m) continue;
                 place(p, held[name] >= 1 ? m : Matrix.DecomposeLerp(ident, m, held[name]));
             }
