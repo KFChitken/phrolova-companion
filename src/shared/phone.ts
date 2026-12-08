@@ -70,6 +70,11 @@ export interface CallSetup {
     background: string;
     /** Index into CALL_QUALITY */
     quality: number;
+    /** The picture's size (the phone's screen shape) */
+    width: number;
+    height: number;
+    /** How near the camera is (CALL_DISTANCES) */
+    distance: number;
 }
 
 /** The pictures the Mac makes from her avatar: the in-app avatar, and the home-screen icons (/icons/icon-SIZE.png) */

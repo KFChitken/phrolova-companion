@@ -435,6 +435,10 @@ const api = {
         onBackground: (cb: (id: string) => void): void => {
             ipcRenderer.on("call:background", (_e, id: string) => cb(id));
         },
+        /** How near the camera is (CALL_DISTANCES) */
+        onFraming: (cb: (distance: number) => void): void => {
+            ipcRenderer.on("call:framing", (_e, distance: number) => cb(distance));
+        },
         /** A phone (re)connected: say the decoder settings again */
         onViewer: (cb: () => void): void => {
             ipcRenderer.on("call:viewer", () => cb());

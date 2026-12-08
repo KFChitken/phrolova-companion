@@ -13,9 +13,9 @@
 //   POST /api/voice/tts/stream        passed on to the voice service (her voice, NDJSON)
 //   POST /api/voice/stt?rate=16000    passed on to the voice service (raw 16-bit PCM in, what was heard out)
 //   POST /api/voice/stt/warm
-//   POST /api/call/start {codecs, background}   a video call: the Mac starts drawing her
+//   POST /api/call/start {codecs, background, size, distance}   a video call: the Mac starts drawing her
 //   GET  /api/call/stream             the call's picture and voice (binary, see shared/call.ts)
-//   POST /api/call/end | /api/call/keyframe | /api/call/background {id}
+//   POST /api/call/end | /api/call/keyframe | /api/call/background {id} | /api/call/framing {distance}
 //   POST /api/unpair                  forgets this phone
 //   GET  /avatar.png                  her avatar (404 until she has picked one)        no token needed
 //   GET  /icons/icon-SIZE.png         the home-screen icon, made from her avatar       no token needed
@@ -28,6 +28,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { extname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 
+import { validDistance } from "../../shared/call";
 import type { ChatEvent, LogEntry, SendMeta } from "../../shared/chat";
 import { dayKey } from "../chat/memory";
 import { type PairRequest, type PhoneEvent, type PhoneStatus, pictureFor } from "../../shared/phone";
@@ -324,9 +325,14 @@ export class PhoneServer {
         if (what === "stream" && method === "GET") return this.callStream(req, res, call);
         if (method !== "POST") throw new HttpError(404, "not-found");
         if (what === "start") {
-            const body = (await this.readJson(req)) as { codecs?: unknown; background?: unknown };
+            const body = (await this.readJson(req)) as { codecs?: unknown; background?: unknown; size?: unknown; distance?: unknown };
             const codecs = Array.isArray(body.codecs) ? body.codecs.filter((c): c is string => typeof c === "string") : [];
-            const r = call.start({ codecs, background: typeof body.background === "string" ? body.background.slice(0, 20) : "" });
+            const r = call.start({
+                codecs,
+                background: typeof body.background === "string" ? body.background.slice(0, 20) : "",
+                size: body.size,
+                distance: body.distance
+            });
             if (!r.ok) throw new HttpError(r.status, r.error);
             return this.json(res, 200, { ok: true });
         }
@@ -335,6 +341,9 @@ export class PhoneServer {
         else if (what === "background") {
             const body = (await this.readJson(req)) as { id?: unknown };
             call.background(typeof body.id === "string" ? body.id.slice(0, 20) : "");
+        } else if (what === "framing") {
+            const body = (await this.readJson(req)) as { distance?: unknown };
+            call.framing(validDistance(body.distance));
         } else throw new HttpError(404, "not-found");
         return this.json(res, 200, { ok: true });
     }
