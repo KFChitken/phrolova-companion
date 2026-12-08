@@ -1114,10 +1114,11 @@ function addModelFiles(paths: string[]): string[] {
         added.push(path);
     }
     if (!added.length) return added;
-    const wasEmpty = !config.currentModel;
-    if (wasEmpty) config.currentModel = added[0]!;
+    // she wore nothing: the first of them that is there
+    const wear = config.currentModel ? null : (added.find((p) => existsSync(p)) ?? null);
+    if (wear) config.currentModel = wear;
     saveConfig();
-    if (wasEmpty) reloadPet();
+    if (wear) reloadPet();
     return added;
 }
 

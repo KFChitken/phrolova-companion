@@ -640,15 +640,17 @@ try {
     const trashFiles = join(fakeHome, ".local", "share", "Trash", "files");
     mkdirSync(join(fakeHome, "Downloads"), { recursive: true });
     run = await launch({ HOME: fakeHome, XDG_DATA_HOME: join(fakeHome, ".local", "share") });
+    const hooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     {
         const migrated = readConfig().models.map((m) => m.path);
         const ws = JSON.parse(readFileSync(wsSettings, "utf8"));
         check(
-            migrated.includes(wsOnlyPath) && !migrated.some((p) => p.endsWith("早就删了.pmx")) && ws.extraModels.length === 0 && readConfig().currentModel === modelPath,
-            "models the workshop kept to itself join the wardrobe (missing ones left out), she keeps what she wears"
+            migrated.includes(wsOnlyPath) && migrated.some((p) => p.endsWith("早就删了.pmx")) && ws.extraModels.length === 0 && readConfig().currentModel === modelPath,
+            "models the workshop kept to itself join the wardrobe (all of them), she keeps what she wears"
         );
+        // the one whose file is gone is marked, to be deleted by hand
+        await hooks("h.removeModel(a)", join(work, "ws-only", "早就删了.pmx"));
     }
-    const hooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     const state = () => hooks("return h.state()");
     const footGap = (s) => s.workArea.y + s.workArea.height - (s.bounds.y + s.footOffset);
     await sleep(1500);

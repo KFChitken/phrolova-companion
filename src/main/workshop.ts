@@ -144,9 +144,10 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts);
 
     // Models opened here used to stay out of the wardrobe (「只在工坊」); now every model is the pet's and the
-    // workshop's alike, so the ones kept here join the wardrobe once (files that are gone are left out)
+    // workshop's alike, so the ones kept here join the wardrobe once, all of them (one whose file is gone shows
+    // 「找不到文件」 there, to be deleted by hand)
     if (settings.extraModels.length) {
-        deps.addModels(settings.extraModels.filter((p) => existsSync(p)));
+        deps.addModels(settings.extraModels);
         settings.extraModels = [];
         save();
     }
