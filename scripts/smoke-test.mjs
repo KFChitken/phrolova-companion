@@ -922,7 +922,7 @@ try {
     check(again.added.length === 0 && again.already === 3, "importing the same folder again adds nothing");
     const tree = JSON.stringify(await hooks("return h.wardrobeLabels()"));
     check(
-        /"尘白禁区（3）":\[\{"安卡希雅（1）":\["辉夜-东流映荷"\]\},\{"晴（1）":\["霆光 剑意逍遥"\]\},\{"芬妮（1）":\["辉耀 疾速耀星"\]\}\]/.test(tree) && /"其他（\d）"/.test(tree),
+        /"尘白禁区（3）":\[\{"安卡希雅（1）":\["辉夜-东流映荷"\]\},\{"晴（1）":\["霆光 剑意逍遥"\]\},\{"芬妮（1）":\["辉耀 疾速耀星"\]\}\]/.test(tree) && /"(● )?其他（\d）"/.test(tree),
         `wardrobe is grouped by game, then character (${tree})`
     );
 
