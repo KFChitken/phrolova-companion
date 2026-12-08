@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, shell, systemPreferences, Tray } from "electron";
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
+import { Readable } from "node:stream";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -7,6 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 import { type ChatFeature, setupChat } from "./chat";
 import { type HomeFeature, setupHome } from "./home";
+import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
 import { type PhoneFeature, setupPhone } from "./phone";
 import { fakeSpawner, Tailscale } from "./phone/tailscale";
@@ -273,6 +275,26 @@ function registerLocalProtocol(): void {
         const ok = allowedRoots().some((root) => filePath === root || filePath.startsWith(root + sep));
         if (!ok || !existsSync(filePath)) {
             return new Response("not found", { status: 404 });
+        }
+        // videos (the study's moving backgrounds) are read in parts, so they can loop and seek
+        const range = request.headers.get("range");
+        const type = mediaType(filePath);
+        if (range && type?.startsWith("video/")) {
+            const size = statSync(filePath).size;
+            const part = parseRange(range, size);
+            if (part === "bad") return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+            if (part) {
+                const stream = Readable.toWeb(createReadStream(filePath, { start: part.start, end: part.end })) as ReadableStream;
+                return new Response(stream, {
+                    status: 206,
+                    headers: {
+                        "Content-Type": type,
+                        "Accept-Ranges": "bytes",
+                        "Content-Length": String(part.end - part.start + 1),
+                        "Content-Range": `bytes ${part.start}-${part.end}/${size}`
+                    }
+                });
+            }
         }
         return net.fetch(pathToFileURL(filePath).toString());
     });

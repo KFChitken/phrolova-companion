@@ -1,0 +1,544 @@
+// The study (书房): a room rendered ahead of time in Blender, with her drawn live on top of it. Blender writes
+// "<scene>.study.json" next to its pictures (tools/blender/study_export.py): for each camera the background
+// pictures (one per lighting: night, day …), the cameras themselves, the lights, where her seat and her desk are,
+// and simple stand-ins for the furniture she sits behind (they hide her legs and catch her shadow).
+// The file keeps Blender's own units (metres, Z up, right-handed); the app works in MMD units (1 = 8 cm), Y up,
+// left-handed: the same turn Babylon's glTF loader gives a glTF exported from Blender.
+// Pure (no Babylon), so the tests can check it.
+// .ts extensions: the Node test runner loads these files directly
+import { METERS_TO_MMD, yawToward } from "./home.ts";
+
+export { STUDY_FILE } from "./home.ts";
+export const STUDY_VERSION = 1;
+
+export type V3 = [number, number, number];
+/** A Blender matrix_world, row by row (16 numbers) */
+export type M4 = number[];
+
+// ---------- Blender space → the app's space ----------
+
+/** A point in Blender (metres, Z up) to the app (MMD units, Y up, left-handed) */
+export function blenderPoint(p: V3): V3 {
+    const u = METERS_TO_MMD;
+    return [-p[0] * u, p[2] * u, -p[1] * u];
+}
+
+/** A direction in Blender to the app (no scaling) */
+export function blenderDir(d: V3): V3 {
+    return [-d[0], d[2], -d[1]];
+}
+
+export function matPoint(m: M4, p: V3): V3 {
+    return [
+        m[0]! * p[0] + m[1]! * p[1] + m[2]! * p[2] + m[3]!,
+        m[4]! * p[0] + m[5]! * p[1] + m[6]! * p[2] + m[7]!,
+        m[8]! * p[0] + m[9]! * p[1] + m[10]! * p[2] + m[11]!
+    ];
+}
+
+export function matDir(m: M4, d: V3): V3 {
+    return [m[0]! * d[0] + m[1]! * d[1] + m[2]! * d[2], m[4]! * d[0] + m[5]! * d[1] + m[6]! * d[2], m[8]! * d[0] + m[9]! * d[1] + m[10]! * d[2]];
+}
+
+export function norm(v: V3): V3 {
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 0];
+}
+
+const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+// ---------- the file ----------
+
+export type SensorFit = "AUTO" | "HORIZONTAL" | "VERTICAL";
+
+export interface StudyCamera {
+    matrix: M4;
+    /** Focal length, mm */
+    lens: number;
+    sensorWidth: number;
+    sensorHeight: number;
+    sensorFit: SensorFit;
+}
+
+export interface StudyPlate {
+    /** Which lighting it shows (a variant id) */
+    variant: string;
+    /** Relative to the .study.json: a picture (still) or a video (a seamless loop) */
+    file: string;
+}
+
+export interface StudyView {
+    id: string;
+    name: string;
+    camera: StudyCamera;
+    /** Size the pictures were rendered at, in pixels */
+    width: number;
+    height: number;
+    plates: StudyPlate[];
+}
+
+export interface StudyVariant {
+    id: string;
+    name: string;
+    /** Hours of the day it is shown, [from, to) on a 24-hour clock (may wrap past midnight); null = any time */
+    hours: [number, number] | null;
+    /** The world's colour (ambient light), linear RGB × strength */
+    ambient: V3;
+}
+
+export type StudyLightType = "POINT" | "SPOT" | "SUN" | "AREA";
+
+export interface StudyLight {
+    name: string;
+    type: StudyLightType;
+    /** Only on in this lighting; null = always on */
+    variant: string | null;
+    matrix: M4;
+    /** Linear RGB */
+    color: V3;
+    /** Watts (point, spot, area) or W/m² (sun) */
+    energy: number;
+    /** Spot: full cone angle (radians) and how soft its edge is (0..1) */
+    spotSize: number;
+    spotBlend: number;
+    /** Size of the light (metres): soft shadows */
+    radius: number;
+}
+
+/** Spots the scene marks with empties: her seat (required), her desk, the window, … */
+export interface StudyAnchor {
+    matrix: M4;
+}
+
+export interface StudyScene {
+    version: number;
+    name: string;
+    views: StudyView[];
+    variants: StudyVariant[];
+    lights: StudyLight[];
+    anchors: Record<string, StudyAnchor>;
+    /** Stand-ins for the furniture (glTF, relative): hide her behind them, catch her shadow */
+    proxies: string | null;
+    /** Things she picks up or touches, drawn live (glTF, relative): 笔, 书, 杯子 … */
+    props: string | null;
+    /** Height of the floor (Blender z, metres) */
+    floor: number;
+}
+
+/** The names her spots go by (an empty called 座位 or seat …) */
+export const ANCHORS = {
+    seat: ["座位", "seat"],
+    desk: ["书桌", "桌面", "desk"],
+    window: ["窗", "窗边", "window"],
+    you: ["你", "you"]
+} as const;
+export type AnchorName = keyof typeof ANCHORS;
+
+export function anchorOf(scene: Pick<StudyScene, "anchors">, name: AnchorName): StudyAnchor | null {
+    for (const n of ANCHORS[name]) {
+        const a = scene.anchors[n];
+        if (a) return a;
+    }
+    return null;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+const num = (v: unknown, fallback: number, min = -Infinity, max = Infinity): number => {
+    const n = typeof v === "number" ? v : NaN;
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+const vec3 = (v: unknown, fallback: V3): V3 =>
+    Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number" && Number.isFinite(x)) ? (v as V3) : fallback;
+const mat = (v: unknown): M4 | null => (Array.isArray(v) && v.length === 16 && v.every((x) => typeof x === "number" && Number.isFinite(x)) ? [...(v as number[])] : null);
+/** A file inside the scene's folder: relative, no going up out of it */
+const relFile = (v: unknown): string | null => {
+    const s = str(v);
+    if (!s) return null;
+    const f = s.replace(/\\/g, "/");
+    if (f.startsWith("/") || /^[a-z]:/i.test(f) || f.split("/").includes("..")) return null;
+    return f;
+};
+
+export type StudyParse = { scene: StudyScene; warnings: string[] } | { error: string };
+
+/** Reads a .study.json; an error (in words, for her to say) when it cannot be used */
+export function parseStudy(raw: unknown): StudyParse {
+    if (!isObj(raw)) return { error: "书房文件不是有效的 JSON。" };
+    const version = num(raw["version"], 0);
+    if (version > STUDY_VERSION) return { error: "书房文件是新版本导出的，请先更新程序。" };
+    const warnings: string[] = [];
+
+    const variants: StudyVariant[] = [];
+    if (Array.isArray(raw["variants"])) {
+        for (const v of raw["variants"]) {
+            if (!isObj(v)) continue;
+            const id = str(v["id"]);
+            if (!id || variants.some((x) => x.id === id)) continue;
+            const h = v["hours"];
+            const hours: [number, number] | null =
+                Array.isArray(h) && h.length === 2 && h.every((x) => typeof x === "number" && Number.isFinite(x))
+                    ? [((Math.round(h[0] as number) % 24) + 24) % 24, ((Math.round(h[1] as number) % 24) + 24) % 24]
+                    : null;
+            variants.push({ id, name: str(v["name"]) ?? id, hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]) });
+        }
+    }
+
+    const views: StudyView[] = [];
+    if (Array.isArray(raw["views"])) {
+        for (const v of raw["views"]) {
+            if (!isObj(v)) continue;
+            const id = str(v["id"]);
+            const c = v["camera"];
+            const matrix = isObj(c) ? mat(c["matrix"]) : null;
+            if (!id || !isObj(c) || !matrix || views.some((x) => x.id === id)) continue;
+            const fit = c["sensorFit"];
+            const plates: StudyPlate[] = [];
+            if (Array.isArray(v["plates"])) {
+                for (const p of v["plates"]) {
+                    if (!isObj(p)) continue;
+                    const file = relFile(p["file"]);
+                    const variant = str(p["variant"]) ?? variants[0]?.id ?? "default";
+                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file });
+                }
+            }
+            if (!plates.length) {
+                warnings.push(`机位「${str(v["name"]) ?? id}」没有画面，跳过了。`);
+                continue;
+            }
+            views.push({
+                id,
+                name: str(v["name"]) ?? id,
+                camera: {
+                    matrix,
+                    lens: num(c["lens"], 50, 1, 5000),
+                    sensorWidth: num(c["sensorWidth"], 36, 1, 500),
+                    sensorHeight: num(c["sensorHeight"], 24, 1, 500),
+                    sensorFit: fit === "HORIZONTAL" || fit === "VERTICAL" ? fit : "AUTO"
+                },
+                width: Math.round(num(v["width"], 1920, 16, 16384)),
+                height: Math.round(num(v["height"], 1080, 16, 16384)),
+                plates
+            });
+        }
+    }
+    if (!views.length) return { error: "书房文件里没有机位（Blender 里要有相机，并且渲好了画面）。" };
+    // every lighting a plate names is a variant, even when the file did not list it
+    for (const v of views) {
+        for (const p of v.plates) {
+            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06] });
+        }
+    }
+
+    const lights: StudyLight[] = [];
+    if (Array.isArray(raw["lights"])) {
+        for (const l of raw["lights"]) {
+            if (!isObj(l)) continue;
+            const type = l["type"];
+            const matrix = mat(l["matrix"]);
+            if ((type !== "POINT" && type !== "SPOT" && type !== "SUN" && type !== "AREA") || !matrix) continue;
+            const variant = str(l["variant"]);
+            lights.push({
+                name: str(l["name"]) ?? type,
+                type,
+                variant: variant && variants.some((x) => x.id === variant) ? variant : null,
+                matrix,
+                color: vec3(l["color"], [1, 1, 1]),
+                energy: num(l["energy"], 10, 0),
+                spotSize: num(l["spotSize"], Math.PI / 4, 0.01, Math.PI),
+                spotBlend: num(l["spotBlend"], 0.15, 0, 1),
+                radius: num(l["radius"], 0.1, 0)
+            });
+        }
+    }
+
+    const anchors: Record<string, StudyAnchor> = {};
+    if (isObj(raw["anchors"])) {
+        for (const [name, a] of Object.entries(raw["anchors"])) {
+            const matrix = isObj(a) ? mat(a["matrix"]) : null;
+            if (matrix) anchors[name] = { matrix };
+        }
+    }
+    if (!anchorOf({ anchors }, "seat")) return { error: "书房文件里没有标她的座位（Blender 里放一个叫「座位」的空物体）。" };
+    if (!anchorOf({ anchors }, "desk")) warnings.push("没有标书桌（叫「书桌」的空物体），按座位前面 45 厘米、75 厘米高来算。");
+
+    return {
+        scene: {
+            version: version || STUDY_VERSION,
+            name: str(raw["name"]) ?? "书房",
+            views,
+            variants,
+            lights,
+            anchors,
+            proxies: relFile(raw["proxies"]),
+            props: relFile(raw["props"]),
+            floor: num(raw["floor"], 0)
+        },
+        warnings
+    };
+}
+
+// ---------- cameras ----------
+
+/** Where a Blender camera is and where it looks, in the app's space */
+export function cameraPose(cam: StudyCamera): { pos: V3; forward: V3; up: V3 } {
+    const m = cam.matrix;
+    // a Blender camera looks down its own -Z, with +Y up
+    return {
+        pos: blenderPoint(matPoint(m, [0, 0, 0])),
+        forward: norm(blenderDir(matDir(m, [0, 0, -1]))),
+        up: norm(blenderDir(matDir(m, [0, 1, 0])))
+    };
+}
+
+/** The camera's vertical field of view (radians) for a picture of this size, the way Blender fits the sensor */
+export function verticalFov(cam: StudyCamera, width: number, height: number): number {
+    const aspect = width / height;
+    const fit: SensorFit = cam.sensorFit === "AUTO" ? (width >= height ? "HORIZONTAL" : "VERTICAL") : cam.sensorFit;
+    if (fit === "HORIZONTAL") {
+        const h = 2 * Math.atan(cam.sensorWidth / 2 / cam.lens);
+        return 2 * Math.atan(Math.tan(h / 2) / aspect);
+    }
+    // AUTO on a portrait picture uses the sensor width along the height; VERTICAL uses the sensor height
+    const size = cam.sensorFit === "AUTO" ? cam.sensorWidth : cam.sensorHeight;
+    return 2 * Math.atan(size / 2 / cam.lens);
+}
+
+export interface CoverFit {
+    /** Part of the picture shown: texture coordinates are scale × uv + offset */
+    scale: [number, number];
+    offset: [number, number];
+    /** The 3D camera's vertical field of view that matches what is shown (radians) */
+    fov: number;
+}
+
+/**
+ * The picture fills the window without black bars: a narrower window shows its middle (sides cut), a wider one
+ * its middle band (top and bottom cut, so the 3D camera sees less up and down too).
+ */
+export function coverFit(plateW: number, plateH: number, viewW: number, viewH: number, vfov: number): CoverFit {
+    const plate = plateW / plateH;
+    const view = Math.max(1e-6, viewW) / Math.max(1e-6, viewH);
+    if (view <= plate) {
+        const sx = view / plate;
+        return { scale: [sx, 1], offset: [(1 - sx) / 2, 0], fov: vfov };
+    }
+    const sy = plate / view;
+    return { scale: [1, sy], offset: [0, (1 - sy) / 2], fov: 2 * Math.atan(Math.tan(vfov / 2) * sy) };
+}
+
+// ---------- lighting ----------
+
+const inHours = (hours: [number, number], h: number): boolean => (hours[0] <= hours[1] ? h >= hours[0] && h < hours[1] : h >= hours[0] || h < hours[1]);
+
+/** The lighting for this hour: the first whose hours include it, else one for any time, else the first */
+export function variantFor(variants: StudyVariant[], hour: number): StudyVariant | null {
+    return variants.find((v) => v.hours && inHours(v.hours, hour)) ?? variants.find((v) => !v.hours) ?? variants[0] ?? null;
+}
+
+/** The lights on in a lighting */
+export function lightsFor(lights: StudyLight[], variant: string | null): StudyLight[] {
+    return lights.filter((l) => l.variant === null || l.variant === variant);
+}
+
+/** Where a light is and which way it shines (Blender space): lights shine down their own -Z */
+export function lightPose(l: StudyLight): { pos: V3; dir: V3 } {
+    return { pos: matPoint(l.matrix, [0, 0, 0]), dir: norm(matDir(l.matrix, [0, 0, -1])) };
+}
+
+/**
+ * How much light reaches a spot (Blender space) from each light, roughly in W/m²: watts spread over a sphere
+ * (a spot's cone and an area light's half sphere put it into less), a sun's strength as it is. 0 outside a
+ * spot's cone or behind an area light.
+ */
+export function lightAt(l: StudyLight, at: V3): number {
+    if (l.type === "SUN") return l.energy;
+    const { pos, dir } = lightPose(l);
+    const to = sub(at, pos);
+    const d2 = Math.max(0.01, dot(to, to));
+    const along = dot(norm(to), dir);
+    if (l.type === "SPOT") {
+        const half = l.spotSize / 2;
+        if (along < Math.cos(half)) return 0;
+        return l.energy / (4 * Math.PI * d2);
+    }
+    if (l.type === "AREA") return along <= 0 ? 0 : (l.energy * along) / (Math.PI * d2);
+    return l.energy / (4 * Math.PI * d2);
+}
+
+/** The light that lights her most (it also casts her shadow), or null when none reaches her */
+export function keyLight(lights: StudyLight[], at: V3): StudyLight | null {
+    let best: StudyLight | null = null;
+    let most = 0;
+    for (const l of lights) {
+        const e = lightAt(l, at);
+        if (e > most) {
+            most = e;
+            best = l;
+        }
+    }
+    return best;
+}
+
+// ---------- her spots ----------
+
+/** An empty's position (app space) and the way she faces there (its -Y, like a Blender character) as a yaw */
+export function anchorPose(a: StudyAnchor): { pos: V3; yaw: number } {
+    const pos = blenderPoint(matPoint(a.matrix, [0, 0, 0]));
+    const f = blenderDir(matDir(a.matrix, [0, -1, 0]));
+    return { pos, yaw: Math.abs(f[0]) + Math.abs(f[2]) > 1e-6 ? yawToward(f[0], f[2]) : 0 };
+}
+
+/** A point in app space, seen from her: x = her left, y = up from the floor under her, z = behind her (she faces -Z) */
+export function toHerSpace(origin: V3, yawDeg: number, p: V3): V3 {
+    const t = (yawDeg * Math.PI) / 180;
+    const dx = p[0] - origin[0];
+    const dz = p[2] - origin[2];
+    // undo body.rotation.y = yaw (Babylon: x' = x cos + z sin, z' = -x sin + z cos)
+    return [dx * Math.cos(t) - dz * Math.sin(t), p[1] - origin[1], dx * Math.sin(t) + dz * Math.cos(t)];
+}
+
+// ---------- what she does at her desk ----------
+
+export type DeskActivity = "write" | "read" | "chin" | "tea" | "window" | "stretch" | "nap" | "tap";
+
+export const DESK_ACTIVITIES: Record<DeskActivity, { label: string; doing: string; seconds: [number, number] }> = {
+    write: { label: "写谱子", doing: "在书桌前写谱子", seconds: [70, 200] },
+    read: { label: "看书", doing: "在书桌前看书", seconds: [60, 160] },
+    chin: { label: "托腮发呆", doing: "托着腮发呆", seconds: [20, 50] },
+    tea: { label: "喝茶", doing: "端起茶杯喝茶", seconds: [14, 20] },
+    window: { label: "看窗外", doing: "转头看着窗外", seconds: [15, 40] },
+    stretch: { label: "伸懒腰", doing: "伸了个懒腰", seconds: [7, 9] },
+    nap: { label: "打盹", doing: "趴在书桌上打盹", seconds: [120, 300] },
+    tap: { label: "打拍子", doing: "手指在桌上轻轻打着拍子", seconds: [15, 30] }
+};
+export const DESK_ACTIVITY_NAMES = Object.keys(DESK_ACTIVITIES) as DeskActivity[];
+
+export type StudyMode = "free" | "focus" | "break";
+
+/** How likely an activity is now (0 = not now). Late at night she may nod off; on a break she gets up out of her work. */
+export function activityWeight(a: DeskActivity, hour: number, mode: StudyMode): number {
+    const late = hour >= 23 || hour < 5;
+    const w: Record<DeskActivity, [number, number, number]> = {
+        // free, focus, break
+        write: [3, 4, 0.5],
+        read: [3, 3, 1],
+        chin: [1.5, 1, 1.5],
+        tea: [1, 0.6, 2],
+        window: [1, 0.5, 2],
+        stretch: [0.4, 0.2, 3],
+        nap: [late ? 1.2 : 0, late ? 0.4 : 0, late ? 0.5 : 0],
+        tap: [0.6, 0.3, 0.5]
+    };
+    return w[a][mode === "free" ? 0 : mode === "focus" ? 1 : 2];
+}
+
+/** The next thing she does: never the same twice running, less of what she did lately */
+export function pickActivity(
+    hour: number,
+    mode: StudyMode,
+    recent: DeskActivity[],
+    can: (a: DeskActivity) => boolean = () => true,
+    rand: () => number = Math.random
+): DeskActivity {
+    const last = recent[recent.length - 1];
+    const lately = recent.slice(-3);
+    const options = DESK_ACTIVITY_NAMES.filter((a) => a !== last && can(a)).map((a) => [a, activityWeight(a, hour, mode) * (lately.includes(a) ? 0.5 : 1)] as const);
+    const total = options.reduce((s, [, w]) => s + w, 0);
+    if (total <= 0) return last && can(last) ? last : "write";
+    let r = rand() * total;
+    for (const [a, w] of options) {
+        r -= w;
+        if (r <= 0) return a;
+    }
+    return options[options.length - 1]![0];
+}
+
+/** How long she keeps at it (seconds) */
+export function activitySeconds(a: DeskActivity, rand: () => number = Math.random): number {
+    const [lo, hi] = DESK_ACTIVITIES[a].seconds;
+    return lo + (hi - lo) * rand();
+}
+
+/** What she is doing, for the chat ("你现在在…") */
+export function studyPlaceText(sceneName: string, a: DeskActivity, mode: StudyMode): string {
+    const room = sceneName || "书房";
+    const doing = DESK_ACTIVITIES[a].doing;
+    if (mode === "focus") return `${room}，陪你学习，${doing}（你在专注，她不打扰你）`;
+    if (mode === "break") return `${room}，你在学习间隙休息，她${doing}`;
+    return `${room}，${doing}`;
+}
+
+// ---------- studying together ----------
+
+export interface StudyClock {
+    mode: StudyMode;
+    /** When the focus time ends (ms), as last seen */
+    focusUntil: number | null;
+    /** When the break ends (ms) */
+    breakUntil: number | null;
+}
+
+export const IDLE_CLOCK: StudyClock = { mode: "free", focusUntil: null, breakUntil: null };
+
+export type ClockEvent = "focus-start" | "focus-end" | "focus-stopped" | "break-end" | null;
+
+/**
+ * Follows focus time (it belongs to her life engine: started here, from the menu or by asking her) and adds a
+ * break after it: a focus that ran its full time is followed by a break; one you ended early is not.
+ */
+export function stepClock(s: StudyClock, focusUntil: number | null, now: number, breakMinutes: number): { clock: StudyClock; event: ClockEvent } {
+    if (focusUntil !== null && focusUntil > now) {
+        const event: ClockEvent = s.mode === "focus" && s.focusUntil === focusUntil ? null : "focus-start";
+        return { clock: { mode: "focus", focusUntil, breakUntil: null }, event };
+    }
+    if (s.mode === "focus") {
+        // over: on time (it ran out, give or take the life engine's 30-second tick) or ended early
+        const ranOut = s.focusUntil !== null && now >= s.focusUntil - 45_000;
+        if (ranOut && breakMinutes > 0) return { clock: { mode: "break", focusUntil: null, breakUntil: now + breakMinutes * 60_000 }, event: "focus-end" };
+        return { clock: IDLE_CLOCK, event: ranOut ? "focus-end" : "focus-stopped" };
+    }
+    if (s.mode === "break" && s.breakUntil !== null && now >= s.breakUntil) return { clock: IDLE_CLOCK, event: "break-end" };
+    return { clock: s, event: null };
+}
+
+/** "49:05" */
+export function clockText(ms: number): string {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(s / 60);
+    return `${m}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// ---------- your settings for a study scene ----------
+
+export interface StudyPrefs {
+    /** The camera you last looked through (a view id) */
+    view: string | null;
+    /** Her brightness against the room, 0.4..1.8 */
+    brightness: number;
+    /** Warmer (+) or cooler (−) light on her, −1..1 */
+    warmth: number;
+    /** How dark her shadow is, 0..1 */
+    shadow: number;
+    /** Film grain and vignette over the whole picture */
+    film: boolean;
+    focusMinutes: number;
+    breakMinutes: number;
+}
+
+export const DEFAULT_STUDY_PREFS: StudyPrefs = { view: null, brightness: 1, warmth: 0, shadow: 0.7, film: true, focusMinutes: 50, breakMinutes: 10 };
+
+export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
+    const r = isObj(raw) ? raw : {};
+    const d = DEFAULT_STUDY_PREFS;
+    return {
+        view: str(r["view"]),
+        brightness: num(r["brightness"], d.brightness, 0.4, 1.8),
+        warmth: num(r["warmth"], d.warmth, -1, 1),
+        shadow: num(r["shadow"], d.shadow, 0, 1),
+        film: r["film"] !== false,
+        focusMinutes: Math.round(num(r["focusMinutes"], d.focusMinutes, 5, 180)),
+        breakMinutes: Math.round(num(r["breakMinutes"], d.breakMinutes, 0, 60))
+    };
+}

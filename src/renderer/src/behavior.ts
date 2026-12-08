@@ -128,6 +128,8 @@ export interface PoseContext {
     /** Extra rotation in the parent's frame, after the bone's current rotation (swing a hanging arm forward) */
     rotateAfter(bone: IMmdRuntimeBone | null, extra: Quaternion): void;
     move(bone: IMmdRuntimeBone | null, extra: Vector3): void;
+    /** Sets a rotation outright (an arm placed by IK), blended with what is there by `weight` (0..1) */
+    set(bone: IMmdRuntimeBone | null, rotation: Quaternion, weight?: number): void;
 }
 
 export interface BehaviorOptions {
@@ -247,14 +249,14 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     // A second change to the same bone in one frame goes on top of the first one
     let frameNo = 0;
     const written = new Map<IMmdRuntimeBone, { base: Quaternion; out: Quaternion; frame: number }>();
-    function apply(bone: IMmdRuntimeBone | null, extra: Quaternion, after = false): void {
+    function apply(bone: IMmdRuntimeBone | null, extra: Quaternion, after: boolean | "set" = false, weight = 1): void {
         if (!bone) return;
         const cur = bone.linkedBone.rotationQuaternion.clone();
         const prev = written.get(bone);
         const sameFrame = prev?.frame === frameNo;
         const base = sameFrame ? prev!.base : prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur;
         const from = sameFrame ? cur : base;
-        const out = after ? extra.multiply(from) : from.multiply(extra);
+        const out = after === "set" ? Quaternion.Slerp(from, extra, clamp(weight, 0, 1)) : after ? extra.multiply(from) : from.multiply(extra);
         bone.linkedBone.rotationQuaternion = out;
         written.set(bone, { base, out: out.clone(), frame: frameNo });
     }
@@ -275,7 +277,8 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         dt: 0,
         rotate: (bone, extra) => apply(bone, extra),
         rotateAfter: (bone, extra) => apply(bone, extra, true),
-        move: applyPosition
+        move: applyPosition,
+        set: (bone, rotation, weight = 1) => apply(bone, rotation, "set", weight)
     };
     let eyesClosed = false;
     let closedAmount = 0;
