@@ -128,6 +128,8 @@ export interface PoseContext {
     /** Extra rotation in the parent's frame, after the bone's current rotation (swing a hanging arm forward) */
     rotateAfter(bone: IMmdRuntimeBone | null, extra: Quaternion): void;
     move(bone: IMmdRuntimeBone | null, extra: Vector3): void;
+    /** Sets a rotation outright (an arm placed by IK), blended with what is there by `weight` (0..1) */
+    set(bone: IMmdRuntimeBone | null, rotation: Quaternion, weight?: number): void;
 }
 
 export interface BehaviorOptions {
@@ -144,10 +146,16 @@ export interface BehaviorOptions {
     lookWeight?: () => number;
     /** 抬手指挥 / 抱臂 / 行礼 in a reply: motions of her whole body (the pet plays them, see idle.ts) */
     bodyAction?: (a: Action) => void;
+    /**
+     * Her clock in milliseconds (default: the wall clock). The home's recorder draws frames slower than they play,
+     * so her breathing and blinking have to run on the frames' own time, not on the wall clock
+     */
+    clock?: () => number;
 }
 
 export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     const motion = opts.motion;
+    const clock = opts.clock ?? ((): number => performance.now());
     const model = stage.model!;
     const bones = {
         head: findBone(stage, BONE_NAMES.head),
@@ -215,10 +223,10 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
 
     const look = { yaw: 0, pitch: 0 };
     let blinkT = -1;
-    let nextBlink = performance.now() + 2000;
+    let nextBlink = clock() + 2000;
     let pokeT = -1;
     let mouthOpen = 0;
-    const start = performance.now();
+    const start = clock();
     const tmpQ = new Quaternion();
     const headPos = new Vector3();
 
@@ -247,14 +255,14 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     // A second change to the same bone in one frame goes on top of the first one
     let frameNo = 0;
     const written = new Map<IMmdRuntimeBone, { base: Quaternion; out: Quaternion; frame: number }>();
-    function apply(bone: IMmdRuntimeBone | null, extra: Quaternion, after = false): void {
+    function apply(bone: IMmdRuntimeBone | null, extra: Quaternion, after: boolean | "set" = false, weight = 1): void {
         if (!bone) return;
         const cur = bone.linkedBone.rotationQuaternion.clone();
         const prev = written.get(bone);
         const sameFrame = prev?.frame === frameNo;
         const base = sameFrame ? prev!.base : prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur;
         const from = sameFrame ? cur : base;
-        const out = after ? extra.multiply(from) : from.multiply(extra);
+        const out = after === "set" ? Quaternion.Slerp(from, extra, clamp(weight, 0, 1)) : after ? extra.multiply(from) : from.multiply(extra);
         bone.linkedBone.rotationQuaternion = out;
         written.set(bone, { base, out: out.clone(), frame: frameNo });
     }
@@ -275,7 +283,8 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         dt: 0,
         rotate: (bone, extra) => apply(bone, extra),
         rotateAfter: (bone, extra) => apply(bone, extra, true),
-        move: applyPosition
+        move: applyPosition,
+        set: (bone, rotation, weight = 1) => apply(bone, rotation, "set", weight)
     };
     let eyesClosed = false;
     let closedAmount = 0;
@@ -305,9 +314,9 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         apply(bones.upper, Quaternion.RotationAxis(Vector3.Right(), -0.12 * squat)); // she faces -Z: negative = forward
     }
 
-    let lastTick = performance.now();
+    let lastTick = clock();
     function tick(): void {
-        const now = performance.now();
+        const now = clock();
         const elapsed = (now - lastTick) / 1000;
         const dt = Math.min(0.05, elapsed) || 1 / 60;
         lastTick = now;
@@ -461,7 +470,7 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
 
     return {
         poke(): void {
-            pokeT = performance.now();
+            pokeT = clock();
         },
         setEmotion(e: Emotion): void {
             faceTarget = new Map((emotionMorphs.get(e) ?? []).map((f) => [f.name, f.weight]));
@@ -475,7 +484,7 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
             // away from the side she is looking at now (the mouse), or to her left when she looks straight ahead
             if (kind === "away") awaySide = look.yaw > 0.05 ? -1 : 1;
             actionKind = kind;
-            actionT = performance.now();
+            actionT = clock();
         },
         setMouthOpen(v: number): void {
             mouthOpen = clamp(v, 0, 1);

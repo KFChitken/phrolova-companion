@@ -23,8 +23,11 @@ import {
     normalizeLayout,
     ROOM_FILE,
     type RoomEntry,
-    type RoomLayout
+    type RoomLayout,
+    roomName,
+    STUDY_FILE
 } from "../shared/home";
+import { normalizeStudyPrefs, parseStudy, type StudyPrefs, type StudyScene } from "../shared/study";
 
 export interface HomeHost {
     getConfig: () => AppConfig;
@@ -53,6 +56,20 @@ export interface HomeState {
     platform: NodeJS.Platform;
     /** The room came with a suggested layout (and the one in use is not it) */
     suggested: boolean;
+}
+
+/** What the study window (a room rendered ahead of time in Blender) gets when it starts */
+export interface StudyState {
+    config: AppConfig;
+    room: RoomEntry;
+    /** The folder the .study.json is in (its pictures are relative to it) */
+    dir: string;
+    scene: StudyScene | null;
+    /** Why the scene cannot be used, in words */
+    error: string | null;
+    warnings: string[];
+    prefs: StudyPrefs;
+    platform: NodeJS.Platform;
 }
 
 export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "vmd";
@@ -144,6 +161,33 @@ export function readLayout(room: string): RoomLayout {
     return saved;
 }
 
+/** Your settings for a study scene (which camera, her light): userData/rooms/<id>-书房.json */
+export function studyPrefsFile(room: string): string {
+    return layoutFile(room).replace(/\.json$/, "-书房.json");
+}
+
+export function readStudyPrefs(room: string): StudyPrefs {
+    try {
+        return normalizeStudyPrefs(JSON.parse(readFileSync(studyPrefsFile(room), "utf8")));
+    } catch {
+        return normalizeStudyPrefs(null);
+    }
+}
+
+export function readStudy(room: string): { scene: StudyScene | null; error: string | null; warnings: string[] } {
+    let raw: unknown;
+    try {
+        raw = JSON.parse(readFileSync(room, "utf8"));
+    } catch (err) {
+        return { scene: null, error: `书房文件读不了：${(err as Error).message}`, warnings: [] };
+    }
+    const parsed = parseStudy(raw);
+    if ("error" in parsed) return { scene: null, error: parsed.error, warnings: [] };
+    return { scene: parsed.scene, error: null, warnings: parsed.warnings };
+}
+
+const isStudy = (room: RoomEntry | null): boolean => !!room && STUDY_FILE.test(room.path);
+
 function writeLayout(layout: RoomLayout): void {
     const file = layoutFile(layout.room);
     mkdirSync(dirname(file), { recursive: true });
@@ -189,6 +233,19 @@ export function setupHome(host: HomeHost): HomeFeature {
         const suggested = room ? readSuggested(room.path) : null;
         const same = !!suggested && !!layout && JSON.stringify({ ...suggested, lighting: null }) === JSON.stringify({ ...layout, lighting: null });
         return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same };
+    }
+
+    function studyState(): StudyState | null {
+        const room = currentRoom();
+        if (!room || !isStudy(room)) return null;
+        const study = readStudy(room.path);
+        return { config: config(), room, dir: dirname(room.path), ...study, prefs: readStudyPrefs(room.path), platform: process.platform };
+    }
+
+    /** The page for the current room: a study, or a room she walks around in */
+    const pageFor = (): string => (isStudy(currentRoom()) ? "study.html" : "home.html");
+    function reloadPage(): void {
+        if (win && !win.isDestroyed()) host.loadPage(win, pageFor(), "");
     }
 
     function roots(): string[] {
@@ -254,7 +311,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             leave();
         });
         if (process.env["PHROLOVA_DEBUG"]) w.webContents.on("console-message", (e) => console.log(`[home:${e.level}] ${e.message}`));
-        host.loadPage(w, "home.html", "");
+        host.loadPage(w, pageFor(), "");
     }
 
     /** Ask her to walk out of the door; the window closes when she has (or after a while anyway) */
@@ -346,13 +403,13 @@ export function setupHome(host: HomeHost): HomeFeature {
 
     async function pickRoom(parent: BrowserWindow | null): Promise<RoomEntry | null> {
         const opts: Electron.OpenDialogOptions = {
-            title: "选择房间（PMX、GLB 或 glTF）",
+            title: "选择房间（PMX、GLB、glTF，或 Blender 导出的书房 .study.json）",
             properties: ["openFile"],
-            filters: [{ name: "房间", extensions: ["pmx", "glb", "gltf"] }]
+            filters: [{ name: "房间", extensions: ["pmx", "glb", "gltf", "json"] }]
         };
         const res = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
         const path = res.filePaths[0];
-        if (res.canceled || !path || !ROOM_FILE.test(path)) return null;
+        if (res.canceled || !path || !(ROOM_FILE.test(path) || STUDY_FILE.test(path))) return null;
         return addRoom(path);
     }
 
@@ -360,7 +417,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         const h = home();
         let room = h.rooms.find((r) => r.path === path);
         if (!room) {
-            room = { name: fileStem(path), path };
+            room = { name: roomName(path), path };
             h.rooms.push(room);
         }
         h.currentRoom = path;
@@ -371,7 +428,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     function switchRoom(path: string): void {
         home().currentRoom = path;
         host.saveConfig();
-        win?.webContents.reload();
+        reloadPage();
     }
 
     function removeRoom(path: string): void {
@@ -381,7 +438,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         host.saveConfig();
         if (!win) return;
         if (!h.currentRoom) close();
-        else win.webContents.reload();
+        else reloadPage();
     }
 
     function roomsMenu(): MenuItemConstructorOptions[] {
@@ -398,10 +455,10 @@ export function setupHome(host: HomeHost): HomeFeature {
             ),
             { type: "separator" },
             {
-                label: "添加房间（PMX / GLB）…",
+                label: "添加房间（PMX / GLB / 书房）…",
                 click: async () => {
                     const room = await pickRoom(win);
-                    if (room) win?.webContents.reload();
+                    if (room) reloadPage();
                 }
             },
             {
@@ -417,6 +474,14 @@ export function setupHome(host: HomeHost): HomeFeature {
     const fromHome = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents;
 
     ipcMain.handle("home:get-state", (e) => (fromHome(e) ? state() : null));
+    ipcMain.handle("home:get-study", (e) => (fromHome(e) ? studyState() : null));
+    ipcMain.on("home:save-study-prefs", (e, raw: unknown) => {
+        const room = currentRoom();
+        if (!fromHome(e) || !room || !isStudy(room)) return;
+        const file = studyPrefsFile(room.path);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, JSON.stringify(normalizeStudyPrefs(raw), null, 2), "utf8");
+    });
     ipcMain.on("home:save-layout", (e, raw: unknown) => {
         const room = currentRoom();
         if (!fromHome(e) || !room) return;
@@ -446,7 +511,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!fromHome(e) || !win) return null;
         if (kind === "room") {
             const room = await pickRoom(win);
-            if (room) win.webContents.reload();
+            if (room) reloadPage();
             return room?.path ?? null;
         }
         const folder = kind === "motion-folder" || kind === "music-folder";

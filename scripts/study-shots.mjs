@@ -1,0 +1,261 @@
+// Pictures and a short video of her in a study, for checking how she looks at her desk.
+//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--clip write:9,tea:16] [--only 写谱子,…] [--hands]
+// --hands adds a close-up of her hands (without the room) after each still where her hands do something.
+// --clip: what she does in the video, one after another (activity:seconds); default write:9,tea:16. --only - skips the stills.
+// Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched). On Linux
+// without a display it re-runs itself under xvfb-run at 1600×900. The video needs ffmpeg.
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const W = 1600;
+const H = 900;
+if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SHOTS_UNDER_XVFB) {
+    const r = spawnSync("xvfb-run", ["-a", "-s", `-screen 0 ${W}x${H}x24`, process.execPath, ...process.argv.slice(1)], {
+        stdio: "inherit",
+        env: { ...process.env, SHOTS_UNDER_XVFB: "1" }
+    });
+    process.exit(r.status ?? 1);
+}
+
+const args = process.argv.slice(2);
+const flag = (name) => {
+    const i = args.indexOf(name);
+    if (i < 0) return null;
+    const v = args[i + 1];
+    args.splice(i, 2);
+    return v;
+};
+const hide = (flag("--hide") ?? "").split(",").filter(Boolean);
+const videoSeconds = Number(flag("--video") ?? 0);
+const clip = (flag("--clip") ?? "write:9,tea:16").split(",").map((x) => {
+    const [a, n] = x.split(":");
+    return [a, Number(n) || 20];
+});
+const only = (flag("--only") ?? "").split(",").filter(Boolean);
+const handsAt = args.indexOf("--hands");
+const hands = handsAt >= 0;
+if (hands) args.splice(handsAt, 1);
+const [model, study, outDir] = args.map((a) => resolve(a));
+if (!model || !study || !outDir) {
+    console.error("usage: node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质,…] [--video 秒] [--only 写谱子,…]");
+    process.exit(2);
+}
+mkdirSync(outDir, { recursive: true });
+
+const require = createRequire(import.meta.url);
+const { _electron: electron } = require("playwright");
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const work = mkdtempSync(join(tmpdir(), "phrolova-study-"));
+const userData = join(work, "userData");
+mkdirSync(userData, { recursive: true });
+const name = basename(study).replace(/\.study\.json$/i, "");
+writeFileSync(
+    join(userData, "config.json"),
+    JSON.stringify(
+        {
+            models: [{ name: "她", path: model }],
+            currentModel: model,
+            modelSettings: hide.length ? { [model]: { hiddenParts: hide } } : {},
+            home: { rooms: [{ name, path: study }], currentRoom: study, quality: "standard", fps: 60 }
+        },
+        null,
+        2
+    )
+);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const app = await electron.launch({
+    executablePath: require("electron"),
+    args: ["--no-sandbox", root],
+    env: { ...process.env, PHROLOVA_SOFTWARE_GL: "1", PHROLOVA_DEBUG: "1", PHROLOVA_USER_DATA: userData, PHROLOVA_FAKE_CHAT: "1", PHROLOVA_IDLE_DIR: join(work, "idle") },
+    timeout: 90_000
+});
+try {
+    const pet = await app.firstWindow();
+    await pet.waitForFunction(() => !!window.__phrolova?.stage?.model, null, { timeout: 120_000 });
+    const hooks = (fn) => app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
+    const opened = app.waitForEvent("window");
+    await hooks("h.home.open()");
+    const page = await opened;
+    page.on("console", (m) => {
+        const t = m.text();
+        if (m.type() === "error" || m.type() === "warning" || t.startsWith("[书房]")) console.log(`  [${m.type()}] ${t}`);
+    });
+    page.on("pageerror", (e) => console.log(`  [pageerror] ${e.message}`));
+    await page.waitForFunction(() => !!window.__study || document.getElementById("message")?.style.display === "block", null, { timeout: 180_000 });
+    const msg = await page.evaluate(() => (window.__study ? null : document.getElementById("message").innerText));
+    if (msg) throw new Error(`the study did not open: ${msg}`);
+    // let her settle (physics), then stop the clock and draw frame by frame
+    await sleep(3000);
+    await page.evaluate(() => {
+        window.__study.chatUi.say("", 1);
+        window.__study.freeze(true);
+    });
+    // one frame at a time, letting the GPU catch up in between (a burst of frames in one go loses the WebGL context)
+    const step = (n, dt = 1 / 60) =>
+        page.evaluate(
+            async ([k, d]) => {
+                for (let i = 0; i < k; i++) {
+                    window.__study.step(d);
+                    await new Promise((r) => requestAnimationFrame(() => r()));
+                }
+            },
+            [n, dt]
+        );
+    {
+        const t0 = Date.now();
+        await step(3);
+        console.log(`  a frame takes ${Math.round((Date.now() - t0) / 3)} ms`);
+    }
+    await page.evaluate(() => document.body.classList.add("idle-ui"));
+    const shot = async (file) => {
+        await page.screenshot({ path: join(outDir, file), timeout: 180_000 });
+        console.log(`  ${file}`);
+    };
+
+    // close-ups of her hands: the camera in front of her, beside the hand (her right +, her left -), the room hidden
+    // [hand, how far to her side, how far in front]; the desk's stand-in is drawn plain so the hand has something under it
+    const HAND_SHOTS = { write: ["右", -2.5, 7.5], read: ["both", 0, 8], tea: ["右", 3, 8], chin: ["near-head", 0, 8], tap: ["右", 7, 3.5] };
+    const closeUp = ([which, side, ahead]) => {
+        const s = window.__study;
+        const scene = s.stage.scene;
+        const cam = scene.activeCamera;
+        const mesh = s.stage.mesh;
+        const bones = s.stage.model.runtimeBones;
+        const m = mesh.getWorldMatrix().m;
+        const world = (name) => {
+            const b = bones.find((x) => x.name === name);
+            const v = cam.position.clone();
+            b.getWorldTranslationToRef(v);
+            return [v.x * m[0] + v.y * m[4] + v.z * m[8] + m[12], v.x * m[1] + v.y * m[5] + v.z * m[9] + m[13], v.x * m[2] + v.y * m[6] + v.z * m[10] + m[14]];
+        };
+        const hand = (lr) => {
+            const w = world(`${lr}手首`);
+            const f = world(`${lr}中指１`);
+            return [(w[0] + f[0]) / 2, (w[1] + f[1]) / 2, (w[2] + f[2]) / 2];
+        };
+        const unit = (v) => {
+            const l = Math.hypot(...v) || 1;
+            return v.map((x) => x / l);
+        };
+        const fwd = unit([-m[8], -m[9], -m[10]]);
+        const right = unit([-m[0], -m[1], -m[2]]);
+        let target;
+        let sideways = side;
+        if (which === "both") {
+            const r = hand("右");
+            const l = hand("左");
+            target = [(r[0] + l[0]) / 2, (r[1] + l[1]) / 2, (r[2] + l[2]) / 2];
+        } else if (which === "near-head") {
+            const head = world("頭");
+            const d = (p) => Math.hypot(p[0] - head[0], p[1] - head[1], p[2] - head[2]);
+            const r = hand("右");
+            const l = hand("左");
+            const rNear = d(r) < d(l);
+            target = rNear ? r : l;
+            sideways = rNear ? 3 : -3;
+        } else target = hand(which);
+        const saved = { pos: cam.position.clone(), rot: cam.rotation.clone(), quat: cam.rotationQuaternion?.clone() ?? null, fov: cam.fov, up: cam.upVector.clone(), clear: scene.clearColor.clone() };
+        const layers = scene.layers.filter((l) => l.isEnabled);
+        const proxies = scene.meshes.filter((x) => x.material?.name === "study-shadow-catcher" && x.isEnabled());
+        for (const l of layers) l.isEnabled = false;
+        const desks = proxies.filter((p) => /desk|桌/i.test(p.name));
+        const plain = new proxies[0].material.constructor("closeup-desk", scene);
+        plain.diffuseColor.set(0.42, 0.27, 0.16);
+        plain.specularColor.set(0.05, 0.05, 0.05);
+        const catcher = proxies[0].material;
+        for (const p of proxies) p.setEnabled(false);
+        for (const d of desks) {
+            d.material = plain;
+            d.setEnabled(true);
+        }
+        scene.clearColor.set(0.16, 0.15, 0.15, 1);
+        cam.upVector.set(0, 1, 0);
+        cam.position.set(target[0] + fwd[0] * ahead + right[0] * sideways, target[1] + 3, target[2] + fwd[2] * ahead + right[2] * sideways);
+        const t = cam.position.clone();
+        t.set(...target);
+        cam.setTarget(t);
+        cam.fov = 0.42;
+        window.__closeUpUndo = () => {
+            for (const l of layers) l.isEnabled = true;
+            for (const d of desks) d.material = catcher;
+            plain.dispose();
+            for (const p of proxies) p.setEnabled(true);
+            cam.position.copyFrom(saved.pos);
+            cam.rotation.copyFrom(saved.rot);
+            if (saved.quat) cam.rotationQuaternion.copyFrom(saved.quat);
+            cam.upVector.copyFrom(saved.up);
+            cam.fov = saved.fov;
+            scene.clearColor.copyFrom(saved.clear);
+        };
+    };
+
+    // stills: each activity, a few seconds in (and the cup at her lips, the book held up …)
+    const STILLS = [
+        ["write", 30, [4.5, 9], "写谱子"],
+        ["read", 40, [5, 20], "看书"],
+        ["tea", 18, [4.2, 9], "喝茶"],
+        ["chin", 30, [4], "托腮"],
+        ["window", 30, [5], "看窗外"],
+        ["stretch", 8, [3], "伸懒腰"],
+        ["nap", 60, [6], "打盹"],
+        ["tap", 20, [3.3], "打拍子"]
+    ];
+    for (const [a, len, times, label] of STILLS) {
+        if (only.length && !only.includes(label)) continue;
+        await page.evaluate(([act, l]) => window.__study.start(act, l), [a, len]);
+        let t = 0;
+        for (const [i, at] of times.entries()) {
+            // physics steps 1/60 s a frame; her time can run in bigger steps between pictures
+            while (t < at - 1.5) {
+                await step(1, 0.1);
+                t += 0.1;
+            }
+            // the last second at full rate (her hair and clothes swing at 60 steps a second)
+            await step(Math.round((at - t) * 30), 1 / 30);
+            t = at;
+            await shot(`${label}${times.length > 1 ? `-${i + 1}` : ""}.png`);
+            if (hands && HAND_SHOTS[a]) {
+                await page.evaluate(closeUp, HAND_SHOTS[a]);
+                await step(1, 1 / 600);
+                await shot(`手-${label}${times.length > 1 ? `-${i + 1}` : ""}.png`);
+                await page.evaluate(() => window.__closeUpUndo?.());
+            }
+        }
+    }
+
+    // a short video: what --clip says, one thing after another
+    if (videoSeconds > 0) {
+        const frames = join(work, "frames");
+        mkdirSync(frames, { recursive: true });
+        await page.evaluate(([a, n]) => window.__study.start(a, n), clip[0]);
+        await step(60);
+        let next = 1;
+        const fps = 30;
+        for (let f = 0; f < videoSeconds * fps; f++) {
+            await step(2);
+            const done = await page.evaluate(() => window.__study.poser.time > window.__study.poser.length - 0.2);
+            if (done && next < clip.length) {
+                await page.evaluate(([a, n]) => window.__study.start(a, n), clip[next]);
+                next++;
+            }
+            await page.screenshot({ path: join(frames, `f${String(f).padStart(5, "0")}.png`), timeout: 180_000 });
+            if (f % 30 === 0) console.log(`  frame ${f} / ${videoSeconds * fps}`);
+        }
+        const out = join(outDir, "书房.mp4");
+        const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", String(fps), "-i", join(frames, "f%05d.png"), "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-movflags", "+faststart", out], { stdio: "inherit" });
+        if (r.status === 0) console.log(`  ${basename(out)}`);
+        else {
+            // keep the frames: they took long to make
+            cpSync(frames, join(outDir, "frames"), { recursive: true });
+            console.log(`  ffmpeg failed; the frames are in ${join(outDir, "frames")}`);
+        }
+    }
+} finally {
+    await app.close().catch(() => undefined);
+    rmSync(work, { recursive: true, force: true });
+}

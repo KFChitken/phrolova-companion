@@ -20,7 +20,8 @@ import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { IdleRoom, IdleState } from "../shared/idle";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
 import type { SenseSettings, SenseStatus } from "../shared/sense";
-import type { HomePick, HomeState } from "../main/home";
+import type { HomePick, HomeState, StudyState } from "../main/home";
+import type { StudyPrefs } from "../shared/study";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { ModelsWindowState } from "../shared/wardrobe";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
@@ -251,6 +252,9 @@ const workshop = {
 const home = {
     /** Settings, the room, its layout, her motion files and piano pieces */
     getState: (): Promise<HomeState | null> => ipcRenderer.invoke("home:get-state"),
+    /** The study (a room rendered ahead of time in Blender): its scene file and your settings for it */
+    getStudy: (): Promise<StudyState | null> => ipcRenderer.invoke("home:get-study"),
+    saveStudyPrefs: (prefs: StudyPrefs): void => ipcRenderer.send("home:save-study-prefs", prefs),
     saveLayout: (layout: RoomLayout): void => ipcRenderer.send("home:save-layout", layout),
     /** Replaces the marked points, furniture and door with the room's own suggested layout, and reloads */
     useSuggested: (): void => ipcRenderer.send("home:use-suggested"),

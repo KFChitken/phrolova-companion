@@ -58,8 +58,8 @@ export function normalizeHome(raw: unknown): HomeSettings {
         for (const e of r["rooms"]) {
             if (!isObj(e)) continue;
             const path = str(e["path"]);
-            if (!path || rooms.some((x) => x.path === path) || !ROOM_FILE.test(path)) continue;
-            rooms.push({ name: str(e["name"]) ?? fileStem(path), path });
+            if (!path || rooms.some((x) => x.path === path) || !(ROOM_FILE.test(path) || STUDY_FILE.test(path))) continue;
+            rooms.push({ name: str(e["name"]) ?? roomName(path), path });
         }
     }
     const current = str(r["currentRoom"]);
@@ -78,6 +78,8 @@ export function normalizeHome(raw: unknown): HomeSettings {
 
 /** Room and furniture files the home can load */
 export const ROOM_FILE = /\.(pmx|glb|gltf)$/i;
+/** A study (书房): a room rendered ahead of time in Blender, described by tools/blender/study_export.py */
+export const STUDY_FILE = /\.study\.json$/i;
 export const MUSIC_FILE = /\.(mp3|m4a|aac|wav|ogg|flac)$/i;
 
 /** Music for the violin is named so; everything else in the music folder is piano music */
@@ -95,6 +97,11 @@ export function musicFor(files: string[], instrument: "piano" | "violin"): strin
 export function fileStem(path: string): string {
     const name = path.split(/[\\/]/).pop() ?? path;
     return name.replace(/\.[^.]+$/, "") || name;
+}
+
+/** A room's name in the list: its file name ("书房小样.study.json" → 书房小样) */
+export function roomName(path: string): string {
+    return STUDY_FILE.test(path) ? fileStem(path).replace(/\.study$/i, "") || fileStem(path) : fileStem(path);
 }
 
 /** Room / furniture files in metres (glTF) are scaled to MMD units */

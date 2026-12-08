@@ -1,0 +1,644 @@
+// A study: her home as a finely rendered room (pictures made in Blender) with her drawn live at her desk, doing
+// her own things — writing, reading, tea, looking out of the window — and studying with you: focus time with a
+// timer, quiet while you work, a break after it. Talking, her voice and listening work as in the walk-around home.
+import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+
+import type { CompanionApi } from "../../../preload/index";
+import { armPoseFor, chestFor, partChoiceFor } from "../../../shared/config";
+import type { Action, Emotion } from "../../../shared/chat";
+import { actionAllowed, METERS_TO_MMD, type HomeSettings } from "../../../shared/home";
+import {
+    activitySeconds,
+    anchorOf,
+    anchorPose,
+    clockText,
+    type ClockEvent,
+    DESK_ACTIVITIES,
+    type DeskActivity,
+    IDLE_CLOCK,
+    pickActivity,
+    stepClock,
+    type StudyClock,
+    studyPlaceText,
+    type StudyPrefs,
+    type StudyView,
+    toHerSpace,
+    type V3,
+    variantFor
+} from "../../../shared/study";
+import { revealedLength, type VoiceStatus } from "../../../shared/voice";
+import { attachBehavior } from "../behavior";
+import { setupChatUi } from "../chatUi";
+import { attachParts } from "../modelParts";
+import { applySnowbreakStyle } from "../renderStyle";
+import { createStage, loadModel } from "../stage";
+import { attachChatVoice } from "../voice/chatVoice";
+import { setupEars } from "../voice/ears";
+import { attachMouth } from "../voice/mouth";
+import { VoicePlayer } from "../voice/player";
+import { loadObject } from "../home/room";
+import { createDeskPoser, type DeskPlaces, type DeskPoser } from "./desk";
+import { attachProps, findProps, makePen, prepareProp, type Prop } from "./props";
+import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
+
+declare global {
+    interface Window {
+        companion: CompanionApi;
+    }
+}
+
+const api = window.companion;
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+const canvas = $<HTMLCanvasElement>("stage");
+const bubble = $("bubble");
+const loading = $("loading");
+const fade = $("fade");
+const U = METERS_TO_MMD;
+
+const ARRIVE_LINES = ["……你来了。坐吧。", "欢迎回来。今晚也一起吧。", "灯给你留着呢。"];
+const POKE_LINES = ["……嗯？", "我在写东西呢。", "别闹，墨水要洒了。", "怎么了？"];
+const POKE_FOCUS = ["嘘……专心。", "……先做完这一段。", "我在这儿，你继续。"];
+const FOCUS_START = ["嗯，开始吧。我也写我的。", "好，我陪着你。", "那就安静一会儿。"];
+const FOCUS_END = ["时间到了。休息一下吧。", "辛苦了。起来走走，喝口水。", "……到点了。歇一会儿。"];
+const FOCUS_STOP = ["不学了？也好。", "嗯，先到这里。"];
+const BREAK_END = ["休息够了吗？……那继续吧。", "该回来了。"];
+const LEAVE_LINES = ["去吧。我在这儿。", "灯不关了，等你回来。"];
+const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
+
+let toastTimer: number | undefined;
+function toast(text: string, ms = 2200): void {
+    const el = $("toast");
+    el.textContent = text;
+    el.classList.add("show");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => el.classList.remove("show"), ms);
+}
+
+function message(html: string): void {
+    const el = $("message");
+    el.innerHTML = html;
+    el.style.display = "block";
+    loading.classList.add("done");
+}
+
+async function boot(): Promise<void> {
+    const state = await api.home.getStudy();
+    if (!state) return message("这不是书房。");
+    const { config, room } = state;
+    $("loading-sub").textContent = room.name;
+    if (!state.scene) return message(`书房打不开：<br />${state.error ?? "不知道为什么"}`);
+    const scene = state.scene;
+    for (const w of state.warnings) console.warn("[书房]", w);
+    let prefs: StudyPrefs = state.prefs;
+    let home: HomeSettings = config.home;
+    const savePrefs = (patch: Partial<StudyPrefs>): void => {
+        prefs = { ...prefs, ...patch };
+        api.home.saveStudyPrefs(prefs);
+    };
+
+    // ---------- the stage ----------
+    const resolution = (h: HomeSettings): number => (h.quality === "high" ? Math.min(window.devicePixelRatio, 2) : Math.min(window.devicePixelRatio, 1.5));
+    const stage = await createStage(canvas, { physics: config.physics, opaque: true, resolution: resolution(home), manualLoop: true });
+    const camera = stage.camera;
+    const engine = stage.engine;
+
+    // ---------- the room: picture, camera, stand-ins ----------
+    let view: StudyView = scene.views.find((v) => v.id === prefs.view) ?? scene.views[0]!;
+    let variant = variantFor(scene.variants, new Date().getHours());
+    const plateFor = (v: StudyView): string | null => (v.plates.find((p) => p.variant === variant?.id) ?? v.plates[0])?.file ?? null;
+    const backdrop = createBackdrop(stage.scene, state.dir);
+    const fitView = (): void => {
+        const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900);
+        backdrop.fit(fit.scale, fit.offset);
+    };
+    const first = plateFor(view);
+    if (!first) return message("这个书房还没有渲染好的画面（plates）。<br />在 Blender 里运行 study_export.py 渲染。");
+    try {
+        await backdrop.show(first, 0);
+    } catch (err) {
+        console.error(err);
+        return message(`书房的画面读不了：<br />${first}<br />${String(err)}`);
+    }
+    fitView();
+    window.addEventListener("resize", () => window.setTimeout(fitView, 0));
+
+    const join = (file: string): string => state.dir.replace(/[\\/]+$/, "") + "/" + file;
+    let proxyMeshes: AbstractMesh[] = [];
+    if (scene.proxies) {
+        try {
+            proxyMeshes = (await loadObject(stage.scene, join(scene.proxies), "study-proxies")).meshes;
+        } catch (err) {
+            console.warn("[书房] 替身读不了：", err);
+        }
+    }
+    const proxies = setupProxies(stage.scene, proxyMeshes, prefs.shadow);
+
+    let propList: Prop[] = [];
+    if (scene.props) {
+        try {
+            const obj = await loadObject(stage.scene, join(scene.props), "study-props");
+            const found = findProps(obj.root);
+            for (const [name, meshes] of found) propList.push(prepareProp(name, meshes));
+            for (const m of obj.meshes) m.renderingGroupId = 1;
+        } catch (err) {
+            console.warn("[书房] 道具读不了：", err);
+        }
+    }
+
+    // ---------- her ----------
+    if (!config.currentModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
+    try {
+        // her forearms rest on the desk and her hand holds her chin: keeping her arms out of her body would push them off
+        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel), false);
+    } catch (err) {
+        console.error(err);
+        return message(`她的模型读不了：<br />${String(err)}`);
+    }
+    attachParts(stage, partChoiceFor(config, config.currentModel));
+    if (config.renderStyle === "snowbreak") {
+        try {
+            applySnowbreakStyle(stage);
+        } catch (err) {
+            console.error("尘白禁区游戏风出错", err);
+        }
+    }
+    // loading her framed the camera on her (for the pet): back to the room's camera
+    fitView();
+    const mesh = stage.mesh!;
+    const body = new TransformNode("her-body", stage.scene);
+    mesh.parent = body;
+    const herMeshes = [mesh, ...mesh.getChildMeshes()];
+    for (const m of herMeshes) {
+        m.renderingGroupId = 1;
+        m.receiveShadows = true;
+        // the room's lamps, not the material's own glow, decide how bright she is
+        const mat = m.material as unknown as { ambientColor?: Color3 } | null;
+        if (mat?.ambientColor) mat.ambientColor = mat.ambientColor.scale(0.45);
+    }
+
+    // where she sits, and where things are from her seat
+    const seatAnchor = anchorOf(scene, "seat")!;
+    const seat = anchorPose(seatAnchor);
+    const floorY = scene.floor * U;
+    const seatOrigin: V3 = [seat.pos[0], floorY, seat.pos[2]];
+    const fromSeat = (p: V3): Vector3 => new Vector3(...toHerSpace(seatOrigin, seat.yaw, p));
+    const deskAnchor = anchorOf(scene, "desk");
+    const windowAnchor = anchorOf(scene, "window");
+    const seatY = seat.pos[1] - floorY;
+    // without a 书桌 mark: a desk about 30 cm above the seat, 60 cm in front
+    const deskSpot = deskAnchor ? fromSeat(anchorPose(deskAnchor).pos) : new Vector3(0, seatY + 3.6, -7.5);
+    // a room without a pen gets a plain one beside her page
+    if (!propList.some((p) => p.name === "pen")) {
+        const local = deskSpot.add(new Vector3(-2.4, 0, 1.2));
+        const t = seat.yaw * (Math.PI / 180);
+        const world = new Vector3(seatOrigin[0] + local.x * Math.cos(t) + local.z * Math.sin(t), floorY + local.y, seatOrigin[2] - local.x * Math.sin(t) + local.z * Math.cos(t));
+        const pen = makePen(stage, world, seat.yaw + 60, U);
+        pen.renderingGroupId = 1;
+        propList.push(prepareProp("pen", [pen], true));
+    }
+    const props = attachProps(stage, () => poser, propList);
+    const propAt = props.herSpace(seatOrigin, seat.yaw);
+    const shapes = props.shapes(seat.yaw);
+    const places: DeskPlaces = {
+        desk: deskSpot,
+        window: windowAnchor ? fromSeat(anchorPose(windowAnchor).pos) : null,
+        cup: propAt.cup ?? null,
+        book: propAt.book ?? null,
+        pen: propAt.pen ?? null,
+        seatY,
+        cupShape: shapes.cup,
+        bookShape: shapes.book,
+        penShape: shapes.pen
+    };
+    const poser: DeskPoser = createDeskPoser(stage, places);
+    {
+        const t = seat.yaw * (Math.PI / 180);
+        const sh = poser.shift;
+        body.position.set(seat.pos[0] - (sh.x * Math.cos(t) + sh.z * Math.sin(t)), floorY, seat.pos[2] - (-sh.x * Math.sin(t) + sh.z * Math.cos(t)));
+        body.rotation.y = t;
+    }
+    propList = [...props.props.values()];
+
+    // ---------- talking and looking at you ----------
+    let attention = 0;
+    let attentionUntil = 0;
+    // her own clock: moves on with each frame's time (recording draws a frame far slower than it plays)
+    let herClock = performance.now();
+    const behavior = attachBehavior(stage, {
+        clock: () => herClock,
+        armPose: armPoseFor(config, config.currentModel),
+        lookAt: () => (attention > 0.35 ? camera.position : null),
+        poseLayer: (ctx) => poser.apply(ctx)
+    });
+
+    // ---------- light ----------
+    const lights = setupHerLights(stage.scene, stage, scene.lights, () => herMeshes);
+    const chestBone = stage.model!.runtimeBones.find((b) => b.name === "上半身2") ?? stage.model!.runtimeBones.find((b) => b.name === "上半身") ?? null;
+    const chest = (): Vector3 => {
+        const v = new Vector3();
+        if (chestBone) chestBone.getWorldTranslationToRef(v);
+        else v.set(0, 13, 0);
+        return Vector3.TransformCoordinates(v, mesh.getWorldMatrix());
+    };
+    const relight = (): void => {
+        lights.apply(variant, prefs, chest(), backdrop.average);
+        proxies.setStrength(prefs.shadow);
+        proxies.setLamp(lights.lamp);
+    };
+    body.computeWorldMatrix(true);
+    relight();
+    const film = setupFilm(camera, engine);
+    film.setOn(prefs.film);
+
+    // ---------- what she does ----------
+    let present = true;
+    let leaving = false;
+    let clock: StudyClock = IDLE_CLOCK;
+    const recent: DeskActivity[] = [];
+    let lastContext = "";
+    const updateContext = (force = false): void => {
+        const place = studyPlaceText(scene.name, poser.activity, clock.mode);
+        if (!force && place === lastContext) return;
+        lastContext = place;
+        if (present) api.chat.setContext({ place, furniture: null });
+    };
+    const startActivity = (a: DeskActivity, seconds = activitySeconds(a)): void => {
+        poser.start(a, seconds);
+        recent.push(a);
+        if (recent.length > 6) recent.shift();
+        updateContext();
+        if (api.debug) console.info(`[书房] ${DESK_ACTIVITIES[a].label}，${Math.round(poser.length)} 秒`);
+    };
+    const nextActivity = (): void => {
+        startActivity(pickActivity(new Date().getHours(), clock.mode, recent, (a) => poser.can(a)));
+    };
+    startActivity("write", 40 + Math.random() * 60);
+    poser.update(0);
+
+    // ---------- talking ----------
+    const voice = new VoicePlayer();
+    const applyVoice = (status: VoiceStatus): void => {
+        voice.setVolume(status.settings.volume);
+        voice.setEndpoint(status.state === "ready" && status.settings.enabled ? (status.endpoint ?? null) : null);
+    };
+    api.voice.onStatus(applyVoice);
+    applyVoice(await api.voice.getStatus());
+    attachMouth(stage, behavior, voice);
+    const actor = {
+        setEmotion: (e: Emotion) => behavior.setEmotion(e),
+        doAction: (a: Action) => {
+            if (actionAllowed(a, "sit")) behavior.doAction(a);
+        },
+        speechAnchor: () => null
+    };
+    const chatUi = setupChatUi({
+        bubble,
+        form: $<HTMLFormElement>("chat-input"),
+        input: $<HTMLInputElement>("chat-text"),
+        accessories: $("chat-accessories"),
+        hint: $("chat-hint"),
+        actor: () => actor,
+        source: "home"
+    });
+    let lastInput = performance.now();
+    const noteInput = (): void => {
+        lastInput = performance.now();
+        document.body.classList.remove("idle-ui");
+    };
+    $<HTMLInputElement>("chat-text").addEventListener("focus", noteInput);
+    $<HTMLInputElement>("chat-text").addEventListener("keydown", noteInput);
+    const lookAtYou = (ms: number): void => {
+        attentionUntil = Math.max(attentionUntil, performance.now() + ms);
+    };
+    function speak(text: string): void {
+        if (chatUi.talking()) return;
+        lookAtYou(2500 + text.length * 180);
+        const ok = voice.speak(text, {
+            onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
+            onEnd: (reason) => {
+                if (reason === "done") chatUi.sayPart(text, 1600);
+                else if (reason === "error") chatUi.say(text);
+            }
+        });
+        if (!ok) chatUi.say(text);
+    }
+    api.chat.onEvent((e) => {
+        if (e.type === "start") voice.stop();
+        if (e.type === "user") noteInput();
+        if (e.type === "start" || e.type === "sentence" || e.type === "user") lookAtYou(4000);
+    });
+
+    attachChatVoice(voice, () => true, () => present);
+    const ears = setupEars({
+        chatUi,
+        voice,
+        form: $<HTMLFormElement>("chat-input"),
+        input: $<HTMLInputElement>("chat-text"),
+        here: () => present
+    });
+
+    // ---------- clicking her ----------
+    const herSet = new Set<AbstractMesh>(herMeshes);
+    canvas.addEventListener("pointerdown", (e) => {
+        noteInput();
+        const r = canvas.getBoundingClientRect();
+        const k = engine.getRenderWidth() / Math.max(1, r.width);
+        const hit = stage.scene.pick((e.clientX - r.left) * k, (e.clientY - r.top) * k, (m) => herSet.has(m));
+        if (!hit?.hit) return;
+        behavior.poke();
+        api.chat.notePoke();
+        speak(pick(clock.mode === "focus" ? POKE_FOCUS : POKE_LINES));
+    });
+
+    // ---------- studying together ----------
+    let focusUntil: number | null = null;
+    const timer = $("timer");
+    const timerLabel = $("timer-label");
+    const timerTime = $("timer-time");
+    const timerBtn = $<HTMLButtonElement>("timer-btn");
+    const focusBtn = $("btn-focus");
+    const onClock = (event: ClockEvent): void => {
+        if (!event) return;
+        if (event === "focus-start") {
+            speak(pick(FOCUS_START));
+            // she gets on with her own work
+            if (poser.activity !== "write" && poser.activity !== "read") poser.wrapUp();
+        } else if (event === "focus-end") {
+            speak(pick(FOCUS_END));
+            poser.wrapUp();
+        } else if (event === "focus-stopped") speak(pick(FOCUS_STOP));
+        else if (event === "break-end") speak(pick(BREAK_END));
+        updateContext();
+    };
+    const tickClock = (): void => {
+        const next = stepClock(clock, focusUntil, Date.now(), prefs.breakMinutes);
+        clock = next.clock;
+        onClock(next.event);
+        const now = Date.now();
+        timer.classList.toggle("focus", clock.mode === "focus");
+        timer.classList.toggle("break", clock.mode === "break");
+        focusBtn.classList.toggle("on", clock.mode === "focus");
+        if (clock.mode === "focus" && clock.focusUntil) {
+            timerLabel.textContent = "专注";
+            timerTime.textContent = clockText(clock.focusUntil - now);
+            timerBtn.textContent = "结束";
+        } else if (clock.mode === "break" && clock.breakUntil) {
+            timerLabel.textContent = "休息";
+            timerTime.textContent = clockText(clock.breakUntil - now);
+            timerBtn.textContent = "再来一轮";
+        } else {
+            timerLabel.textContent = "一起学习";
+            timerTime.textContent = `${prefs.focusMinutes} 分钟`;
+            timerBtn.textContent = "开始";
+        }
+    };
+    api.life.onStatus((st) => {
+        focusUntil = st.focusUntil ? Date.parse(st.focusUntil) : null;
+        tickClock();
+    });
+    void api.life.status().then((st) => {
+        focusUntil = st.focusUntil ? Date.parse(st.focusUntil) : null;
+        tickClock();
+    });
+    const toggleFocus = (): void => {
+        noteInput();
+        if (clock.mode === "focus") void api.life.focus(0);
+        else void api.life.focus(prefs.focusMinutes);
+    };
+    timerBtn.addEventListener("click", toggleFocus);
+    focusBtn.addEventListener("click", toggleFocus);
+    window.setInterval(tickClock, 1000);
+
+    // ---------- the hour changes the light ----------
+    const showView = async (v: StudyView, ms = 1800): Promise<void> => {
+        view = v;
+        const file = plateFor(v);
+        if (file) await backdrop.show(file, ms);
+        fitView();
+        relight();
+    };
+    window.setInterval(() => {
+        const next = variantFor(scene.variants, new Date().getHours());
+        if (next?.id !== variant?.id) {
+            variant = next;
+            void showView(view, 6000);
+        }
+    }, 60_000);
+
+    // ---------- settings ----------
+    const panel = $("settings-panel");
+    const slider = (id: string, key: "brightness" | "warmth" | "shadow", fmt: (v: number) => string): void => {
+        const input = $<HTMLInputElement>(id);
+        const out = $(`${id}-v`);
+        input.value = String(prefs[key]);
+        out.textContent = fmt(prefs[key]);
+        input.addEventListener("input", () => {
+            const v = Number(input.value);
+            out.textContent = fmt(v);
+            savePrefs({ [key]: v } as Partial<StudyPrefs>);
+            relight();
+        });
+    };
+    slider("set-brightness", "brightness", (v) => `${Math.round(v * 100)}%`);
+    slider("set-warmth", "warmth", (v) => (Math.abs(v) < 0.05 ? "原样" : v > 0 ? "暖" : "冷"));
+    slider("set-shadow", "shadow", (v) => `${Math.round(v * 100)}%`);
+    const filmBox = $<HTMLInputElement>("set-film");
+    filmBox.checked = prefs.film;
+    filmBox.addEventListener("change", () => {
+        savePrefs({ film: filmBox.checked });
+        film.setOn(filmBox.checked);
+    });
+    const numberBox = (id: string, key: "focusMinutes" | "breakMinutes"): void => {
+        const input = $<HTMLInputElement>(id);
+        input.value = String(prefs[key]);
+        input.addEventListener("change", () => {
+            const v = Math.round(Number(input.value));
+            if (Number.isFinite(v)) savePrefs({ [key]: v } as Partial<StudyPrefs>);
+            input.value = String(prefs[key]);
+            tickClock();
+        });
+    };
+    numberBox("set-focus", "focusMinutes");
+    numberBox("set-break", "breakMinutes");
+    for (const r of Array.from(document.querySelectorAll<HTMLInputElement>("input[name=quality]"))) {
+        r.checked = r.value === home.quality;
+        r.addEventListener("change", async () => {
+            home = await api.home.setSettings({ quality: r.value as HomeSettings["quality"] });
+            engine.setHardwareScalingLevel(1 / resolution(home));
+        });
+    }
+    for (const r of Array.from(document.querySelectorAll<HTMLInputElement>("input[name=fps]"))) {
+        r.checked = Number(r.value) === home.fps;
+        r.addEventListener("change", async () => {
+            home = await api.home.setSettings({ fps: Number(r.value) as HomeSettings["fps"] });
+        });
+    }
+    $("settings-note").textContent = [`${scene.name} · ${scene.views.length} 个机位 · ${scene.variants.length} 种灯光`, lights.key ? `她的主光：${lights.key}` : "", ...state.warnings].filter(Boolean).join("\n");
+    const toggleSettings = (on = !panel.classList.contains("show")): void => {
+        panel.classList.toggle("show", on);
+        $("btn-settings").classList.toggle("on", on);
+    };
+    $("btn-settings").addEventListener("click", () => toggleSettings());
+    $("settings-close").addEventListener("click", () => toggleSettings(false));
+
+    // ---------- buttons and keys ----------
+    const viewBtn = $("btn-view");
+    viewBtn.hidden = scene.views.length < 2;
+    viewBtn.addEventListener("click", () => {
+        const i = scene.views.indexOf(view);
+        const next = scene.views[(i + 1) % scene.views.length]!;
+        savePrefs({ view: next.id });
+        void showView(next, 900);
+        toast(next.name);
+    });
+    function goOut(): void {
+        if (leaving) return;
+        leaving = true;
+        toggleSettings(false);
+        if (!chatUi.talking()) chatUi.say(pick(LEAVE_LINES), 1800);
+        window.setTimeout(() => {
+            fade.classList.add("on");
+            api.chat.setContext(null);
+            window.setTimeout(() => api.home.left(), 650);
+        }, 900);
+    }
+    $("btn-out").addEventListener("click", goOut);
+    $("btn-wardrobe").addEventListener("click", () => api.home.menu("wardrobe"));
+    $("btn-rooms").addEventListener("click", () => api.home.menu("rooms"));
+    window.addEventListener("keydown", (e) => {
+        noteInput();
+        if (e.key !== "Escape" || e.isComposing) return;
+        if (document.activeElement === $("chat-text")) return;
+        if (panel.classList.contains("show")) toggleSettings(false);
+        else goOut();
+    });
+    api.home.onLeave(goOut);
+    api.home.onPause(() => {
+        present = false;
+        backdrop.setPlaying(false);
+        api.chat.setContext(null);
+    });
+    api.home.onResume(() => {
+        present = true;
+        leaving = false;
+        fade.classList.remove("on");
+        backdrop.setPlaying(true);
+        updateContext(true);
+        window.setTimeout(() => speak(pick(ARRIVE_LINES)), 900);
+    });
+    api.home.onReloadModel(() => location.reload());
+
+    // ---------- every frame ----------
+    let last = performance.now();
+    let lastFrame = 0;
+    let timeScale = 1;
+    let frameDt = 1 / 60;
+    // what she holds follows her hands once her bones are posed this frame (the MMD runtime does that first)
+    stage.scene.onBeforeRenderObservable.add(() => props.update(frameDt));
+    // her contact shadow on the desk, the chair and the floor follows her body
+    const capsules = herCapsules(stage.model!.runtimeBones, () => mesh.getWorldMatrix());
+    const capsuleData = new Float32Array(MAX_CAPSULES * 8);
+    stage.scene.onBeforeRenderObservable.add(() => proxies.setCapsules(capsuleData, capsules.update(capsuleData)));
+    let frozen = false;
+    const frame = (dt: number): void => {
+        const now = performance.now();
+        if (now - lastInput > 8000) document.body.classList.add("idle-ui");
+        // she looks up at you while you talk, then goes back to what she was doing
+        const wantAttention = chatUi.talking() || now < attentionUntil ? 1 : 0;
+        attention += (wantAttention - attention) * Math.min(1, dt * (wantAttention ? 3 : 1.2));
+        poser.attention = attention;
+        frameDt = dt;
+        herClock += dt * 1000;
+        poser.update(dt);
+        if (poser.done) nextActivity();
+        stage.scene.render();
+        placeBubble();
+    };
+    engine.runRenderLoop(() => {
+        if (!present || frozen) return;
+        const now = performance.now();
+        if (home.fps <= 30 && now - lastFrame < 1000 / 31) return;
+        lastFrame = now;
+        const dt = (Math.min(0.05, (now - last) / 1000) || 1 / 60) * timeScale;
+        last = now;
+        frame(dt);
+    });
+
+    const IDENTITY = Matrix.Identity();
+    const headBone = stage.model!.runtimeBones.find((b) => b.name === "頭" || b.name === "头") ?? null;
+    /** The bubble floats beside her head, on the side with more room */
+    function placeBubble(): void {
+        if (!bubble.classList.contains("show") || !headBone) return;
+        const v = new Vector3();
+        headBone.getWorldTranslationToRef(v);
+        const world = Vector3.TransformCoordinates(v.add(new Vector3(0, 1.5, 0)), mesh.getWorldMatrix());
+        const p = Vector3.Project(world, IDENTITY, stage.scene.getTransformMatrix(), camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight()));
+        const k = canvas.clientWidth / engine.getRenderWidth();
+        const x = p.x * k;
+        const y = p.y * k;
+        const w = bubble.offsetWidth;
+        const h = bubble.offsetHeight;
+        const gap = 60;
+        const right = x + gap + w < canvas.clientWidth - 12;
+        const left = right ? x + gap : x - gap - w;
+        const top = Math.min(canvas.clientHeight - h - 90, Math.max(12, y - h - 6));
+        bubble.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+    }
+
+    // ---------- start ----------
+    tickClock();
+    updateContext(true);
+    window.setTimeout(() => loading.classList.add("done"), 300);
+    window.setTimeout(() => speak(pick(ARRIVE_LINES)), 1200);
+
+    if (api.debug) {
+        (window as unknown as { __study: unknown }).__study = {
+            stage,
+            scene,
+            poser,
+            props,
+            backdrop,
+            lights,
+            film,
+            behavior,
+            chatUi,
+            voice,
+            ears,
+            body,
+            clock: () => clock,
+            prefs: () => prefs,
+            context: () => lastContext,
+            /** Tests: do this now, for this long */
+            start: (a: DeskActivity, seconds: number) => startActivity(a, seconds),
+            /** Tests: run her time faster (software rendering draws a few frames a second) */
+            setTimeScale: (k: number) => {
+                timeScale = k;
+            },
+            /** Recording: stop the clock, then draw frame by frame (physics steps 1/60 s a frame) */
+            freeze: (on: boolean) => {
+                frozen = on;
+                stage.scene.useConstantAnimationDeltaTime = on;
+            },
+            step: (dt: number) => frame(dt),
+            relight,
+            showView: (id: string) => {
+                const v = scene.views.find((x) => x.id === id);
+                return v ? showView(v, 0) : Promise.resolve();
+            },
+            screenOf: (v: V3) => {
+                const vp = camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());
+                const p = Vector3.Project(new Vector3(...v), IDENTITY, stage.scene.getTransformMatrix(), vp);
+                const k = canvas.clientWidth / engine.getRenderWidth();
+                return { x: p.x * k, y: p.y * k };
+            }
+        };
+    }
+}
+
+void boot().catch((err) => {
+    console.error(err);
+    message(`书房没能打开：<br />${String(err)}`);
+});
