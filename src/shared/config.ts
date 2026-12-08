@@ -15,6 +15,21 @@ export type SizePreset = "S" | "M" | "L";
 export interface ModelEntry {
     name: string;
     path: string;
+    /** Which game and character it goes under, when set by hand (「归到…」); otherwise worked out from its names */
+    group?: { game: string; character: string | null };
+}
+
+/** A wardrobe entry as read from config.json: bad ones dropped, a hand-set group cleaned (empty game = none) */
+export function normalizeModelEntry(raw: unknown): ModelEntry | null {
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw as Record<string, unknown>;
+    if (typeof r["path"] !== "string" || !r["path"]) return null;
+    const entry: ModelEntry = { name: typeof r["name"] === "string" && r["name"] ? r["name"] : r["path"].split(/[\\/]/).pop()!, path: r["path"] };
+    const g = r["group"] as Record<string, unknown> | undefined;
+    const game = typeof g?.["game"] === "string" ? g["game"].trim().slice(0, 40) : "";
+    const character = typeof g?.["character"] === "string" ? g["character"].trim().slice(0, 40) : "";
+    if (game) entry.group = { game, character: character || null };
+    return entry;
 }
 
 export interface AppConfig {

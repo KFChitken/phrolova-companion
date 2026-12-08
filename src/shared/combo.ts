@@ -4,7 +4,7 @@
 // which MMD opens too; dances, cameras and music are not copied: the combo points at them where they are.
 
 import { normalizePlacement, type Placement } from "./cast.ts";
-import { emptyTweak, GAZES, type Gaze, normalizeTweak, type SavedTweak } from "./workshop.ts";
+import { emptyTweak, GAZES, type Gaze, normalizeTweak, type SavedTweak, type WorkshopState } from "./workshop.ts";
 
 /**
  * Where a file the combo points at is: in the library (姿势 / 动作, path from that folder), anywhere else (a whole
@@ -167,8 +167,8 @@ export interface OpenedCombo {
     files: { pose: OpenedFile | null; keys: OpenedFile | null }[];
     /** Files and models that could not be found (left out) */
     missing: string[];
-    /** The model list, when opening it made a model readable that was not (one opened only in the workshop) */
-    models: { name: string; path: string; inWardrobe: boolean; missing: boolean }[] | null;
+    /** The model list, when opening it put a model it needs back into the wardrobe */
+    models: WorkshopState["models"] | null;
 }
 
 export interface OpenedFile {

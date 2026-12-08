@@ -1,8 +1,8 @@
 // Finds every MMD model in a folder (and its sub-folders), for "add all models in a folder".
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { pmxVertexCount, SKIP_DIRS } from "../shared/wardrobe.ts";
+import { type PmxInfo, pmxInfo, pmxVertexCount, SKIP_DIRS } from "../shared/wardrobe.ts";
 
 /**
  * True for a PMX that is only a stand-in (texture packs ship an "empty.pmx": a 24-vertex box), or a file that cannot
@@ -90,4 +90,38 @@ export function scanModels(root: string, known: string[] = []): ScanResult {
         }
     }
     return { found, duplicates };
+}
+
+/** What each model file says about itself, read once per version of the file (size + time it was changed) */
+const infoCache = new Map<string, { key: string; info: PmxInfo | null }>();
+
+/**
+ * The name, English name and comment in a model file's header (the first 64 KB: enough for any comment worth
+ * reading), or null for a file that is gone or not a model. Cheap to call again: the file is only stat'ed.
+ */
+export function readModelInfo(path: string): PmxInfo | null {
+    let key: string;
+    try {
+        const st = statSync(path);
+        key = `${st.size}:${st.mtimeMs}`;
+    } catch {
+        infoCache.delete(path);
+        return null;
+    }
+    const known = infoCache.get(path);
+    if (known?.key === key) return known.info;
+    let info: PmxInfo | null = null;
+    let fd: number | undefined;
+    try {
+        fd = openSync(path, "r");
+        const head = Buffer.alloc(64 * 1024);
+        const n = readSync(fd, head, 0, head.length, 0);
+        info = pmxInfo(head.subarray(0, n));
+    } catch {
+        info = null;
+    } finally {
+        if (fd !== undefined) closeSync(fd);
+    }
+    infoCache.set(path, { key, info });
+    return info;
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cleanPartChoice, findPartSwitches, partKeys, trashBlockReason } from "../src/shared/parts.ts";
+import { cleanPartChoice, findPartSwitches, partKeys, planTrash, trashBlockReason } from "../src/shared/parts.ts";
 
 const mul = (index: number, alpha: number) => ({ index, type: 0, diffuse: [1, 1, 1, alpha] });
 const add = (index: number, alpha: number) => ({ index, type: 1, diffuse: [0, 0, 0, alpha] });
@@ -107,4 +107,56 @@ test("on macOS, letter case and Unicode forms do not get around the rules", () =
     assert.match(trashBlockReason("/users/Breeze/downloads", opts)!, /大文件夹/);
     // "ダ" written as タ + combining dakuten (how macOS file names often arrive)
     assert.match(trashBlockReason("/Users/breeze/Downloads/タ\u3099ンス", opts)!, /idle\.vmd/);
+});
+
+test("several models leaving together: each folder goes once, shared ones only when everything in them leaves", () => {
+    const H = "/Users/breeze";
+    const D = `${H}/Downloads`;
+    // what is on disk: a folder each, two versions sharing one, one loose in 下载, a pack folder holding two models
+    const disk: Record<string, string[]> = {
+        [`${D}/弗洛洛`]: [`${D}/弗洛洛/弗洛洛.pmx`],
+        [`${D}/云篆-点墨化龙`]: [`${D}/云篆-点墨化龙/光腿版.pmx`, `${D}/云篆-点墨化龙/黑丝版.pmx`],
+        [`${D}/合集`]: [`${D}/合集/甲/甲.pmx`, `${D}/合集/乙/乙.pmx`],
+        [`${D}/合集/甲`]: [`${D}/合集/甲/甲.pmx`],
+        [`${D}/合集/乙`]: [`${D}/合集/乙/乙.pmx`],
+        [`${D}/巨大`]: [],
+        [D]: [`${D}/直接放的.pmx`]
+    };
+    const opts = (staying: string[]) => ({
+        staying,
+        home: H,
+        dirname: (p: string) => p.slice(0, p.lastIndexOf("/")),
+        exists: (p: string) => p in disk || p === D,
+        filesInside: (f: string) => (f === `${D}/巨大` ? null : (disk[f] ?? null))
+    });
+    const all = [`${D}/弗洛洛/弗洛洛.pmx`, `${D}/云篆-点墨化龙/光腿版.pmx`, `${D}/云篆-点墨化龙/黑丝版.pmx`, `${D}/直接放的.pmx`, `${D}/合集/甲/甲.pmx`, `${D}/合集/乙/乙.pmx`];
+
+    // both versions leave: their folder goes, once
+    let plan = planTrash([`${D}/云篆-点墨化龙/光腿版.pmx`, `${D}/云篆-点墨化龙/黑丝版.pmx`], opts(all));
+    assert.deepEqual(plan, { folders: [`${D}/云篆-点墨化龙`], blocked: [] });
+    // only one of them: the other stays in that folder
+    plan = planTrash([`${D}/云篆-点墨化龙/光腿版.pmx`], opts(all));
+    assert.deepEqual(plan.folders, []);
+    assert.match(plan.blocked[0]!.reason, /黑丝版\.pmx/);
+    // loose in 下载: never 下载 itself
+    plan = planTrash([`${D}/直接放的.pmx`, `${D}/弗洛洛/弗洛洛.pmx`], opts(all));
+    assert.deepEqual(plan.folders, [`${D}/弗洛洛`]);
+    assert.match(plan.blocked[0]!.reason, /大文件夹/);
+    // a model in a folder and another in a folder inside it: the outer folder goes, and takes the inner one with it
+    disk[`${D}/合集`] = [`${D}/合集/封面.pmx`, `${D}/合集/甲/甲.pmx`, `${D}/合集/乙/乙.pmx`];
+    plan = planTrash([`${D}/合集/甲/甲.pmx`, `${D}/合集/封面.pmx`], opts([...all, `${D}/合集/封面.pmx`]));
+    assert.deepEqual(plan.folders, [`${D}/合集/甲`]); // 乙 stays, so 合集 cannot go
+    assert.match(plan.blocked[0]!.reason, /乙\.pmx/);
+    plan = planTrash([`${D}/合集/甲/甲.pmx`, `${D}/合集/封面.pmx`, `${D}/合集/乙/乙.pmx`], opts([...all, `${D}/合集/封面.pmx`]));
+    assert.deepEqual(plan, { folders: [`${D}/合集`], blocked: [] });
+    // the idle motion (or any file the app still uses) keeps a folder
+    plan = planTrash([`${D}/弗洛洛/弗洛洛.pmx`], opts([...all, `${D}/弗洛洛/待机.vmd`]));
+    assert.match(plan.blocked[0]!.reason, /待机\.vmd/);
+    // too big to be one model's folder; gone already
+    disk[`${D}/巨大`] = [];
+    plan = planTrash([`${D}/巨大/x.pmx`, `${D}/没了/y.pmx`], opts(all));
+    assert.deepEqual(plan.blocked.map((b) => b.reason), ["文件夹里东西太多，不像是单独一个模型的文件夹", "文件夹已经不在了"]);
+    // macOS: names are not case-sensitive
+    plan = planTrash([`${D}/弗洛洛/弗洛洛.PMX`], { ...opts(all), ignoreCase: true });
+    assert.deepEqual(plan.folders, [`${D}/弗洛洛`]);
 });

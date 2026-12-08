@@ -19,6 +19,8 @@
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
+//  12b. the wardrobe by game, then character; models the workshop kept to itself join it; 管理模型: ticking two
+//       models and deleting them together (one question, their folders to the Trash), 「归到…」 and back
 //  13. chat (with scripted replies, no API key, no cost): her greeting, the input bar, the speech bubble beside
 //      her head (its own window: clear of her face, switches sides at the screen edge, hides with her),
 //      the chat log on disk, the chat history window and the chat settings window
@@ -632,11 +634,27 @@ try {
             2
         )
     );
+    // the workshop used to keep models opened in it out of the wardrobe (「只在工坊」): they join it on the next start
+    const wsOnlyPath = join(work, "ws-only", "工坊里开的.pmx");
+    mkdirSync(dirname(wsOnlyPath), { recursive: true });
+    makeTestModel(wsOnlyPath);
+    const wsSettings = join(userData, "workshop.json");
+    writeFileSync(wsSettings, JSON.stringify({ extraModels: [wsOnlyPath, join(work, "ws-only", "早就删了.pmx")] }));
     const fakeHome = join(work, "home");
     const trashFiles = join(fakeHome, ".local", "share", "Trash", "files");
     mkdirSync(join(fakeHome, "Downloads"), { recursive: true });
     run = await launch({ HOME: fakeHome, XDG_DATA_HOME: join(fakeHome, ".local", "share") });
     const hooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
+    {
+        const migrated = readConfig().models.map((m) => m.path);
+        const ws = JSON.parse(readFileSync(wsSettings, "utf8"));
+        check(
+            migrated.includes(wsOnlyPath) && migrated.some((p) => p.endsWith("早就删了.pmx")) && ws.extraModels.length === 0 && readConfig().currentModel === modelPath,
+            "models the workshop kept to itself join the wardrobe (all of them), she keeps what she wears"
+        );
+        // the one whose file is gone is marked, to be deleted by hand
+        await hooks("h.removeModel(a)", join(work, "ws-only", "早就删了.pmx"));
+    }
     const state = () => hooks("return h.state()");
     const footGap = (s) => s.workArea.y + s.workArea.height - (s.bounds.y + s.footOffset);
     await sleep(1500);
@@ -780,7 +798,7 @@ try {
     await sleep(2000);
     const menu = JSON.stringify(await hooks("return h.menuLabels()"));
     check(menu.includes("转身") && menu.includes("藏起来") && menu.includes("回到屏幕右下角") && menu.includes("松手后落下"), "new menu items present");
-    check(menu.includes("不见了（找不到文件）") && menu.includes("移除模型"), "wardrobe marks the missing file and has 移除模型");
+    check(menu.includes("不见了（找不到文件）") && menu.includes("管理模型（批量删除、归类）…"), "wardrobe marks the missing file and has 管理模型…");
     check(menu.includes("隐藏部件…"), "menu has 隐藏部件…");
     check(menu.includes("胸部晃动") && menu.includes("自然晃动") && menu.includes("幅度：中"), "menu has 胸部晃动 with its choices");
 
@@ -907,9 +925,72 @@ try {
     const again = await hooks("return h.addModelsFrom([a])", bulk);
     check(again.added.length === 0 && again.already === 3, "importing the same folder again adds nothing");
     const tree = JSON.stringify(await hooks("return h.wardrobeLabels()"));
-    check(tree.includes('"芬妮（1）":["辉耀 疾速耀星"]') && tree.includes('"安卡希雅（1）":["辉夜-东流映荷"]') && tree.includes('"晴（1）"'), `wardrobe is grouped by character (${tree})`);
+    check(
+        /"尘白禁区（3）":\[\{"安卡希雅（1）":\["辉夜-东流映荷"\]\},\{"晴（1）":\["霆光 剑意逍遥"\]\},\{"芬妮（1）":\["辉耀 疾速耀星"\]\}\]/.test(tree) && /"(● )?其他（\d）"/.test(tree),
+        `wardrobe is grouped by game, then character (${tree})`
+    );
+
+    // 管理模型: tick several, delete them together (their folders to the Trash), put one under a game by hand
+    await hooks("h.openModels()");
+    let mw = null;
+    for (let i = 0; i < 40 && !mw; i++) {
+        for (const p of run.app.windows()) if ((await p.title().catch(() => "")) === "管理模型 · 弗洛洛") mw = p;
+        if (!mw) await sleep(250);
+    }
+    check(!!mw, "右键 → 衣柜 → 管理模型 opens its window");
+    if (mw) {
+        run.watch(mw, "models");
+        await mw.waitForSelector(".row.model", { timeout: 10_000 });
+        const rowOf = (end) => mw.locator(`.row.model[data-path$=${JSON.stringify(end)}]`);
+        const games = await mw.locator(".row.game .name").allInnerTexts();
+        check(games.includes("尘白禁区") && games.at(-1) === "其他", `the window lists models by game (${games.join(" / ")})`);
+        check((await rowOf("工坊里开的.pmx").count()) === 1 && (await mw.locator("text=只在工坊").count()) === 0, "a model the workshop opened is listed like any other");
+        const fenny = join(bulk, "芬妮-辉耀 疾速耀星/芬妮-辉耀 疾速耀星a1.0.pmx");
+        const acacia = join(bulk, "【尘白禁区】辉夜-东流映荷_by_神帝宇_0b48/辉夜-东流映荷.pmx");
+        await rowOf("芬妮-辉耀 疾速耀星a1.0.pmx").click();
+        await rowOf("辉夜-东流映荷.pmx").click();
+        check((await mw.locator("#delete").innerText()) === "删除 2 套…", "ticking two models offers 「删除 2 套…」");
+        const asked = await hooks("const o = h.removeModelsDialogOptions(a); return { message: o.message, checkbox: o.checkboxLabel ?? null, checked: o.checkboxChecked ?? null };", [fenny, acacia]);
+        check(asked.message === "从衣柜删除这 2 套模型？" && asked.checkbox === "同时把这 2 个模型文件夹移到废纸篓（废纸篓里还能找回）" && asked.checked === false, `one question for both, the Trash option unticked (${asked.message} / ${asked.checkbox})`);
+        await run.app.evaluate(({ dialog }) => {
+            globalThis.__smokeBox ??= dialog.showMessageBox;
+            dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: true });
+        });
+        try {
+            await mw.locator("#delete").click();
+            await mw.waitForFunction(() => window.__models.selected.size === 0, null, { timeout: 10_000 });
+            await sleep(500);
+        } finally {
+            await run.app.evaluate(({ dialog }) => {
+                if (globalThis.__smokeBox) dialog.showMessageBox = globalThis.__smokeBox;
+            });
+        }
+        const after = readConfig().models.map((m) => m.path);
+        check(!after.includes(fenny) && !after.includes(acacia), "both left the wardrobe");
+        check(existsSync(join(trashFiles, "芬妮-辉耀 疾速耀星")) && existsSync(join(trashFiles, "【尘白禁区】辉夜-东流映荷_by_神帝宇_0b48")) && existsSync(join(bulk, "copy", "辉夜.pmx")), "their folders are in the Trash, nothing else");
+        check((await rowOf("辉夜-东流映荷.pmx").count()) === 0, "the window lists them no more");
+        // 归到…: a game of one's own, then back to working it out
+        const qing = join(bulk, "深/一/层/晴-霆光 剑意逍遥/晴-霆光 剑意逍遥a1.0.pmx");
+        await rowOf("晴-霆光 剑意逍遥a1.0.pmx").locator(".more").click({ force: true });
+        await mw.locator(".ctx-menu button", { hasText: "归到…" }).click();
+        const sheet = mw.locator('.sheet-back[data-sheet="regroup"]');
+        await sheet.locator("select").selectOption("\u0000new");
+        await sheet.locator('input[placeholder^="游戏名"]').fill("测试游戏");
+        await sheet.locator('input[placeholder^="留空"]').fill("小晴");
+        await sheet.locator("button.primary").click();
+        await mw.waitForFunction(() => [...document.querySelectorAll(".row.game .name")].some((e) => e.textContent === "测试游戏"), null, { timeout: 5000 });
+        check(JSON.stringify(readConfig().models.find((m) => m.path === qing)?.group) === JSON.stringify({ game: "测试游戏", character: "小晴" }), "「归到…」 puts her under a game and character of one's own, and it is kept");
+        check(JSON.stringify(await hooks("return h.wardrobeLabels()")).includes('"测试游戏（1）":[{"小晴（1）"'), "the wardrobe menu follows");
+        await rowOf("晴-霆光 剑意逍遥a1.0.pmx").locator(".more").click({ force: true });
+        await mw.locator(".ctx-menu button", { hasText: "恢复自动归类" }).click();
+        await sleep(600);
+        check(!readConfig().models.find((m) => m.path === qing)?.group, "「恢复自动归类」 forgets it");
+        if (shots) await mw.screenshot({ path: join(shots, "models-window.png") });
+        await mw.close();
+    }
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
+    rmSync(wsSettings, { force: true });
 
     // ---------- chat (scripted replies) ----------
     console.log("Chat with scripted replies");

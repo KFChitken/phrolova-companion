@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:" />
+    <title>管理模型 · 弗洛洛</title>
+    <style>
+      /* Follows the system's light / dark appearance, like the workshop */
+      :root {
+        color-scheme: light dark;
+        --bg: #ececf0; --surface: #f8f8fa; --surface-2: #ffffff; --line: #d9dae0; --text: #1c1e22; --dim: #7f8590;
+        --accent: #2f6bff; --accent-soft: rgba(47, 107, 255, 0.12); --warn: #c46a12; --danger: #d6384b; --ok: #1d9a66;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #17181c; --surface: #1f2025; --surface-2: #26282e; --line: #33353c; --text: #e9eaee; --dim: #8d929c;
+          --accent: #5b8cff; --accent-soft: rgba(91, 140, 255, 0.16); --warn: #f0a45a; --danger: #ff6475; --ok: #3ccf8e;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
+      body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; user-select: none; display: flex; flex-direction: column; }
+      [hidden] { display: none !important; }
+      button, select, input { font: inherit; color: var(--text); }
+      button { cursor: pointer; border: 1px solid var(--line); background: var(--surface-2); border-radius: 6px; padding: 4px 10px; white-space: nowrap; }
+      button:hover:not(:disabled) { border-color: var(--accent); }
+      button:disabled { opacity: 0.45; cursor: default; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+      select, input[type="text"], input[type="search"] { border: 1px solid var(--line); background: var(--surface-2); border-radius: 6px; padding: 4px 8px; }
+      input[type="checkbox"] { accent-color: var(--accent); margin: 0; cursor: pointer; width: 14px; height: 14px; flex: none; }
+      .dim { color: var(--dim); }
+
+      header { padding: 12px 14px 10px; background: var(--surface); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+      header .top { display: flex; align-items: center; gap: 8px; }
+      header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+      header .grow { flex: 1; }
+      #filter { width: 100%; }
+
+      #list { flex: 1; overflow: auto; padding: 6px 8px 12px; }
+      .empty { padding: 40px 20px; text-align: center; color: var(--dim); }
+      .row { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 6px; cursor: default; }
+      .row:hover { background: var(--accent-soft); }
+      .row .twist { width: 14px; flex: none; color: var(--dim); font-size: 10px; text-align: center; cursor: pointer; }
+      .row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .row .count { color: var(--dim); font-size: 12px; }
+      .row .file { color: var(--dim); font-size: 11.5px; flex: 0 1 auto; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .row.game { font-weight: 600; margin-top: 4px; }
+      .row.game .name { font-size: 13.5px; }
+      .row.character { padding-left: 26px; }
+      .row.model { padding-left: 48px; }
+      .row.model.loose { padding-left: 26px; }
+      .row.model.sel { background: var(--accent-soft); }
+      .row.model.missing .name { color: var(--dim); text-decoration: line-through; }
+      .tag { font-size: 11px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+      .tag.wearing { color: var(--accent); border-color: var(--accent); }
+      .tag.stage { color: var(--ok); border-color: var(--ok); }
+      .tag.missing { color: var(--warn); border-color: var(--warn); }
+      .row .more { visibility: hidden; padding: 0 6px; border: none; background: transparent; color: var(--dim); font-size: 15px; line-height: 1; }
+      .row:hover .more { visibility: visible; }
+      .row .more:hover { color: var(--text); }
+
+      footer { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--surface); }
+      footer .grow { flex: 1; }
+
+      .ctx-menu { position: fixed; z-index: 50; min-width: 150px; padding: 4px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25); display: flex; flex-direction: column; }
+      .ctx-menu button { border: none; background: transparent; text-align: left; padding: 5px 10px; border-radius: 5px; }
+      .ctx-menu button:hover { background: var(--accent-soft); }
+
+      .sheet-back { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.35); display: grid; place-items: center; }
+      .sheet { width: min(400px, 92vw); display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+      .sheet h2 { margin: 0; font-size: 15px; }
+      .sheet .sub { color: var(--dim); font-size: 12px; line-height: 1.5; }
+      .sheet label { display: grid; grid-template-columns: 44px 1fr; align-items: center; gap: 8px; }
+      .sheet .buttons { display: flex; gap: 8px; margin-top: 4px; }
+      .sheet .buttons .grow { flex: 1; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="top">
+        <h1>管理模型</h1>
+        <span class="dim" id="summary"></span>
+        <span class="grow"></span>
+        <button id="add-files" title="选一个或几个 PMX 加进衣柜（她穿的不变）">添加模型…</button>
+        <button id="add-folder" title="把一个文件夹（含子文件夹）里的模型都加进来">添加文件夹…</button>
+      </div>
+      <input id="filter" type="search" placeholder="按名字找" />
+    </header>
+    <div id="list"></div>
+    <footer>
+      <span id="picked" class="dim">勾选模型可以一起删除或改归类</span>
+      <span class="grow"></span>
+      <button id="clear" title="一个都不选" hidden>全不选</button>
+      <button id="regroup" disabled title="把选中的模型放到某个游戏、某个角色下面（认错了或没认出来时用）">归到…</button>
+      <button id="delete" class="danger" disabled title="从衣柜删除选中的模型（会先问一次；可以选择把文件夹移到废纸篓）">删除…</button>
+    </footer>
+    <script type="module" src="./src/modelsWindow.ts"></script>
+  </body>
+</html>
