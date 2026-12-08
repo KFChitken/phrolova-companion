@@ -22,6 +22,7 @@ import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
 import type { SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState } from "../main/home";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
+import type { ModelsWindowState } from "../shared/wardrobe";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
@@ -171,8 +172,10 @@ const workshop = {
     setChest: (path: string, mode: ChestMode, strength: ChestStrength): Promise<WorkshopState["petChest"][string] | null> =>
         ipcRenderer.invoke("workshop:set-chest", path, mode, strength),
     saveSettings: (settings: WorkshopSettings): void => ipcRenderer.send("workshop:settings", settings),
-    /** 「打开其他 PMX…」: resolves to the picked path and the new model list, or null */
+    /** 「添加模型…」 (into the wardrobe): resolves to the picked path and the new model list, or null */
     pickModel: (): Promise<{ path: string; models: WorkshopState["models"] } | null> => ipcRenderer.invoke("workshop:pick-model"),
+    /** 「管理…」: the 管理模型 window (delete several, put under a game / character) */
+    manageModels: (): void => ipcRenderer.send("workshop:manage-models"),
     /** Open a .vpd / .vmd from anywhere */
     importFile: (): Promise<WorkshopFile | null> => ipcRenderer.invoke("workshop:import"),
     /** The bytes of a file that came with a motion (its camera, face file or music), or of picked music */
@@ -402,6 +405,21 @@ const api = {
     },
     onStatus: (cb: (status: PetStatus | null) => void): void => {
         ipcRenderer.on("status", (_e, status: PetStatus | null) => cb(status));
+    },
+
+    // ---- 管理模型 window ----
+    models: {
+        get: (): Promise<ModelsWindowState> => ipcRenderer.invoke("models:get"),
+        /** Asks first (a dialog); resolves to false when cancelled */
+        remove: (paths: string[]): Promise<boolean> => ipcRenderer.invoke("models:remove", paths),
+        /** Put models under a game / character by hand; null = work it out from their names again */
+        setGroup: (paths: string[], group: { game: string; character: string | null } | null): void => ipcRenderer.send("models:set-group", paths, group),
+        reveal: (path: string): void => ipcRenderer.send("models:reveal", path),
+        addFiles: (): Promise<void> => ipcRenderer.invoke("models:add-files"),
+        addFolder: (): Promise<void> => ipcRenderer.invoke("models:add-folder"),
+        onRefresh: (cb: () => void): void => {
+            ipcRenderer.on("models:refresh", () => cb());
+        }
     },
 
     // ---- hide-parts window ----

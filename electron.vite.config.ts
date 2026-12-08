@@ -19,13 +19,14 @@ export default defineConfig({
         optimizeDeps: { exclude: ["babylon-mmd", "@babylonjs/core", "@babylonjs/loaders", "@babylonjs/addons"] },
         build: {
             target: "esnext",
-            // Pages: the pet itself, the tuning panel, the hide-parts window, the chat history / chat settings windows,
+            // Pages: the pet itself, the tuning panel, the hide-parts window, 管理模型, the chat history / chat settings windows,
             // the speech bubble beside her head, her full-screen home, the workshop and the 「手机」 window
             rollupOptions: {
                 input: {
                     index: page("index"),
                     panel: page("panel"),
                     parts: page("parts"),
+                    models: page("models"),
                     chat: page("chat"),
                     bubble: page("bubble"),
                     home: page("home"),
