@@ -239,3 +239,36 @@ test("a study file is a room; its name drops .study", async () => {
     assert.deepEqual(h.rooms.map((r) => r.name), ["书房小样", "room"]);
     assert.equal(roomName("/a/b.study.json"), "b");
 });
+
+test("a visit to the study is remembered: how long you stayed and what she did", async () => {
+    const { isDeskActivity, noteVisitActivity, pauseVisit, resumeVisit, startVisit, visitActiveMs, visitEndText, visitStartText } = await import(
+        "../src/shared/study.ts"
+    );
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-08T21:00:00Z");
+    const v = startVisit("/a/书房小样.study.json", "书房小样", t0);
+    assert.equal(visitStartText(v), "对方打开了书房「书房小样」，你在书桌前。");
+    noteVisitActivity(v, "write", t0);
+    noteVisitActivity(v, "tea", t0 + 20 * MIN);
+    noteVisitActivity(v, "read", t0 + 20 * MIN + 15_000);
+    // swiped away for ten minutes: the study pauses, that time is not hers or yours
+    pauseVisit(v, t0 + 30 * MIN);
+    noteVisitActivity(v, "nap", t0 + 31 * MIN);
+    assert.equal(visitActiveMs(v, t0 + 40 * MIN), 30 * MIN);
+    resumeVisit(v, t0 + 40 * MIN);
+    noteVisitActivity(v, "read", t0 + 40 * MIN);
+    noteVisitActivity(v, "stretch", t0 + 45 * MIN);
+    noteVisitActivity(v, "write", t0 + 45 * MIN + 1000);
+    assert.equal(visitActiveMs(v, t0 + 47 * MIN), 37 * MIN);
+    assert.equal(
+        visitEndText(v, t0 + 47 * MIN),
+        "对方离开了书房「书房小样」，在书房陪你待了 37 分钟。你在书房里：写谱子约 22 分钟、看书约 15 分钟、喝茶。"
+    );
+    assert.equal(visitActiveMs(v, t0 + 60 * MIN), 37 * MIN, "ended: the time stops");
+    // nothing done yet: only how long
+    const short = startVisit("/a/b.study.json", "b", t0);
+    assert.equal(visitEndText(short, t0 + 90_000), "对方离开了书房「b」，在书房陪你待了 2 分钟。");
+    assert.equal(isDeskActivity("write"), true);
+    assert.equal(isDeskActivity("toString"), false);
+    assert.equal(isDeskActivity(3), false);
+});

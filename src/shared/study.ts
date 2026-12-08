@@ -470,6 +470,83 @@ export function studyPlaceText(sceneName: string, a: DeskActivity, mode: StudyMo
     return `${room}，${doing}`;
 }
 
+// ---------- a visit to the study, for her memory ----------
+// Written into the chat log as time you two spent together, so her diary keeps it even when nothing was said.
+
+/** A visit shorter than this (a peek in) is not written down */
+export const VISIT_MIN_MS = 60_000;
+/** Swiped to another desktop for this long, the visit is over; back sooner, it goes on */
+export const VISIT_AWAY_MS = 5 * 60_000;
+
+export interface StudyVisit {
+    /** The .study.json */
+    path: string;
+    name: string;
+    startedAt: number;
+    /** Time in the study before `since` (time away on another desktop does not count) */
+    activeMs: number;
+    /** Since when the time counts again; null while you are away */
+    since: number | null;
+    /** Its beginning has been written down */
+    logged: boolean;
+    current: { activity: DeskActivity; since: number } | null;
+    /** Milliseconds she spent on each thing */
+    spent: Partial<Record<DeskActivity, number>>;
+}
+
+export const isDeskActivity = (a: unknown): a is DeskActivity => typeof a === "string" && Object.hasOwn(DESK_ACTIVITIES, a);
+
+export function startVisit(path: string, name: string, now: number): StudyVisit {
+    return { path, name, startedAt: now, activeMs: 0, since: now, logged: false, current: null, spent: {} };
+}
+
+/** How long you have been in the study (time away not counted) */
+export function visitActiveMs(v: StudyVisit, now: number): number {
+    return v.activeMs + (v.since !== null ? Math.max(0, now - v.since) : 0);
+}
+
+function closeActivity(v: StudyVisit, now: number): void {
+    const c = v.current;
+    if (!c) return;
+    v.spent[c.activity] = (v.spent[c.activity] ?? 0) + Math.max(0, now - c.since);
+    v.current = null;
+}
+
+/** She started on something (ignored while you are away: the study is paused) */
+export function noteVisitActivity(v: StudyVisit, a: DeskActivity, now: number): void {
+    if (v.since === null) return;
+    closeActivity(v, now);
+    v.current = { activity: a, since: now };
+}
+
+/** You swiped to another desktop: the study pauses and the time stops counting */
+export function pauseVisit(v: StudyVisit, now: number): void {
+    if (v.since === null) return;
+    closeActivity(v, now);
+    v.activeMs += Math.max(0, now - v.since);
+    v.since = null;
+}
+
+export function resumeVisit(v: StudyVisit, now: number): void {
+    if (v.since === null) v.since = now;
+}
+
+const minutesOf = (ms: number): number => Math.max(1, Math.round(ms / 60_000));
+
+export function visitStartText(v: StudyVisit): string {
+    return `对方打开了书房「${v.name}」，你在书桌前。`;
+}
+
+/** The visit as one line: how long, and what she did (the longest first, minutes for the longer ones) */
+export function visitEndText(v: StudyVisit, now: number): string {
+    pauseVisit(v, now);
+    const did = (Object.entries(v.spent) as [DeskActivity, number][])
+        .filter(([, ms]) => ms >= 3000)
+        .sort((x, y) => y[1] - x[1])
+        .map(([a, ms]) => (ms >= 2 * 60_000 ? `${DESK_ACTIVITIES[a].label}约 ${minutesOf(ms)} 分钟` : DESK_ACTIVITIES[a].label));
+    return `对方离开了书房「${v.name}」，在书房陪你待了 ${minutesOf(v.activeMs)} 分钟。${did.length ? `你在书房里：${did.join("、")}。` : ""}`;
+}
+
 // ---------- studying together ----------
 
 export interface StudyClock {

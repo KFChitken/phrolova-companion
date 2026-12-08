@@ -255,6 +255,8 @@ const home = {
     /** The study (a room rendered ahead of time in Blender): its scene file and your settings for it */
     getStudy: (): Promise<StudyState | null> => ipcRenderer.invoke("home:get-study"),
     saveStudyPrefs: (prefs: StudyPrefs): void => ipcRenderer.send("home:save-study-prefs", prefs),
+    /** What she started doing at her desk (her memory of the visit says what she did) */
+    studyActivity: (activity: string): void => ipcRenderer.send("home:study-activity", activity),
     saveLayout: (layout: RoomLayout): void => ipcRenderer.send("home:save-layout", layout),
     /** Replaces the marked points, furniture and door with the room's own suggested layout, and reloads */
     useSuggested: (): void => ipcRenderer.send("home:use-suggested"),

@@ -261,6 +261,11 @@ export class ChatCore {
         return this.consolidating;
     }
 
+    /** Time spent together just ended (a study visit, a stretch of focus): fold it into memory once things go quiet */
+    noteTogether(): void {
+        this.resetIdle();
+    }
+
     /** Called when quitting: finish the current reply's log, then fold it into memory */
     async shutdown(timeoutMs = 20_000): Promise<void> {
         this.interrupt("manual");

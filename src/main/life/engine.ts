@@ -3,7 +3,7 @@
 // Electron side (notifications, the dimmer, the display) and the tests plug in the same way.
 import { readFileSync, writeFileSync } from "node:fs";
 
-import type { ChatEvent } from "../../shared/chat";
+import type { ChatEvent, TogetherKind } from "../../shared/chat";
 import {
     type BedtimeProposal,
     type LifeCommand,
@@ -36,8 +36,11 @@ export interface LifeOutputs {
     screenOff: () => void;
     /** Come over to the middle of the screen */
     comeOver: () => void;
-    /** A line in the chat log that her memory picks up ("last night you went to bed at …") */
-    logEvent: (text: string) => void;
+    /**
+     * A line in the chat log that her memory picks up ("last night you went to bed at …"). `together`: time you two
+     * spent together, kept even when nothing was said; `ended`: that time is over
+     */
+    logEvent: (text: string, together?: TogetherKind, ended?: boolean) => void;
     /** What the rights page shows changed */
     changed: () => void;
 }
@@ -85,6 +88,8 @@ interface PendingTurn {
 }
 
 const MIN = 60_000;
+/** A focus that ran out longer ago than this (the app was closed) is not written down as finished */
+const FOCUS_LOG_LATE_MS = 10 * MIN;
 /** You count as at the computer when you touched it this recently */
 const PRESENT_SEC = 120;
 /** A reminder you asked for waits this long for her to finish talking, then it goes out as a notification */
@@ -192,6 +197,10 @@ export class LifeEngine {
 
         // focus and sitting
         const br = this.breaks.tick({ now, idleSec: i.idleSec, sitMinutes: s.sitMinutes, meeting: i.meeting, busy: i.busy || spoke, night: this.bedtime.inWindow(now, s.bedtime) });
+        // a focus that ran its full time (not one that ran out long ago while the app was closed)
+        if (focusBefore && !this.breaks.state.focus && now.getTime() - focusBefore.until < FOCUS_LOG_LATE_MS) {
+            this.deps.out.logEvent(`对方专注满了 ${focusBefore.minutes} 分钟。`, "focus", true);
+        }
         if (br.focusEnded) {
             this.say({ reason: "break", kind: "focus_end", minutes: br.focusEnded.minutes }, false, {
                 kind: "break",
@@ -326,7 +335,7 @@ export class LifeEngine {
                     action: "rights"
                 });
             } else if (c.kind === "focus") {
-                this.breaks.startFocus(c.minutes, now);
+                this.logFocusStart(this.breaks.startFocus(c.minutes, now));
                 changed = true;
             } else if (c.kind === "skip_tonight") {
                 if (!s.bedtime.enabled) continue;
@@ -414,15 +423,24 @@ export class LifeEngine {
     }
 
     startFocus(minutes: number, now: Date): void {
-        this.breaks.startFocus(minutes, now);
+        this.logFocusStart(this.breaks.startFocus(minutes, now));
         this.save();
         this.deps.out.changed();
     }
 
-    endFocus(): void {
+    endFocus(now = new Date()): void {
+        const f = this.breaks.state.focus;
         if (!this.breaks.endFocus()) return;
+        if (f && now.getTime() < f.until) {
+            const done = Math.floor((now.getTime() - f.startedAt) / MIN);
+            this.deps.out.logEvent(`对方提前结束了专注：原定 ${f.minutes} 分钟，专注了${done < 1 ? "不到 1" : ` ${done}`} 分钟。`, "focus", true);
+        }
         this.save();
         this.deps.out.changed();
+    }
+
+    private logFocusStart(f: Focus): void {
+        this.deps.out.logEvent(`对方开始专注 ${f.minutes} 分钟，你陪着，不打扰。`, "focus");
     }
 
     removeReminder(id: string, now: Date): void {

@@ -115,6 +115,19 @@ export interface LogEntry {
     proactive?: boolean;
     /** Assistant only: links she shared in this reply (shown as cards under it) */
     links?: { title: string; url: string; source: string }[];
+    /** Event only: time you two spent together, which her memory keeps even when nothing was said */
+    together?: TogetherKind;
+}
+
+/** Time spent together: a visit to her study, a stretch of focus time she kept you company through */
+export type TogetherKind = "study" | "focus";
+
+/**
+ * Whether entries not yet in her memory are worth a call to fold them in: something you said, or time you spent
+ * together (her own lines and other events alone teach her nothing new)
+ */
+export function worthRemembering(entries: readonly LogEntry[]): boolean {
+    return entries.some((e) => e.role === "user" || (e.role === "event" && !!e.together));
 }
 
 export interface HistoryDay {

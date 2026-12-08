@@ -1713,7 +1713,8 @@ app.whenReady().then(() => {
         petBounds: () => (pet && !pet.isDestroyed() ? pet.getBounds() : null),
         wardrobeMenu,
         preload: join(here, "../preload/index.cjs"),
-        loadPage
+        loadPage,
+        logEvent: (text, together, ended) => chat?.logEvent(text, together, ended)
     });
     phone = setupPhone({
         getConfig: () => config,
@@ -1902,6 +1903,8 @@ app.on("will-quit", () => {
 let quitting = false;
 app.on("before-quit", (e) => {
     if (saveTimer) saveConfig(); // flush changes that are still waiting to be written
+    // the visit to her study goes into the chat log before the conversation is folded into her memory
+    home?.flushVisit();
     if (quitting || !chat) return;
     quitting = true;
     e.preventDefault();

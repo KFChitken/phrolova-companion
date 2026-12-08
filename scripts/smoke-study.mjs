@@ -5,17 +5,20 @@
 //   her hand and goes back to where it was; writing: the pen is in her hand, and the chat knows what she is doing
 //   focus time started from the study's timer (her life engine's focus): the clock and the chat know; 结束 ends it
 //   her light comes from the scene's own lamp; 出门 closes the window
+//   her memory: the visit (how long, what she did at her desk) and the focus time go into the chat log as time spent
+//   together (PHROLOVA_STUDY_VISIT_MS shortens the minute a visit needs to count)
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { makeTestStudy, TEST_STUDY } from "./make-test-study.mjs";
 
-export async function studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, shots }) {
+export async function studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, shots, userData }) {
     const studyPath = makeTestStudy(join(work, "study"));
     writeFileSync(
         configPath,
         JSON.stringify({ models: [{ name: "测试模型（有腿）", path: modelPath }], currentModel: modelPath, home: { rooms: [{ name: "测试书房", path: studyPath }], currentRoom: studyPath } }, null, 2)
     );
-    const run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    const run = await launch({ PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STUDY_VISIT_MS: "2000" });
     const hooks = (fn) => run.app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
     const opened = run.app.waitForEvent("window");
     await hooks("h.home.open()");
@@ -136,6 +139,29 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     const closed = page.waitForEvent("close", { timeout: 40_000 });
     await page.locator("#btn-out").click();
     await closed;
+
+    // her memory of it: the chat log has the visit and the focus time as time spent together
+    if (userData) {
+        await sleep(500);
+        const logDir = join(userData, "弗洛洛的记忆", "聊天记录");
+        const together = (existsSync(logDir) ? readdirSync(logDir) : [])
+            .filter((f) => f.endsWith(".jsonl"))
+            .sort()
+            .flatMap((f) => readFileSync(join(logDir, f), "utf8").split("\n"))
+            .filter((l) => l.trim())
+            .map((l) => JSON.parse(l))
+            .filter((e) => e.role === "event" && e.together);
+        const study = together.filter((e) => e.together === "study").slice(-2);
+        const focusLog = together.filter((e) => e.together === "focus").slice(-2);
+        check(
+            study.length === 2 && study[0].text.startsWith("对方打开了书房") && study[1].text.startsWith("对方离开了书房") && /写谱子|看书|喝茶/.test(study[1].text),
+            `her memory gets the visit and what she did at her desk (${study.map((e) => e.text).join(" / ")})`
+        );
+        check(
+            focusLog.length === 2 && focusLog[0].text.startsWith("对方开始专注") && focusLog[1].text.startsWith("对方提前结束了专注"),
+            `her memory gets the focus time, started and ended early (${focusLog.map((e) => e.text).join(" / ")})`
+        );
+    }
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 }

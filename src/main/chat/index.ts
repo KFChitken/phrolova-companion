@@ -12,7 +12,9 @@ import {
     type InterruptReason,
     type LogEntry,
     type Playback,
-    type SendMeta
+    type SendMeta,
+    type TogetherKind,
+    worthRemembering
 } from "../../shared/chat";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
 import { type LifeFeature, setupLife } from "../life";
@@ -70,6 +72,11 @@ export interface ChatFeature {
     shutdown: () => Promise<void>;
     /** Her rights: bedtime, promises, focus time (the phone listens to `life.onNotice`) */
     life: LifeFeature;
+    /**
+     * A line in the chat log that her memory picks up. `together`: time you two spent together (kept even when
+     * nothing was said); `ended`: that time is over, so it is folded into her memory once things go quiet
+     */
+    logEvent: (text: string, together?: TogetherKind, ended?: boolean) => void;
     /** Tests (PHROLOVA_FAKE_CHAT=1 only): what she answers next, and the requests the fake model got */
     test: { script: (replies: string[]) => void; requests: () => unknown[] };
 }
@@ -173,6 +180,16 @@ export function setupChat(host: ChatHost): ChatFeature {
     });
     core.init();
 
+    /** A line in the chat log for her memory; time together that just ended is folded in once things go quiet */
+    function logEvent(text: string, together?: TogetherKind, ended = false): void {
+        try {
+            memory.appendLog({ t: new Date().toISOString(), role: "event", text, ...(together ? { together } : {}) });
+        } catch (err) {
+            console.warn(`[记忆] 写聊天记录失败：${(err as Error).message}`);
+        }
+        if (together && ended) core.noteTogether();
+    }
+
     life = setupLife({
         getConfig: host.getConfig,
         saveConfig: host.saveConfig,
@@ -186,13 +203,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         interrupt: () => core.interrupt("manual"),
         voice: () => host.voice?.() ?? null,
         mark: (m) => bubble.mark(m),
-        logEvent: (text) => {
-            try {
-                memory.appendLog({ t: new Date().toISOString(), role: "event", text });
-            } catch (err) {
-                console.warn(`[权利] 写聊天记录失败：${(err as Error).message}`);
-            }
-        },
+        logEvent,
         openRights: () => openWindow("rights"),
         openEyes: () => openWindow("eyes"),
         showPet: host.showPet,
@@ -397,7 +408,7 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     // A conversation from last time that was never folded into memory (the app quit too fast, or crashed)
     const startupConsolidation = setTimeout(() => {
-        if (!core.busy() && memory.unconsolidated().some((e) => e.role === "user")) void core.consolidateNow();
+        if (!core.busy() && worthRemembering(memory.unconsolidated())) void core.consolidateNow();
     }, 20_000);
 
     registerHotkey();
@@ -421,6 +432,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         openInput,
         bridge,
         life,
+        logEvent,
         test: {
             script: (replies) => void fakeProvider?.replies.splice(0, fakeProvider.replies.length, ...replies),
             requests: () => fakeProvider?.requests ?? []
