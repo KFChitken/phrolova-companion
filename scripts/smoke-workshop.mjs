@@ -1437,7 +1437,7 @@ export async function playEditSmoke(t, ws, { click, sleep }) {
                 tweak: { ...a.tweak.morphs },
                 moved: a.tweak.moved,
                 place: { ...a.member.place },
-                surprise: morph.getMorphWeight("惊"),
+                surprise: morph.getMorphWeight("困る"),
                 ah: morph.getMorphWeight("あ"),
                 camera: w.media.camera?.name ?? null,
                 keys: a.member.timeline.keys.length,
@@ -1466,10 +1466,10 @@ export async function playEditSmoke(t, ws, { click, sleep }) {
     check(s.file === "边播边调" && s.banner.includes("正在播「边播边调」"), `a dance on her: the face tab says changes go on top of it (${s.banner.slice(0, 30)}…)`);
 
     // a face slider while it plays: on top of the dance, not into her pose
-    await slide("惊", 0.7);
+    await slide("困る", 0.7);
     await sleep(800);
     s = await live();
-    check(Math.abs((s.tweak["惊"] ?? 0) - 0.7) < 0.05 && Math.abs(s.surprise - (s.tweak["惊"] ?? 0)) < 0.02, `「惊」 set while she dances shows on her (${s.surprise.toFixed(2)})`);
+    check(Math.abs((s.tweak["困る"] ?? 0) - 0.7) < 0.05 && Math.abs(s.surprise - (s.tweak["困る"] ?? 0)) < 0.02, `「困る」 set while she dances shows on her (${s.surprise.toFixed(2)})`);
     check(s.file === "边播边调", "…and the dance keeps playing");
     if (t.shots) await ws.screenshot({ path: join(t.shots, "workshop-play-edit-face.png") });
     // an expression the dance itself moves (あ, from its face file): the slider wins
@@ -1508,7 +1508,7 @@ export async function playEditSmoke(t, ws, { click, sleep }) {
     await sleep(1200);
     const keptFile = join(motions, "边播边调 调整.json");
     const kept = existsSync(keptFile) ? JSON.parse(readFileSync(keptFile, "utf8")) : null;
-    check(kept?.kind === "tweak" && Math.abs((kept.morphs?.["惊"] ?? 0) - 0.7) < 0.05 && kept.place?.x === 6 && kept.place?.yaw === 30, `「存进这个动作」 keeps it beside the file (${JSON.stringify(kept?.morphs)})`);
+    check(kept?.kind === "tweak" && Math.abs((kept.morphs?.["困る"] ?? 0) - 0.7) < 0.05 && kept.place?.x === 6 && kept.place?.yaw === 30, `「存进这个动作」 keeps it beside the file (${JSON.stringify(kept?.morphs)})`);
     check(readFileSync(join(motions, "边播边调.vmd")).equals(dancerVmd(0)), "…the motion's file is not changed");
     check((await ws.locator('.lib-item[data-file="边播边调 调整.json"]').count()) === 0, "…and the kept file is not listed");
 
@@ -1524,7 +1524,7 @@ export async function playEditSmoke(t, ws, { click, sleep }) {
     await click(ws.locator('.lib-item[data-file="边播边调.vmd"]'));
     await sleep(2500);
     s = await live();
-    check(Math.abs((s.tweak["惊"] ?? 0) - 0.7) < 0.05 && s.place.x === 6 && s.place.yaw === 30, `opened again, what was kept comes back (惊 ${s.tweak["惊"]}, x ${s.place.x})`);
+    check(Math.abs((s.tweak["困る"] ?? 0) - 0.7) < 0.05 && s.place.x === 6 && s.place.yaw === 30, `opened again, what was kept comes back (困る ${s.tweak["困る"]}, x ${s.place.x})`);
 
     // ---- 还原 ----
     await click(ws.locator("#reset-all"));
@@ -1536,7 +1536,7 @@ export async function playEditSmoke(t, ws, { click, sleep }) {
     await click(ws.locator("#toast button", { hasText: "撤销" }));
     await sleep(2500);
     s = await live();
-    check(s.file === "边播边调" && s.camera === "边播边调 镜头" && Math.abs((s.tweak["惊"] ?? 0) - 0.7) < 0.05, `撤销「还原」: the dance, its camera and the changes on top come back (${s.file}, ${s.camera})`);
+    check(s.file === "边播边调" && s.camera === "边播边调 镜头" && Math.abs((s.tweak["困る"] ?? 0) - 0.7) < 0.05, `撤销「还原」: the dance, its camera and the changes on top come back (${s.file}, ${s.camera})`);
     // ⌘Z right after 还原 undoes it too
     await click(ws.locator("#reset-all"));
     await sleep(1200);
