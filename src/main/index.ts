@@ -1614,7 +1614,12 @@ app.whenReady().then(() => {
         quiet: () => !!chat && (chat.life.focusing() || chat.life.meeting()),
         workshopDir: () => workshop?.libraryDir() ?? join(app.getPath("documents"), "弗洛洛工坊"),
         refit: () => applyFit(),
-        reloadPet
+        reloadPet,
+        feet: () => {
+            if (!pet || pet.isDestroyed()) return null;
+            const b = pet.getBounds();
+            return { x: b.x + b.width / 2, y: b.y + b.height * metrics.footRatio, workArea: screen.getDisplayMatching(b).workArea };
+        }
     });
     createPetWindow();
     createTray();
