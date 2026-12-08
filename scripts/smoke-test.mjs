@@ -1297,7 +1297,10 @@ try {
     check(!(await history.locator("#log").innerText()).includes("去查="), "her look-up tag never shows in the chat");
     await history.waitForFunction((n) => document.querySelectorAll(".link-card").length > n, cardsBefore, { timeout: 30_000 }).catch(() => undefined);
     const lookCard = await history.locator(".link-card").last().innerText();
-    check(lookCard.includes("玩家热议弗洛洛的强度") && (await history.locator("#log").innerText()).includes("他们懂什么"), `she comes back from looking it up and tells you, with the link (${lookCard.replace(/\n/g, " ")})`);
+    // the card comes with her first sentence; the rest follows a moment later
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("他们懂什么"), null, { timeout: 15_000 }).catch(() => undefined);
+    const lookLog = await history.locator("#log").innerText();
+    check(lookCard.includes("玩家热议弗洛洛的强度") && lookLog.includes("他们懂什么"), `she comes back from looking it up and tells you, with the link (${lookCard.replace(/\n/g, " ")} | ${lookLog.slice(-80).replace(/\n/g, " ")})`);
     const selfView = join(userData, "弗洛洛的记忆", "别人眼里的我.md");
     check(existsSync(selfView) && readFileSync(selfView, "utf8").includes("可笑。"), "what she makes of how others see her is kept in 别人眼里的我.md");
     await rights.waitForFunction(() => document.getElementById("lookup-note")?.textContent?.includes("今天查了 1 次"), null, { timeout: 5000 }).catch(() => undefined);
