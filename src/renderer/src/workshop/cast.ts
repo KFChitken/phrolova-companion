@@ -14,7 +14,7 @@ import { cleanPartChoice } from "../../../shared/parts";
 import { clonePose, emptyPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
-import { displayName, groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
+import { displayName, groupByGame, groupTitle } from "../../../shared/wardrobe";
 import { type CastMember, newCastMember, type SavedTweak, type WorkshopSettings, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
 import type { EditorState, PoseEditor } from "./editor";
@@ -77,7 +77,7 @@ export interface CastDeps {
     petArmPose: (path: string) => ArmPose | null;
     /** What moves a model's chest (shared with the pet) */
     petChest: (path: string) => { mode: ChestMode; strength: ChestStrength };
-    /** 「打开其他 PMX…」: a model from anywhere (null: cancelled) */
+    /** 「添加模型…」: a model from anywhere, into the wardrobe (null: cancelled) */
     pickModel: () => Promise<string | null>;
     /** Before her model goes: stop whatever plays on her */
     forget: (a: Actor) => void;
@@ -503,10 +503,10 @@ export class Cast {
             });
             return b;
         };
-        // grouped like the wardrobe menu: Phrolova first, then each Snowbreak character, then the rest
-        const groups = groupWardrobe(this.deps.models());
+        // grouped like the wardrobe menu: by game (鸣潮 first), then character (弗洛洛 first)
+        const groups = groupByGame(this.deps.models());
         const items: HTMLElement[] = [];
-        const section = (title: string, list: (typeof groups)["others"]): void => {
+        const section = (title: string, list: (typeof groups)[number]["characters"][number]["items"]): void => {
             if (!list.length) return;
             items.push(el("div", { cls: "ctx-head", textContent: title }));
             for (const { item: m, label } of list) {
@@ -515,14 +515,12 @@ export class Cast {
                 items.push(b);
             }
         };
-        section(PHROLOVA, groups.phrolova);
-        for (const g of groups.snowbreak) section(g.character, g.items);
-        section("其他", groups.others);
+        for (const g of groups) for (const c of g.characters) section(groupTitle(g.game, c.character), c.items);
         const menu = el(
             "div",
             { cls: "ctx-menu", id: "cast-menu" },
             ...items,
-            entry("打开其他 PMX…", async () => {
+            entry("添加模型…", async () => {
                 const path = await this.deps.pickModel();
                 if (path) await this.add(path);
             })

@@ -168,3 +168,56 @@ export function trashBlockReason(folder: string, opts: { home: string; otherFile
     if (inside) return `这个文件夹里还有别的模型或动作（${split(inside).pop()}），一起扔会把它也扔掉`;
     return null;
 }
+
+/** Several models leaving the wardrobe together: which folders may go to the Trash, and why the others may not */
+export interface TrashPlan {
+    /** Folders to move (each once; one inside another that goes is left to it) */
+    folders: string[];
+    /** Models whose folder stays, with the reason */
+    blocked: { path: string; reason: string }[];
+}
+
+/**
+ * The Trash plan for removing `paths` together: a folder may go when nothing in it stays behind (models that stay in
+ * the wardrobe, the idle motion, other model / motion files that are not among `paths`) and trashBlockReason allows it.
+ * Two of the models in one folder: the folder goes once. `filesInside` lists the PMX / PMD / VMD files below a folder,
+ * or null when it is too big or too deep to be one model's folder.
+ */
+export function planTrash(
+    paths: string[],
+    opts: {
+        staying: string[];
+        home: string;
+        ignoreCase?: boolean;
+        dirname: (p: string) => string;
+        exists: (p: string) => boolean;
+        filesInside: (folder: string) => string[] | null;
+    }
+): TrashPlan {
+    const ic = opts.ignoreCase ?? false;
+    const key = (p: string): string => split(p, ic).join("/");
+    const leaving = new Set(paths.map(key));
+    const ok: string[] = [];
+    const blocked: { path: string; reason: string }[] = [];
+    for (const path of paths) {
+        const folder = opts.dirname(path);
+        let reason: string | null;
+        if (!opts.exists(folder)) reason = "文件夹已经不在了";
+        else {
+            const files = opts.filesInside(folder);
+            if (!files) reason = "文件夹里东西太多，不像是单独一个模型的文件夹";
+            else {
+                const otherFiles = [...opts.staying.filter((p) => !leaving.has(key(p))), ...files.filter((f) => !leaving.has(key(f)))];
+                reason = trashBlockReason(folder, { home: opts.home, otherFiles, ignoreCase: ic });
+            }
+        }
+        if (reason) blocked.push({ path, reason });
+        else if (!ok.some((f) => key(f) === key(folder))) ok.push(folder);
+    }
+    const inside = (a: string, b: string): boolean => {
+        const pa = split(a, ic);
+        const pb = split(b, ic);
+        return pa.length > pb.length && startsWith(pa, pb);
+    };
+    return { folders: ok.filter((f) => !ok.some((g) => g !== f && inside(f, g))), blocked };
+}

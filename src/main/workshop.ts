@@ -7,7 +7,8 @@ import { basename, delimiter, dirname, extname, join, relative, resolve, sep } f
 
 import { isChestMode, isChestStrength, type ChestMode, type ChestStrength } from "../shared/chest";
 import { type ComboOwnFile, mapLinks, normalizeCombo, type OpenedCombo } from "../shared/combo";
-import { type AppConfig, type ArmPose, armPoseFor, chestFor } from "../shared/config";
+import { type AppConfig, type ArmPose, armPoseFor, chestFor, type ModelEntry } from "../shared/config";
+import type { ModelPlace } from "../shared/wardrobe";
 import type { FolderParts } from "../shared/dancers";
 import { type BundleRole, normalizeRole, type ProjectScan } from "../shared/bundle";
 import {
@@ -57,14 +58,20 @@ export interface WorkshopDeps {
     getConfig: () => AppConfig;
     /** Save what moves a model's chest (shared with the pet, which reloads if it wears that model) */
     setChest: (path: string, choice: { mode: ChestMode; strength: ChestStrength }) => void;
+    /** Models into the wardrobe (the pet and the workshop share it); returns the ones that were new */
+    addModels: (paths: string[]) => string[];
+    /** Which game and character a wardrobe model goes under */
+    placeOf: (m: ModelEntry) => ModelPlace;
+    /** Opens the 「管理模型」 window */
+    manageModels: (near: BrowserWindow | null) => void;
     preload: string;
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
 }
 
 export interface Workshop {
     open: () => void;
-    /** Folders of models opened only in the workshop (the model loader may read them) */
-    extraRoots: () => string[];
+    /** Models of the people on the stage (as last saved) */
+    onStage: () => string[];
     /** The wardrobe changed: refresh the model list */
     modelsChanged: () => void;
     /** Tests: the window, if open */
@@ -136,14 +143,18 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     const openDialog = (opts: Electron.OpenDialogOptions): Promise<Electron.OpenDialogReturnValue> =>
         win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts);
 
+    // Models opened here used to stay out of the wardrobe (「只在工坊」); now every model is the pet's and the
+    // workshop's alike, so the ones kept here join the wardrobe once, all of them (one whose file is gone shows
+    // 「找不到文件」 there, to be deleted by hand)
+    if (settings.extraModels.length) {
+        deps.addModels(settings.extraModels);
+        settings.extraModels = [];
+        save();
+    }
+
+    /** The wardrobe: the pet's models are the workshop's too */
     function models(): WorkshopState["models"] {
-        const config = deps.getConfig();
-        const list = config.models.map((m) => ({ name: m.name, path: m.path, inWardrobe: true, missing: !existsSync(m.path) }));
-        for (const path of settings.extraModels) {
-            if (list.some((m) => m.path === path)) continue;
-            list.push({ name: basename(path, extname(path)), path, inWardrobe: false, missing: !existsSync(path) });
-        }
-        return list;
+        return deps.getConfig().models.map((m) => ({ name: m.name, path: m.path, missing: !existsSync(m.path), place: deps.placeOf(m) }));
     }
 
     function state(): WorkshopState {
@@ -151,7 +162,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const petArmPose: Record<string, ArmPose> = {};
         const petChest: WorkshopState["petChest"] = {};
         for (const m of models()) {
-            petArmPose[m.path] = armPoseFor(config, m.inWardrobe ? m.path : null);
+            petArmPose[m.path] = armPoseFor(config, m.path);
             petChest[m.path] = chestFor(config, m.path);
         }
         return {
@@ -308,23 +319,24 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     });
     ipcMain.on("workshop:settings", (_e, raw: unknown) => {
         const next = normalizeWorkshop(raw);
-        // the window cannot add folders the model loader may read: keep the main process's own list
-        next.extraModels = settings.extraModels;
+        // (models come only from the wardrobe now: nothing the window says adds one)
+        next.extraModels = [];
         settings = next;
         saveSoon();
     });
+    /** 「添加模型…」: into the wardrobe (she keeps what she wears on the desktop), and onto the stage */
     ipcMain.handle("workshop:pick-model", async () => {
         const r = await openDialog({
-            title: "在工坊里打开 PMX 模型（不加进衣柜）",
+            title: "添加 PMX 模型（桌宠和工坊都能用）",
             filters: [{ name: "MMD 模型", extensions: ["pmx", "pmd"] }],
             properties: ["openFile"]
         });
         const path = r.canceled ? null : (r.filePaths[0] ?? null);
-        if (!path) return null;
-        settings.extraModels = [path, ...settings.extraModels.filter((p) => p !== path)].slice(0, 8);
-        saveSoon();
+        if (!path || !/\.(pmx|pmd)$/i.test(path)) return null;
+        deps.addModels([path]);
         return { path, models: models() };
     });
+    ipcMain.on("workshop:manage-models", () => deps.manageModels(win));
     ipcMain.handle("workshop:import", async (): Promise<WorkshopFile | null> => {
         const r = await openDialog({
             title: "打开 MMD 姿势或动作",
@@ -602,20 +614,15 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const found = readCombo(root, rel);
         if (!found) return null;
         const missing: string[] = [];
-        const wardrobe = new Set(deps.getConfig().models.map((m) => m.path));
-        let modelsChanged = false;
         const people = found.combo.people.filter((p) => {
             const ok = /\.(pmx|pmd)$/i.test(p.model) && existsSync(p.model);
             if (!ok) missing.push(`模型「${basename(p.model, extname(p.model))}」`);
-            else if (!wardrobe.has(p.model) && !settings.extraModels.includes(p.model)) {
-                // a model opened only in the workshop when the combo was saved: readable again, as if picked
-                settings.extraModels = [p.model, ...settings.extraModels].slice(0, 16);
-                modelsChanged = true;
-            }
             return ok;
         });
         if (!people.length) return { name: found.name, combo: { ...found.combo, people: [] }, files: [], missing, models: null };
-        if (modelsChanged) saveSoon();
+        // a model the combo was saved with that is not in the wardrobe (taken out since, or kept by the workshop
+        // alone back then) comes back into it, as if added
+        const modelsChanged = deps.addModels(people.map((p) => p.model)).length > 0;
         const combo = mapLinks({ ...found.combo, people, selected: Math.min(found.combo.selected, people.length - 1) }, (link, role) => {
             const file = fileOfSpot(root, link.at, LINK_EXTS[role]);
             if (!file) {
@@ -735,7 +742,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
 
     return {
         open,
-        extraRoots: () => settings.extraModels.map((p) => resolve(dirname(p))),
+        onStage: () => settings.cast.map((m) => m.path),
         modelsChanged: () => win?.webContents.send("workshop:models", models()),
         window: () => win,
         libraryDir

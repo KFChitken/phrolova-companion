@@ -23,6 +23,7 @@ import {
     type ModelEntry,
     type ModelSettings,
     normalizeChatSettings,
+    normalizeModelEntry,
     type PanelState,
     partChoiceFor,
     type PetStatus,
@@ -35,7 +36,7 @@ import {
 import { extentChanged, fitPetWindow, footRatioOf, isModelExtent, type ModelExtent, type PetFrame, withRoom } from "../shared/fit";
 import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
-import { cleanPartChoice, type ModelParts, type PartsWindowState, trashBlockReason } from "../shared/parts";
+import { cleanPartChoice, type ModelParts, type PartsWindowState, planTrash, type TrashPlan } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
 import { normalizeIdle } from "../shared/idle";
 import { normalizeLife } from "../shared/life";
@@ -46,8 +47,9 @@ import { voiceMenu } from "./voice/menu";
 import { VoiceService } from "./voice/service";
 import { WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
-import { scanModels } from "./modelScan";
-import { displayName, groupWardrobe } from "../shared/wardrobe";
+import { readModelInfo, scanModels } from "./modelScan";
+import { setupModelsWindow, type ModelsWindow } from "./modelsWindow";
+import { displayName, gameChoices, groupByGame, type ModelPlace, type ModelsWindowState, placeOf } from "../shared/wardrobe";
 
 // Tests: keep the config in a throwaway folder instead of the real one
 if (process.env["PHROLOVA_USER_DATA"]) app.setPath("userData", process.env["PHROLOVA_USER_DATA"]);
@@ -86,9 +88,15 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     }
     const modelExtents: Record<string, ModelExtent> = {};
     for (const [path, extent] of Object.entries(raw.modelExtents ?? {})) if (isModelExtent(extent)) modelExtents[path] = extent;
+    const models: ModelEntry[] = [];
+    for (const m of Array.isArray(raw.models) ? raw.models : []) {
+        const entry = normalizeModelEntry(m);
+        if (entry && !models.some((x) => x.path === entry.path)) models.push(entry);
+    }
     const merged = {
         ...DEFAULT_CONFIG,
         ...rest,
+        models,
         armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) },
         modelSettings,
         modelExtents,
@@ -127,6 +135,7 @@ function saveConfig(): void {
     lastWritten = JSON.stringify(config, null, 2);
     writeFileSync(configPath(), lastWritten, "utf8");
     workshop?.modelsChanged();
+    modelsWin?.refresh();
 }
 
 /** Sliders fire many changes; write the file once they pause for 300 ms */
@@ -263,7 +272,7 @@ protocol.registerSchemesAsPrivileged([
 
 function allowedRoots(): string[] {
     const paths = [...config.models.map((m) => m.path), config.idleMotion].filter((p): p is string => !!p);
-    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? []), ...(workshop?.extraRoots() ?? []), ...(idle?.roots() ?? [])];
+    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? []), ...(idle?.roots() ?? [])];
 }
 
 function registerLocalProtocol(): void {
@@ -1115,6 +1124,37 @@ async function pickModel(): Promise<void> {
     reloadPet();
 }
 
+/**
+ * Model files into the wardrobe (the workshop's 「添加模型…」, a combo that names a model, models the workshop used to
+ * keep for itself); what she wears does not change unless she wore nothing. Returns the ones that were new.
+ */
+function addModelFiles(paths: string[]): string[] {
+    const added: string[] = [];
+    for (const path of paths) {
+        if (!/\.(pmx|pmd)$/i.test(path) || config.models.some((m) => m.path === path) || added.includes(path)) continue;
+        config.models.push({ name: displayName(path), path });
+        added.push(path);
+    }
+    if (!added.length) return added;
+    // she wore nothing: the first of them that is there
+    const wear = config.currentModel ? null : (added.find((p) => existsSync(p)) ?? null);
+    if (wear) config.currentModel = wear;
+    saveConfig();
+    if (wear) reloadPet();
+    return added;
+}
+
+/** 「添加模型…」 in the 管理模型 window: one or more files, she keeps what she wears */
+async function pickModelFiles(win?: BrowserWindow): Promise<void> {
+    const opts: Electron.OpenDialogOptions = {
+        title: "添加 PMX 模型（桌宠和工坊都能用）",
+        filters: [{ name: "MMD 模型", extensions: ["pmx", "pmd"] }],
+        properties: ["openFile", "multiSelections"]
+    };
+    const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (!r.canceled) addModelFiles(r.filePaths);
+}
+
 /** Adds every model in the chosen folders and the folders inside them; what she wears does not change */
 function addModelsFrom(roots: string[]): { added: string[]; already: number; duplicates: string[] } {
     const known = config.models.map((m) => m.path);
@@ -1136,22 +1176,24 @@ function addModelsFrom(roots: string[]): { added: string[]; already: number; dup
     return { added, already, duplicates };
 }
 
-async function pickModelFolder(): Promise<void> {
-    const r = await dialog.showOpenDialog({
+async function pickModelFolder(win?: BrowserWindow): Promise<void> {
+    const opts: Electron.OpenDialogOptions = {
         title: "选择放模型的文件夹（里面的子文件夹也会找）",
         buttonLabel: "添加里面的全部模型",
         properties: ["openDirectory", "multiSelections"]
-    });
+    };
+    const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     if (r.canceled || r.filePaths.length === 0) return;
     const wasEmpty = !config.currentModel;
     const { added, already, duplicates } = addModelsFrom(r.filePaths);
     if (wasEmpty && config.currentModel) reloadPet();
     const lines = [
-        added.length ? `新加了 ${added.length} 套模型，在「衣柜」里按角色分好了。` : "没有找到新的模型。",
+        added.length ? `新加了 ${added.length} 套模型，在「衣柜」里按游戏和角色分好了。` : "没有找到新的模型。",
         already ? `${already} 套本来就在衣柜里。` : "",
         duplicates.length ? `${duplicates.length} 个文件和别的模型一模一样（同一个模型解压了两次），没有重复加。` : ""
     ].filter(Boolean);
-    await dialog.showMessageBox({ type: "info", message: lines[0]!, detail: lines.slice(1).join("\n") || undefined, buttons: ["好"] });
+    const box: Electron.MessageBoxOptions = { type: "info", message: lines[0]!, detail: lines.slice(1).join("\n") || undefined, buttons: ["好"] };
+    await (win ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box));
 }
 
 function setSize(preset: SizePreset): void {
@@ -1170,27 +1212,16 @@ function wear(path: string): void {
 
 /** Remove a model from the wardrobe; the files on disk are left alone */
 function applyRemoveModel(path: string): void {
+    applyRemoveModels([path]);
+}
+
+/** Remove models from the wardrobe (with their own settings); the files on disk are left alone */
+function applyRemoveModels(paths: string[]): void {
     const wasWearing = config.currentModel;
-    config = removeModel(config, path);
+    for (const p of paths) config = removeModel(config, p);
     saveConfig();
     if (config.currentModel !== wasWearing) reloadPet();
     else panel?.webContents.send("panel:refresh");
-}
-
-/**
- * Why the model's folder must not go to the Trash together with it (big folders, folders shared with other wardrobe
- * models or the idle motion), or null if it may. `others` = every other file the app still uses.
- */
-function trashBlock(modelPath: string): string | null {
-    const folder = dirname(modelPath);
-    if (!existsSync(folder)) return "文件夹已经不在了";
-    const others = config.models.filter((m) => m.path !== modelPath).map((m) => m.path);
-    if (config.idleMotion) others.push(config.idleMotion);
-    const files = modelFilesInside(folder);
-    if (!files) return "文件夹里东西太多，不像是单独一个模型的文件夹";
-    const key = (p: string): string => (process.platform === "linux" ? p : p.toLowerCase()).normalize("NFC");
-    others.push(...files.filter((p) => key(p) !== key(modelPath)));
-    return trashBlockReason(folder, { home: app.getPath("home"), otherFiles: others, ignoreCase: process.platform !== "linux" });
 }
 
 /**
@@ -1218,82 +1249,166 @@ function modelFilesInside(folder: string): string[] | null {
 }
 
 /**
- * Remove a model from the wardrobe and, if asked, move its folder to the Trash (never deleted for good: it can be put
- * back from the Trash). Returns why the folder was not moved, or null.
+ * Which folders may go to the Trash when `paths` all leave the wardrobe together, and why the others may not (big
+ * folders, folders shared with models that stay or with the idle motion, system folders).
  */
-async function removeModelAndTrash(path: string, trash: boolean): Promise<string | null> {
-    applyRemoveModel(path);
-    if (!trash) return null;
-    // checked again after removing, in case the wardrobe changed while the dialog was open
-    const block = trashBlock(path);
-    if (block) return block;
-    try {
-        await shell.trashItem(dirname(path));
-        return null;
-    } catch (err) {
-        return (err as Error).message || String(err);
-    }
+function trashPlan(paths: string[]): TrashPlan {
+    const staying = config.models.map((m) => m.path);
+    if (config.idleMotion) staying.push(config.idleMotion);
+    return planTrash(paths, {
+        staying,
+        home: app.getPath("home"),
+        ignoreCase: process.platform !== "linux",
+        dirname,
+        exists: existsSync,
+        filesInside: modelFilesInside
+    });
 }
 
-/** The "remove from wardrobe" dialog; the Trash option is offered only when trashBlock allows it, and starts unticked */
-function removeDialogOptions(model: { name: string; path: string }): Electron.MessageBoxOptions & { block: string | null } {
-    const wearing = model.path === config.currentModel;
-    const folder = dirname(model.path);
-    const block = trashBlock(model.path);
+/**
+ * Why the model's folder must not go to the Trash together with it (big folders, folders shared with other wardrobe
+ * models or the idle motion), or null if it may.
+ */
+function trashBlock(modelPath: string): string | null {
+    return trashPlan([modelPath]).blocked[0]?.reason ?? null;
+}
+
+/**
+ * Remove models from the wardrobe and, if asked, move their folders to the Trash (never deleted for good: they can be
+ * put back from the Trash). Returns what could not go to the Trash and why.
+ */
+async function removeModelsAndTrash(paths: string[], trash: boolean): Promise<{ trashed: string[]; kept: { path: string; reason: string }[] }> {
+    // which folders may go is worked out before they leave, and checked again after (the wardrobe may have changed
+    // while the dialog was open)
+    applyRemoveModels(paths);
+    if (!trash) return { trashed: [], kept: [] };
+    const plan = trashPlan(paths);
+    const trashed: string[] = [];
+    const kept = [...plan.blocked];
+    for (const folder of plan.folders) {
+        try {
+            await shell.trashItem(folder);
+            trashed.push(folder);
+        } catch (err) {
+            kept.push({ path: folder, reason: (err as Error).message || String(err) });
+        }
+    }
+    return { trashed, kept };
+}
+
+/** One model: why its folder was not moved, or null */
+async function removeModelAndTrash(path: string, trash: boolean): Promise<string | null> {
+    const r = await removeModelsAndTrash([path], trash);
+    return r.kept[0]?.reason ?? null;
+}
+
+const modelName = (path: string): string => config.models.find((m) => m.path === path)?.name ?? basename(path);
+
+/**
+ * The delete dialog for one or more models: what goes, what changes for the pet and the workshop, and a Trash
+ * option (unticked) for the folders that may go.
+ */
+function removeModelsDialogOptions(paths: string[]): Electron.MessageBoxOptions & { plan: TrashPlan } {
+    const plan = trashPlan(paths);
+    const names = paths.map(modelName);
+    const one = paths.length === 1;
+    const list = (xs: string[], max: number): string => xs.slice(0, max).map((x) => `· ${x}`).join("\n") + (xs.length > max ? `\n……还有 ${xs.length - max} 个` : "");
+    const wearing = paths.find((p) => p === config.currentModel);
+    const stage = workshop?.onStage() ?? [];
+    const leavingStage = paths.filter((p) => stage.includes(p)).map(modelName);
+    const lines: string[] = [];
+    if (!one) lines.push(list(names, 12), "");
+    lines.push("从衣柜拿掉，桌宠和工坊都不再列出。电脑上的模型文件默认不动，想再用可以重新添加。");
+    if (wearing) lines.push(`她现在穿的「${modelName(wearing)}」也在里面，删掉后换成衣柜里的下一套。`);
+    if (leavingStage.length) lines.push(`工坊台上的「${leavingStage.join("」「")}」会下台（没存的姿势和关键帧会丢）。`);
+    if (plan.folders.length) lines.push("", `勾选下面的选项，会把${one ? "整个文件夹" : "这些文件夹"}移到废纸篓：`, list(plan.folders, 6));
+    if (plan.blocked.length) {
+        const why = plan.blocked.map((b) => (one ? b.reason : `${modelName(b.path)}：${b.reason}`));
+        lines.push("", one ? `不能顺便把文件夹移到废纸篓：${why[0]}。` : "这些的文件夹不能顺便移到废纸篓：", ...(one ? [] : [list(why, 6)]));
+    }
+    const checkbox = plan.folders.length
+        ? one || plan.folders.length === 1
+            ? `同时把模型文件夹「${basename(plan.folders[0]!)}」移到废纸篓（废纸篓里还能找回）`
+            : `同时把这 ${plan.folders.length} 个模型文件夹移到废纸篓（废纸篓里还能找回）`
+        : null;
     return {
-        block,
+        plan,
         type: "question",
-        buttons: ["移除", "在访达中显示", "取消"],
+        buttons: ["删除", "取消"],
         defaultId: 0,
-        cancelId: 2,
-        message: `从衣柜移除「${model.name}」？`,
-        detail:
-            "只从衣柜里拿掉，电脑上的模型文件不会被删除，想再穿可以重新「添加模型」。" +
-            (wearing ? "\n她现在穿的就是这套，移除后会换成衣柜里的下一套。" : "") +
-            (block
-                ? `\n\n不能顺便把文件夹移到废纸篓：${block}。`
-                : `\n\n勾选下面的选项，会把整个文件夹移到废纸篓：\n${folder}`),
-        ...(block ? {} : { checkboxLabel: `同时把模型文件夹「${basename(folder)}」移到废纸篓（废纸篓里还能找回）`, checkboxChecked: false })
+        cancelId: 1,
+        message: one ? `从衣柜删除「${names[0]}」？` : `从衣柜删除这 ${paths.length} 套模型？`,
+        detail: lines.join("\n"),
+        ...(checkbox ? { checkboxLabel: checkbox, checkboxChecked: false } : {})
     };
 }
 
-async function confirmRemoveModel(model: { name: string; path: string }): Promise<void> {
-    const { block, ...options } = removeDialogOptions(model);
-    const r = await dialog.showMessageBox(options);
-    if (r.response === 1) shell.showItemInFolder(model.path);
-    if (r.response !== 0) return;
-    const trash = !block && r.checkboxChecked;
-    const failed = await removeModelAndTrash(model.path, trash);
-    if (trash && failed) {
-        await dialog.showMessageBox({
+/** Asks, then removes; false when cancelled */
+async function confirmRemoveModels(paths: string[], win?: BrowserWindow | null): Promise<boolean> {
+    const { plan, ...options } = removeModelsDialogOptions(paths);
+    const r = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    if (r.response !== 0) return false;
+    const trash = plan.folders.length > 0 && r.checkboxChecked;
+    const { kept } = await removeModelsAndTrash(paths, trash);
+    if (trash && kept.length) {
+        const box: Electron.MessageBoxOptions = {
             type: "warning",
             buttons: ["好"],
-            message: "模型已经从衣柜移除，但文件夹没能移到废纸篓",
-            detail: `${dirname(model.path)}\n\n${failed}\n\n文件夹还在原地，需要的话可以自己在访达里删。`
-        });
+            message: "模型已经从衣柜删除，但有的文件夹没能移到废纸篓",
+            detail: `${kept.map((k) => `· ${k.path}\n  ${k.reason}`).join("\n")}\n\n文件夹还在原地，需要的话可以自己在访达里删。`
+        };
+        await (win && !win.isDestroyed() ? dialog.showMessageBox(win, box) : dialog.showMessageBox(box));
     }
+    return true;
 }
 
 async function confirmRemoveMissing(model: { name: string; path: string }): Promise<void> {
     const r = await dialog.showMessageBox({
         type: "warning",
-        buttons: ["从衣柜移除", "取消"],
+        buttons: ["从衣柜删除", "取消"],
         defaultId: 0,
         cancelId: 1,
         message: `找不到「${model.name}」的模型文件`,
-        detail: `${model.path}\n\n可能被移动或删除了。要从衣柜移除这一项吗？`
+        detail: `${model.path}\n\n可能被移动或删除了。要从衣柜删除这一项吗？`
     });
     if (r.response === 0) applyRemoveModel(model.path);
 }
 
+/** Which game and character a wardrobe model goes under (set by hand, or worked out from its names and its PMX) */
+function placeFor(m: ModelEntry): ModelPlace {
+    return placeOf(m.path, readModelInfo(m.path), m.group);
+}
+
+/** Put models under a game / character by hand, or (null) back to working it out */
+function setModelGroup(paths: string[], group: { game: string; character: string | null } | null): void {
+    for (const m of config.models) {
+        if (!paths.includes(m.path)) continue;
+        if (group) m.group = { ...group };
+        else delete m.group;
+    }
+    saveConfig();
+}
+
+function modelsWindowState(): ModelsWindowState {
+    const stage = workshop?.onStage() ?? [];
+    const items = config.models.map((m) => ({
+        name: m.name,
+        path: m.path,
+        place: placeFor(m),
+        missing: !existsSync(m.path),
+        wearing: m.path === config.currentModel,
+        onStage: stage.includes(m.path)
+    }));
+    return { items, games: gameChoices(items) };
+}
+
 /**
- * The wardrobe: Phrolova's outfits first at the top level, then one sub-menu per Snowbreak character (in roster
- * order), then everything else. `forRemove` builds the same tree for "移除模型".
+ * The wardrobe: one sub-menu per game (鸣潮 first), one per character inside it (弗洛洛 first), models whose
+ * character we could not tell listed loose at the end of their game. ● marks the way to what she wears.
  */
-function wardrobeTree(forRemove: boolean): Electron.MenuItemConstructorOptions[] {
-    const groups = groupWardrobe(config.models);
+function wardrobeTree(): Electron.MenuItemConstructorOptions[] {
+    const groups = groupByGame(config.models.map((m) => ({ ...m, place: placeFor(m) })));
     const item = ({ item: m, label }: { item: ModelEntry; label: string }): Electron.MenuItemConstructorOptions => {
-        if (forRemove) return { label, click: () => void confirmRemoveModel(m) };
         const missing = !existsSync(m.path);
         return {
             label: missing ? `${label}（找不到文件）` : label,
@@ -1302,30 +1417,24 @@ function wardrobeTree(forRemove: boolean): Electron.MenuItemConstructorOptions[]
             click: () => (missing ? void confirmRemoveMissing(m) : wear(m.path))
         };
     };
-    const wearing = (list: { item: ModelEntry }[]): boolean => !forRemove && list.some((x) => x.item.path === config.currentModel);
-    const sub = (label: string, list: { item: ModelEntry; label: string }[]): Electron.MenuItemConstructorOptions => ({
-        label: `${wearing(list) ? "● " : ""}${label}（${list.length}）`,
-        submenu: list.map(item)
+    const wearing = (list: { item: ModelEntry }[]): boolean => list.some((x) => x.item.path === config.currentModel);
+    const mark = (on: boolean, label: string): string => `${on ? "● " : ""}${label}`;
+    return groups.map((g) => {
+        const sub: Electron.MenuItemConstructorOptions[] = [];
+        for (const c of g.characters) {
+            if (c.character === null) {
+                if (sub.length) sub.push({ type: "separator" });
+                sub.push(...c.items.map(item));
+            } else sub.push({ label: mark(wearing(c.items), `${c.character}（${c.items.length}）`), submenu: c.items.map(item) });
+        }
+        return { label: mark(wearing(g.characters.flatMap((c) => c.items)), `${g.game}（${g.total}）`), submenu: sub };
     });
-    const out: Electron.MenuItemConstructorOptions[] = groups.phrolova.map(item);
-    if (groups.snowbreak.length) {
-        if (out.length) out.push({ type: "separator" });
-        const chars = groups.snowbreak.map((g) => sub(g.character, g.items));
-        const all = groups.snowbreak.flatMap((g) => g.items);
-        // a few characters: list them right here; many: tuck them into one 尘白禁区 sub-menu
-        if (groups.snowbreak.length <= 3) out.push(...chars);
-        else out.push({ label: `${wearing(all) ? "● " : ""}尘白禁区（${all.length}）`, submenu: chars });
-    }
-    if (groups.others.length) {
-        if (out.length) out.push({ type: "separator" });
-        out.push(sub("其他", groups.others));
-    }
-    return out;
 }
 
 function wardrobeMenu(): Electron.MenuItemConstructorOptions[] {
-    if (!config.models.length) return [{ label: "（还没有模型）", enabled: false }];
-    return [...wardrobeTree(false), { type: "separator" }, { label: "移除模型", submenu: wardrobeTree(true) }];
+    const manage: Electron.MenuItemConstructorOptions = { label: "管理模型（批量删除、归类）…", click: () => modelsWin?.open(pet) };
+    if (!config.models.length) return [{ label: "（还没有模型）", enabled: false }, { type: "separator" }, manage];
+    return [...wardrobeTree(), { type: "separator" }, manage];
 }
 
 /** Preset turns: degrees, positive = her face turns toward the right of the screen */
@@ -1561,6 +1670,7 @@ let home: HomeFeature | null = null;
 let idle: IdleFeature | null = null;
 let phone: PhoneFeature | null = null;
 let workshop: Workshop | null = null;
+let modelsWin: ModelsWindow | null = null;
 
 function loadPage(win: BrowserWindow, page: string, hash: string): void {
     if (process.env["ELECTRON_RENDERER_URL"]) {
@@ -1627,6 +1737,18 @@ app.whenReady().then(() => {
     workshop = setupWorkshop({
         getConfig: () => config,
         setChest: (path, choice) => saveChest(path, { chest: choice.mode, chestStrength: choice.strength }),
+        addModels: addModelFiles,
+        placeOf: placeFor,
+        manageModels: (near) => modelsWin?.open(near),
+        preload: join(here, "../preload/index.cjs"),
+        loadPage
+    });
+    modelsWin = setupModelsWindow({
+        state: modelsWindowState,
+        remove: confirmRemoveModels,
+        setGroup: setModelGroup,
+        addFiles: pickModelFiles,
+        addFolder: pickModelFolder,
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
@@ -1663,8 +1785,17 @@ function exposeForTests(): void {
         resetPosition,
         removeModel: applyRemoveModel,
         removeModelAndTrash,
+        removeModelsAndTrash,
         trashBlock,
-        removeDialogOptions: (path: string) => removeDialogOptions({ name: basename(path), path }),
+        trashPlan,
+        removeDialogOptions: (path: string) => {
+            const { plan: _plan, ...o } = removeModelsDialogOptions([path]);
+            return { ...o, block: trashBlock(path) };
+        },
+        removeModelsDialogOptions: (paths: string[]) => removeModelsDialogOptions(paths),
+        openModels: () => modelsWin?.open(pet),
+        modelsWindow: () => modelsWin?.window()?.webContents.id ?? null,
+        modelsState: modelsWindowState,
         addModel: (path: string) => {
             if (!config.models.some((m) => m.path === path)) config.models.push({ name: basename(path), path });
             saveConfig();
@@ -1673,7 +1804,7 @@ function exposeForTests(): void {
         wardrobeLabels: () => {
             const walk = (items: Electron.MenuItemConstructorOptions[]): unknown[] =>
                 items.filter((i) => i.type !== "separator").map((i) => (i.submenu ? { [i.label!]: walk(i.submenu as Electron.MenuItemConstructorOptions[]) } : i.label));
-            return walk(wardrobeTree(false));
+            return walk(wardrobeTree());
         },
         openParts,
         openWorkshop: () => workshop?.open(),

@@ -8,7 +8,7 @@ import type { Side } from "../../../shared/bones";
 import { clonePose, cleanPose, emptyPose, mirrorPose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import { emptyTimeline, type TimelineData } from "../../../shared/timeline";
-import { groupWardrobe, PHROLOVA } from "../../../shared/wardrobe";
+import { groupByGame, groupTitle } from "../../../shared/wardrobe";
 import { newCastMember, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
 import { type Actor, Cast, type FileMotion } from "./cast";
@@ -93,22 +93,25 @@ async function start(): Promise<void> {
         const option = ({ item: m, label }: { item: (typeof models)[number]; label: string }): HTMLOptionElement => {
             const o = document.createElement("option");
             o.value = m.path;
-            o.textContent = label + (m.missing ? "（文件找不到）" : m.inWardrobe ? "" : "（只在工坊）");
+            o.textContent = label + (m.missing ? "（文件找不到）" : "");
             o.disabled = m.missing;
             return o;
         };
-        const group = (label: string, list: { item: (typeof models)[number]; label: string }[]): HTMLOptGroupElement => {
+        const group = (label: string, character: string | null, list: { item: (typeof models)[number]; label: string }[]): HTMLOptGroupElement => {
             const g = document.createElement("optgroup");
             g.label = label;
-            g.append(...list.map(option));
+            g.append(
+                ...list.map((x) => {
+                    const o = option(x);
+                    if (character) o.dataset["character"] = character;
+                    return o;
+                })
+            );
             return g;
         };
-        // same grouping as the wardrobe menu: Phrolova first, then each Snowbreak character, then the rest
-        const groups = groupWardrobe(models);
+        // same order as the wardrobe menu: by game (鸣潮 first), then character (弗洛洛 first)
         const opts: HTMLElement[] = [];
-        if (groups.phrolova.length) opts.push(group(PHROLOVA, groups.phrolova));
-        for (const g of groups.snowbreak) opts.push(group(g.character, g.items));
-        if (groups.others.length) opts.push(group("其他", groups.others));
+        for (const g of groupByGame(models)) for (const c of g.characters) opts.push(group(groupTitle(g.game, c.character), c.character, c.items));
         modelSelect.replaceChildren(...opts);
         const current = cast.selected?.member.path ?? null;
         if (!models.some((m) => m.path === current)) {
@@ -118,7 +121,10 @@ async function start(): Promise<void> {
             modelSelect.prepend(o);
         }
         modelSelect.value = current ?? "";
-        modelSelect.title = cast.actors.length > 1 ? "选中的这个人换成哪个模型（姿势和关键帧跟过去）" : "衣柜里的模型；「打开其他 PMX…」只在工坊里试，不进衣柜";
+        // closed, the list shows only the chosen one: say whose it is (「默认」 alone says nothing)
+        const chosen = modelSelect.selectedOptions[0];
+        if (chosen?.dataset["character"] && !chosen.textContent!.startsWith(chosen.dataset["character"])) chosen.textContent = `${chosen.dataset["character"]} · ${chosen.textContent}`;
+        modelSelect.title = cast.actors.length > 1 ? "选中的这个人换成哪个模型（姿势和关键帧跟过去）" : "衣柜里的模型（桌宠和工坊共用），按游戏和角色分组";
     };
     const syncUndo = (): void => {
         // 边播边调: while a motion from a file is on her, ⌘Z goes back through the face changes made on top of it
@@ -444,6 +450,13 @@ async function start(): Promise<void> {
 
     api.onModels((m) => {
         models = m;
+        // a model taken out of the wardrobe (管理模型): whoever wears it leaves the stage
+        const gone = cast.actors.filter((a) => !models.some((x) => x.path === a.member.path));
+        for (const a of gone) cast.remove(a, true);
+        if (gone.length && !cast.actors.length) {
+            busy.hidden = false;
+            busy.textContent = "台上没有人了：在上面的模型列表里选一个";
+        }
         fillModels();
         cast.renderBar();
     });
@@ -461,6 +474,7 @@ async function start(): Promise<void> {
     };
 
     modelSelect.addEventListener("change", () => void openModel(modelSelect.value));
+    $("manage-models").addEventListener("click", () => api.manageModels());
     $("open-other").addEventListener("click", async () => {
         const r = await api.pickModel();
         if (!r) return;
@@ -924,7 +938,7 @@ async function start(): Promise<void> {
     if (members.length) {
         await cast.start(members, wasSelected ? Math.max(0, members.indexOf(wasSelected)) : 0);
         if (lost) toast(`上次台上有 ${lost} 个人的模型文件找不到了，先没放上来`, 4200);
-    } else busy.textContent = "还没有模型：点上面的「打开其他 PMX…」选一个，或者先在桌宠的衣柜里加一个";
+    } else busy.textContent = "还没有模型：点上面的「添加模型…」选一个 PMX（桌宠的衣柜里也会有）";
 
     // hooks for the automatic tests (they drive the window with real mouse events and read the results here)
     (window as unknown as { __workshop: unknown }).__workshop = {

@@ -31,7 +31,7 @@
 //   puts a face file and a song picked by hand on the dance and copies them next to it (someone's motion is refused);
 //   the motion's right-click menu offers the same; opened again, everything comes with it
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
 
 const center = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
@@ -648,7 +648,52 @@ export async function workshopSmoke(t) {
     await playEditSmoke(t, ws, { click, sleep });
     await bundleSmoke(t, ws, { click, sleep });
     await aoSmoke(t, ws, { click, sleep });
+    await sharedModelsSmoke(t, ws, { click, sleep });
     return ws;
+}
+
+/**
+ * The workshop's models are the pet's: 「添加模型…」 puts one in the wardrobe (and on the stage), taking it out of the
+ * wardrobe takes her off the stage; 「管理…」 opens the 管理模型 window. The wardrobe ends as it began.
+ */
+async function sharedModelsSmoke(t, ws, { click, sleep }) {
+    const { run, check, litePath } = t;
+    const before = t.readConfig().models.map((m) => m.path);
+    const count = () => ws.evaluate(() => window.__workshop.cast.actors.length);
+    const n = await count();
+    const added = join(dirname(litePath), "..", "工坊新加", "新加的模型.pmx");
+    mkdirSync(dirname(added), { recursive: true });
+    copyFileSync(litePath, added);
+    await run.app.evaluate(({ dialog }, path) => {
+        globalThis.__smokeOpenDialog ??= dialog.showOpenDialog;
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, added);
+    try {
+        await click(ws.locator("#cast-add"));
+        await sleep(300);
+        await click(ws.locator("#cast-menu button", { hasText: "添加模型…" }));
+        await ws.waitForFunction((p) => window.__workshop.cast.actors.some((a) => a.member.path === p && a.rig), added, { timeout: 60_000 });
+    } finally {
+        await run.app.evaluate(({ dialog }) => {
+            if (globalThis.__smokeOpenDialog) dialog.showOpenDialog = globalThis.__smokeOpenDialog;
+        });
+    }
+    const models = t.readConfig().models.map((m) => m.path);
+    check(models.includes(added) && (await count()) === n + 1, "「添加模型…」 in the workshop puts the model in the wardrobe (the pet's too) and on the stage");
+    const options = await ws.locator("#model-select option").allInnerTexts();
+    const groups = await ws.locator("#model-select optgroup").evaluateAll((gs) => gs.map((g) => g.label));
+    check(!options.some((o) => o.includes("只在工坊")) && groups.at(-1) === "其他", `the model list has no 「只在工坊」 and goes by game (${groups.join(" / ")})`);
+    await run.app.evaluate((_e, p) => globalThis.__phrolovaMain.removeModelsAndTrash([p], false), added);
+    await ws.waitForFunction((p) => !window.__workshop.cast.actors.some((a) => a.member.path === p), added, { timeout: 10_000 });
+    check((await count()) === n && existsSync(added), "taken out of the wardrobe, she leaves the stage (the others stay; the file is untouched)");
+    check(JSON.stringify(t.readConfig().models.map((m) => m.path)) === JSON.stringify(before), "the wardrobe is as it was");
+
+    const opened = run.app.waitForEvent("window");
+    await click(ws.locator("#manage-models"));
+    const mw = await opened;
+    await mw.waitForSelector(".row.model", { timeout: 10_000 });
+    check((await mw.title()) === "管理模型 · 弗洛洛" && (await mw.locator(".row.model").count()) === before.length, "「管理…」 opens 管理模型 with every model");
+    await mw.close();
 }
 
 /** Turn a vector by a quaternion (in the page there is no Babylon to import, so the tests do it by hand) */

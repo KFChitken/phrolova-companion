@@ -9,6 +9,7 @@ import type { ChestMode, ChestStrength } from "./chest.ts";
 import type { ArmPose } from "./config.ts";
 import { cleanPose, type PoseData } from "./pose.ts";
 import { emptyTimeline, normalizeTimeline, type TimelineData } from "./timeline.ts";
+import type { ModelPlace } from "./wardrobe.ts";
 
 // ---------- render style parameters (the Snowbreak-like look) ----------
 
@@ -128,7 +129,10 @@ export interface WorkshopSettings {
     cast: CastMember[];
     /** Which of them the panels, the posing overlay and the library work on */
     selected: number;
-    /** Models opened with 「打开其他 PMX…」 (not in the wardrobe); their folders may be read */
+    /**
+     * Models once opened with 「打开其他 PMX…」 and kept out of the wardrobe. Only read, to move them into the wardrobe
+     * (every model is the pet's and the workshop's now); always empty after that.
+     */
     extraModels: string[];
     light: LightSettings;
     render: RenderSettings;
@@ -807,8 +811,8 @@ export interface PresetFile {
 /** What the window gets when it opens */
 export interface WorkshopState {
     settings: WorkshopSettings;
-    /** Wardrobe models plus the ones opened in the workshop only */
-    models: { name: string; path: string; inWardrobe: boolean; missing: boolean }[];
+    /** The wardrobe (the pet's models are the workshop's too), each with the game and character it goes under */
+    models: { name: string; path: string; missing: boolean; place: ModelPlace }[];
     /** The model the pet wears (a sensible first pick) */
     petModel: string | null;
     /** ~/Documents/弗洛洛工坊 */
