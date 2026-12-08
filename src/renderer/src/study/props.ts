@@ -248,34 +248,33 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
         const r = Matrix.FromQuaternionToRef(turn, new Matrix());
         return Matrix.Translation(-p.pivot.x, -p.pivot.y, -p.pivot.z).multiply(inv).multiply(r).multiply(Matrix.Translation(at.x, at.y, at.z)).multiply(H);
     };
-    /** The pen in her right hand's fingers: laid along the hand from the web of the thumb toward the desk */
+    /**
+     * The pen in her right hand: on the line her fingers were solved to pinch (desk.ts solvePenGrip), between her thumb
+     * and index tips and back through the web of her thumb, the tip a little past her fingertips
+     */
     const penInHand = (p: Prop): Matrix | null => {
         const d = poser();
         const info = d?.rest.hand["右"];
         const wrist = d?.rest.wrist["右"];
         if (!hand || !info || !wrist) return null;
         const L = info.length;
-        // pinched between the pads of her thumb and index finger (curled round it)
-        const pinch = wrist
-            .add(info.along.scale(1.55 * L))
-            .add(info.across.scale(0.2 * L))
-            .add(info.palm.scale(0.55 * L));
-        // from its back end (up over her knuckles) to the tip (just past her fingertips, toward the palm side)
-        const dir = info.along.scale(0.62).add(info.palm.scale(0.72)).add(info.across.scale(-0.12)).normalize();
+        const grip = d!.rest.pen;
+        const pinch =
+            grip?.pinch ?? wrist.add(info.along.scale(1.55 * L)).add(info.across.scale(0.2 * L)).add(info.palm.scale(0.55 * L));
+        const dir = (grip?.dir ?? info.along.scale(0.62).add(info.palm.scale(0.72)).add(info.across.scale(-0.12))).normalize();
         const q = new Quaternion();
         Quaternion.FromUnitVectorsToRef(p.axis, dir, q);
-        // the pen's axis may point either way along it: keep the end that was the tip... a pen is symmetric enough
         const r = Matrix.FromQuaternionToRef(q, new Matrix());
         const bone = Matrix.FromArray(hand.worldMatrix);
-        const skin = Matrix.Translation(-wrist.x, -wrist.y, -wrist.z).multiply(bone).multiply(stage.mesh!.getWorldMatrix());
-        // held near its tip: most of it lies back over her hand
-        const c = pinch.subtract(dir.scale(p.length * 0.3));
-        // ... but never through the desk: slide it back up through her fingers while its tip would be under the top
         const toModel = Matrix.Translation(-wrist.x, -wrist.y, -wrist.z).multiply(bone);
+        const skin = toModel.multiply(stage.mesh!.getWorldMatrix());
+        // held a little way up from its tip: the rest of it lies back over her hand
+        const c = grip ? grip.tip.subtract(dir.scale(p.length / 2)) : pinch.subtract(dir.scale(p.length * 0.3));
+        // ... but never through the desk: slide it back up through her fingers while its tip would be under the top
         const tip = Vector3.TransformCoordinates(c.add(dir.scale(p.length / 2)), toModel);
         const down = -Vector3.TransformNormal(dir, toModel).y;
-        const top = d!.places.desk.y + p.length * 0.04;
-        if (tip.y < top && down > 0.15) c.subtractInPlace(dir.scale(Math.min(p.length * 0.4, (top - tip.y) / down)));
+        const top = d!.places.desk.y + 0.07; // on the pages of her notebook, not in them
+        if (tip.y < top && down > 0.15) c.subtractInPlace(dir.scale(Math.min(p.length * 0.15, (top - tip.y) / down)));
         return Matrix.Translation(-p.pivot.x, -p.pivot.y, -p.pivot.z).multiply(r).multiply(Matrix.Translation(c.x, c.y, c.z)).multiply(skin);
     };
     /**

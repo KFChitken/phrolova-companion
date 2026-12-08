@@ -47,6 +47,8 @@ export interface HandPose {
     /** Wrist turn (pitch, yaw, roll) in the hand's own frame */
     wrist: Vector3;
     curl: Curl;
+    /** Her thumb turned across toward her fingers (radians about the hand's length), for a pinch */
+    thumbOpp?: number;
     /**
      * Instead of `wrist`, as much as `w`: the way the hand points (wrist to middle knuckle) and its palm faces, in
      * her space; the wrist turns to whatever that takes after the arm is placed
@@ -111,6 +113,7 @@ const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
     pole: mixV(a.pole, b.pole, t),
     wrist: mixV(a.wrist, b.wrist, t),
     curl: mixCurl(a.curl, b.curl, t),
+    thumbOpp: lerp(a.thumbOpp ?? 0, b.thumbOpp ?? 0, t),
     aim: mixAim(a.aim, b.aim, t)
 });
 export function mixPose(a: DeskPose, b: DeskPose, t: number): DeskPose {
@@ -224,10 +227,18 @@ export interface DeskPoser {
     /** The pose layer: call from the behavior's poseLayer */
     apply(ctx: PoseContext): void;
     /** Model-space (rest) positions of a few points of her body, for props.ts */
-    readonly rest: { wrist: Record<"左" | "右", Vector3 | null>; hand: Record<"左" | "右", { along: Vector3; palm: Vector3; across: Vector3; length: number } | null> };
-    /** Tests: the solved hand targets */
-    readonly debug: { reachable: Record<"R" | "L", number> };
+    readonly rest: {
+        wrist: Record<"左" | "右", Vector3 | null>;
+        hand: Record<"左" | "右", { along: Vector3; palm: Vector3; across: Vector3; length: number } | null>;
+        /** Her pen in her right hand (rest space): where her thumb and index tips pinch it, the way to its tip, its tip */
+        pen: { pinch: Vector3; dir: Vector3; tip: Vector3 } | null;
+    };
+    /** Tests: the solved hand targets, and her solved pen grip (with the finger joints it was solved for) */
+    readonly debug: { reachable: Record<"R" | "L", number>; pen?: unknown };
 }
+
+/** How far her pen's tip sticks out past her pinching fingertips, in lengths of her palm (about 2.5 cm) */
+const PEN_TIP_OUT = 0.32;
 
 export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const bones = stage.model!.runtimeBones;
@@ -346,6 +357,114 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     };
     const fingers = { R: fingerRig("右"), L: fingerRig("左") };
     const wrists = { R: find("右手首", "右手腕"), L: find("左手首", "左手腕") };
+
+    // ---------- her pen grip, solved once for this model's hand ----------
+    // A finger's joints (and its tip) in her hand's rest space for a curl, the thumb turned across by `opp`: each
+    // bone's turn is about its own joint, carried down the finger
+    const fingerTurn = (f: FingerRig, j: number, deg: number, opp: number, along: Vector3): Quaternion => {
+        const q = Quaternion.RotationAxis(f.axis, (deg * Math.PI) / 180);
+        return f.finger === "親指" && j === 0 && opp !== 0 ? Quaternion.RotationAxis(along, opp).multiply(q) : q;
+    };
+    const fingerPoints = (side: "左" | "右", f: FingerRig, curl: number, opp: number): Vector3[] => {
+        const along = hands[side]?.along ?? V(side === "右" ? -1 : 1, 0, 0);
+        const rest = f.bones.map((b) => restPos(b)!);
+        const tipBone = find(`${side}${f.finger}先`);
+        const last = rest[rest.length - 1]!;
+        const tipRest = restPos(tipBone) ?? last.add(last.subtract(rest[rest.length - 2] ?? last).scale(0.8));
+        const angles = curlAngles(f.finger, curl, f.bones.length);
+        const out = [rest[0]!];
+        let turn = Quaternion.Identity();
+        for (let j = 0; j < rest.length; j++) {
+            turn = turn.multiply(fingerTurn(f, j, angles[j]!, opp, along));
+            const next = j + 1 < rest.length ? rest[j + 1]! : tipRest;
+            out.push(out[j]!.add(next.subtract(rest[j]!).rotateByQuaternionToRef(turn, new Vector3())));
+        }
+        return out;
+    };
+    /**
+     * Her pen pinched between the pads of her thumb and index finger, lying back through the web between them and out
+     * over the back of her hand, her middle finger under it: the curls (and the thumb's turn) that bring her thumb and
+     * index tips to either side of it a pen's width apart with the line through them leaning out from her hand, and
+     * where the pen then lies (hand rest space)
+     */
+    const solvePenGrip = (): {
+        curl: Curl;
+        thumbOpp: number;
+        pinch: Vector3;
+        dir: Vector3;
+        tip: Vector3;
+        points: Record<string, Vector3[]>;
+    } | null => {
+        const info = hands.右;
+        const wrist = restPos(wrists.R);
+        const rig = fingers.R;
+        const thumb = rig.find((f) => f.finger === "親指");
+        const index = rig.find((f) => f.finger === "人指");
+        const middle = rig.find((f) => f.finger === "中指");
+        if (!info || !wrist || !thumb || !index) return null;
+        const L = info.length;
+        const width = 0.13 * L; // a pen, and the flesh of two finger pads
+        const I0 = restPos(index.bones[0]!)!;
+        // the web: behind her index knuckle on its thumb side, halfway through her hand
+        const web = I0.subtract(info.along.scale(0.15 * L))
+            .add(info.across.scale(0.17 * L))
+            .subtract(info.palm.scale(Vector3.Dot(I0.subtract(wrist), info.palm)));
+        const offLine = (p: Vector3, from: Vector3, dir: Vector3): number => {
+            const d = p.subtract(from);
+            return d.subtract(dir.scale(Vector3.Dot(d, dir))).length();
+        };
+        const COS = Math.cos((45 * Math.PI) / 180);
+        const indexAt: { ci: number; I: Vector3[] }[] = [];
+        for (let ci = 0.05; ci <= 0.8001; ci += 0.05) indexAt.push({ ci, I: fingerPoints("右", index, ci, 0) });
+        let best: { score: number; ct: number; opp: number; ci: number } | null = null;
+        for (let ct = 0; ct <= 1.0001; ct += 0.05) {
+            for (let opp = -0.9; opp <= 0.9001; opp += 0.1) {
+                const T = fingerPoints("右", thumb, ct, opp);
+                const tt = T[T.length - 1]!;
+                for (const { ci, I } of indexAt) {
+                    const it = I[I.length - 1]!;
+                    const pinch = tt.add(it).scale(0.5);
+                    const dir = pinch.subtract(web).normalize();
+                    const across = tt.subtract(it);
+                    const gap = across.length();
+                    // the tips on either side of it (not one behind the other along it), her thumb on its thumb side
+                    // (not tucked under her index finger), the pen leaning out ~45° from her hand
+                    const side = Vector3.Dot(across.scale(1 / (gap || 1)), dir);
+                    const radial = Math.max(0, 0.5 * width - Vector3.Dot(across, info.across));
+                    // and the line clear of her other knuckles (the bones run through the middle of each finger)
+                    let clear = 0;
+                    for (const q of [I[1]!, I[2]!, T[1]!, T[2]!]) clear += Math.max(0, 0.12 * L - offLine(q, web, dir)) ** 2;
+                    const score =
+                        (gap - width) ** 2 + 0.05 * side ** 2 + radial ** 2 + 0.1 * (Vector3.Dot(dir, info.along) - COS) ** 2 + 2 * clear + 0.01 * (ci - 0.35) ** 2;
+                    if (!best || score < best.score) best = { score, ct, opp, ci };
+                }
+            }
+        }
+        if (!best) return null;
+        const T = fingerPoints("右", thumb, best.ct, best.opp);
+        const I = fingerPoints("右", index, best.ci, 0);
+        const pinch = T[T.length - 1]!.add(I[I.length - 1]!).scale(0.5);
+        const dir = pinch.subtract(web).normalize();
+        // her middle finger curls round under it: the curl that brings its last joint against the pen
+        let cm = 0.58;
+        let M: Vector3[] = [];
+        if (middle) {
+            let near = Infinity;
+            for (let c = 0.3; c <= 1.0001; c += 0.05) {
+                const Mc = fingerPoints("右", middle, c, 0);
+                const off = offLine(Mc[Mc.length - 2]!, pinch, dir);
+                if (Math.abs(off - width) < near) {
+                    near = Math.abs(off - width);
+                    cm = c;
+                    M = Mc;
+                }
+            }
+        }
+        // its tip a little past her fingertips (~2.5 cm)
+        const tip = pinch.add(dir.scale(PEN_TIP_OUT * L));
+        return { curl: [best.ct, best.ci, cm, 0.78, 0.88], thumbOpp: best.opp, pinch, dir, tip, points: { T, I, M, web: [web] } };
+    };
+    const penGrip = solvePenGrip();
 
     // ---------- her body, posed: rest space <-> where things are after sitting and leaning ----------
     interface Bend {
@@ -489,6 +608,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
 
     /** How high her writing wrist is above the paper (her hand rests on its side) */
     const WRITE_WRIST = 0.8;
+    /** Her pen's tip on the paper: a notebook's pages above the desk top (~9 mm; the room does not say how thick) */
+    const PEN_ON_PAPER = 0.11;
     // writing: lines across the page, left to right as she sees it (her left is +X), moving down the page
     const writeAt = D.add(V(-0.55 * s, 0, 1.25 * s));
     const stroke = (t: number): { at: Vector3; pause: number } => {
@@ -512,24 +633,43 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         return { yaw: Math.atan2(-d.x, -d.z), pitch: Math.atan2(d.y, Math.hypot(d.x, d.z)) };
     };
 
+    // Her writing hand, from where her pen's tip is: the pen leaning back toward her right shoulder (~50° up from the
+    // page), her knuckles pointing ahead of her and a little to her left as near as that allows; the hand goes where
+    // it puts the solved tip there
+    const PEN_LEAN = V(0.48, -0.75, -0.45).normalize(); // toward the tip, her space
+    const PEN_KNUCKLES = V(0.3, -0.25, -0.92);
+    const writeFrame = ((): { along: Vector3; palm: Vector3; tipOff: Vector3 } | null => {
+        const info = hands.右;
+        const wrist = restPos(wrists.R);
+        if (!penGrip || !info || !wrist) return null;
+        const q = frameRotation(penGrip.dir, PEN_LEAN, info.along, flatten(PEN_KNUCKLES, PEN_LEAN));
+        const turn = (v: Vector3): Vector3 => v.rotateByQuaternionToRef(q, new Vector3());
+        return { along: turn(info.along), palm: turn(info.palm), tipOff: turn(penGrip.tip.subtract(wrist)) };
+    })();
+    const writeHand = (tip: Vector3): Pick<HandPose, "at" | "aim"> =>
+        writeFrame
+            ? { at: tip.subtract(writeFrame.tipOff), aim: { along: writeFrame.along, palm: writeFrame.palm, w: 1 } }
+            : { at: tip.add(V(-0.35 * s, WRITE_WRIST * s, 0.6 * s)), aim: { along: V(0.3, -0.2, -0.93), palm: V(0.72, -0.68, 0.1), w: 1 } };
+
     type Timeline = (t: number, T: number) => DeskPose;
     const write: Timeline = (t, T) => {
         const p = base();
         const sw = stroke(Math.max(0, t - 2.3));
         const into = seg(t, 1.2, 2.3) * (1 - seg(t, T - 2.3, T - 1.2));
         const grab = seg(t, 0, 1.2) * (1 - seg(t, T - 1.2, T));
-        const penGrip: HandPose = { at: penHome.add(V(-0.2 * s, 0.7 * s, 0.9 * s)), pole: poleR, wrist: V(-0.1, 0.35, 0.25), curl: SHAPE.pinch };
+        const penCurl = penGrip?.curl ?? SHAPE.pen;
+        const penOpp = penGrip?.thumbOpp ?? 0;
+        const takePen: HandPose = { at: penHome.add(V(-0.2 * s, 0.7 * s, 0.9 * s)), pole: poleR, wrist: V(-0.1, 0.35, 0.25), curl: penCurl, thumbOpp: penOpp };
         // her forearm across the page, the hand rolled onto its little finger's side (palm to her left and down, thumb
-        // up), so the pen leans back over her knuckles toward her shoulder with its tip on the paper and her fingers
-        // stay above the desk
+        // up), the pen leaning back toward her right shoulder with its tip on the paper: the hand is placed from the tip
         const writing: HandPose = {
-            at: sw.at.add(V(-0.35 * s, WRITE_WRIST * s, 0.6 * s)),
+            ...writeHand(sw.at.add(V(0, PEN_ON_PAPER, 0))),
             pole: V(-1, -0.4, 0.8),
             wrist: V(0, 0, 0),
-            curl: SHAPE.pen,
-            aim: { along: V(0.3, -0.2, -0.93), palm: V(0.72, -0.68, 0.1), w: 1 }
+            curl: penCurl,
+            thumbOpp: penOpp
         };
-        p.R = mixHand(mixHand(p.R, penGrip, grab), writing, into);
+        p.R = mixHand(mixHand(p.R, takePen, grab), writing, into);
         // her left hand flat on the left page, holding it down
         const leftAlong = V(-0.3, 0, -0.95).normalize();
         const leftPalm = V(-0.3, -0.95, 0).normalize(); // its thumb side a little up: her thumb hangs below her palm
@@ -764,10 +904,11 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             ctx.set(arm.arm, sol.arm);
             ctx.set(arm.elbow, sol.elbow);
             ctx.set(wrists[side], wristTurn(side, h, sol, bend));
+            const along = hands[side === "R" ? "右" : "左"]?.along ?? V(1, 0, 0);
             for (const f of fingers[side]) {
                 const i = FINGERS.indexOf(f.finger);
                 const angles = curlAngles(f.finger, h.curl[i]!, f.bones.length);
-                f.bones.forEach((b, j) => ctx.set(b, Quaternion.RotationAxis(f.axis, (angles[j]! * Math.PI) / 180)));
+                f.bones.forEach((b, j) => ctx.set(b, fingerTurn(f, j, angles[j]!, h.thumbOpp ?? 0, along)));
             }
         }
     };
@@ -794,9 +935,10 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         places,
         rest: {
             wrist: { 左: restPos(wrists.L), 右: restPos(wrists.R) },
-            hand: hands
+            hand: hands,
+            pen: penGrip ? { pinch: penGrip.pinch, dir: penGrip.dir, tip: penGrip.tip } : null
         },
-        debug: { reachable: { R: 0, L: 0 } },
+        debug: { reachable: { R: 0, L: 0 }, pen: penGrip },
         can(a: DeskActivity): boolean {
             if (a === "tea") return !!places.cup;
             if (a === "read") return !!places.book;
