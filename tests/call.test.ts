@@ -3,17 +3,23 @@ import { test } from "node:test";
 
 import {
     backgroundFor,
+    bitsFor,
     CALL_BACKGROUNDS,
+    CALL_DISTANCES,
     CALL_QUALITY,
     CallClock,
     CallKind,
     CallReader,
+    callSize,
+    DEFAULT_DISTANCE,
     floatToPcm16,
     nextQuality,
     packAudio,
     packControl,
     packVideo,
-    pcm16ToFloat
+    pcm16ToFloat,
+    validCallSize,
+    validDistance
 } from "../src/shared/call.ts";
 
 test("call stream: messages come out as they went in, however the bytes are cut", () => {
@@ -61,13 +67,56 @@ test("her voice survives the trip as 16-bit PCM", () => {
 });
 
 test("picture quality steps down at once when the phone falls behind, and back up slowly", () => {
-    assert.equal(nextQuality(1, 500_000, 0), 3);
-    assert.equal(nextQuality(1, 200_000, 0), 2);
-    assert.equal(nextQuality(CALL_QUALITY.length - 1, 900_000, 0), CALL_QUALITY.length - 1);
-    assert.equal(nextQuality(2, 10_000, 3), 2); // keeping up, but not for long enough yet
-    assert.equal(nextQuality(2, 10_000, 10), 1);
-    assert.equal(nextQuality(0, 10_000, 60), 0);
-    assert.equal(nextQuality(2, 60_000, 30), 2); // in between: stay
+    // (how far behind: seconds of picture waiting to be sent)
+    assert.equal(nextQuality(1, 2, 0), 3);
+    assert.equal(nextQuality(1, 0.8, 0), 2);
+    assert.equal(nextQuality(CALL_QUALITY.length - 1, 4, 0), CALL_QUALITY.length - 1);
+    assert.equal(nextQuality(2, 0.02, 3), 2); // keeping up, but not for long enough yet
+    assert.equal(nextQuality(2, 0.02, 8), 1);
+    assert.equal(nextQuality(0, 0.02, 60), 0);
+    assert.equal(nextQuality(2, 0.3, 30), 2); // in between: stay
+});
+
+test("the picture is the phone's screen shape, as sharp as the screen, in multiples of 16", () => {
+    // an iPhone 16 (393×852 points, 3 pixels a point): 1179×2556 pixels, held to 2560 on the long side
+    const iphone = callSize({ width: 393, height: 852, dpr: 3 });
+    assert.deepEqual(iphone, { width: 1168, height: 2544 });
+    assert.ok(Math.abs(iphone.width / iphone.height - 393 / 852) < 0.01);
+    // saving data: half as many pixels on the long side
+    assert.deepEqual(callSize({ width: 393, height: 852, dpr: 3 }, "saver"), { width: 576, height: 1280 });
+    // a small screen is not blown up past its own pixels; sideways counts as upright
+    assert.deepEqual(callSize({ width: 390, height: 844, dpr: 2 }), { width: 768, height: 1680 });
+    assert.deepEqual(callSize({ width: 844, height: 390, dpr: 2 }), { width: 768, height: 1680 });
+    // nonsense from the page: a sensible picture anyway
+    const odd = callSize({ width: NaN, height: -1, dpr: 0 });
+    assert.ok(odd.width % 16 === 0 && odd.height % 16 === 0 && odd.height <= 2560 && odd.width < odd.height);
+    for (const size of [iphone, odd]) assert.deepEqual(validCallSize(size), size);
+    assert.equal(validCallSize({ width: 1170, height: 2544 }), null); // not a multiple of 16
+    assert.equal(validCallSize({ width: 2544, height: 1168 }), null); // sideways
+    assert.equal(validCallSize({ width: 1600, height: 4096 }), null); // too big
+    assert.equal(validCallSize("big"), null);
+});
+
+test("the bitrate follows the picture's size, within limits, and each step down halves it about", () => {
+    const big = { width: 1168, height: 2544 };
+    const best = bitsFor(0, big);
+    assert.ok(best > 7_000_000 && best <= 12_000_000, `best ${best}`);
+    assert.ok(bitsFor(0, { width: 64, height: 64 }) === 1_500_000);
+    let last = best;
+    for (let i = 1; i < CALL_QUALITY.length; i++) {
+        const b = bitsFor(i, big);
+        assert.ok(b < last && b > last * 0.4, `step ${i}: ${b}`);
+        last = b;
+    }
+    assert.equal(bitsFor(99, big), bitsFor(CALL_QUALITY.length - 1, big));
+});
+
+test("how near the camera is: a known distance, or the nearest", () => {
+    assert.equal(validDistance(0), 0);
+    assert.equal(validDistance(2), 2);
+    assert.equal(validDistance(3), DEFAULT_DISTANCE);
+    assert.equal(validDistance("1"), DEFAULT_DISTANCE);
+    assert.equal(CALL_DISTANCES.length, 3);
 });
 
 test("the phone's clock: a little delay, more when packets keep arriving late", () => {

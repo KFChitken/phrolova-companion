@@ -185,10 +185,13 @@ test("a big pack is browsed one folder at a time, with pictures beside its poses
     const root = mkdtempSync(join(tmpdir(), "workshop-"));
     ensureLibrary(root);
     const pose = (...p: string[]): string => join(root, "姿势", ...p);
-    // 合集/站 holds 30 poses with a pack's .jpg beside each; 合集/坐/椅子 is a folder in a folder; 合集/空 has none
+    // 合集/站 holds 30 poses with a pack's .jpg beside each; 合集/坐/椅子 is a folder in a folder; 合集/空 has no poses
+    // (a picture only); 合集/新 has nothing at all (just made with 新建文件夹)
     mkdirSync(pose("合集", "站"), { recursive: true });
     mkdirSync(pose("合集", "坐", "椅子"), { recursive: true });
     mkdirSync(pose("合集", "空"), { recursive: true });
+    writeFileSync(pose("合集", "空", "贴图.png"), "x");
+    mkdirSync(pose("合集", "新"), { recursive: true });
     mkdirSync(pose("__MACOSX"), { recursive: true });
     for (let i = 1; i <= 30; i++) {
         writeFileSync(pose("合集", "站", `Stand ${i}.vmd`), "x");
@@ -208,7 +211,15 @@ test("a big pack is browsed one folder at a time, with pictures beside its poses
     assert.deepEqual(top.files.map((f) => [f.rel, f.hasThumb]), [["我的.vpd", true]]);
 
     const pack = listFolder(root, "pose", "合集");
-    assert.deepEqual(pack.folders.map((f) => [f.name, f.count]), [["站", 31], ["坐", 2]], "empty folders are left out, the rest in name order (pinyin: zhan, zuo)");
+    assert.deepEqual(
+        pack.folders.map((f) => [f.name, f.count]),
+        [
+            ["新", 0],
+            ["站", 31],
+            ["坐", 2]
+        ],
+        "folders with no poses are left out unless there is nothing in them at all (to drag things into), in name order (pinyin: xin, zhan, zuo)"
+    );
     assert.deepEqual(pack.files, [], "readme.txt is not a pose");
 
     const stand = listFolder(root, "pose", "合集/站");

@@ -237,43 +237,45 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         cs = await callStats();
     }
     check(cs.drawn >= 3, `her picture arrives and is drawn on the phone (${cs.codec}, ${cs.video} pictures in, ${cs.drawn} drawn)`);
-    const offered = await phone.evaluate(async () => {
-        const out = [];
-        for (const codec of ["avc1.42E01F", "avc1.4D401F", "vp09.00.10.08", "vp8"]) {
-            const r = await VideoDecoder.isConfigSupported({ codec, codedWidth: 720, codedHeight: 1280 }).catch(() => null);
-            if (r?.supported) out.push(codec);
-        }
-        return out;
-    });
-    check(offered.includes(cs.codec), `the Mac picked a format this phone can show (${cs.codec} of ${offered.join(", ")})`);
+    check(cs.offered.includes(cs.codec), `the Mac picked a format this phone can show (${cs.codec} of ${cs.offered.join(", ")})`);
+    // the picture is the phone's screen shape at its own sharpness (390×844 points, 2 pixels a point), drawn 1:1
+    const canvasSize = await phone.evaluate(() => `${document.getElementById("call-video").width}×${document.getElementById("call-video").height}`);
+    check(cs.size === "768×1680" && canvasSize === cs.size, `the picture is as sharp as the phone's screen, and its shape (${cs.size}, canvas ${canvasSize})`);
     check(await hooks("return h.phone.inCall()"), "the Mac says a call is on");
     const petDuring = await hooks("return h.state()");
     check(petBefore.visible && !petDuring.visible, `the pet steps away during the call (visible ${petBefore.visible} → ${petDuring.visible})`);
-    // down the middle she stands in front of the background; at the edge, on the same lines, only the background.
+    // the background alone is a soft gradient (its brightness spans under about 60 of 255); with her in front of it,
+    // somewhere on a 6×10 grid over the picture it is much brighter or darker than elsewhere. A close-up can fill the
+    // whole width with her, so this does not look for background at the edges.
     // (The first pictures can come before she is all there: look again until she is, for a while.)
-    const linesDiffering = () =>
+    const brightnessSpread = () =>
         phone.evaluate(() => {
             const c = document.getElementById("call-video");
-            const g = c.getContext("2d");
-            let differ = 0;
-            for (let i = 1; i <= 8; i++) {
-                const y = Math.round((c.height * i) / 9);
-                const mid = g.getImageData(c.width / 2, y, 1, 1).data;
-                const edge = g.getImageData(4, y, 1, 1).data;
-                if (Math.abs(mid[0] - edge[0]) + Math.abs(mid[1] - edge[1]) + Math.abs(mid[2] - edge[2]) > 24) differ++;
+            const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+            let lo = 255;
+            let hi = 0;
+            for (let row = 0; row < 10; row++) {
+                for (let col = 0; col < 6; col++) {
+                    const x = Math.round(((col + 0.5) * c.width) / 6);
+                    const y = Math.round(((row + 0.5) * c.height) / 10);
+                    const i = (y * c.width + x) * 4;
+                    const lum = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+                    lo = Math.min(lo, lum);
+                    hi = Math.max(hi, lum);
+                }
             }
-            return differ;
+            return Math.round(hi - lo);
         });
-    const firstLook = await linesDiffering();
+    const firstLook = await brightnessSpread();
     let drawnPicture = firstLook;
     const lookedFrom = Date.now();
-    while (drawnPicture < 3 && Date.now() - lookedFrom < 30_000) {
+    while (drawnPicture < 90 && Date.now() - lookedFrom < 30_000) {
         await sleep(500);
-        drawnPicture = await linesDiffering();
+        drawnPicture = await brightnessSpread();
     }
     check(
-        drawnPicture >= 3,
-        `the picture is her in front of a background, not a blank screen (${drawnPicture} of 8 lines differ in the middle; ${firstLook} at first, ${((Date.now() - lookedFrom) / 1000).toFixed(1)} s)`
+        drawnPicture >= 90,
+        `the picture is her in front of a background, not a blank screen (brightness spreads ${drawnPicture} of 255 over the picture; ${firstLook} at first, ${((Date.now() - lookedFrom) / 1000).toFixed(1)} s)`
     );
     await phone.waitForSelector("#call.live", { timeout: 5000 });
     check((await phone.evaluate(() => navigator.audioSession.type)) === "play-and-record", "during the call the audio session lets the microphone open (play-and-record)");
@@ -290,6 +292,29 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await shot(phone, "call");
     const callAsked = JSON.stringify((await hooks("return h.chat.requests()")).at(-1));
     check(callAsked.includes("视频通话"), "she is told she is on a video call");
+    // 近 / 中 / 远: the camera on the Mac moves back
+    const cameraZ = () =>
+        run.app.evaluate(async ({ BrowserWindow }) => {
+            const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "视频通话 · 弗洛洛");
+            return w ? await w.webContents.executeJavaScript("window.__phrolovaCall?.stage?.camera.position.z ?? null") : null;
+        });
+    const nearZ = await cameraZ();
+    check((await phone.locator("#call-near .label").textContent()) === "近", "she starts close, like a video call (近)");
+    await phone.locator("#call-near").click();
+    let midZ = nearZ;
+    for (let i = 0; i < 20 && midZ === nearZ; i++) {
+        await sleep(250);
+        midZ = await cameraZ();
+    }
+    check(
+        (await phone.locator("#call-near .label").textContent()) === "中" && typeof nearZ === "number" && Math.abs(midZ) > Math.abs(nearZ) * 1.2,
+        `远近 moves the camera back on the Mac (z ${nearZ?.toFixed?.(1)} → ${midZ?.toFixed?.(1)})`
+    );
+    await sleep(1500);
+    await shot(phone, "call-middle");
+    await phone.locator("#call-near").click();
+    await phone.locator("#call-near").click();
+    check((await phone.evaluate(() => localStorage.getItem("phrolova.phone.callDistance"))) === "0", "and round again to 近, kept for the next call");
     await phone.locator("#call-bg").click();
     await sleep(1500);
     await shot(phone, "call-background");

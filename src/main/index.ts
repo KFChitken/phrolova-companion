@@ -1614,7 +1614,12 @@ app.whenReady().then(() => {
         quiet: () => !!chat && (chat.life.focusing() || chat.life.meeting()),
         workshopDir: () => workshop?.libraryDir() ?? join(app.getPath("documents"), "弗洛洛工坊"),
         refit: () => applyFit(),
-        reloadPet
+        reloadPet,
+        feet: () => {
+            if (!pet || pet.isDestroyed()) return null;
+            const b = pet.getBounds();
+            return { x: b.x + b.width / 2, y: b.y + b.height * metrics.footRatio, workArea: screen.getDisplayMatching(b).workArea };
+        }
     });
     createPetWindow();
     createTray();
@@ -1652,7 +1657,7 @@ function exposeForTests(): void {
         idle: {
             state: () => idle?.test.state(),
             ask: (what: string) => idle?.test.ask(what),
-            setEnv: (env: { idleSec?: number; quiet?: boolean } | null) => idle?.test.setEnv(env),
+            setEnv: (env: { idleSec?: number; quiet?: boolean; hour?: number } | null) => idle?.test.setEnv(env),
             rescan: () => idle?.test.rescan(),
             set: (patch: Partial<AppConfig["idle"]>) => {
                 config.idle = normalizeIdle({ ...config.idle, ...patch });

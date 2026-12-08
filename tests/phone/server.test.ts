@@ -275,7 +275,13 @@ describe("the phone service", () => {
 
 /** A call that only records what the phone asked for */
 function fakeCall() {
-    const calls = { starts: [] as { codecs: string[]; background: string }[], ends: 0, keyframes: 0, backgrounds: [] as string[] };
+    const calls = {
+        starts: [] as { codecs: string[]; background: string; size?: unknown; distance?: unknown }[],
+        ends: 0,
+        keyframes: 0,
+        backgrounds: [] as string[],
+        framings: [] as number[]
+    };
     let sink: CallSink | null = null;
     let detached = 0;
     let fail: { status: number; error: string } | null = null;
@@ -301,6 +307,7 @@ function fakeCall() {
         },
         keyframe: () => void calls.keyframes++,
         background: (id) => void calls.backgrounds.push(id),
+        framing: (d) => void calls.framings.push(d),
         active: () => active
     };
     return {
@@ -326,7 +333,7 @@ describe("video calls through the phone service", () => {
         expect((await t.call("/api/status", { token })).json).toMatchObject({ canCall: false, inCall: false });
         model = true;
         expect((await t.call("/api/status", { token })).json).toMatchObject({ canCall: true, inCall: false });
-        for (const path of ["/api/call/start", "/api/call/end", "/api/call/keyframe", "/api/call/background"]) {
+        for (const path of ["/api/call/start", "/api/call/end", "/api/call/keyframe", "/api/call/background", "/api/call/framing"]) {
             expect((await t.call(path, { body: {} })).status).toBe(401);
         }
         expect((await t.call("/api/call/stream")).status).toBe(401);
@@ -342,14 +349,21 @@ describe("video calls through the phone service", () => {
         expect(no.status).toBe(409);
         expect(no.json["error"]).toBe("no-model");
         c.failWith(null);
-        const ok = await t.call("/api/call/start", { token, body: { codecs: ["avc1.42E01F", 5, null, "vp8"], background: "x".repeat(50) } });
+        const ok = await t.call("/api/call/start", {
+            token,
+            body: { codecs: ["avc1.640033", 5, null, "vp8"], background: "x".repeat(50), size: { width: 1168, height: 2544 }, distance: 1 }
+        });
         expect(ok.json).toEqual({ ok: true });
-        expect(c.calls.starts[1]).toEqual({ codecs: ["avc1.42E01F", "vp8"], background: "x".repeat(20) });
+        expect(c.calls.starts[1]).toEqual({ codecs: ["avc1.640033", "vp8"], background: "x".repeat(20), size: { width: 1168, height: 2544 }, distance: 1 });
         expect((await t.call("/api/status", { token })).json["inCall"]).toBe(true);
         await t.call("/api/call/keyframe", { token, body: {} });
         await t.call("/api/call/background", { token, body: { id: "dawn" } });
         expect(c.calls.keyframes).toBe(1);
         expect(c.calls.backgrounds).toEqual(["dawn"]);
+        await t.call("/api/call/framing", { token, body: { distance: 2 } });
+        await t.call("/api/call/framing", { token, body: { distance: 9 } });
+        await t.call("/api/call/framing", { token, body: { distance: "far" } });
+        expect(c.calls.framings).toEqual([2, 0, 0]); // anything unknown: the nearest
         expect((await t.call("/api/call/nope", { token, body: {} })).status).toBe(404);
         expect((await t.call("/api/call/start", { token })).status).toBe(404); // GET
         await t.call("/api/call/end", { token, body: {} });

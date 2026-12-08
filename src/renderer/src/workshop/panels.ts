@@ -27,6 +27,7 @@ import type { PoseGizmo, Selection } from "./gizmo";
 import { angleAround } from "./poseMath";
 import { fromQuat, type Rig, toQuat } from "./rig";
 import type { WorkshopScene } from "./scene";
+import type { Tweaks } from "./tweak";
 import { buttons, checkbox, choice, colorRow, el, note, section, slider, type SliderRow, toast } from "./ui";
 
 const DEG = Math.PI / 180;
@@ -79,6 +80,10 @@ export interface PanelCtx {
     setSwitches: (on: string[], outfit?: OutfitChoice) => void;
     setAutoBlink: (on: boolean) => void;
     stage: StageCtl;
+    /** 边播边调: while a motion from a file is on the selected one, the face tab changes go on top of it */
+    tweak: Tweaks;
+    /** The name of the motion from a file on the selected one (null: none) */
+    playingName: () => string | null;
 }
 
 interface Tab {
@@ -478,6 +483,34 @@ function renderTab(ctx: PanelCtx): Tab {
 
 // ---------- 表情 ----------
 
+/**
+ * 边播边调's note at the top of the face / pose tab: a motion from a file is on her, so what is changed here goes on
+ * top of it (with 「存进这个动作」 and 「清掉调整」 on the face tab)
+ */
+function tweakBanner(ctx: PanelCtx, where: "face" | "pose"): { el: HTMLElement; sync: () => void } {
+    const text = el("div", { cls: "tweak-text" });
+    const saveBtn = el("button", { textContent: "存进这个动作", title: "把这次调的表情（和挪过的位置）存在动作旁边，以后打开它自动带上；动作文件本身不改" });
+    const clearBtn = el("button", { textContent: "清掉调整", title: "调过的表情都不要了，回到动作里原来的样子（站的位置不变）" });
+    saveBtn.addEventListener("click", async () => toast(await ctx.tweak.save(), 5200));
+    clearBtn.addEventListener("click", () => ctx.tweak.clearFace());
+    const row = el("div", { cls: "row" }, saveBtn, clearBtn);
+    const box = el("div", { cls: "tweak-banner" }, text, ...(where === "face" ? [row] : []));
+    const sync = (): void => {
+        const name = ctx.playingName();
+        box.hidden = !name;
+        if (!name) return;
+        text.textContent =
+            where === "face"
+                ? `正在播「${name}」：这里调的表情只加在这次播放上，盖过动作里的这一项，动作文件不变。`
+                : `正在播「${name}」：拖脚下的圈挪位置、拖箭头转身，只留在这次播放上。想改骨骼，先点时间轴上的「取出这一帧」。`;
+        saveBtn.hidden = !ctx.tweak.canSave();
+        saveBtn.disabled = !ctx.tweak.unsaved();
+        saveBtn.textContent = ctx.tweak.unsaved() || !ctx.tweak.any() ? "存进这个动作" : "已存进动作 ✓";
+        clearBtn.disabled = !Object.keys(ctx.tweak.morphs()).length;
+    };
+    return { el: box, sync };
+}
+
 function faceTab(ctx: PanelCtx): Tab {
     const rig = ctx.rig();
     const ed = ctx.editor;
@@ -486,26 +519,36 @@ function faceTab(ctx: PanelCtx): Tab {
     const missingNote = note("", true);
     missingNote.hidden = true;
     const morphs = rig.loaded.morphs.filter((m) => !rig.switchNames.has(m.name));
+    const tw = ctx.tweak;
+    // a motion from a file is on her: the face goes on top of it, not into her pose
+    const values = (): Record<string, number> => (tw.active() ? tw.morphs() : ed.pose.morphs);
+    const begin = (): void => (tw.active() ? tw.begin() : ed.begin());
+    const end = (): void => (tw.active() ? tw.end() : ed.end());
+    const banner = tweakBanner(ctx, "face");
 
     const presets = buttons([
         ...FACE_PRESETS.map((p) => ({
             label: p.label,
             click: () => {
                 const r = resolvePreset(p, morphs.map((m) => m.name));
-                ed.begin();
-                ed.setMorphs(r.set, true);
-                ed.end();
+                begin();
+                if (tw.active()) tw.setMany(r.set);
+                else ed.setMorphs(r.set, true);
+                end();
                 missingNote.hidden = r.missing.length === 0;
                 missingNote.textContent = r.missing.length ? `这个模型没有：${r.missing.join("、")}，已跳过。` : "";
             }
         })),
         {
             label: "清零",
-            title: "所有表情回到 0",
+            title: "所有表情回到 0（正在播动作时：调过的都不要了，回到动作里原来的表情）",
             click: () => {
-                ed.begin();
-                ed.setMorphs({}, true);
-                ed.end();
+                if (tw.active()) tw.clearFace();
+                else {
+                    ed.begin();
+                    ed.setMorphs({}, true);
+                    ed.end();
+                }
                 missingNote.hidden = true;
             }
         }
@@ -530,14 +573,14 @@ function faceTab(ctx: PanelCtx): Tab {
         if (!list.length) continue;
         const box = el("div", { cls: "section", data: { group: g.label } }, el("h3", { textContent: `${g.label}（${list.length}）` }));
         for (const m of list) {
-            const row = slider(m.name, (ed.pose.morphs[m.name] ?? 0) * 100, {
+            const row = slider(m.name, (values()[m.name] ?? 0) * 100, {
                 min: 0,
                 max: 100,
                 step: 1,
                 format: (v) => `${v.toFixed(0)}%`,
-                begin: () => ed.begin(),
-                end: () => ed.end(),
-                input: (v) => ed.setMorph(m.name, v / 100)
+                begin,
+                end,
+                input: (v) => (tw.active() ? tw.set(m.name, v / 100) : ed.setMorph(m.name, v / 100))
             });
             row.row.classList.add("morph-row");
             row.row.dataset["morph"] = m.name;
@@ -548,8 +591,9 @@ function faceTab(ctx: PanelCtx): Tab {
     }
     const filter = (): void => {
         const q = nameKey(search.value).toLowerCase();
+        const now = values();
         for (const [name, { row }] of rows) {
-            const changed = (ed.pose.morphs[name] ?? 0) > 0;
+            const changed = (now[name] ?? 0) > 0;
             row.row.hidden = (q !== "" && !nameKey(name).toLowerCase().includes(q)) || (onlyChanged && !changed);
         }
         for (const box of Array.from(groups.children) as HTMLElement[]) {
@@ -561,19 +605,22 @@ function faceTab(ctx: PanelCtx): Tab {
     const root = el(
         "div",
         {},
+        banner.el,
         section("常用组合", presets, missingNote),
         section("眨眼和视线", blink, gaze, note("想让她盯着某处看：在「姿势」分页拖紫色准星。")),
         section(`全部表情（${morphs.length}）`, el("div", { cls: "row" }, search), changedBox),
         groups
     );
     const sync = (): void => {
+        const now = values();
         for (const [name, { row }] of rows) {
-            const w = ed.pose.morphs[name] ?? 0;
+            const w = now[name] ?? 0;
             row.set(w * 100);
             row.row.classList.toggle("changed", w > 0);
         }
         if (onlyChanged) filter();
         gazeSelect.value = ctx.stage.gaze();
+        banner.sync();
     };
     return { el: root, sync };
 }
@@ -588,6 +635,7 @@ class PoseTab implements Tab {
     private placeRows: SliderRow[] = [];
     private gazeButtons = new Map<Gaze, HTMLButtonElement>();
     private list = el("div");
+    private banner: { el: HTMLElement; sync: () => void } | null = null;
 
     constructor(private ctx: PanelCtx) {
         const rig = ctx.rig();
@@ -683,9 +731,11 @@ class PoseTab implements Tab {
             }
         }
 
+        this.banner = tweakBanner(ctx, "pose");
         this.el = el(
             "div",
             {},
+            this.banner.el,
             ...this.stageSections(),
             section("整体", top, sym, all, local),
             legs.childElementCount ? section("腿", legs) : null,
@@ -900,6 +950,7 @@ class PoseTab implements Tab {
         if (p) [p.x, -p.z, p.yaw].forEach((v, i) => this.placeRows[i]?.set(v));
         const g = this.ctx.stage.gaze();
         for (const [value, b] of this.gazeButtons) b.classList.toggle("on", value === g);
+        this.banner?.sync();
     }
 }
 

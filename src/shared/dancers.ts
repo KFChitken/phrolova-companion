@@ -8,6 +8,8 @@ export interface FolderPart {
     name: string;
     /** From the kind's folder, as the library lists it */
     file: string;
+    /** In a folder that is one dance: the dancer it goes to (1 = the first) */
+    person?: number;
 }
 
 /** The files of one folder of 姿势 / 动作 that could go to several people at once */
@@ -18,6 +20,10 @@ export interface FolderParts {
     faces: FolderPart[];
     /** A camera or music is there too (a dance's set) */
     set: boolean;
+    /** The folder is one dance (see shared/bundle.ts): who dances which file is said by `person` */
+    bundle?: boolean;
+    /** Stages' and props' motions (kept; not put on the stage yet) */
+    sets?: FolderPart[];
 }
 
 /** How the names were told apart */

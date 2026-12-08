@@ -9,14 +9,18 @@ import { isChestMode, isChestStrength, type ChestMode, type ChestStrength } from
 import { type ComboOwnFile, mapLinks, normalizeCombo, type OpenedCombo } from "../shared/combo";
 import { type AppConfig, type ArmPose, armPoseFor, chestFor } from "../shared/config";
 import type { FolderParts } from "../shared/dancers";
+import { type BundleRole, normalizeRole, type ProjectScan } from "../shared/bundle";
 import {
     AUDIO_EXTS,
+    emptyTweak,
     isLibraryKind,
     type LibraryKind,
     type LibraryListing,
     LIBRARY_KINDS,
+    normalizeTweak,
     normalizeWorkshop,
     type RecoverReport,
+    type SavedTweak,
     type StageCompanion,
     type WorkshopSettings,
     type WorkshopState
@@ -24,7 +28,9 @@ import {
 import createRecoverWorker from "./recoverWorker.ts?nodeWorker";
 import { comboFolder, fileOfSpot, LINK_EXTS, readCombo, readOwnFile, spotOf, writeCombo } from "./workshopCombo";
 import {
+    attachBeside,
     besideFile,
+    type CompanionFile,
     copiedBeside,
     ensureLibrary,
     findCompanions,
@@ -37,10 +43,15 @@ import {
     namedCompanions,
     newFileName,
     readSidecar,
+    readTweak,
     shotName,
-    thumbBeside
+    thumbBeside,
+    tweakFile,
+    writeTweak
 } from "./workshopFiles";
 import type { RecoverSummary } from "./workshopRecover";
+import { bundleCompanions, bundleOf, bundleParts, couldBeBundle, importProject, makeFolder, markFolder, moveInto, scanProject } from "./workshopBundle";
+import type { AttachReply } from "../shared/workshop";
 
 export interface WorkshopDeps {
     getConfig: () => AppConfig;
@@ -80,6 +91,8 @@ export interface WorkshopFile {
     companions: StageCompanion[];
     /** The file itself, for a combo to point at (read back with workshop:companion) */
     ref: string;
+    /** A motion: what 「存进这个动作」 kept for it */
+    tweak?: SavedTweak | null;
 }
 
 /** Music can be long (a WAV of a whole song): this much at most */
@@ -242,9 +255,11 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
 
     /** A small picture of a library file as a data: URL (a screenshot itself, or the picture beside a pose / motion) */
     function thumbOf(kind: LibraryKind, rel: string): string | null {
-        const file = libraryEntry(libraryDir(), kind, rel);
+        // a folder that is one dance may stand for itself with a picture in it (「封面.jpg」)
+        const image = (kind === "pose" || kind === "motion") && [".png", ".jpg", ".jpeg"].includes(extname(rel).toLowerCase());
+        const file = image ? libraryEntry(libraryDir(), kind, rel.slice(0, rel.length - extname(rel).length) + ".vmd") : libraryEntry(libraryDir(), kind, rel);
         if (!file || kind === "preset") return null;
-        const pic = kind === "shot" ? file : thumbBeside(file);
+        const pic = kind === "shot" ? file : image ? file.slice(0, file.length - ".vmd".length) + extname(rel) : thumbBeside(file);
         if (!pic || !existsSync(pic)) return null;
         const img = nativeImage.createFromPath(pic);
         return img.isEmpty() ? null : img.resize({ width: 160, quality: "good" }).toDataURL();
@@ -267,17 +282,18 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     /**
      * A pose or motion file; what it is goes by its extension (a .vmd in 姿势 is read as a motion: it may be one frame).
      * `pair`: look for the camera / face file / music that came with it in its folder (not among the loose files of
-     * the library's own folders: those are the user's own, not one dance's set, and get only what 「找回镜头和音乐」
+     * the library's own folders: those are the user's own, not one dance's set, and get only what was copied for them
      * copied for them), and in its pack's folders below `top`.
      */
-    function readFile(file: string, name: string, pair: boolean, top?: string): WorkshopFile | null {
+    function readFile(file: string, name: string, pair: boolean, top?: string, bundled?: CompanionFile[] | null): WorkshopFile | null {
         const kind = extname(file).toLowerCase() === ".vpd" ? "pose" : "motion";
         try {
             const data = new Uint8Array(readFileSync(file));
-            // loose in 动作 itself: only the camera and music 「找回镜头和音乐」 copied for it
-            const found = kind !== "motion" ? [] : pair ? findCompanions(file, top) : namedCompanions(file);
+            // a folder that is one dance says what goes with each file; loose in 动作 itself: only what was copied for
+            // it, or is named like it (「来一次 动作」 / 「来一次 镜头」)
+            const found = kind !== "motion" ? [] : bundled ? bundled : pair ? findCompanions(file, top) : namedCompanions(file);
             const companions = found.map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) }));
-            return { kind, name, data, sidecar: readSidecar(file, kind), companions, ref: companionRef(file) };
+            return { kind, name, data, sidecar: readSidecar(file, kind), companions, ref: companionRef(file), tweak: kind === "motion" ? readTweak(file) : null };
         } catch {
             return null;
         }
@@ -330,28 +346,152 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
             return null;
         }
     });
-    ipcMain.handle("workshop:pick-audio", async (): Promise<StageCompanion | null> => {
+    /**
+     * 「配镜头/表情/音乐…」: files picked for a dance (a motion of 动作 by its `rel`, or the one playing by its `ref`; neither:
+     * for the stage). A downloaded motion of 动作 keeps them: they are copied next to it and open with it from now on.
+     */
+    ipcMain.handle("workshop:attach", async (_e, target: unknown): Promise<AttachReply | { error: string } | null> => {
+        const t = (target && typeof target === "object" ? target : {}) as { rel?: unknown; ref?: unknown };
+        const motions = resolve(kindFolder(libraryDir(), "motion"));
+        let motion: string | null = null;
+        if (typeof t.rel === "string") {
+            motion = libraryEntry(libraryDir(), "motion", t.rel);
+            if (!motion || !existsSync(motion)) return { error: "这个动作找不到了" };
+        } else if (typeof t.ref === "string") {
+            motion = companionFiles.get(t.ref) ?? null;
+        }
+        if (motion && extname(motion).toLowerCase() !== ".vmd") motion = null;
+        const name = motion ? basename(motion, extname(motion)) : null;
         const r = await openDialog({
-            title: "选一首音乐（跟着动作一起放）",
-            filters: [{ name: "音乐", extensions: AUDIO_EXTS.map((e) => e.slice(1)) }],
-            properties: ["openFile"]
+            title: name ? `给「${name}」配镜头、表情或音乐` : "配镜头、表情或音乐",
+            buttonLabel: "配上",
+            filters: [{ name: "镜头 / 表情 .vmd、音乐", extensions: ["vmd", ...AUDIO_EXTS.map((e) => e.slice(1))] }],
+            properties: ["openFile", "multiSelections"]
         });
-        const path = r.canceled ? null : r.filePaths[0];
-        if (!path) return null;
-        const ext = extname(path).toLowerCase();
-        return { kind: "audio", name: basename(path, extname(path)), ext, ref: companionRef(path) };
+        if (r.canceled || !r.filePaths.length) return null;
+        // kept beside it: a motion of 动作 that came from elsewhere (the workshop's own open as keyframes, without them)
+        const inLibrary = !!motion && resolve(motion).startsWith(motions + sep);
+        const save = inLibrary && !readSidecar(motion!, "motion");
+        try {
+            const got = await attachBeside(motion, r.filePaths, save, (f) => shell.trashItem(f));
+            return {
+                companions: got.attached.map((c) => ({ kind: c.kind, name: c.name, ext: c.ext, ref: companionRef(c.file) })),
+                rejected: got.rejected,
+                saved: save && got.attached.length > 0,
+                rel: inLibrary ? relative(motions, motion!).split(sep).join("/") : null,
+                motion: name
+            };
+        } catch (e) {
+            return { error: e instanceof Error ? e.message : String(e) };
+        }
+    });
+    /**
+     * 「存进这个动作」: what was changed while a motion of 动作 played (by its ref) is kept beside it and comes back
+     * whenever it is opened; nothing changed takes away what was kept. Motions from elsewhere keep nothing.
+     */
+    ipcMain.handle("workshop:save-tweak", async (_e, ref: unknown, raw: unknown): Promise<{ saved: boolean } | { error: "gone" | "outside" }> => {
+        const file = typeof ref === "string" ? companionFiles.get(ref) : undefined;
+        if (!file || !existsSync(file) || extname(file).toLowerCase() !== ".vmd") return { error: "gone" };
+        const motions = resolve(kindFolder(libraryDir(), "motion"));
+        if (!resolve(file).startsWith(motions + sep)) return { error: "outside" };
+        const t = normalizeTweak(raw);
+        if (!t || emptyTweak(t)) {
+            const kept = tweakFile(file);
+            if (existsSync(kept)) await shell.trashItem(kept);
+            return { saved: false };
+        }
+        writeTweak(file, t);
+        return { saved: true };
     });
     /** One folder of a tab (`folder` from the kind's folder, "" for the top): its folders, then its own files */
     ipcMain.handle("workshop:list", (_e, kind: unknown, folder: unknown = ""): LibraryListing | null => {
         if (!isLibraryKind(kind)) return null;
-        const r = listFolder(libraryDir(), kind, typeof folder === "string" ? folder : "");
+        const root = libraryDir();
+        const r = listFolder(root, kind, typeof folder === "string" ? folder : "");
+        // a motion's camera / face files named like it (「来一次 镜头」 beside 「来一次 动作」) open with it: shown as marks on
+        // it, not as items of their own
+        const extras = new Map<string, { camera: boolean; music: boolean; faces: number; tweak: boolean }>();
+        const going = new Set<string>();
+        if (kind === "motion" && r.files.length <= 600) {
+            for (const f of r.files) {
+                const c = namedCompanions(f.file);
+                for (const x of c) if (x.kind !== "audio") going.add(basename(x.file).toLowerCase());
+                extras.set(f.rel, { camera: c.some((x) => x.kind === "camera"), music: c.some((x) => x.kind === "audio"), faces: c.filter((x) => x.kind === "face").length, tweak: existsSync(tweakFile(f.file)) });
+            }
+        }
         return {
             kind,
             folder: r.folder,
-            folders: r.folders,
-            items: r.files.map((f) => ({ kind, name: f.name, file: f.rel, folder: f.folder, thumb: null, hasThumb: f.hasThumb, mtime: f.mtime })),
+            folders: r.folders.map((f) => ({ ...f, bundle: bundleOf(root, kind, f.path) })),
+            items: r.files
+                .filter((f) => !going.has(basename(f.file).toLowerCase()) || !!readSidecar(f.file, "motion"))
+                .map((f) => ({ kind, name: f.name, file: f.rel, folder: f.folder, thumb: null, hasThumb: f.hasThumb, mtime: f.mtime, extras: extras.get(f.rel) })),
             truncated: r.truncated
         };
+    });
+    /** 新建文件夹 in 姿势 / 动作 (`parent` "" for the top) */
+    ipcMain.handle("workshop:mkdir", (_e, kind: unknown, parent: unknown, name: unknown): { folder: string } | { error: string } => {
+        if (!isLibraryKind(kind) || typeof parent !== "string" || typeof name !== "string") return { error: "bad request" };
+        try {
+            const r = makeFolder(libraryDir(), kind, parent, name);
+            return typeof r === "string" ? { folder: r } : r;
+        } catch (e) {
+            return { error: e instanceof Error ? e.message : String(e) };
+        }
+    });
+    /** Drag an item or a folder onto a folder: moved there (with what goes with it); nothing is replaced */
+    ipcMain.handle("workshop:move", (_e, kind: unknown, rel: unknown, to: unknown, folder: unknown): { moved: string } | { error: string } => {
+        if (!isLibraryKind(kind) || typeof rel !== "string" || typeof to !== "string") return { error: "bad request" };
+        try {
+            return moveInto(libraryDir(), kind, rel, to, folder === true);
+        } catch (e) {
+            return { error: e instanceof Error ? e.message : String(e) };
+        }
+    });
+    /** Right-click on a folder: 「当成一个动作」 / 「当成普通文件夹」, and whether it could be one dance */
+    ipcMain.handle("workshop:mark-folder", (_e, kind: unknown, rel: unknown, as: unknown): boolean => {
+        if (!isLibraryKind(kind) || typeof rel !== "string" || (as !== "bundle" && as !== "folder")) return false;
+        try {
+            return markFolder(libraryDir(), kind, rel, as);
+        } catch {
+            return false;
+        }
+    });
+    ipcMain.handle("workshop:could-bundle", (_e, kind: unknown, rel: unknown): boolean =>
+        isLibraryKind(kind) && typeof rel === "string" ? couldBeBundle(libraryDir(), kind, rel) : false
+    );
+    // 导入 MMD 项目: the picked folder stays in the main process; the window gets a token for it
+    const projects = new Map<string, string>();
+    ipcMain.handle("workshop:scan-project", async (): Promise<ProjectScan | { error: string } | null> => {
+        const r = await openDialog({ title: "选一个 MMD 项目文件夹（下载的舞蹈文件夹）", buttonLabel: "选这个文件夹", properties: ["openDirectory"] });
+        const dir = r.canceled ? null : (r.filePaths[0] ?? null);
+        if (!dir) return null;
+        const motions = resolve(kindFolder(libraryDir(), "motion"));
+        if (resolve(dir) === motions || resolve(dir).startsWith(motions + sep)) return { error: "这个文件夹已经在工坊的动作库里了" };
+        const token = `p${projects.size + 1}`;
+        projects.set(token, dir);
+        const scan = scanProject(dir);
+        if (!scan.files.length) return { error: "这个文件夹里没有 .vmd / .vpd / 音乐文件" };
+        return { token, name: basename(dir), files: scan.files, left: scan.left };
+    });
+    ipcMain.handle("workshop:import-project", (_e, raw: unknown): { folder: string; copied: number } | { error: string } => {
+        const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+        const dir = typeof r["token"] === "string" ? projects.get(r["token"]) : undefined;
+        if (!dir || !existsSync(dir)) return { error: "那个文件夹找不到了" };
+        const roles: Record<string, BundleRole> = {};
+        if (r["roles"] && typeof r["roles"] === "object") {
+            for (const [rel, role] of Object.entries(r["roles"] as Record<string, unknown>)) {
+                const n = normalizeRole(role);
+                if (n) roles[rel] = n;
+            }
+        }
+        if (!Object.values(roles).some((x) => x.kind === "body")) return { error: "至少要有一个角色动作" };
+        try {
+            ensureLibrary(libraryDir());
+            return importProject(libraryDir(), dir, { name: typeof r["name"] === "string" ? r["name"] : basename(dir), into: typeof r["into"] === "string" ? r["into"] : "", roles });
+        } catch (e) {
+            return { error: e instanceof Error ? e.message : String(e) };
+        }
     });
     /** Pictures for the items scrolled into view (a few dozen at a time, so a folder of thousands stays quick) */
     ipcMain.handle("workshop:thumbs", (_e, kind: unknown, rels: unknown): (string | null)[] => {
@@ -373,7 +513,8 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         // screenshots are shown in Finder; combos open with workshop:read-combo
         if (kind === "shot" || kind === "combo") return null;
         const top = resolve(kindFolder(libraryDir(), kind));
-        return readFile(file, basename(file, extname(file)), dirname(file) !== top, top);
+        const bundled = kind === "motion" && extname(file).toLowerCase() === ".vmd" ? bundleCompanions(libraryDir(), rel) : null;
+        return readFile(file, basename(file, extname(file)), dirname(file) !== top, top, bundled);
     });
     /**
      * A picture for a pose / motion that came from elsewhere (no .png beside it): taken the first time it is opened.
@@ -422,6 +563,8 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
     /** The dancers' files of a folder of 姿势 / 动作 (「一键分给大家」), or null when it is not one dance's */
     ipcMain.handle("workshop:parts", (_e, kind: unknown, folder: unknown): FolderParts | null => {
         if ((kind !== "pose" && kind !== "motion") || typeof folder !== "string") return null;
+        // a folder that is one dance says who dances what (an import's roles); else guessed from the names
+        if (bundleOf(libraryDir(), kind, folder)) return bundleParts(libraryDir(), kind, folder);
         return folderParts(libraryDir(), kind, folder);
     });
     /**
@@ -500,7 +643,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         const dir = typeof rel === "string" ? libraryFolder(libraryDir(), kind, rel) : null;
         void shell.openPath(dir && existsSync(dir) ? dir : kindFolder(libraryDir(), kind));
     });
-    // ---------- 找回镜头和音乐 ----------
+    // ---------- 找回镜头、表情和音乐 ----------
 
     /** Where the downloads a dance came from are looked for, with the names Finder shows them by */
     const searchRoots = (): { dir: string; label: string }[] => {
@@ -550,7 +693,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
                 return rest ? `${root.label}/${rest.split(sep).join("/")}` : root.label;
             };
             return {
-                found: s.results.filter((r) => r.from).map((r) => ({ name: r.name, motion: r.motion, camera: !!r.camera, music: !!r.music, from: label(r.from!) })),
+                found: s.results.filter((r) => r.from).map((r) => ({ name: r.name, motion: r.motion, camera: !!r.camera, music: !!r.music, face: r.faces.length > 0, from: label(r.from!) })),
                 missing: s.results.filter((r) => !r.from).map((r) => ({ name: r.name, motion: r.motion })),
                 complete: s.complete,
                 searched: roots.map((r) => r.label),

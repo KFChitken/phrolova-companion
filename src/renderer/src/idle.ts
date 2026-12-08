@@ -1,9 +1,12 @@
 // What she does on her own on the desktop (shared/idle.ts decides when): her standing loops, a small gesture now and
 // then, conducting or a dance once in a while, and the motions her replies ask for. Each one fades into the next
 // through the mixer the home uses. Motions are kept in place (a dance's steps would carry her out of the little window)
-// and lose their lip sync; while she moves her arms wide the window makes room (main process: idle:extent).
-import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+// and lose their lip sync; while she moves her arms wide the window makes room (main process: idle:extent). A dance
+// that travels gets its steps back on a stage: the travel taken out of the motion moves her whole model instead,
+// scaled to the room on the screen, and she is lifted as she comes closer so her feet stay on the same line.
+import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Quaternion } from "@babylonjs/core/Maths/math.vector";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
@@ -12,11 +15,12 @@ import type { ArmPose } from "../../shared/config";
 import type { ModelExtent } from "../../shared/fit";
 import {
     BUILTIN_CLIPS,
-    CENTER_BONES,
     clipForAction,
     CONDUCT_SHORT,
     cursorNear,
     danceExtent,
+    DEFAULT_IDLE,
+    fitStage,
     highestLift,
     type IdleClip,
     type IdleCommand,
@@ -25,9 +29,14 @@ import {
     type IdleState,
     isLipMorph,
     keepInPlace,
+    lastKey,
     lookWeight,
-    ROOT_BONES,
+    onStage,
+    pinFollowers,
     rootWander,
+    type StageFit,
+    stageLift,
+    travelPath,
     WANDER_LIMIT
 } from "../../shared/idle";
 import { armRotations } from "./armPose";
@@ -57,7 +66,14 @@ export interface IdleDirector {
     /** Hidden: the music stops */
     pause(): void;
     /** Tests */
-    readonly debug: { planner: IdlePlanner; mixer: Mixer; playing: () => string; music: () => HTMLAudioElement | null };
+    readonly debug: {
+        planner: IdlePlanner;
+        mixer: Mixer;
+        playing: () => string;
+        music: () => HTMLAudioElement | null;
+        /** The dance on her stage now (how much of its travel she keeps) and where her model is moved to */
+        stage: () => { fit: StageFit | null; offset: [number, number, number] };
+    };
 }
 
 /** How often she decides what to do (ms) */
@@ -67,6 +83,11 @@ const REACH_MS = 150;
 /** After a motion ends, the window gets its room back once the fade is over (ms) */
 const GIVE_BACK_MS = 800;
 const MUSIC_VOLUME = 0.6;
+/** After a dance on her stage, she glides back to her spot over about this long (s, time constant) */
+const STAGE_RETURN = 0.35;
+/** Share of the screen her stage may take sideways from her axis (the window is as wide on both sides) and upward */
+const STAGE_SIDE = 0.44;
+const STAGE_UP = 0.9;
 
 const key = (clip: IdleClip): string => (clip.kind === "stand" ? `stand:${clip.id}` : `act:${clip.id}`);
 
@@ -88,7 +109,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     const head = find("頭", "头");
     const body = head ? restY(head).y * 1.13 : 18;
 
-    let state: IdleState = await api.idle.get().catch(() => ({ settings: { look: "near", pace: "normal", big: "auto", music: "asked", folder: null } as IdleSettings, clips: [], folder: "" }));
+    let state: IdleState = await api.idle.get().catch(() => ({ settings: { ...DEFAULT_IDLE } as IdleSettings, clips: [], folder: "" }));
     const planner = new IdlePlanner(state.clips, state.settings, Date.now());
     const mixer = new Mixer(stage);
 
@@ -98,23 +119,19 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     mixer.addRestPose("rest", restRotations());
     mixer.setBase("rest");
 
-    // ---- bones that follow her centre without hanging under it (the foot IK targets) ----
-    const underCenter = (b: IMmdRuntimeBone): boolean => {
-        for (let p = b.parentBone; p; p = p.parentBone) if (CENTER_BONES.includes(p.name)) return true;
-        return false;
-    };
-    const followers = new Set(
-        bones
-            .filter((b) => !ROOT_BONES.includes(b.name) && !CENTER_BONES.includes(b.name) && !underCenter(b))
-            .filter((b) => !b.parentBone || ROOT_BONES.includes(b.parentBone.name))
-            .map((b) => b.name)
-    );
+    // ---- her skeleton by name, for the bones that must follow her centre when a dance is kept in place ----
+    const skeleton = bones.map((b) => ({ name: b.name, parent: b.parentBone?.name ?? null }));
+
+    /** The travel taken out of each dance kept in place (per frame, her own space): her steps on the stage */
+    const travels = new Map<string, Float32Array>();
 
     /** Kept in place, without the mouth shapes of a song she isn't singing */
     const prepare = (animation: MmdAnimation, clip: IdleClip): MmdAnimation => {
         const wander = rootWander(animation.movableBoneTracks);
         if (wander > WANDER_LIMIT * body) {
-            keepInPlace(animation.movableBoneTracks, followers);
+            if (clip.kind === "big") travels.set(clip.id, travelPath(animation.movableBoneTracks, lastKey(animation.movableBoneTracks)));
+            const keyed = new Set(animation.movableBoneTracks.map((t) => t.name));
+            keepInPlace(animation.movableBoneTracks, pinFollowers(skeleton, keyed));
             console.info(`[待机] ${clip.name}：动作会走开 ${wander.toFixed(1)}，改成原地`);
         }
         const morphs = animation.morphTracks.filter((t) => !isLipMorph(t.name));
@@ -242,6 +259,68 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         return { top: top + margin, bottom: 0, radius: radius + margin, body };
     };
 
+    // ---- her stage: a travelling dance moves her whole model (the camera stays) ----
+    const mesh = stage.mesh!;
+    /** The camera's view of the floor: sideways and forward along it, how far away and how high above her feet */
+    const floorView = (): { right: Vector3; forward: Vector3; depth: number; height: number } => {
+        const cam = stage.camera;
+        const target = cam.getTarget();
+        const forward = new Vector3(target.x - cam.position.x, 0, target.z - cam.position.z).normalize();
+        const right = Vector3.Cross(Vector3.Up(), forward);
+        const spot = mesh.parent instanceof TransformNode ? mesh.parent.getAbsolutePosition() : Vector3.Zero();
+        return { right, forward, depth: Vector3.Dot(spot.subtract(cam.position), forward), height: cam.position.y - spot.y };
+    };
+    /** A frame of a dance's travel as the camera sees it: sideways (screen right +) and toward you (+) */
+    const travelAt = (path: Float32Array, frame: number, turn: Matrix, view: ReturnType<typeof floorView>): [number, number] => {
+        const i = Math.max(0, Math.min(path.length / 2 - 1, Math.round(frame)));
+        const w = Vector3.TransformNormal(new Vector3(path[i * 2]!, 0, path[i * 2 + 1]!), turn);
+        return [Vector3.Dot(w, view.right), -Vector3.Dot(w, view.forward)];
+    };
+    let staged: { name: string; path: Float32Array; fit: StageFit; turn: Matrix } | null = null;
+    const offset = new Vector3();
+
+    /** How much of a dance's travel fits on the screen around her now, and the room the window needs for it */
+    const planStage = async (clip: IdleClip, base: ModelExtent): Promise<{ fit: StageFit; path: Float32Array; turn: Matrix; extent: ModelExtent } | null> => {
+        const path = travels.get(clip.id);
+        if (!path || !state.settings.stage || !stage.view) return null;
+        const px = await api.idle.room().catch(() => null);
+        if (!px) return null;
+        const perPx = stage.view.height / window.innerHeight;
+        const room = {
+            left: Math.min(px.left, STAGE_SIDE * px.width) * perPx,
+            right: Math.min(px.right, STAGE_SIDE * px.width) * perPx,
+            up: Math.min(px.up, STAGE_UP * px.height) * perPx
+        };
+        const view = floorView();
+        const turn = Matrix.RotationY(mesh.rotation.y);
+        const n = path.length / 2;
+        const u = new Float32Array(n);
+        const v = new Float32Array(n);
+        for (let i = 0; i < n; i++) [u[i], v[i]] = travelAt(path, i, turn, view);
+        const fit = fitStage(u, v, view.depth, room, { reach: base.radius, top: base.top });
+        if (api.debug)
+            console.info(
+                `[待机] ${clip.name}：在舞台上走（往右 ${(fit.right * 100).toFixed(0)}%，往左 ${(fit.left * 100).toFixed(0)}%，往前 ${(fit.closer * 100).toFixed(0)}%，最大 ${fit.scale.toFixed(2)} 倍）`
+            );
+        return { fit, path, turn, extent: { top: Math.max(base.top, fit.top), bottom: base.bottom, radius: Math.max(base.radius, fit.radius), body } };
+    };
+
+    /** Every frame: where her model stands on the stage (back to her spot, gliding, once the dance is over) */
+    const moveOnStage = (dt: number): void => {
+        if (staged && showing === staged.name) {
+            const view = floorView();
+            const [u, v] = onStage(staged.fit, ...travelAt(staged.path, mixer.time(staged.name) * 30, staged.turn, view));
+            const w = mixer.weight(staged.name);
+            offset.copyFrom(view.right.scale(u).subtract(view.forward.scale(v)));
+            offset.y = stageLift(v, view.height, view.depth);
+            offset.scaleInPlace(w);
+        } else if (offset.x !== 0 || offset.y !== 0 || offset.z !== 0) {
+            offset.scaleInPlace(Math.exp(-dt / STAGE_RETURN));
+            if (offset.length() < 1e-3) offset.setAll(0);
+        }
+        if (!mesh.position.equals(offset)) mesh.position.copyFrom(offset);
+    };
+
     const run = async (cmd: IdleCommand): Promise<void> => {
         if (cmd.type === "stand") {
             await ensure(cmd.clip);
@@ -266,6 +345,12 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             show(standName());
             return;
         }
+        const onStageNow = clip.kind === "big" && room ? await planStage(clip, room) : null;
+        if (planner.action?.clip.id !== clip.id) return;
+        if (onStageNow) {
+            staged = { name: key(clip), path: onStageNow.path, fit: onStageNow.fit, turn: onStageNow.turn };
+            report(onStageNow.extent);
+        } else if (staged?.name === key(clip)) staged = null; // the stage was turned off since she last danced it
         show(key(clip), { frame: 0, run: !clip.loop });
         if (cmd.music) void startMusic(clip);
         else stopMusic();
@@ -276,9 +361,9 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     };
 
     // ---- what she knows about you ----
-    let env = { idleSec: 0, quiet: false, at: Date.now() };
+    let env: { idleSec: number; quiet: boolean; at: number; hour?: number } = { idleSec: 0, quiet: false, at: Date.now() };
     api.idle.onEnv((e) => {
-        env = { idleSec: e.idleSec, quiet: e.quiet, at: Date.now() };
+        env = { idleSec: e.idleSec, quiet: e.quiet, at: Date.now(), hour: e.hour };
     });
     let cursor = { x: -1e4, y: -1e4 };
     api.onCursor((p) => {
@@ -320,7 +405,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             runAll(
                 planner.tick({
                     now,
-                    hour: new Date(now).getHours(),
+                    hour: env.hour ?? new Date(now).getHours(),
                     userIdleSec: env.idleSec + (now - env.at) / 1000,
                     quiet: env.quiet,
                     busy: opts.busy()
@@ -328,6 +413,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             );
         }
         mixer.update(dt);
+        moveOnStage(dt);
         const action = planner.action;
         // her hands reaching past the window: make room (remembered for next time)
         if (action && showing === key(action.clip) && t - lastReach >= REACH_MS) {
@@ -380,7 +466,16 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         pause(): void {
             if (planner.interrupt(Date.now())) runAll([{ type: "stop" }]);
             stopMusic();
+            // hidden: back on her spot at once
+            offset.setAll(0);
+            mesh.position.setAll(0);
         },
-        debug: { planner, mixer, playing: () => showing, music: () => audio }
+        debug: {
+            planner,
+            mixer,
+            playing: () => showing,
+            music: () => audio,
+            stage: () => ({ fit: staged && showing === staged.name ? staged.fit : null, offset: [offset.x, offset.y, offset.z] })
+        }
     };
 }
