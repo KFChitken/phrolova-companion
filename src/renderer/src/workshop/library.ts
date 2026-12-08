@@ -83,6 +83,12 @@ const FOLDER_KEY = "workshop.libraryFolder";
 /** Two dances that are the same one (a camera or song that came with it) */
 const sameMedia = (a: MediaOwner | null, b: MediaOwner | null): boolean => !!a && !!b && a.actor === b.actor && a.motion === b.motion;
 
+/** 「镜头和音乐」, 「镜头、表情和音乐」: what was found for a dance */
+function foundWhat(f: { camera: boolean; music: boolean; face: boolean }): string {
+    const words = [f.camera && "镜头", f.face && "表情", f.music && "音乐"].filter(Boolean) as string[];
+    return words.length > 1 ? `${words.slice(0, -1).join("、")}和${words[words.length - 1]}` : (words[0] ?? "");
+}
+
 /** First few names of a list, for a toast */
 export function nameList(names: string[], max = 6): string {
     const shown = names.slice(0, max).join("、");
@@ -116,7 +122,7 @@ export class Library {
     private note = "";
     private recoverRow = document.getElementById("lib-recover-row")!;
     private recoverBtn = document.getElementById("lib-recover") as HTMLButtonElement;
-    /** What 「找回镜头和音乐」 found last (shown above the 动作 list until closed) */
+    /** What 「找回镜头、表情和音乐」 found last (shown above the 动作 list until closed) */
     private report = document.getElementById("lib-report")!;
     private reportOpen = false;
     private recovering = false;
@@ -397,7 +403,7 @@ export class Library {
             "div",
             {
                 cls: "lib-item",
-                title: `${item.file}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / ${item.kind === "motion" ? "找回镜头和音乐 / " : ""}移到废纸篓`,
+                title: `${item.file}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / ${item.kind === "motion" ? "配镜头、表情、音乐 / 找回 / " : ""}移到废纸篓`,
                 data: { name: item.name, file: item.file }
             },
             thumb,
@@ -471,7 +477,10 @@ export class Library {
         const entries: [string, () => void][] = [];
         if (item.kind !== "shot") entries.push(["打开", () => void this.open(item)]);
         entries.push(["在访达中显示", () => this.deps.api.reveal(item.kind, item.file)]);
-        if (item.kind === "motion") entries.push(["找回镜头和音乐", () => void this.recover({ only: item.file }, item.name)]);
+        if (item.kind === "motion") {
+            entries.push(["配镜头、表情、音乐…", () => void this.attach({ rel: item.file, name: item.name })]);
+            entries.push(["找回镜头、表情和音乐", () => void this.recover({ only: item.file }, item.name)]);
+        }
         entries.push([
             "移到废纸篓…",
             () =>
@@ -510,7 +519,7 @@ export class Library {
         this.menu = null;
     }
 
-    // ---------- 找回镜头和音乐 ----------
+    // ---------- 找回镜头、表情和音乐 ----------
 
     private recoverMenu(): void {
         if (this.recovering) return;
@@ -539,7 +548,7 @@ export class Library {
         const label = this.recoverBtn.textContent;
         this.recoverBtn.disabled = true;
         this.recoverBtn.textContent = "🔎 正在找…";
-        if (!opts.pick) toast(name ? `正在找「${name}」原来的镜头和音乐…` : "正在「下载」「桌面」「文稿」里找原来下载的舞蹈…文件多的话要等一会儿", 6000);
+        if (!opts.pick) toast(name ? `正在找「${name}」原来的镜头、表情和音乐…` : "正在「下载」「桌面」「文稿」里找原来下载的舞蹈…文件多的话要等一会儿", 6000);
         let r: RecoverReport | { error: string } | null = null;
         try {
             r = await this.deps.api.recover(opts);
@@ -555,17 +564,18 @@ export class Library {
             toast(`没找成：${r.error}`, 5000);
             return;
         }
-        toast(r.found.length ? `找回了 ${r.found.length} 个动作的镜头和音乐` : "没有找回什么，详情在左上", 3000);
+        const all = { camera: r.found.some((f) => f.camera), music: r.found.some((f) => f.music), face: r.found.some((f) => f.face) };
+        toast(r.found.length ? `找回了 ${r.found.length} 个动作的${foundWhat(all)}` : "没有找回什么，详情在左上", 3000);
         this.showReport(r, name);
         if (this.kind === "motion") void this.refresh();
     }
 
     private showReport(r: RecoverReport, single?: string): void {
-        const what = (f: { camera: boolean; music: boolean }): string => [f.camera && "镜头", f.music && "音乐"].filter(Boolean).join("和");
+        const what = foundWhat;
         const where = r.searched.map((s) => `「${s}」`).join("");
         let head: string;
         if (single) head = r.found.length ? `找回了「${single}」的${what(r.found[0]!)}` : r.missing.length ? `没找到「${single}」原来的文件` : `「${single}」不用找：它已经有镜头和音乐了（或者只是一帧姿势）`;
-        else if (r.found.length) head = `找回了 ${r.found.length} 个动作的镜头和音乐`;
+        else if (r.found.length) head = `找回了 ${r.found.length} 个动作的${what({ camera: r.found.some((f) => f.camera), music: r.found.some((f) => f.music), face: r.found.some((f) => f.face) })}`;
         else if (r.missing.length) head = `在${where}里没找到原来的舞蹈文件`;
         else head = r.complete ? "动作里的舞蹈都已经有镜头和音乐了" : "动作里还没有要找镜头和音乐的舞蹈（一帧的姿势不算）";
         const close = el("button", { textContent: "×", title: "关掉" });
@@ -582,7 +592,7 @@ export class Library {
                     ...r.found.map((f) => {
                         const b = el(
                             "button",
-                            { title: `点一下打开「${f.name}」，镜头和音乐一起播` },
+                            { title: `点一下打开「${f.name}」，${what(f)}一起播` },
                             el("span", {}, el("span", { cls: "ok", textContent: "✓ " }), `「${f.name}」${what(f)}`),
                             el("span", { cls: "from", textContent: `来自 ${f.from}` })
                         );
@@ -594,11 +604,11 @@ export class Library {
         }
         if (r.missing.length && !single) parts.push(el("div", { cls: "miss", textContent: `没找到 ${r.missing.length} 个：${nameList(r.missing.map((m) => m.name), 8)}` }));
         const tips: string[] = [];
-        if (r.found.length) tips.push(`复制到了动作旁边，点一下就带着镜头和音乐一起播；原来的文件都没动${r.complete ? `。另外 ${r.complete} 个本来就有` : ""}`);
+        if (r.found.length) tips.push(`复制到了动作旁边，点一下就带着它们一起播；原来的文件都没动${r.complete ? `。另外 ${r.complete} 个本来就有` : ""}`);
         if (r.unreadable.length) tips.push(`${r.unreadable.map((u) => `「${u}」`).join("")}不让读：在 系统设置 → 隐私与安全性 → 文件和文件夹 里允许这个 app 访问，再找一次`);
         if (r.missing.length) {
             if (r.archives) tips.push(`${where}里有 ${r.archives} 个 .rar / .7z 压缩包，看不到里面：没找到的可能在里面，先解压再找一次`);
-            tips.push("原来下载的文件可能已经删了；在别的地方的话，点下面「找回镜头和音乐…」→「选一个文件夹找…」");
+            tips.push("原来下载的文件可能已经删了；在别的地方的话，点下面「找回镜头、表情和音乐…」→「选一个文件夹找…」，或者右键动作「配镜头、表情、音乐…」自己选");
         }
         if (r.capped) tips.push("文件太多，没找完：可以「选一个文件夹找…」只找放舞蹈的那个文件夹");
         for (const t of tips) parts.push(el("div", { cls: "tip", textContent: t }));
@@ -891,6 +901,104 @@ export class Library {
         if (motion && media.music && !sameMedia(media.music.owner, owner)) kept.push(`音乐「${media.music.name}」`);
         const stale = kept.length ? `（${kept.join("和")}是之前打开的，不要的话在时间轴上点 ×）` : "";
         return { faces, opened, failed, stale, dropped };
+    }
+
+    // ---------- 配镜头/表情/音乐 ----------
+
+    /**
+     * Camera, face and music files picked by hand for a dance: one of 动作 (right-click, `target`), or the one playing on
+     * the selected person (the timeline's button; with nothing playing, a camera and music go on the stage). A dance
+     * downloaded into 动作 keeps them (copied next to it): it is opened again with them; otherwise they go on now.
+     */
+    async attach(target: { rel: string; name: string } | null): Promise<void> {
+        const body = this.deps.timeline.fileMotion;
+        const r = await this.deps.api.attach(target ? { rel: target.rel } : { ref: body?.ref ?? null });
+        if (!r) return;
+        if ("error" in r) {
+            toast(`没配上：${r.error}`, 5000);
+            return;
+        }
+        const WHY = { body: "是人物动作，不是镜头或表情", unknown: "不是镜头、表情或音乐文件", full: "放不下了（一个动作最多配 3 个表情）" } as const;
+        const refused = r.rejected.map((x) => `「${x.name}」${WHY[x.why]}`).join("；");
+        if (!r.companions.length) {
+            toast(refused || "没有能配上的文件", 6000);
+            return;
+        }
+        const kinds = (list: StageCompanion[]): string => {
+            const words = [list.some((c) => c.kind === "camera") && "镜头", list.some((c) => c.kind === "face") && "表情", list.some((c) => c.kind === "audio") && "音乐"].filter(Boolean) as string[];
+            return words.length > 1 ? `${words.slice(0, -1).join("、")}和${words[words.length - 1]}` : (words[0] ?? "");
+        };
+        const tail = refused ? `（${refused}）` : "";
+        if (r.saved && r.rel) {
+            // kept with it: open it again, as it will open from now on
+            const slash = r.rel.lastIndexOf("/");
+            const listed = this.kind === "motion" ? this.items.find((i) => i.file === r.rel) : undefined;
+            const item: LibraryItem = listed ?? { kind: "motion", name: r.motion ?? "", file: r.rel, folder: slash < 0 ? "" : r.rel.slice(0, slash), thumb: null, hasThumb: true, mtime: 0 };
+            await this.open(item);
+            toast(`给「${r.motion}」配上了${kinds(r.companions)}，复制到了它旁边：以后打开它会一起来${tail}`, 6000);
+            if (this.kind === "motion") void this.refresh();
+            return;
+        }
+        // for now: onto the stage
+        const a = this.deps.cast.selected;
+        const dance = target ? null : body;
+        const owner: MediaOwner | null = dance && a ? { actor: a.id, motion: motionKey(dance) } : null;
+        const read = async (c: StageCompanion): Promise<MmdAnimation | null> => {
+            const data = await this.deps.api.companion(c.ref);
+            if (!data) return null;
+            try {
+                return await readMotion(this.deps.scene.scene, c.name, data);
+            } catch {
+                return null;
+            }
+        };
+        const done: StageCompanion[] = [];
+        const failed: string[] = [];
+        const faces: { name: string; ref: string; animation: MmdAnimation }[] = [];
+        for (const c of r.companions) {
+            if (c.kind === "face") {
+                if (!dance || faceOnly(dance.animation)) {
+                    failed.push(`表情「${c.name}」要叠在舞蹈上：先打开一个舞蹈动作`);
+                    continue;
+                }
+                const anim = await read(c);
+                if (anim && faceOnly(anim)) {
+                    faces.push({ name: c.name, ref: c.ref, animation: anim });
+                    done.push(c);
+                } else failed.push(`表情「${c.name}」打不开`);
+            } else if (c.kind === "camera") {
+                const anim = await read(c);
+                if (anim && motionContent(anim) === "camera") {
+                    this.deps.media.setCamera(c.name, anim, c.ref, owner);
+                    done.push(c);
+                } else failed.push(`镜头「${c.name}」打不开`);
+            } else {
+                const data = await this.deps.api.companion(c.ref);
+                if (data && (await this.deps.media.setMusic(c.name, c.ref, data, c.ext, owner))) done.push(c);
+                else failed.push(`音乐「${c.name}」放不了（文件太大，或者不是能放的格式）`);
+            }
+        }
+        if (dance && faces.length) {
+            const names = dance.faces ?? [];
+            const refs = dance.faceRefs ?? [];
+            const keep = names.map((n, i) => ({ n, ref: refs[i] })).filter((x) => !faces.some((f) => f.name === x.n));
+            await this.deps.timeline.openFileMotion({
+                ...dance,
+                animation: withFaces(dance.name, dance.animation, faces.map((f) => f.animation)),
+                faces: [...keep.map((x) => x.n), ...faces.map((f) => f.name)],
+                faceRefs: [...keep.map((x) => x.ref ?? ""), ...faces.map((f) => f.ref)].filter((x) => x)
+            });
+        }
+        this.deps.showTimeline();
+        const lack = faces.length ? this.missingNote([], faces.flatMap((f) => this.lacking(f.animation).morphs)) : "";
+        const problems = [...failed, ...(refused ? [refused] : [])].join("；");
+        if (!done.length) {
+            toast(problems || "没有能配上的文件", 6000);
+            return;
+        }
+        const where = dance ? `给「${dance.name}」配上了` : "换上了";
+        const keep = r.motion && !r.saved ? "（这个动作不在工坊的动作库里，或是工坊里做的，只配这一次）" : "";
+        toast(`${where}${kinds(done)}${keep}${lack}${problems ? `；${problems}` : ""}`, 6500);
     }
 
     async importFile(): Promise<void> {

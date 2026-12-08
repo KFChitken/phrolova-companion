@@ -26,6 +26,10 @@
 //   motions put them at their sides); 存组合 writes the combo, each one's pose beside it, and points at the dance in
 //   动作; opening it after the stage changed brings everyone and everything back, and keeps the stage before as
 //   「换组合之前」, which goes back
+//   a dance that walks her 60 units away: she is still drawn there (her bounding box goes with her), and her physics
+//   starts again when it jumps her back; 「来一次 动作」 opens with 「来一次 镜头」 beside it (named alike); 「镜头/表情/音乐…」
+//   puts a face file and a song picked by hand on the dance and copies them next to it (someone's motion is refused);
+//   the motion's right-click menu offers the same; opened again, everything comes with it
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
@@ -88,7 +92,35 @@ function faceVmd() {
     return out;
 }
 
-const SJIS = { センター: [0x83, 0x5a, 0x83, 0x93, 0x83, 0x5e, 0x81, 0x5b], 左腕: [0x8d, 0xb6, 0x98, 0x72] };
+const SJIS = {
+    センター: [0x83, 0x5a, 0x83, 0x93, 0x83, 0x5e, 0x81, 0x5b],
+    左腕: [0x8d, 0xb6, 0x98, 0x72],
+    左足ＩＫ: [0x8d, 0xb6, 0x91, 0xab, 0x82, 0x68, 0x82, 0x6a],
+    右足ＩＫ: [0x89, 0x45, 0x91, 0xab, 0x82, 0x68, 0x82, 0x6a]
+};
+
+/** A dance that walks her `x` units to the side over two seconds (centre and both feet), and stays there a second */
+function walkVmd(x) {
+    const keys = ["センター", "左足ＩＫ", "右足ＩＫ"].flatMap((name) => [
+        [name, 0, [0, 0, 0]],
+        [name, 60, [x, 0, 0]],
+        [name, 90, [x, 0, 0]]
+    ]);
+    const out = Buffer.alloc(30 + 20 + 4 + keys.length * 111 + 4 * 5);
+    out.write("Vocaloid Motion Data 0002", 0, "latin1");
+    let at = 50;
+    out.writeUInt32LE(keys.length, at);
+    at += 4;
+    for (const [name, frame, p] of keys) {
+        Buffer.from(SJIS[name]).copy(out, at);
+        out.writeUInt32LE(frame, at + 15);
+        p.forEach((v, i) => out.writeFloatLE(v, at + 19 + i * 4));
+        REST.forEach((v, i) => out.writeFloatLE(v, at + 31 + i * 4));
+        for (let i = 0; i < 64; i++) out[at + 47 + i] = i % 8 < 4 ? 20 : 107;
+        at += 111;
+    }
+    return out;
+}
 
 /** One dancer's .vmd of a dance for two: センター keeps her at her side (x), 左腕 comes down over two seconds */
 function dancerVmd(x) {
@@ -611,6 +643,7 @@ export async function workshopSmoke(t) {
     await danceSmoke(t, ws, { click, drag, sleep });
     await groupSmoke(t, ws, { click, sleep });
     await recoverSmoke(t, ws, { click, sleep });
+    await pairSmoke(t, ws, { click, sleep });
     await aoSmoke(t, ws, { click, sleep });
     return ws;
 }
@@ -1129,7 +1162,7 @@ async function recoverSmoke(t, ws, { click, sleep }) {
     // one motion, from its right-click menu: it has them now
     await ws.locator('.lib-item[data-file="找回测试.vmd"]').click({ button: "right" });
     await sleep(400);
-    await click(ws.locator(".ctx-menu button", { hasText: "找回镜头和音乐" }));
+    await click(ws.locator(".ctx-menu button", { hasText: "找回镜头、表情和音乐" }));
     await ws.waitForFunction(() => document.querySelector("#lib-report .head span")?.textContent?.includes("不用找"), null, { timeout: 30_000 });
     check(true, "a motion's right-click menu finds just its own (and says when it has them already)");
     await click(report.locator(".head button"));
@@ -1142,6 +1175,137 @@ async function recoverSmoke(t, ws, { click, sleep }) {
         w.media.clearCamera();
         w.timeline.stopFileMotion(w.cast.actors[0]);
     });
+}
+
+/**
+ * A dance that walks far: she is still drawn out there (her bounding box goes with her) and her physics starts again
+ * when the dance jumps her back. 「来一次 动作」 opens with 「来一次 镜头」 beside it (named alike). 「镜头/表情/音乐…」
+ * on the timeline: a face file and a song picked by hand go on the dance and are copied next to it (someone else's
+ * motion is refused); the motion's right-click menu offers the same.
+ */
+async function pairSmoke(t, ws, { click, sleep }) {
+    const { check, workshopDir, searchDir, shots } = t;
+    const app = t.run.app;
+    const motions = join(workshopDir, "动作");
+    const state = () =>
+        ws.evaluate(() => {
+            const w = window.__workshop;
+            const m = w.media;
+            return {
+                file: w.timeline.fileMotion?.name ?? null,
+                faces: w.timeline.fileMotion?.faces ?? [],
+                camera: m.camera?.name ?? null,
+                music: m.music?.name ?? null,
+                toast: document.getElementById("toast").textContent
+            };
+        });
+    const stop = () =>
+        ws.evaluate(() => {
+            const w = window.__workshop;
+            if (w.timeline.playing) w.timeline.pause();
+            w.media.clearMusic();
+            w.media.clearCamera();
+            w.timeline.stopFileMotion(w.cast.actors[0]);
+        });
+
+    // ---- a dance that walks 60 units away ----
+    writeFileSync(join(motions, "走远的舞.vmd"), walkVmd(60));
+    await click(ws.locator('#lib-tabs button[data-kind="motion"]'));
+    await ws.evaluate(() => window.__workshop.library.goTo(""));
+    await sleep(800);
+    await click(ws.locator('.lib-item[data-file="走远的舞.vmd"]'));
+    await sleep(2000);
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        if (w.timeline.playing) w.timeline.pause();
+        w.timeline.seek(85);
+    });
+    await sleep(1500);
+    await ws.evaluate(() => {
+        const w = window.__workshop;
+        const p = w.rig.worldPosition(w.rig.bone("センター"));
+        w.scene.camera.target.set(p.x, p.y, p.z);
+        w.scene.camera.radius = 40;
+    });
+    await sleep(2000);
+    const far = await ws.evaluate(() => {
+        const w = window.__workshop;
+        const mine = [w.rig.loaded.mesh, ...w.rig.loaded.mesh.getChildMeshes(false)].filter((m) => m.getTotalVertices() > 0);
+        const active = w.scene.scene.getActiveMeshes();
+        const drawn = new Set();
+        for (let i = 0; i < active.length; i++) drawn.add(active.data[i]);
+        const box = w.rig.loaded.bounds.current();
+        return { x: w.rig.worldPosition(w.rig.bone("センター")).x, drawn: mine.filter((m) => drawn.has(m)).length, meshes: mine.length, box, jumps: w.rig.loaded.bounds.jumps };
+    });
+    check(far.x > 50 && far.drawn === far.meshes, `a dance that walks her ${far.x.toFixed(0)} units away: she is still drawn there (${far.drawn} of ${far.meshes} parts)`);
+    check(far.box.min[0] > 40 && far.box.max[0] < 80, `…her bounding box went with her (x ${far.box.min[0].toFixed(1)} to ${far.box.max[0].toFixed(1)})`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-walk-far.png") });
+    await ws.evaluate(() => window.__workshop.timeline.seek(0));
+    await sleep(1500);
+    const jumps = await ws.evaluate(() => window.__workshop.rig.loaded.bounds.jumps);
+    check(jumps > far.jumps, `jumping back to the start, her physics starts again from there (${far.jumps} → ${jumps})`);
+    await stop();
+    await ws.evaluate(() => window.__workshop.cast.setPlace(window.__workshop.cast.selected, { x: 0, z: 0, yaw: 0 }, true));
+
+    // ---- 「来一次 动作」 + 「来一次 镜头」, loose in 动作 ----
+    writeFileSync(join(motions, "来一次 动作.vmd"), dancerVmd(0));
+    writeFileSync(join(motions, "来一次 镜头.vmd"), cameraVmd([[0, -50], [60, -30]]));
+    await ws.evaluate(() => window.__workshop.library.refresh());
+    await sleep(800);
+    await click(ws.locator('.lib-item[data-file="来一次 动作.vmd"]'));
+    await sleep(2500);
+    let m = await state();
+    check(m.file === "来一次 动作" && m.camera === "来一次 镜头", `「来一次 动作」 opens with 「来一次 镜头」 beside it (${m.camera})`);
+
+    // ---- 「镜头/表情/音乐…」: a face file and a song picked by hand ----
+    const pack = join(searchDir, "Catch包");
+    mkdirSync(pack, { recursive: true });
+    writeFileSync(join(pack, "表情.vmd"), faceVmd());
+    writeFileSync(join(pack, "歌.wav"), wav(4));
+    writeFileSync(join(pack, "别人的舞.vmd"), dancerVmd(5));
+    const picked = [join(pack, "表情.vmd"), join(pack, "歌.wav"), join(pack, "别人的舞.vmd")];
+    await app.evaluate(({ dialog }, paths) => {
+        globalThis.__smokeOpenDialog ??= dialog.showOpenDialog;
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: paths });
+    }, picked);
+    try {
+        await click(ws.locator("#tl-music"));
+        await ws.waitForFunction(() => (window.__workshop.timeline.fileMotion?.faces ?? []).length > 0 && !!window.__workshop.media.music, null, { timeout: 30_000 });
+        await sleep(1500);
+        m = await state();
+        check(
+            m.file === "来一次 动作" && m.faces.join() === "来一次 动作 表情" && m.music === "来一次 动作 音乐" && m.camera === "来一次 镜头",
+            `「镜头/表情/音乐…」 puts the face file and the song on the dance (${m.faces.join()}, ${m.music}), its camera stays`
+        );
+        check(m.toast.includes("以后打开它会一起来") && m.toast.includes("「别人的舞」是人物动作"), `…keeps them for next time, and says what it could not take (${m.toast})`);
+        check(
+            readFileSync(join(motions, "来一次 动作 表情.vmd")).equals(faceVmd()) && readFileSync(join(motions, "来一次 动作 音乐.wav")).equals(wav(4)) && !existsSync(join(motions, "来一次 动作 镜头.vmd")),
+            "the picked files are copied next to the motion, named after it"
+        );
+        check(readdirSync(pack).length === 3, "the picked files stay where they were");
+        check((await ws.locator('.lib-item[data-file="来一次 动作 表情.vmd"]').count()) === 0, "the copied face file is not listed on its own");
+        if (shots) await ws.screenshot({ path: join(shots, "workshop-attach.png") });
+
+        // the motion's right-click menu offers it too
+        await ws.locator('.lib-item[data-file="来一次 动作.vmd"]').click({ button: "right" });
+        await sleep(400);
+        const entries = await ws.locator(".ctx-menu button").allInnerTexts();
+        check(entries.includes("配镜头、表情、音乐…") && entries.includes("找回镜头、表情和音乐"), `a motion's right-click menu offers 「配镜头、表情、音乐…」 (${entries.join(" / ")})`);
+        if (shots) await ws.screenshot({ path: join(shots, "workshop-attach-menu.png") });
+        await ws.mouse.click(700, 300);
+        await sleep(300);
+    } finally {
+        await app.evaluate(({ dialog }) => {
+            if (globalThis.__smokeOpenDialog) dialog.showOpenDialog = globalThis.__smokeOpenDialog;
+        });
+    }
+    // opened again, they all come with it
+    await stop();
+    await click(ws.locator('.lib-item[data-file="来一次 动作.vmd"]'));
+    await sleep(2500);
+    m = await state();
+    check(m.faces.join() === "来一次 动作 表情" && m.music === "来一次 动作 音乐" && m.camera === "来一次 镜头", "opened again, the camera, face file and song all come with it");
+    await stop();
 }
 
 /** Ambient occlusion on a see-through top lying on her skin and on the inside of a skirt (on the sheer test model) */
