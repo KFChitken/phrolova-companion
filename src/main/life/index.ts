@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, Notification, powerMonitor, screen, shell } from "electron";
 
-import type { ChatEvent, ChatSettings } from "../../shared/chat";
+import type { ChatEvent, ChatSettings, TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
 import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
 import type { MemoryStore } from "../chat/memory";
@@ -37,7 +37,8 @@ export interface LifeHost {
     mark: (m: EyeMark) => void;
     /** A reply is being written or spoken */
     busy: () => boolean;
-    logEvent: (text: string) => void;
+    /** A line in the chat log for her memory (`together`: time you two spent together; `ended`: it is over) */
+    logEvent: (text: string, together?: TogetherKind, ended?: boolean) => void;
     openRights: () => void;
     /** The 「她能看到的」 panel */
     openEyes: () => void;

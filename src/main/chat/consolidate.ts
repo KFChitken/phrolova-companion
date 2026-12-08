@@ -2,7 +2,7 @@
 // 我的爱好, and writes (or extends) the diary of each day the conversation touched. Old versions go to 备份/.
 // She is asked to judge as a person would: what she is sure of, what she guesses, what she doubts.
 // She may also change her signature, say she wants a new avatar (the program decides when), and look again at her mood.
-import type { LogEntry, ModelId } from "../../shared/chat";
+import { type LogEntry, type ModelId, worthRemembering } from "../../shared/chat";
 import { dayKey, type MemoryStore } from "./memory";
 import { characterText, formatTime, type SystemBlock } from "./prompt";
 import type { ChatProvider } from "./provider";
@@ -63,7 +63,8 @@ export const CONSOLIDATION_SCHEMA = {
 } as const;
 
 const INSTRUCTIONS = `# 现在要做的事：整理记忆
-你是弗洛洛。刚才和对方的一段对话结束了，现在像真人睡前回想一样，把它整理进你的记忆。
+你是弗洛洛。刚才和对方的一段对话（或者一起度过的一段时间）结束了，现在像真人睡前回想一样，把它整理进你的记忆。
+记录里括号中的是当时发生的事，比如对方陪你在书房待了多久、对方专注学习了多久、你在书房里做了什么。这些是你们一起度过的时间，就算那段时间谁都没说话，也是真实发生过的。
 你有自己的判断：对方说的话不一定全信；你会从细节里推测，也会怀疑。按 JSON 格式输出下面这些：
 
 1. profile：「关于你.md」的完整新内容。第一行「# 关于你」，下面分三节，各用简短的条目：
@@ -82,6 +83,7 @@ const INSTRUCTIONS = `# 现在要做的事：整理记忆
 4. diaries：对话涉及到的每一天（下面会列出），各写一篇完整的日记。
    - 用你自己的口吻、第一人称，写今天和对方聊了什么、你注意到什么、心里怎么想，也可以写你的推测和怀疑。100 到 400 字。
    - 你跟对方说了上网看到的事，就写下说了哪件、对方怎么回的。
+   - 你们在书房一起待过、对方专注学习过，就写下大概什么时候、多久、学完没有、你那时在做什么（写谱子、看书……），哪怕没说话。
    - 如果这一天已经有日记，在原有内容上续写或改写成一篇完整的，不要丢掉原来记下的事。
 5. hobbies：「我的爱好.md」的完整新内容，你出门上网时照着它找东西看。
    - 保留原来的结构和对方写进去的东西。对方聊起、你也起了好奇的话题，可以加进「最近好奇的」；淡了的可以删。
@@ -181,7 +183,7 @@ export function applyConsolidation(memory: MemoryStore, result: ConsolidationRes
 
 /**
  * Folds every log entry not yet in memory into it. Returns the tokens spent and what she said about her signature
- * and avatar, or null when there was nothing worth a call (no user line since last time).
+ * and avatar, or null when there was nothing worth a call (nothing said to her and no time spent together since last time).
  */
 export async function consolidate(
     memory: MemoryStore,
@@ -194,7 +196,7 @@ export async function consolidate(
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
     const upTo = entries[entries.length - 1]!.t;
-    if (!entries.some((e) => e.role === "user")) {
+    if (!worthRemembering(entries)) {
         // Only things she said on her own: nothing new to learn
         memory.markConsolidated(upTo);
         return null;

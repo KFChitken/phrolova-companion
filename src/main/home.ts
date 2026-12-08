@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import type { TogetherKind } from "../shared/chat";
 import type { AppConfig } from "../shared/config";
 import {
     type ClipName,
@@ -27,7 +28,23 @@ import {
     roomName,
     STUDY_FILE
 } from "../shared/home";
-import { normalizeStudyPrefs, parseStudy, type StudyPrefs, type StudyScene } from "../shared/study";
+import {
+    isDeskActivity,
+    normalizeStudyPrefs,
+    noteVisitActivity,
+    parseStudy,
+    pauseVisit,
+    resumeVisit,
+    startVisit,
+    type StudyPrefs,
+    type StudyScene,
+    type StudyVisit,
+    VISIT_AWAY_MS,
+    VISIT_MIN_MS,
+    visitActiveMs,
+    visitEndText,
+    visitStartText
+} from "../shared/study";
 
 export interface HomeHost {
     getConfig: () => AppConfig;
@@ -42,6 +59,8 @@ export interface HomeHost {
     wardrobeMenu: () => MenuItemConstructorOptions[];
     preload: string;
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
+    /** A line in the chat log for her memory (a visit to the study is time you two spent together) */
+    logEvent?: (text: string, together?: TogetherKind, ended?: boolean) => void;
 }
 
 /** What the home window gets when it starts */
@@ -91,6 +110,8 @@ export interface HomeFeature {
     reloadModel: () => void;
     /** Items for the pet's and the menu bar icon's menus */
     menuItems: () => MenuItemConstructorOptions[];
+    /** Quitting: write the visit to the study down now, before her memory is folded */
+    flushVisit: () => void;
     /** Tests: pretend the desktop was swiped away / back */
     test: { away: () => void; back: () => void; state: () => Record<string, unknown>; layoutPath: (room: string) => string };
     dispose: () => void;
@@ -246,6 +267,73 @@ export function setupHome(host: HomeHost): HomeFeature {
     const pageFor = (): string => (isStudy(currentRoom()) ? "study.html" : "home.html");
     function reloadPage(): void {
         if (win && !win.isDestroyed()) host.loadPage(win, pageFor(), "");
+        syncVisit();
+    }
+
+    // ---------- a visit to the study, for her memory ----------
+
+    let visit: StudyVisit | null = null;
+    let visitStartTimer: NodeJS.Timeout | null = null;
+    let visitAwayTimer: NodeJS.Timeout | null = null;
+    let visitsOver = false;
+    // tests shorten the wait before a visit counts
+    const visitMinMs = Number(process.env["PHROLOVA_STUDY_VISIT_MS"]) || VISIT_MIN_MS;
+
+    function clearVisitTimers(): void {
+        if (visitStartTimer) clearTimeout(visitStartTimer);
+        if (visitAwayTimer) clearTimeout(visitAwayTimer);
+        visitStartTimer = visitAwayTimer = null;
+    }
+
+    /** Writes the visit's beginning down once it has lasted a minute (a peek in is not a visit) */
+    function armVisitStart(): void {
+        if (visitStartTimer) clearTimeout(visitStartTimer);
+        visitStartTimer = null;
+        const v = visit;
+        if (!v || v.logged || v.since === null) return;
+        visitStartTimer = setTimeout(
+            () => {
+                visitStartTimer = null;
+                if (visit !== v || v.logged || v.since === null) return;
+                v.logged = true;
+                host.logEvent?.(visitStartText(v), "study");
+            },
+            Math.max(0, visitMinMs - visitActiveMs(v, Date.now()))
+        );
+    }
+
+    function endVisit(): void {
+        clearVisitTimers();
+        const v = visit;
+        visit = null;
+        if (!v) return;
+        const now = Date.now();
+        if (!v.logged && visitActiveMs(v, now) < visitMinMs) return;
+        host.logEvent?.(visitEndText(v, now), "study", true);
+    }
+
+    /** Starts, pauses, resumes or ends the visit to match the window: open on a study, and you looking at it */
+    function syncVisit(): void {
+        const room = currentRoom();
+        const want = !visitsOver && win && !win.isDestroyed() && room && isStudy(room) ? room : null;
+        if (visit && visit.path !== want?.path) endVisit();
+        if (!want) return;
+        const now = Date.now();
+        if (!visit) {
+            if (!present) return;
+            visit = startVisit(want.path, want.name, now);
+        }
+        if (present) {
+            if (visitAwayTimer) clearTimeout(visitAwayTimer);
+            visitAwayTimer = null;
+            resumeVisit(visit, now);
+            armVisitStart();
+        } else if (visit.since !== null) {
+            pauseVisit(visit, now);
+            if (visitStartTimer) clearTimeout(visitStartTimer);
+            visitStartTimer = null;
+            visitAwayTimer = setTimeout(endVisit, VISIT_AWAY_MS);
+        }
     }
 
     function roots(): string[] {
@@ -292,6 +380,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             }
         });
         win = w;
+        syncVisit();
         w.once("ready-to-show", () => {
             w.show();
             // macOS: native full screen = a desktop of its own (swipe between it and the others)
@@ -302,6 +391,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             present = false;
             if (leaving) clearTimeout(leaving);
             leaving = null;
+            syncVisit();
             if (!quitting) host.showPet();
         });
         // closed without walking out (the window's own close button): let her walk out first
@@ -354,6 +444,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!win || !present) return;
         present = false;
         win.webContents.send("home:pause");
+        syncVisit();
         if (home().followOut) host.showPet();
     }
 
@@ -362,6 +453,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         present = true;
         host.hidePet();
         win.webContents.send("home:resume");
+        syncVisit();
     }
 
     function onScreenCheck(done: (onScreen: boolean | null) => void): void {
@@ -475,6 +567,11 @@ export function setupHome(host: HomeHost): HomeFeature {
 
     ipcMain.handle("home:get-state", (e) => (fromHome(e) ? state() : null));
     ipcMain.handle("home:get-study", (e) => (fromHome(e) ? studyState() : null));
+    // what she is doing at her desk, for the visit's summary in her memory
+    ipcMain.on("home:study-activity", (e, a: unknown) => {
+        if (!fromHome(e) || !visit || !isDeskActivity(a)) return;
+        noteVisitActivity(visit, a, Date.now());
+    });
     ipcMain.on("home:save-study-prefs", (e, raw: unknown) => {
         const room = currentRoom();
         if (!fromHome(e) || !room || !isStudy(room)) return;
@@ -567,6 +664,10 @@ export function setupHome(host: HomeHost): HomeFeature {
         roots,
         reloadModel: () => win?.webContents.send("home:reload-model"),
         menuItems,
+        flushVisit: () => {
+            visitsOver = true;
+            endVisit();
+        },
         test: {
             away,
             back,
@@ -575,11 +676,13 @@ export function setupHome(host: HomeHost): HomeFeature {
                 present,
                 fullScreen: win && !win.isDestroyed() ? win.isFullScreen() : false,
                 bounds: win && !win.isDestroyed() ? win.getBounds() : null,
-                room: currentRoom()?.path ?? null
+                room: currentRoom()?.path ?? null,
+                visit: visit ? { name: visit.name, logged: visit.logged, away: visit.since === null, doing: visit.current?.activity ?? null } : null
             }),
             layoutPath: layoutFile
         },
         dispose(): void {
+            clearVisitTimers();
             if (spaceSubscription !== null) systemPreferences.unsubscribeWorkspaceNotification(spaceSubscription);
             if (spaceTimer) clearTimeout(spaceTimer);
             if (win && !win.isDestroyed()) win.destroy();

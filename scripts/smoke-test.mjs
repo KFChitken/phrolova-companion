@@ -33,7 +33,7 @@
 //      with motion files (synthetic 走路.vmd / 坐着.vmd) they play instead of the built-in poses
 //  15b. a study (scripts/smoke-study.mjs): a room rendered in Blender (a synthetic .study.json, picture, stand-ins
 //      and props): the camera of the picture, she sits at her desk, picks up her cup and puts it back, writes with a
-//      pen, 一起学习 starts and ends focus time, her light is the scene's lamp
+//      pen, 一起学习 starts and ends focus time, her light is the scene's lamp, her memory gets the visit and the focus
 //  16. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
 //      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; several
 //      people on the stage (moving, turning, line-ups, 看对方, copying poses, playing together); the pet and its
@@ -2142,7 +2142,7 @@ try {
 
     // ---------- a study: a room rendered in Blender, her drawn live at her desk ----------
     console.log("study");
-    await studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, shots });
+    await studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, shots, userData });
 
     // ---------- the workshop ----------
     console.log("workshop");

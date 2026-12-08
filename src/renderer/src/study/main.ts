@@ -267,6 +267,7 @@ async function boot(): Promise<void> {
     };
     const startActivity = (a: DeskActivity, seconds = activitySeconds(a)): void => {
         poser.start(a, seconds);
+        api.home.studyActivity(a);
         recent.push(a);
         if (recent.length > 6) recent.shift();
         updateContext();
@@ -527,6 +528,7 @@ async function boot(): Promise<void> {
         fade.classList.remove("on");
         backdrop.setPlaying(true);
         updateContext(true);
+        api.home.studyActivity(poser.activity);
         window.setTimeout(() => speak(pick(ARRIVE_LINES)), 900);
     });
     api.home.onReloadModel(() => location.reload());
