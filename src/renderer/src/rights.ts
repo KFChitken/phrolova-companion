@@ -153,7 +153,12 @@ export function setupRights(): void {
         const forYou = $<HTMLInputElement>("for-you");
         if (document.activeElement !== forYou) forYou.value = o.forYou;
 
+        $<HTMLInputElement>("lookups-on").checked = o.lookUps;
         const os = s.outings;
+        const lk = os.lookUps;
+        $("lookup-note").textContent =
+            "聊着聊着她想知道点什么（比如网上怎么说她），会说一句去看看，查完回来跟你说。每天最多 3 次，查东西每天最多花 $0.5。" +
+            (lk.running ? `正在查「${lk.running}」……` : lk.today ? `今天查了 ${lk.today} 次，共 ${usd(lk.spentToday)}。` : "");
         const state = $("out-state");
         state.textContent = "";
         const lines: string[] = [];
@@ -164,6 +169,7 @@ export function setupRights(): void {
             lines.push(last.error ? `上次（${hhmm(last.at)}）没逛成：${last.error}` : `上次 ${hhmm(last.at)} 回来，记下 ${last.items} 件，花了 ${usd(last.costUsd)}`);
         } else lines.push("还没出过门");
         if (os.today || os.spentToday) lines.push(`今天出门 ${os.today} 次，共 ${usd(os.spentToday)}`);
+        if (os.wish) lines.push(`下次想看：${os.wish}`);
         state.append(lines.join(" · "));
         if (os.share) {
             const share = document.createElement("span");
@@ -292,6 +298,7 @@ export function setupRights(): void {
     $<HTMLInputElement>("quiet-apps").addEventListener("change", (e) => setBed({ quietApps: splitApps((e.target as HTMLInputElement).value) }));
     $("proposal-yes").addEventListener("click", () => void life.answerProposal(true).then(render));
     $("proposal-no").addEventListener("click", () => void life.answerProposal(false).then(render));
+    $<HTMLInputElement>("lookups-on").addEventListener("change", (e) => void life.setSettings({ outings: { lookUps: (e.target as HTMLInputElement).checked } }).then(render));
     $<HTMLInputElement>("reminders-on").addEventListener("change", (e) => void life.setSettings({ reminders: (e.target as HTMLInputElement).checked }).then(render));
     sit.addEventListener("change", () => void life.setSettings({ sitMinutes: Number(sit.value) }).then(render));
     temper.addEventListener("change", () => void life.setSettings({ temper: temper.value as TemperMode }).then(render));
