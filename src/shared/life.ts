@@ -2,6 +2,7 @@
 // her outings on the web and the avatar and signature she picks for herself. Plain data shared by the main
 // process, the settings window and the tests.
 
+import type { Emotion } from "./chat.ts";
 import { DEFAULT_SENSE, normalizeSense, type SenseSettings } from "./sense.ts";
 
 /** The steps of a night: half an hour before, at bedtime, 20 minutes past (notification, dimming), an hour past */
@@ -19,6 +20,15 @@ export const BEDTIME_LEVELS: { id: BedtimeLevel; label: string; note: string }[]
 /** gradual = teasing opens up as you get closer; open = she may tease from the start */
 export type TeasingMode = "gradual" | "open";
 
+/** How far her moods go: free = as far as she likes (strength up to 3, fades after two days she leaves it alone);
+ *  normal = up to 2, fades after a day; mild = up to 1, fades after half a day, and she doesn't freeze you out */
+export type TemperMode = "free" | "normal" | "mild";
+export const TEMPERS: { id: TemperMode; label: string; note: string }[] = [
+    { id: "free", label: "由着她（推荐）", note: "生不生气、气多久都由她；她两天不提，心情才会自己慢慢淡" },
+    { id: "normal", label: "正常", note: "心情最多到「挺明显」，一天不提就慢慢淡" },
+    { id: "mild", label: "温和", note: "心情只是淡淡的，半天不提就淡；不高兴也不晾着你" }
+];
+
 export interface LifeSettings {
     bedtime: {
         enabled: boolean;
@@ -35,6 +45,8 @@ export interface LifeSettings {
     /** After this long at the computer without a break she tells you to get up (0 = off) */
     sitMinutes: number;
     teasing: TeasingMode;
+    /** How far her moods go (「她的脾气」) */
+    temper: TemperMode;
     /** Her outings on the web */
     outings: OutingSettings;
     /** You locked her avatar: she doesn't change it */
@@ -74,6 +86,7 @@ export const DEFAULT_LIFE: LifeSettings = {
     reminders: true,
     sitMinutes: 90,
     teasing: "gradual",
+    temper: "free",
     outings: { perDay: 1, when: "away", times: ["18:00", "12:00"], model: "claude-sonnet-5-5", dailyCapUsd: 0.6, forYou: "" },
     avatarLocked: false,
     sense: DEFAULT_SENSE
@@ -118,6 +131,7 @@ export function normalizeLife(raw: unknown): LifeSettings {
         reminders: r["reminders"] !== false,
         sitMinutes: Number.isFinite(sit) ? Math.max(0, Math.min(240, Math.round(sit))) : DEFAULT_LIFE.sitMinutes,
         teasing: r["teasing"] === "open" ? "open" : "gradual",
+        temper: r["temper"] === "normal" || r["temper"] === "mild" ? r["temper"] : "free",
         outings: {
             perDay: per === 0 || per === 2 ? per : 1,
             when: o["when"] === "fixed" ? "fixed" : "away",
@@ -168,7 +182,27 @@ export interface LifeStatus {
     snoozesLeft: number;
     /** The screen is being dimmed right now */
     dimming: boolean;
+    /** Her mood right now, or null when she is just herself */
+    mood: MoodView | null;
     outings: OutingStatus;
+}
+
+/** A mood she set for herself, as the rights page and the pet see it */
+export interface MoodView {
+    /** In her own words: 「懒得理他」「有点得意」 */
+    word: string;
+    /** 1 a little … 3 strong, after fading */
+    strength: number;
+    /** As strong as she set it (fading lowers `strength` below it) */
+    setStrength: number;
+    reason: string;
+    /** Her face when she set it (the pet keeps it while resting) */
+    face: Emotion | null;
+    /** cold = put out / angry, low = down, warm = pleased, calm = anything else */
+    tone: "cold" | "low" | "warm" | "calm";
+    /** ISO: when the mood began, and when she last set it */
+    since: string;
+    touched: string;
 }
 
 /** Something she read on an outing, with where it came from */
@@ -233,7 +267,35 @@ export type LifeCommand =
     | { kind: "focus"; minutes: number }
     | { kind: "skip_tonight" }
     /** You asked her to pick a new avatar */
-    | { kind: "new_avatar" };
+    | { kind: "new_avatar" }
+    /** Her mood changed (〔不悦·心情=懒得理他，2，又熬到三点〕); `face` is the emotion of the same tag */
+    | { kind: "mood"; word: string; strength: number; reason: string; face: Emotion | null }
+    /** Her mood passed (〔心情=平常〕) */
+    | { kind: "mood_clear" };
+
+/** Words that mean her mood has passed */
+const MOOD_GONE = /^(平常|平静|正常|没事了?|消气了?|气消了|好了|无)$/;
+
+/**
+ * 「懒得理他，2，又熬到三点」 / 「有点得意，因为他按时睡了」 / 「平常」 as a mood command; null when there is no word.
+ * The strength (1–3) may be left out (2); the reason is whatever follows.
+ */
+export function readMoodValue(value: string, face: Emotion | null = null): LifeCommand | null {
+    const parts = value.trim().split(/[,，;；]/).map((p) => p.trim());
+    const word = Array.from(parts.shift() ?? "").slice(0, 12).join("").trim();
+    if (!word) return null;
+    if (MOOD_GONE.test(word)) return { kind: "mood_clear" };
+    let strength = 2;
+    const n = parts[0]?.match(/^(?:强弱|强度)?\s*([0-9０-９])(?:\s*\/\s*3)?$/);
+    if (n) {
+        const wide = "０１２３４５６７８９".indexOf(n[1]!);
+        strength = wide >= 0 ? wide : Number(n[1]);
+        parts.shift();
+        if (strength <= 0) return { kind: "mood_clear" };
+    }
+    const reason = Array.from(parts.filter(Boolean).join("，").replace(/^(因为|原因[是:：]?)\s*/, "")).slice(0, 40).join("");
+    return { kind: "mood", word, strength: Math.max(1, Math.min(3, strength)), reason, face };
+}
 
 /** "2026-12-08 15:00" / "2026-12-08T15:00" / "12-08 15:00" (this year) → "2026-12-08T15:00"; null if not a time */
 export function cleanDateTime(v: string, now: Date): string | null {

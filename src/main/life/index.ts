@@ -80,8 +80,10 @@ export interface LifeFeature {
     /** She tagged a sentence 「分享」: the link for the card under it */
     takeShare: () => SeenLink | null;
     /** Memory was reorganised: her signature, whether she wants a new avatar */
-    onConsolidated: (extras: { signature: string; avatarWish: string }) => void;
+    onConsolidated: (extras: { signature: string; avatarWish: string; mood: string }) => void;
     signature: () => string | null;
+    /** Her mood in a line, for reorganising her memory */
+    moodText: () => string;
     /** Her avatar and signature (the phone shows them too) */
     profile: () => ProfileView;
     /** Calls back when her avatar or signature changed; returns the unsubscribe */
@@ -461,8 +463,10 @@ export function setupLife(host: LifeHost): LifeFeature {
         onConsolidated: (extras) => {
             avatar.applyConsolidation(extras);
             sense.clearListened();
+            if (extras.mood) engine.applyMoodText(extras.mood, new Date());
         },
         signature: () => avatar.signature(),
+        moodText: () => engine.moodText(new Date()),
         profile: () => avatar.view(),
         onProfile: (l) => {
             profileListeners.add(l);

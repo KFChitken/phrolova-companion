@@ -1,5 +1,7 @@
 import type { CompanionApi } from "../../preload/index";
+import type { Emotion } from "../../shared/chat";
 import { armPoseFor, chestFor, partChoiceFor } from "../../shared/config";
+import type { MoodView } from "../../shared/life";
 import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
 import { attachParts } from "./modelParts";
@@ -35,8 +37,27 @@ const chatUi = setupChatUi({
     input: document.getElementById("chat-text") as HTMLInputElement,
     accessories: document.getElementById("chat-accessories") as HTMLDivElement,
     hint: document.getElementById("chat-hint") as HTMLDivElement,
-    actor: () => currentBehavior
+    actor: () => currentBehavior,
+    restingFace: () => restingFace()
 });
+
+// ---------- her mood: her face while she rests, and how she takes a poke ----------
+
+let mood: MoodView | null = null;
+/** A mood she clearly shows (strength 2 or more), by how it feels; null = she is just herself */
+const moodTone = (): MoodView["tone"] | null => (mood && mood.strength >= 2 && mood.tone !== "calm" ? mood.tone : null);
+const RESTING: Record<MoodView["tone"], Emotion> = { cold: "不悦", low: "哀伤", warm: "微笑", calm: "平静" };
+function restingFace(): Emotion {
+    const tone = moodTone();
+    return tone ? RESTING[tone] : "平静";
+}
+function setMood(next: MoodView | null): void {
+    const before = restingFace();
+    mood = next;
+    if (!chatUi.talking() && restingFace() !== before) currentBehavior?.setEmotion(restingFace());
+}
+void api.life.status().then((s) => setMood(s.mood ?? null), () => undefined);
+api.life.onStatus((s) => setMood(s.mood ?? null));
 
 // 点她时随机说一句（本地台词，不调用 Claude；她正在说话时不插嘴）
 const POKE_LINES = [
@@ -51,11 +72,14 @@ const POKE_LINES = [
 const DRAG_LINES = ["……要带我去哪？", "慢一点，曲谱会掉的。", "这样被提着，可不太优雅。"];
 const LAND_LINES = ["嗯，这里也不错。", "落拍了……下次轻一点。", "这个位置，视野还行。"];
 const HIDE_LINES = ["这一段先到这里。", "我去后台调一下音。"];
+// Poked while she is put out, or down
+const COLD_POKE_LINES = ["……干嘛。", "现在没心情。", "戳也没用。", "……别闹。"];
+const LOW_POKE_LINES = ["……嗯。", "让我安静一会儿。", "……我在。"];
 const SHOW_LINES = ["……又想听下一乐章了吗。", "我在。"];
 const GREETING = "……你来了。";
 const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
 /** Fixed lines are synthesised in the background once her voice is ready, so they play without delay */
-const FIXED_LINES = [GREETING, ...POKE_LINES, ...DRAG_LINES, ...LAND_LINES, ...HIDE_LINES, ...SHOW_LINES];
+const FIXED_LINES = [GREETING, ...POKE_LINES, ...COLD_POKE_LINES, ...LOW_POKE_LINES, ...DRAG_LINES, ...LAND_LINES, ...HIDE_LINES, ...SHOW_LINES];
 
 /** A local line in the bubble, text only (skipped while she is answering) */
 const say = (text: string): void => chatUi.say(text);
@@ -228,9 +252,18 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
                 clickTimer = window.setTimeout(() => {
                     clickTimer = undefined;
                     currentIdle?.interrupt(); // a click stops a gesture or a dance
-                    behavior.poke();
                     api.chat.notePoke();
-                    speak(pick(POKE_LINES));
+                    const tone = moodTone();
+                    if (tone === "cold") {
+                        // put out: she looks away instead of tilting her head with a smile
+                        behavior.doAction("别过脸");
+                        speak(pick(COLD_POKE_LINES));
+                    } else if (tone === "low") {
+                        speak(pick(LOW_POKE_LINES));
+                    } else {
+                        behavior.poke();
+                        speak(pick(POKE_LINES));
+                    }
                 }, 250);
             }
         }
@@ -384,6 +417,7 @@ async function boot(): Promise<void> {
         bodyAction: (a) => idle?.bodyAction(a)
     });
     currentBehavior = behavior;
+    if (restingFace() !== "平静") behavior.setEmotion(restingFace());
     const mouth = attachMouth(stage, behavior, voice);
     setupPointer(stage, behavior, motion);
     setupHideShow(stage);

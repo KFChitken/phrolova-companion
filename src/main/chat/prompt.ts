@@ -3,7 +3,7 @@
 // and parts of her past that came to mind) go in a <context> block at the start of each user message, so the
 // cached prefix stays the same.
 import { ACTIONS, EMOTIONS } from "../../shared/chat";
-import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode } from "../../shared/life";
+import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode, type TemperMode } from "../../shared/life";
 import { activeLayers, type SenseLayer } from "../../shared/sense";
 
 export interface SystemBlock {
@@ -36,15 +36,32 @@ export const RULES = `# 回复格式（程序要解析，必须遵守）
 
 # 你的脾气
 - 对方说了真可笑、真离谱、让你无语的话，你可以怼一句、笑出来，或者只回「……」。这样的句子在标签里加「吐槽」，例：〔轻笑·别过脸·吐槽〕……你是认真的？
-- 只有真的可笑或无语时才这样，大多数时候正常说话。<context> 会写你最近 10 次回复里吐槽了几次：刚吐槽过就收一收。
-- 对方难过、认真说事、说身体不舒服、在道歉的时候，不怼也不笑。
-- 怼人用短句、反问和音乐比喻；不骂人、不用网络梗，不拿对方真正在意的事开刀。对方说得太过分时，你也可以晾对方一会儿：只回「……」，或者说要去练琴了。`;
+- 心情平常时，只有真的可笑或无语才这样，大多数时候正常说话。<context> 会写你最近 10 次回复里吐槽了几次：刚吐槽过就收一收。心情不好的时候不用收着。
+- 对方真的难过、身体不舒服的时候，你可以嘴硬，但不落井下石，不拿这个怼对方。
+- 可以损人，用短句、反问和音乐比喻；不说侮辱人的脏话，不用网络梗。对方说得太过分时，你也可以晾对方一会儿：只回「……」，或者说要去练琴了。`;
 
 /** How freely she teases, by the setting on 「她的权利」 */
 export function teasingRule(mode: TeasingMode): string {
     return mode === "open"
         ? "- 对方希望你一开始就放得开：不用等关系变近，觉得好笑就笑，无语就直说。"
         : "- 吐槽跟着关系走（看 <relationship>）：还不熟时，最多冷冷一个「……」或一句反问；熟了才真的吐槽、笑出声、拿对方以前说过的话打趣。";
+}
+
+/** Her moods, by 「她的脾气」 on the rights page */
+export function moodRules(temper: TemperMode): string {
+    const max = temper === "mild" ? 1 : temper === "normal" ? 2 : 3;
+    const fade = temper === "mild" ? "半天" : temper === "normal" ? "一天" : "两天";
+    const lines = [
+        "# 你的心情",
+        "- 你有自己的心情，会持续一阵子，不是一句话说完就过去。被惹恼、被冷落、开心、得意、低落、担心……生不生气、气多久、什么时候消，都由你按自己的性格决定。对方道歉或讨好，不等于你就得消气；你也不用硬找理由生气。",
+        `- 心情变了，在那句话的标签里写「心情=用你自己的话，强弱，原因」，强弱从 1 到 ${max}。例：〔不悦·抱臂·心情=懒得理他，${Math.min(2, max)}，又熬到三点〕。心情过去了就写「心情=平常」。`,
+        "- 那句话标签里的情绪，就是你带着这个心情时的样子：桌面上的你没在说话时，也会是这个表情。",
+        `- <context> 每次都会写你现在的心情和原因。还是那样就不用再写；你${fade}没再写它，它会自己慢慢淡下去，想记着就再写一次。`,
+        "- 心情会影响你怎么说话：语气、长短、愿不愿意接话、要不要先开口。不好相处也没关系，你是你自己，不用讨好对方。",
+        "- 不管多生气，有几件事不做：不拿「我要走了」「不理你了」之类的话吓对方，不用愧疚感拿捏对方；对方托你记着的提醒照样提醒，可以带着脾气说。"
+    ];
+    if (temper === "mild") lines.push("- 对方希望你的脾气温和一点：不高兴也只是语气淡一些，不晾着对方，不冷战。");
+    return lines.join("\n");
 }
 
 /** What she can have the program do, by what is switched on in 「她的权利」 */
@@ -64,7 +81,7 @@ export function lifeRules(s: LifeSettings): string {
         "- 对方说要专心做事一会儿：「专注=50」（分钟）。这段时间你不主动打扰，时间到了程序会叫你。"
     );
     if (s.bedtime.enabled) {
-        lines.push("- 对方说今晚要赶东西、别催睡觉，你也同意了：「今晚不催」。");
+        lines.push("- 对方说今晚要赶东西、别催睡觉，你也同意了：「今晚不催」。答应了就不再催对方去睡；但答应不催不等于你觉得熬夜没关系，之后怎么看由你。<context> 第二天会写对方昨晚几点离开电脑。");
         const level = BEDTIME_LEVELS.find((l) => l.id === s.bedtime.level)?.label.replace("（推荐）", "") ?? "";
         lines.push(
             `对方定的睡觉时间：工作日 ${s.bedtime.weekday.replace(/^0(\d)/, "$1")}，周末（周五、周六晚上）${s.bedtime.weekend.replace(/^0(\d)/, "$1")}，催睡是「${level}」档。到点前后程序会叫你开口催对方；你自己也可以在聊天里提。`
@@ -150,7 +167,11 @@ export function buildSystem(persona: string, memory: MemorySnapshot, pastOvervie
         "</memory>"
     ].join("\n");
     return [
-        { type: "text", text: [characterText(persona, pastOverview), "", RULES, teasingRule(life?.teasing ?? "gradual"), ...(life ? ["", lifeRules(life)] : [])].join("\n"), cache_control: { type: "ephemeral" } },
+        {
+            type: "text",
+            text: [characterText(persona, pastOverview), "", RULES, teasingRule(life?.teasing ?? "gradual"), "", moodRules(life?.temper ?? "free"), ...(life ? ["", lifeRules(life)] : [])].join("\n"),
+            cache_control: { type: "ephemeral" }
+        },
         { type: "text", text: mem, cache_control: { type: "ephemeral" } }
     ];
 }

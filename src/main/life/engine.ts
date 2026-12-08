@@ -13,12 +13,16 @@ import {
     localDate,
     type NoticeKind,
     type NoticeLevel,
+    type MoodView,
     prettyAt,
+    readMoodValue,
     type Reminder
 } from "../../shared/life";
 import type { ProactiveCue } from "../chat/prompt";
 import { BedtimePlanner, MAX_SNOOZES, type NightState, type NightSummary, nightPlan } from "./bedtime";
 import { BreakPlanner, type Focus } from "./breaks";
+import { applyMood, describeMood, type Mood, moodView, strengthNow, temperLimits } from "./mood";
+import { addNight, describePreviousNight, previousNight } from "./nights";
 import { ReminderBook } from "./reminders";
 
 export interface LifeOutputs {
@@ -64,6 +68,10 @@ interface SavedState {
     focus?: Focus | null;
     focusEnded?: Focus | null;
     proposal?: BedtimeProposal | null;
+    /** Her mood, as she last set it */
+    mood?: Mood | null;
+    /** The nights behind you (for her to know how last night went, and the week) */
+    nights?: NightSummary[];
 }
 
 /** A turn she was asked to speak, and what to do once it is over */
@@ -120,6 +128,8 @@ export class LifeEngine {
     private readonly waiting = new Map<string, number>();
     private lastDim = 0;
     private savedJson = "";
+    private mood: Mood | null;
+    private nights: NightSummary[];
 
     constructor(private readonly deps: LifeDeps) {
         let saved: SavedState = {};
@@ -134,6 +144,8 @@ export class LifeEngine {
         this.breaks = new BreakPlanner({ focus: saved.focus ?? null, focusEnded: saved.focusEnded ?? null });
         this.reminders = new ReminderBook(deps.remindersPath);
         this.proposal = saved.proposal ?? null;
+        this.mood = saved.mood ?? null;
+        this.nights = Array.isArray(saved.nights) ? saved.nights : [];
         this.savedJson = JSON.stringify(this.snapshot());
     }
 
@@ -151,7 +163,11 @@ export class LifeEngine {
 
         // bedtime
         const night = this.bedtime.tick(i, s.bedtime);
-        if (night.ended) this.deps.out.logEvent(describeNight(night.ended));
+        if (night.ended) {
+            this.deps.out.logEvent(describeNight(night.ended));
+            this.nights = addNight(this.nights, night.ended);
+        }
+        this.fadeMood(now);
         this.setDim(night.dim);
         if (night.step) {
             const plan = nightPlan(now, s.bedtime);
@@ -317,12 +333,63 @@ export class LifeEngine {
                 this.bedtime.setSkip(now, s.bedtime, true);
                 this.setDim(0);
                 changed = true;
+            } else if (c.kind === "mood" || c.kind === "mood_clear") {
+                if (this.setMood(c, now)) changed = true;
             }
         }
         if (changed) {
             this.save();
             this.deps.out.changed();
         }
+    }
+
+    // ---------- her mood ----------
+
+    /** She set (or let go of) a mood; true when it changed */
+    private setMood(c: Extract<LifeCommand, { kind: "mood" | "mood_clear" }>, now: Date): boolean {
+        const temper = this.settings.temper;
+        const before = this.mood;
+        const was = before ? strengthNow(before, now.getTime(), temper) : 0;
+        if (c.kind === "mood_clear" && (!before || was <= 0)) {
+            this.mood = null;
+            return before !== null;
+        }
+        const next = applyMood(was > 0 ? before : null, c, now.getTime(), temper);
+        this.mood = next;
+        if (!next) {
+            this.deps.out.logEvent(`你「${before!.word}」的心情过去了。`);
+        } else if (!before || was <= 0 || before.word !== next.word || was !== next.strength || (c.kind === "mood" && c.reason && c.reason !== before.reason)) {
+            const max = temperLimits(temper).max;
+            this.deps.out.logEvent(`你的心情：${next.word}（${next.strength}/${max}）${next.reason ? `，因为${next.reason.replace(/^因为/, "")}` : ""}。`);
+        }
+        return true;
+    }
+
+    /** A mood she left alone for long enough is gone */
+    private fadeMood(now: Date): void {
+        if (!this.mood || strengthNow(this.mood, now.getTime(), this.settings.temper) > 0) return;
+        this.deps.out.logEvent(`你「${this.mood.word}」的心情慢慢淡了（很久没再想起它）。`);
+        this.mood = null;
+        this.deps.out.changed();
+    }
+
+    /** Her mood, for reorganising her memory */
+    moodText(now: Date): string {
+        return describeMood(this.mood, now.getTime(), this.settings.temper)?.replace(/想继续就不用再写.*$/, "") ?? "平常，没有特别的心情。";
+    }
+
+    /** What she said about her mood while reorganising her memory (empty = unchanged) */
+    applyMoodText(text: string, now: Date): void {
+        const c = text.trim() ? readMoodValue(text.trim()) : null;
+        if (!c || (c.kind !== "mood" && c.kind !== "mood_clear")) return;
+        if (c.kind === "mood" && this.mood && c.word === this.mood.word && !c.face) c.face = this.mood.face;
+        if (!this.setMood(c, now)) return;
+        this.save();
+        this.deps.out.changed();
+    }
+
+    moodView(now: Date): MoodView | null {
+        return moodView(this.mood, now.getTime(), this.settings.temper);
     }
 
     // ---------- buttons on the rights page, the menu and the snooze bar ----------
@@ -392,13 +459,17 @@ export class LifeEngine {
     context(now: Date): string[] {
         const s = this.settings;
         const lines: string[] = [];
+        const mood = describeMood(this.mood, now.getTime(), s.temper);
+        if (mood) lines.push(mood);
+        const last = previousNight(now, s.bedtime, this.nights, this.bedtime.current(now, s.bedtime));
+        if (last) lines.push(describePreviousNight(last, this.nights));
         const focus = this.breaks.focusing(now);
         if (focus) lines.push(`对方正在专注做事，还剩约 ${Math.max(1, Math.round((focus.until - now.getTime()) / MIN))} 分钟（一共 ${focus.minutes} 分钟）。对方不找你时，不要打扰。`);
         if (s.bedtime.enabled && this.bedtime.inWindow(now, s.bedtime)) {
             const plan = nightPlan(now, s.bedtime);
             const t = Math.round((now.getTime() - plan.bedAt) / MIN);
             lines.push(`对方今晚的睡觉时间是 ${shortTime(plan.time)}（${t < 0 ? `还有 ${-t} 分钟` : t === 0 ? "就是现在" : `已经过了 ${t} 分钟`}）。`);
-            if (this.bedtime.skipped(now, s.bedtime)) lines.push("对方说过今晚别催睡觉。");
+            if (this.bedtime.skipped(now, s.bedtime)) lines.push("对方说过今晚别催睡觉，你答应了：今晚不再催对方去睡。别的话想说就说。");
         }
         const pending = this.reminders.pending().slice(0, CONTEXT_REMINDERS);
         if (pending.length) {
@@ -420,7 +491,8 @@ export class LifeEngine {
             skipTonight: this.bedtime.skipped(now, s.bedtime),
             tonight: s.bedtime.enabled ? nightPlan(now, s.bedtime).time : null,
             snoozesLeft: this.bedtime.snoozesLeft(now, s.bedtime),
-            dimming: this.lastDim > 0
+            dimming: this.lastDim > 0,
+            mood: this.moodView(now)
         };
     }
 
@@ -431,7 +503,14 @@ export class LifeEngine {
     // ---------- saving ----------
 
     private snapshot(): SavedState {
-        return { night: this.bedtime.state, focus: this.breaks.state.focus, focusEnded: this.breaks.state.focusEnded, proposal: this.proposal };
+        return {
+            night: this.bedtime.state,
+            focus: this.breaks.state.focus,
+            focusEnded: this.breaks.state.focusEnded,
+            proposal: this.proposal,
+            mood: this.mood,
+            nights: this.nights
+        };
     }
 
     private save(): void {
