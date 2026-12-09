@@ -21,7 +21,9 @@
 #                  with only that collection's lights on. Custom properties on the collection:
 #                  hours = "19-7" (when it shows, by the clock), world = name of a World to use for it,
 #                  exposure = the picture's exposure for it, ambient = [r, g, b] the light round her (linear; the
-#                  app's guess from the World otherwise).
+#                  app's guess from the World otherwise). After each lighting's picture from the first camera, a
+#                  grey ball where her chest will be is rendered in a small crop: how bright it looks ("grey" in
+#                  the file) sets how strongly the app lights her in that lighting.
 #                  Lights outside these collections are on in every lighting. No such collection = one lighting.
 #   Stand-ins      collection "替身" (or "proxy"): low-poly boxes where the desk, chair, floor … are. They are
 #                  hidden in the pictures. An object with the custom property 替身 = 1 is exported as one as well
@@ -253,6 +255,22 @@ def main():
     loops = opt["loops"] and scene.frame_end > scene.frame_start
     lightings = set(opt["lightings"].split(",")) if opt["lightings"] else None
 
+    # how bright a grey ball where her chest will be looks in each lighting (her light follows it in the app);
+    # kept from an earlier export when this run renders nothing or not that lighting
+    greys = {}
+    json_path = os.path.join(out, f"{safe(name)}.study.json")
+    if os.path.exists(json_path):
+        try:
+            with open(json_path, encoding="utf-8") as f:
+                for pv in json.load(f).get("variants", []):
+                    if isinstance(pv.get("grey"), (int, float)):
+                        greys[str(pv.get("id"))] = float(pv["grey"])
+        except (OSError, ValueError, AttributeError):
+            pass
+    if opt["force"]:
+        greys = {k: g for k, g in greys.items() if lightings and k not in lightings}
+    seat = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("座位", "seat")), None)
+
     # ---- the pictures ----
     hidden_colls = [(c, c.hide_render) for c in proxy_colls + prop_colls]
     for c, _ in hidden_colls:
@@ -283,7 +301,8 @@ def main():
             plates.append({"variant": v["id"], "file": rel})
             if opt["only"] == "json" or (lightings and v["id"] not in lightings):
                 continue
-            if os.path.exists(base + ext) and not opt["force"]:
+            have = os.path.exists(base + ext) and not opt["force"]
+            if have and (cam != cams[0] or v["id"] in greys):
                 print(f"[书房] 已经有了，跳过：{rel}")
                 continue
             for other in variants:
@@ -292,13 +311,21 @@ def main():
             scene.world = bpy.data.worlds.get(v["world"]) if v["world"] else world0
             scene.view_settings.exposure = v["exposure"] if v["exposure"] is not None else exposure0
             scene.camera = cam
-            print(f"[书房] 渲染 {cam.name} · {v['name']} …", flush=True)
-            if loops:
-                render_loop(scene, base)
+            if have:
+                print(f"[书房] 已经有了，跳过：{rel}")
             else:
-                set_still(scene)
-                render.filepath = base + ".png"
-                bpy.ops.render.render(write_still=True)
+                print(f"[书房] 渲染 {cam.name} · {v['name']} …", flush=True)
+                if loops:
+                    render_loop(scene, base)
+                else:
+                    set_still(scene)
+                    render.filepath = base + ".png"
+                    bpy.ops.render.render(write_still=True)
+            if cam == cams[0] and seat is not None:
+                g = grey_probe(scene, cam, seat, plates_dir)
+                if g is not None:
+                    greys[v["id"]] = g
+                    print(f"[书房] 灰球亮度 {v['name']}：{g}", flush=True)
         views.append({
             "id": safe(cam.name),
             "name": str(cam.get("名字") or cam.name),
@@ -329,18 +356,105 @@ def main():
         "version": VERSION,
         "name": name,
         "views": views,
-        "variants": [{k: v[k] for k in ("id", "name", "hours", "ambient")} for v in variants],
+        "variants": [dict({k: v[k] for k in ("id", "name", "hours", "ambient")}, **({"grey": greys[v["id"]]} if v["id"] in greys else {}))
+                     for v in variants],
         "lights": lights,
         "anchors": anchors,
         "proxies": "proxies.glb" if has_proxies else None,
         "props": "props.glb" if has_props else None,
         "floor": float(scene.get("floor", 0.0)),
     }
-    path = os.path.join(out, f"{safe(name)}.study.json")
+    path = json_path
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     print(f"[书房] 写好了：{path}")
     print(f"[书房] {len(views)} 个机位 · {len(variants)} 种灯光 · {len(lights)} 盏灯 · 替身 {len(proxies)} · 道具 {len(props)} · 标记 {', '.join(anchors) or '无'}")
+
+
+def grey_probe(scene, cam, seat, folder):
+    """How bright a grey ball (18 % grey, matt) where her chest will be, 40 cm over her seat, looks from the camera
+    in the lighting that is on: rendered in a small crop of the picture with everything else hidden from the camera
+    (but still lighting it and casting shadows), the mean brightness of its middle as shown, 0..1. None if the
+    camera cannot see that spot."""
+    from bpy_extras.object_utils import world_to_camera_view
+    from mathutils import Vector
+    import bmesh
+
+    r = 0.07
+    at = seat.matrix_world.translation + Vector((0, 0, 0.40))
+    c = world_to_camera_view(scene, cam, at)
+    if c.z <= 0 or not (0 < c.x < 1 and 0 < c.y < 1):
+        return None
+    right = cam.matrix_world.to_3x3() @ Vector((1, 0, 0))
+    rx = abs(world_to_camera_view(scene, cam, at + right * r).x - c.x)
+    ry = rx * scene.render.resolution_x / scene.render.resolution_y
+    box = (max(0.0, c.x - 1.4 * rx), min(1.0, c.x + 1.4 * rx), max(0.0, c.y - 1.4 * ry), min(1.0, c.y + 1.4 * ry))
+
+    me = bpy.data.meshes.new("_灰球")
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=r)
+    bm.to_mesh(me)
+    bm.free()
+    for poly in me.polygons:
+        poly.use_smooth = True
+    mat = bpy.data.materials.new("_灰球")
+    mat.use_nodes = True
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Base Color"].default_value = (0.18, 0.18, 0.18, 1)
+    bsdf.inputs["Roughness"].default_value = 1.0
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.0
+    me.materials.append(mat)
+    ball = bpy.data.objects.new("_灰球", me)
+    scene.collection.objects.link(ball)
+    ball.location = at
+
+    render = scene.render
+    hidden = [(o, o.visible_camera) for o in scene.objects if o != ball and hasattr(o, "visible_camera")]
+    for o, _ in hidden:
+        o.visible_camera = False
+    saved = (render.use_border, render.use_crop_to_border, render.border_min_x, render.border_max_x,
+             render.border_min_y, render.border_max_y, render.filepath, scene.camera)
+    samples = scene.cycles.samples if render.engine == "CYCLES" else None
+    path = os.path.join(folder, "_grey.png")
+    try:
+        render.use_border = True
+        render.use_crop_to_border = True
+        render.border_min_x, render.border_max_x, render.border_min_y, render.border_max_y = box
+        if samples is not None:
+            scene.cycles.samples = min(samples, 64)
+        scene.camera = cam
+        set_still(scene)
+        render.filepath = path
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(path)
+        w, h = img.size
+        px = img.pixels[:]
+        bpy.data.images.remove(img)
+        # the ball's middle in the crop (images count rows from the bottom, as the camera's view does)
+        cx = (c.x - box[0]) / (box[1] - box[0]) * w
+        cy = (c.y - box[2]) / (box[3] - box[2]) * h
+        rad = 0.7 * rx / (box[1] - box[0]) * w
+        total, n = 0.0, 0
+        for y in range(max(0, int(cy - rad)), min(h, int(cy + rad) + 1)):
+            for x in range(max(0, int(cx - rad)), min(w, int(cx + rad) + 1)):
+                if (x - cx) ** 2 + (y - cy) ** 2 <= rad * rad:
+                    i = 4 * (y * w + x)
+                    total += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]
+                    n += 1
+        return round(total / n, 4) if n else None
+    finally:
+        for o, v in hidden:
+            o.visible_camera = v
+        (render.use_border, render.use_crop_to_border, render.border_min_x, render.border_max_x,
+         render.border_min_y, render.border_max_y, render.filepath, scene.camera) = saved
+        if samples is not None:
+            scene.cycles.samples = samples
+        bpy.data.objects.remove(ball)
+        bpy.data.meshes.remove(me)
+        bpy.data.materials.remove(mat)
+        if os.path.exists(path):
+            os.remove(path)
 
 
 def set_still(scene):

@@ -1061,13 +1061,20 @@ desk_lo, desk_hi = world_bounds(meshes_of(desk)) if desk else (Vector((LEFT_X, -
 P = lambda name, size, loc: box(name, size, loc, None, coll=proxy)
 P("desk_top", (desk_hi.x - desk_lo.x, desk_hi.y - desk_lo.y, 0.05), ((desk_lo.x + desk_hi.x) / 2, (desk_lo.y + desk_hi.y) / 2, DESK_Z - 0.025))
 P("desk_apron", (0.03, desk_hi.y - desk_lo.y - 0.08, 0.12), (desk_hi.x - 0.03, (desk_lo.y + desk_hi.y) / 2, DESK_Z - 0.11))
-for i, yy in enumerate((desk_lo.y + 0.06, desk_hi.y - 0.06)):
-    P(f"desk_leg{i}", (0.07, 0.07, DESK_Z - 0.05), (desk_hi.x - 0.07, yy, (DESK_Z - 0.05) / 2))
+for i, yy in enumerate((desk_lo.y + 0.045, desk_hi.y - 0.045)):
+    P(f"desk_leg{i}", (0.05, 0.05, DESK_Z - 0.05), (desk_hi.x - 0.045, yy, (DESK_Z - 0.05) / 2))
 if chair:
     c_lo, c_hi = world_bounds(meshes_of(chair))
+    # the seat as the chair has it: the highest point in front of the back is the cushion's top (a box that stands
+    # proud of it, or short of its front, shows as a dark slab where her contact shadow falls)
+    cpts = [o.matrix_world @ v.co for o in meshes_of(chair) for v in o.data.vertices]
+    seat_top = max((q.z for q in cpts if q.x < c_hi.x - 0.25 and q.z < 0.7), default=0.46)
 else:
     c_lo, c_hi = Vector((HER.x - 0.2, HER.y - 0.22, 0)), Vector((HER.x + 0.35, HER.y + 0.22, 0.97))
-P("chair_seat", (0.42, c_hi.y - c_lo.y - 0.02, 0.06), (HER.x + 0.03, HER.y, 0.44))
+    seat_top = 0.47
+SEAT_H = 0.12
+P("chair_seat", (c_hi.x - 0.10 - c_lo.x, c_hi.y - c_lo.y, SEAT_H),
+  ((c_lo.x + c_hi.x - 0.10) / 2, (c_lo.y + c_hi.y) / 2, seat_top - SEAT_H / 2))
 P("chair_back", (0.05, c_hi.y - c_lo.y - 0.06, c_hi.z - 0.50), (c_hi.x - 0.05, HER.y, (c_hi.z + 0.50) / 2))
 P("floor", (W, D, 0.02), ((LEFT_X + RIGHT_X) / 2, (FRONT_Y + BACK_Y) / 2, -0.01))
 P("rug", (2.0, 2.6, 0.012), (-0.25, 0.10, 0.006))

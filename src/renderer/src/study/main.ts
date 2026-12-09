@@ -27,7 +27,8 @@ import {
     type StudyView,
     toHerSpace,
     type V3,
-    variantFor
+    variantFor,
+    herLevel
 } from "../../../shared/study";
 import { revealedLength, type VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
@@ -244,7 +245,8 @@ async function boot(): Promise<void> {
         return Vector3.TransformCoordinates(v, mesh.getWorldMatrix());
     };
     const relight = (): void => {
-        lights.apply(variant, prefs, chest(), backdrop.average);
+        // as bright as the room is round her in this lighting (her brightness setting on top)
+        lights.apply(variant, { ...prefs, brightness: prefs.brightness * herLevel(scene.variants, variant) }, chest(), backdrop.average);
         proxies.setStrength(prefs.shadow);
         proxies.setLamp(lights.lamp);
     };
@@ -428,6 +430,8 @@ async function boot(): Promise<void> {
         const next = variantFor(scene.variants, new Date().getHours());
         if (next?.id !== variant?.id) {
             variant = next;
+            // her light turns over halfway through the room's fade, not with a jump after it
+            window.setTimeout(relight, 3000);
             void showView(view, 6000);
         }
     }, 60_000);
