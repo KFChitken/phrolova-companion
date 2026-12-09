@@ -39,7 +39,14 @@
 #                  书桌 (the middle of where she writes, on the desk top), 窗 (what she looks at by the window),
 #                  你 (where she looks when she looks at you; default: the camera). Any empty in a collection
 #                  "标记" is exported too.
+#                  A bedroom also has 床 (where her hips lie on the bed, on the bedding, the empty's -Y toward her
+#                  feet), 枕头 (the pillow's top, under her head) and 床边 (sitting on the bed's edge).
+#   Kind           scene custom property kind = "bedroom" for a bedroom (else one with a 床 is one too).
+#   A lighting for a moment, not an hour: the collection's custom property when = "asleep" (the lamps out while
+#                  she sleeps at night); it has no hours.
 #   Floor height   scene custom property floor (metres; default 0).
+#   Sounds         the room's "sounds" (and each lighting's) are written into the .study.json by hand; a new
+#                  export keeps them.
 import json
 import math
 import os
@@ -52,7 +59,7 @@ import tempfile
 import bpy
 
 VERSION = 1
-ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "window", "你", "you"}
+ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "window", "你", "you", "床", "bed", "枕头", "pillow", "床边", "bedside"}
 
 
 def args():
@@ -207,11 +214,12 @@ def main():
             "id": str(c.get("id") or label),
             "name": label,
             "hours": parse_hours(c.get("hours")),
+            "when": str(c.get("when")) if c.get("when") else None,
             "world": c.get("world"),
             "collection": c,
         })
     if not variants:
-        variants.append({"id": "default", "name": "默认", "hours": None, "world": None, "collection": None})
+        variants.append({"id": "default", "name": "默认", "hours": None, "when": None, "world": None, "collection": None})
     for v in variants:
         w = bpy.data.worlds.get(v["world"]) if v["world"] else scene.world
         given = v["collection"].get("ambient") if v["collection"] else None
@@ -265,13 +273,20 @@ def main():
     # how bright a grey ball where her chest will be looks in each lighting (her light follows it in the app);
     # kept from an earlier export when this run renders nothing or not that lighting
     greys = {}
+    # the sounds written into the file by hand (the room's, and how loud each is in each lighting) are kept too
+    kept_sounds = None
+    variant_sounds = {}
     json_path = os.path.join(out, f"{safe(name)}.study.json")
     if os.path.exists(json_path):
         try:
             with open(json_path, encoding="utf-8") as f:
-                for pv in json.load(f).get("variants", []):
-                    if isinstance(pv.get("grey"), (int, float)):
-                        greys[str(pv.get("id"))] = float(pv["grey"])
+                before = json.load(f)
+            kept_sounds = before.get("sounds")
+            for pv in before.get("variants", []):
+                if isinstance(pv.get("grey"), (int, float)):
+                    greys[str(pv.get("id"))] = float(pv["grey"])
+                if isinstance(pv.get("sounds"), dict):
+                    variant_sounds[str(pv.get("id"))] = pv["sounds"]
         except (OSError, ValueError, AttributeError):
             pass
     if opt["force"]:
@@ -376,17 +391,29 @@ def main():
     # ---- stand-ins, her things, the file ----
     has_proxies = export_glb(proxies, os.path.join(out, "proxies.glb"), materials=False)
     has_props = export_glb(props, os.path.join(out, "props.glb"), materials=True)
+    def variant_out(v):
+        d = {k: v[k] for k in ("id", "name", "hours", "ambient")}
+        if v["when"]:
+            d["when"] = v["when"]
+        if v["id"] in greys:
+            d["grey"] = greys[v["id"]]
+        if v["id"] in variant_sounds:
+            d["sounds"] = variant_sounds[v["id"]]
+        return d
+
+    kind = scene.get("kind")
     data = {
         "version": VERSION,
         "name": name,
+        **({"kind": str(kind)} if kind else {}),
         "views": views,
-        "variants": [dict({k: v[k] for k in ("id", "name", "hours", "ambient")}, **({"grey": greys[v["id"]]} if v["id"] in greys else {}))
-                     for v in variants],
+        "variants": [variant_out(v) for v in variants],
         "lights": lights,
         "anchors": anchors,
         "proxies": "proxies.glb" if has_proxies else None,
         "props": "props.glb" if has_props else None,
         "floor": float(scene.get("floor", 0.0)),
+        **({"sounds": kept_sounds} if kept_sounds else {}),
     }
     path = json_path
     with open(path, "w", encoding="utf-8") as f:

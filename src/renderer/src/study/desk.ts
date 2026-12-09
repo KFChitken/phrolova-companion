@@ -21,12 +21,12 @@ const qX = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Right(), a
 const qY = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Up(), a);
 const qZ = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Forward(), a);
 /** A rotation from (pitch about X, yaw about Y, roll about Z): roll, then pitch, then yaw */
-const qPYR = (v: Vector3): Quaternion => qY(v.y).multiply(qX(v.x)).multiply(qZ(v.z));
+export const qPYR = (v: Vector3): Quaternion => qY(v.y).multiply(qX(v.x)).multiply(qZ(v.z));
 const FORWARD = new Vector3(0, 0, -1); // she faces -Z; her left is +X
 
 // ---------- hand shapes (curl of thumb, index, middle, ring, little) ----------
-type Curl = [number, number, number, number, number];
-const SHAPE: Record<"relaxed" | "flat" | "pen" | "cup" | "book" | "fist" | "chin" | "laced" | "pinch", Curl> = {
+export type Curl = [number, number, number, number, number];
+export const SHAPE: Record<"relaxed" | "flat" | "pen" | "cup" | "book" | "fist" | "chin" | "laced" | "pinch", Curl> = {
     relaxed: [0.2, 0.25, 0.3, 0.36, 0.42],
     flat: [0.08, 0.06, 0.08, 0.1, 0.14],
     pen: [0.45, 0.42, 0.58, 0.78, 0.88],
@@ -138,11 +138,11 @@ const mixProfile = (a: HandPose["profile"], b: HandPose["profile"], t: number): 
     return out;
 };
 /** A finger's joint angles for a curl, shared out by a profile (degrees, knuckle first) */
-const jointAngles = (finger: Finger, curl: number, joints: number, profile?: readonly number[]): number[] => {
+export const jointAngles = (finger: Finger, curl: number, joints: number, profile?: readonly number[]): number[] => {
     const angles = curlAngles(finger, curl, joints);
     return profile ? angles.map((d, j) => d * (profile[j + 3 - angles.length] ?? 1)) : angles;
 };
-const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
+export const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
     at: mixV(a.at, b.at, t),
     pole: mixV(a.pole, b.pole, t),
     wrist: mixV(a.wrist, b.wrist, t),
@@ -192,7 +192,7 @@ export interface DeskPlaces {
 }
 
 // ---------- the model ----------
-interface Arm {
+export interface Arm {
     arm: IMmdRuntimeBone;
     elbow: IMmdRuntimeBone;
     wrist: IMmdRuntimeBone | null;
@@ -205,7 +205,7 @@ interface Arm {
     n0: Vector3;
 }
 
-function frameRotation(from: Vector3, to: Vector3, n0: Vector3, n1: Vector3): Quaternion {
+export function frameRotation(from: Vector3, to: Vector3, n0: Vector3, n1: Vector3): Quaternion {
     const q1 = new Quaternion();
     Quaternion.FromUnitVectorsToRef(from, to, q1);
     const turned = n0.rotateByQuaternionToRef(q1, new Vector3());
@@ -214,7 +214,7 @@ function frameRotation(from: Vector3, to: Vector3, n0: Vector3, n1: Vector3): Qu
 }
 
 /** Two-bone IK in her rest space: rotations for the upper arm and the elbow that put the wrist at `target` */
-function reach(arm: Arm, target: Vector3, pole: Vector3): { arm: Quaternion; elbow: Quaternion } {
+export function reach(arm: Arm, target: Vector3, pole: Vector3): { arm: Quaternion; elbow: Quaternion } {
     const d = target.subtract(arm.S);
     const len = d.length() || 1e-6;
     const dist = clamp(len, Math.abs(arm.a - arm.b) * 1.05 + 1e-4, (arm.a + arm.b) * 0.985);

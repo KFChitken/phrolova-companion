@@ -33,7 +33,7 @@ import {
     STUDY_FILE
 } from "../shared/home";
 import {
-    isDeskActivity,
+    isRoomActivity,
     normalizeStudyPrefs,
     noteVisitActivity,
     parseStudy,
@@ -343,7 +343,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         const together = present || stayedToStudy;
         if (!visit) {
             if (!together) return;
-            visit = startVisit(want.path, want.name, now);
+            visit = startVisit(want.path, want.name, now, readStudy(want.path).scene?.kind ?? "study");
         }
         if (together) {
             if (visitAwayTimer) clearTimeout(visitAwayTimer);
@@ -707,9 +707,9 @@ export function setupHome(host: HomeHost): HomeFeature {
         miniDismissed = true;
         closeMini();
     });
-    // what she is doing at her desk, for the visit's summary in her memory
+    // what she is doing in her room (at her desk, in bed), for the visit's summary in her memory
     ipcMain.on("home:study-activity", (e, a: unknown) => {
-        if (!(fromHome(e) || fromMini(e)) || !visit || !isDeskActivity(a)) return;
+        if (!(fromHome(e) || fromMini(e)) || !visit || !isRoomActivity(a)) return;
         noteVisitActivity(visit, a, Date.now());
     });
     ipcMain.on("home:save-study-prefs", (e, raw: unknown) => {

@@ -99,7 +99,15 @@ export interface StudyVariant {
     grey: number | null;
     /** How loud each of the room's sounds is in this lighting (a `sounds.room` id → 0..1); missing = silent */
     sounds: Record<string, number>;
+    /**
+     * A lighting for a moment rather than an hour: "asleep" = the lamps out while she sleeps (at night, in place
+     * of the night's own lighting). null = by the hours.
+     */
+    when: VariantWhen | null;
 }
+
+export const VARIANT_WHEN = ["asleep"] as const;
+export type VariantWhen = (typeof VARIANT_WHEN)[number];
 
 export type StudyLightType = "POINT" | "SPOT" | "SUN" | "AREA";
 
@@ -125,9 +133,17 @@ export interface StudyAnchor {
     matrix: M4;
 }
 
+/** What kind of room: her study (书房), her bedroom (卧室: a dressing table as her desk, and her bed) */
+export type RoomKind = "study" | "bedroom";
+export const ROOM_KINDS: Record<RoomKind, { label: string; desk: string }> = {
+    study: { label: "书房", desk: "书桌" },
+    bedroom: { label: "卧室", desk: "梳妆台" }
+};
+
 export interface StudyScene {
     version: number;
     name: string;
+    kind: RoomKind;
     views: StudyView[];
     variants: StudyVariant[];
     lights: StudyLight[];
@@ -168,7 +184,13 @@ export const ANCHORS = {
     seat: ["座位", "seat"],
     desk: ["书桌", "桌面", "desk"],
     window: ["窗", "窗边", "window"],
-    you: ["你", "you"]
+    you: ["你", "you"],
+    /** Where her hips lie on the bed (on the bedding), the empty's -Y towards her feet */
+    bed: ["床", "bed"],
+    /** The middle of the pillow, where her head rests */
+    pillow: ["枕头", "pillow"],
+    /** Sitting on the edge of the bed, facing the empty's -Y */
+    bedside: ["床边", "bedside"]
 } as const;
 export type AnchorName = keyof typeof ANCHORS;
 
@@ -221,7 +243,8 @@ export function parseStudy(raw: unknown): StudyParse {
             const grey = typeof v["grey"] === "number" && Number.isFinite(v["grey"]) && v["grey"] > 0 ? Math.min(1, v["grey"]) : null;
             const sounds: Record<string, number> = {};
             if (isObj(v["sounds"])) for (const [k, x] of Object.entries(v["sounds"])) if (typeof x === "number" && Number.isFinite(x) && x > 0) sounds[k] = Math.min(1, x);
-            variants.push({ id, name: str(v["name"]) ?? id, hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds });
+            const when = (VARIANT_WHEN as readonly string[]).includes(v["when"] as string) ? (v["when"] as VariantWhen) : null;
+            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when });
         }
     }
 
@@ -269,7 +292,7 @@ export function parseStudy(raw: unknown): StudyParse {
     // every lighting a plate names is a variant, even when the file did not list it
     for (const v of views) {
         for (const p of v.plates) {
-            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06], grey: null, sounds: {} });
+            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06], grey: null, sounds: {}, when: null });
         }
     }
 
@@ -305,10 +328,13 @@ export function parseStudy(raw: unknown): StudyParse {
     if (!anchorOf({ anchors }, "seat")) return { error: "书房文件里没有标她的座位（Blender 里放一个叫「座位」的空物体）。" };
     if (!anchorOf({ anchors }, "desk")) warnings.push("没有标书桌（叫「书桌」的空物体），按座位前面 45 厘米、75 厘米高来算。");
 
+    const kind: RoomKind = raw["kind"] === "bedroom" || raw["kind"] === "study" ? raw["kind"] : anchorOf({ anchors }, "bed") ? "bedroom" : "study";
+    if (kind === "bedroom" && !anchorOf({ anchors }, "bed")) warnings.push("卧室文件里没有标床（叫「床」的空物体），她只会在梳妆台前。");
     return {
         scene: {
             version: version || STUDY_VERSION,
-            name: str(raw["name"]) ?? "书房",
+            name: str(raw["name"]) ?? ROOM_KINDS[kind].label,
+            kind,
             views,
             variants,
             lights,
@@ -421,6 +447,27 @@ export function plateUv(view: Pick<StudyView, "camera" | "width" | "height">, p:
     return [(dot(d, right) / (z * t * aspect) + 1) / 2, (dot(d, cam.up) / (z * t) + 1) / 2];
 }
 
+/**
+ * The view to show her in at a spot (`at`: her chest or her head there): the one you are on when it frames her and
+ * is not much farther away than the nearest that does, else the nearest that frames her (a cut to the bed when she
+ * lies down, back to the desk when she gets up). None frames her: the one you are on.
+ */
+export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">>(views: V[], at: V3, current: V | null): V | null {
+    const frames = (v: V): boolean => {
+        const uv = plateUv(v, at);
+        return !!uv && uv[0] > 0.1 && uv[0] < 0.9 && uv[1] > 0.08 && uv[1] < 0.92;
+    };
+    const dist = (v: V): number => {
+        const d = sub(at, cameraPose(v.camera).pos);
+        return Math.sqrt(dot(d, d));
+    };
+    const framing = views.filter(frames);
+    if (!framing.length) return current ?? views[0] ?? null;
+    const nearest = framing.reduce((a, b) => (dist(b) < dist(a) ? b : a));
+    if (current && framing.includes(current) && dist(current) <= dist(nearest) * 1.6) return current;
+    return nearest;
+}
+
 export interface CropFit extends CoverFit {
     /** The view of the whole picture squeezed onto the part shown: clip x' = sx·x + tx·w, y' = sy·y + ty·w */
     clip: [number, number, number, number];
@@ -466,9 +513,15 @@ export function cornerCrop(view: Pick<StudyView, "camera" | "width" | "height">,
 
 const inHours = (hours: [number, number], h: number): boolean => (hours[0] <= hours[1] ? h >= hours[0] && h < hours[1] : h >= hours[0] || h < hours[1]);
 
-/** The lighting for this hour: the first whose hours include it, else one for any time, else the first */
-export function variantFor(variants: StudyVariant[], hour: number): StudyVariant | null {
-    return variants.find((v) => v.hours && inHours(v.hours, hour)) ?? variants.find((v) => !v.hours) ?? variants[0] ?? null;
+/**
+ * The lighting for this hour: the first whose hours include it, else one for any time, else the first. Asleep: the
+ * room's lamps-out lighting, when it has one, in place of a night one (a lighting whose hours run past midnight).
+ */
+export function variantFor(variants: StudyVariant[], hour: number, asleep = false): StudyVariant | null {
+    const byHour = variants.filter((v) => !v.when);
+    const v = byHour.find((x) => x.hours && inHours(x.hours, hour)) ?? byHour.find((x) => !x.hours) ?? byHour[0] ?? variants[0] ?? null;
+    if (asleep && v?.hours && v.hours[0] > v.hours[1]) return variants.find((x) => x.when === "asleep") ?? v;
+    return v;
 }
 
 /**
@@ -560,11 +613,63 @@ export const DESK_ACTIVITIES: Record<DeskActivity, { label: string; doing: strin
 };
 export const DESK_ACTIVITY_NAMES = Object.keys(DESK_ACTIVITIES) as DeskActivity[];
 
+// ---------- what she does in bed (the bedroom) ----------
+
+export type BedActivity = "sleep" | "lie";
+
+export const BED_ACTIVITIES: Record<BedActivity, { label: string; doing: string; seconds: [number, number] }> = {
+    sleep: { label: "睡觉", doing: "在床上睡着了", seconds: [900, 2400] },
+    lie: { label: "躺着发呆", doing: "躺在床上望着天花板发呆", seconds: [40, 120] }
+};
+export const BED_ACTIVITY_NAMES = Object.keys(BED_ACTIVITIES) as BedActivity[];
+
+/** Anything she does in one of her rooms */
+export type RoomActivity = DeskActivity | BedActivity;
+export const ROOM_ACTIVITY_NAMES: RoomActivity[] = [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES];
+
+/** Where she does it: at her desk (the dressing table in the bedroom) or in bed */
+export type Spot = "desk" | "bed";
+export const isBedActivity = (a: unknown): a is BedActivity => typeof a === "string" && Object.hasOwn(BED_ACTIVITIES, a);
+export const spotOf = (a: RoomActivity): Spot => (isBedActivity(a) ? "bed" : "desk");
+
+/** The same things said the bedroom's way: her diary at the dressing table, the gramophone's music */
+const BEDROOM_WORDS: Partial<Record<RoomActivity, { label: string; doing: string }>> = {
+    write: { label: "写日记", doing: "在梳妆台前写日记" },
+    read: { label: "看书", doing: "在梳妆台前看书" },
+    tap: { label: "听唱片", doing: "听着唱片，手指在梳妆台上轻轻打着拍子" },
+    nap: { label: "打盹", doing: "趴在梳妆台上打盹" }
+};
+
+/** What an activity is called and how long it lasts, in a kind of room */
+export function activityInfo(a: RoomActivity, kind: RoomKind = "study"): { label: string; doing: string; seconds: [number, number] } {
+    const base = isBedActivity(a) ? BED_ACTIVITIES[a] : DESK_ACTIVITIES[a];
+    const words = kind === "bedroom" ? BEDROOM_WORDS[a] : undefined;
+    return words ? { ...base, ...words } : base;
+}
+
 export type StudyMode = "free" | "focus" | "break";
 
-/** How likely an activity is now (0 = not now). Late at night she may nod off; on a break she gets up out of her work. */
-export function activityWeight(a: DeskActivity, hour: number, mode: StudyMode): number {
-    const late = hour >= 23 || hour < 5;
+/** Her bedtime: late at night, and the small hours */
+const lateHour = (hour: number): boolean => hour >= 23 || hour < 6;
+
+/**
+ * How likely an activity is now (0 = not now). Late at night she may nod off; on a break she gets up out of her work.
+ * In the bedroom: bed at night (asleep in the small hours), a lie-down after lunch.
+ */
+export function activityWeight(a: RoomActivity, hour: number, mode: StudyMode, kind: RoomKind = "study"): number {
+    const late = lateHour(hour);
+    const col = mode === "free" ? 0 : mode === "focus" ? 1 : 2;
+    if (isBedActivity(a)) {
+        if (kind !== "bedroom") return 0;
+        const evening = hour >= 20 || hour < 6;
+        const noon = hour >= 13 && hour < 16;
+        const w: Record<BedActivity, [number, number, number]> = {
+            // free, focus, break
+            sleep: [late ? 8 : noon ? 0.6 : 0, late ? 2 : 0, late ? 3 : 0],
+            lie: [evening || noon ? 1.5 : 0.6, 0.2, 2]
+        };
+        return w[a][col];
+    }
     const w: Record<DeskActivity, [number, number, number]> = {
         // free, focus, break
         write: [3, 4, 0.5],
@@ -576,22 +681,27 @@ export function activityWeight(a: DeskActivity, hour: number, mode: StudyMode): 
         nap: [late ? 1.2 : 0, late ? 0.4 : 0, late ? 0.5 : 0],
         tap: [0.6, 0.3, 0.5]
     };
-    return w[a][mode === "free" ? 0 : mode === "focus" ? 1 : 2];
+    // in the bedroom her desk things are fewer and lighter: a diary, a cup of tea, a record
+    const bedroom: Partial<Record<DeskActivity, number>> = { write: 0.5, read: 0.4, nap: 0, stretch: 0.6 };
+    return w[a][col] * (kind === "bedroom" ? (bedroom[a] ?? 1) : 1);
 }
 
 /** The next thing she does: never the same twice running, less of what she did lately */
-export function pickActivity(
+export function pickActivity<A extends RoomActivity = DeskActivity>(
     hour: number,
     mode: StudyMode,
-    recent: DeskActivity[],
-    can: (a: DeskActivity) => boolean = () => true,
-    rand: () => number = Math.random
-): DeskActivity {
+    recent: NoInfer<A>[],
+    can: (a: NoInfer<A>) => boolean = () => true,
+    rand: () => number = Math.random,
+    kind: RoomKind = "study"
+): A {
+    const names = (kind === "bedroom" ? ROOM_ACTIVITY_NAMES : DESK_ACTIVITY_NAMES) as A[];
     const last = recent[recent.length - 1];
     const lately = recent.slice(-3);
-    const options = DESK_ACTIVITY_NAMES.filter((a) => a !== last && can(a)).map((a) => [a, activityWeight(a, hour, mode) * (lately.includes(a) ? 0.5 : 1)] as const);
+    // asleep, she sleeps on (once woken she does something else)
+    const options = names.filter((a) => (a !== last || a === "sleep") && can(a)).map((a) => [a, activityWeight(a, hour, mode, kind) * (lately.includes(a) && a !== "sleep" ? 0.5 : 1)] as const);
     const total = options.reduce((s, [, w]) => s + w, 0);
-    if (total <= 0) return last && can(last) ? last : "write";
+    if (total <= 0) return last && can(last) ? last : ("write" as A);
     let r = rand() * total;
     for (const [a, w] of options) {
         r -= w;
@@ -601,15 +711,16 @@ export function pickActivity(
 }
 
 /** How long she keeps at it (seconds) */
-export function activitySeconds(a: DeskActivity, rand: () => number = Math.random): number {
-    const [lo, hi] = DESK_ACTIVITIES[a].seconds;
+export function activitySeconds(a: RoomActivity, rand: () => number = Math.random): number {
+    const [lo, hi] = activityInfo(a).seconds;
     return lo + (hi - lo) * rand();
 }
 
 /** What she is doing, for the chat ("你现在在…") */
-export function studyPlaceText(sceneName: string, a: DeskActivity, mode: StudyMode): string {
-    const room = sceneName || "书房";
-    const doing = DESK_ACTIVITIES[a].doing;
+export function studyPlaceText(sceneName: string, a: RoomActivity, mode: StudyMode, kind: RoomKind = "study"): string {
+    const room = sceneName || ROOM_KINDS[kind].label;
+    const doing = activityInfo(a, kind).doing;
+    if (a === "sleep") return `${room}，${doing}（睡着了，听见对方说话才会迷迷糊糊醒来）`;
     if (mode === "focus") return `${room}，陪你学习，${doing}（你在专注，她不打扰你）`;
     if (mode === "break") return `${room}，你在学习间隙休息，她${doing}`;
     return `${room}，${doing}`;
@@ -627,6 +738,7 @@ export interface StudyVisit {
     /** The .study.json */
     path: string;
     name: string;
+    kind: RoomKind;
     startedAt: number;
     /** Time in the study before `since` (time away on another desktop does not count) */
     activeMs: number;
@@ -634,15 +746,16 @@ export interface StudyVisit {
     since: number | null;
     /** Its beginning has been written down */
     logged: boolean;
-    current: { activity: DeskActivity; since: number } | null;
+    current: { activity: RoomActivity; since: number } | null;
     /** Milliseconds she spent on each thing */
-    spent: Partial<Record<DeskActivity, number>>;
+    spent: Partial<Record<RoomActivity, number>>;
 }
 
 export const isDeskActivity = (a: unknown): a is DeskActivity => typeof a === "string" && Object.hasOwn(DESK_ACTIVITIES, a);
+export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a);
 
-export function startVisit(path: string, name: string, now: number): StudyVisit {
-    return { path, name, startedAt: now, activeMs: 0, since: now, logged: false, current: null, spent: {} };
+export function startVisit(path: string, name: string, now: number, kind: RoomKind = "study"): StudyVisit {
+    return { path, name, kind, startedAt: now, activeMs: 0, since: now, logged: false, current: null, spent: {} };
 }
 
 /** How long you have been in the study (time away not counted) */
@@ -658,7 +771,7 @@ function closeActivity(v: StudyVisit, now: number): void {
 }
 
 /** She started on something (ignored while you are away: the study is paused) */
-export function noteVisitActivity(v: StudyVisit, a: DeskActivity, now: number): void {
+export function noteVisitActivity(v: StudyVisit, a: RoomActivity, now: number): void {
     if (v.since === null) return;
     closeActivity(v, now);
     v.current = { activity: a, since: now };
@@ -679,17 +792,21 @@ export function resumeVisit(v: StudyVisit, now: number): void {
 const minutesOf = (ms: number): number => Math.max(1, Math.round(ms / 60_000));
 
 export function visitStartText(v: StudyVisit): string {
-    return `对方打开了书房「${v.name}」，你在书桌前。`;
+    const k = ROOM_KINDS[v.kind ?? "study"];
+    const where = v.current && isBedActivity(v.current.activity) ? (v.current.activity === "sleep" ? "你在床上睡着" : "你在床上") : `你在${k.desk}前`;
+    return `对方打开了${k.label}「${v.name}」，${where}。`;
 }
 
 /** The visit as one line: how long, and what she did (the longest first, minutes for the longer ones) */
 export function visitEndText(v: StudyVisit, now: number): string {
     pauseVisit(v, now);
-    const did = (Object.entries(v.spent) as [DeskActivity, number][])
+    const kind = v.kind ?? "study";
+    const room = ROOM_KINDS[kind].label;
+    const did = (Object.entries(v.spent) as [RoomActivity, number][])
         .filter(([, ms]) => ms >= 3000)
         .sort((x, y) => y[1] - x[1])
-        .map(([a, ms]) => (ms >= 2 * 60_000 ? `${DESK_ACTIVITIES[a].label}约 ${minutesOf(ms)} 分钟` : DESK_ACTIVITIES[a].label));
-    return `对方离开了书房「${v.name}」，在书房陪你待了 ${minutesOf(v.activeMs)} 分钟。${did.length ? `你在书房里：${did.join("、")}。` : ""}`;
+        .map(([a, ms]) => (ms >= 2 * 60_000 ? `${activityInfo(a, kind).label}约 ${minutesOf(ms)} 分钟` : activityInfo(a, kind).label));
+    return `对方离开了${room}「${v.name}」，在${room}陪你待了 ${minutesOf(v.activeMs)} 分钟。${did.length ? `你在${room}里：${did.join("、")}。` : ""}`;
 }
 
 // ---------- studying together ----------
