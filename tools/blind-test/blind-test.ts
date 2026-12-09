@@ -354,10 +354,10 @@ async function resolveModels(client: Anthropic): Promise<string[]> {
                 chosen = model;
                 break;
             } catch (err) {
-                if ((err as { status?: number }).status === 401 || (err as { status?: number }).status === 403) {
-                    if (!looksMissing(err)) throw new Error(`钥匙不对，或者这个账号还没开通百炼（${errorText(err)}）`);
-                }
-                console.log(`  ${model} 用不了：${errorText(err)}`);
+                // 401: the key itself; a 403 can be one model only (no free quota left while "free quota only" is on)
+                if ((err as { status?: number }).status === 401) throw new Error(`钥匙不对，或者这个账号还没开通百炼（${errorText(err)}）`);
+                const why = /FreeTierOnly/i.test(errorText(err)) ? "（这个模型的免费额度用完或没有，而你开了「只用免费额度」）" : "";
+                console.log(`  ${model} 用不了${why}：${errorText(err)}`);
             }
         }
         if (chosen) out.push(chosen);
