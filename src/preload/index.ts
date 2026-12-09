@@ -272,8 +272,9 @@ const home = {
         ipcRenderer.on("home:leave", () => cb());
     },
     /** You swiped to another desktop (stop drawing) / came back (she walks in again) */
-    onPause: (cb: () => void): void => {
-        ipcRenderer.on("home:pause", () => cb());
+    /** You went to another desktop. `staying`: you are studying together, so she stays at her desk meanwhile */
+    onPause: (cb: (info: { staying: boolean }) => void): void => {
+        ipcRenderer.on("home:pause", (_e, info?: { staying?: boolean }) => cb({ staying: !!info?.staying }));
     },
     onResume: (cb: () => void): void => {
         ipcRenderer.on("home:resume", () => cb());
