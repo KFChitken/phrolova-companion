@@ -1,5 +1,6 @@
 // The 「她的权利」 page (chat.html#rights) and the snooze bar shown while the screen dims at bedtime (#snooze).
 import type { CompanionApi } from "../../preload/index";
+import { type ActionLogEntry, type ActionSettings, OWN_MUSIC, type OwnMusic, spotifyUri, VOLUME_CHOICES } from "../../shared/actions";
 import {
     BEDTIME_LEVELS,
     type BedtimeLevel,
@@ -127,7 +128,116 @@ export function setupRights(): void {
         $("temper-note").textContent = `${TEMPERS.find((t) => t.id === s.settings.temper)?.note ?? ""}。会不会生气、什么时候消气，由她自己决定；她不会拿「要走」吓你，托她的提醒照样提醒。`;
         $("mood-note").textContent = describeMood(s);
         renderOutings(s);
+        renderActions(s);
     }
+
+    // ---- 她能动手的 ----
+    const own = $<HTMLSelectElement>("act-own");
+    for (const o of OWN_MUSIC) own.append(new Option(o.label, o.id));
+    const maxVol = $<HTMLSelectElement>("act-max-volume");
+    for (const v of VOLUME_CHOICES) maxVol.append(new Option(String(v) + (v === 60 ? "（推荐）" : ""), String(v)));
+    const sysVol = $<HTMLSelectElement>("act-system-volume");
+    sysVol.append(new Option("不让她调", "off"));
+    for (const v of VOLUME_CHOICES) sysVol.append(new Option(`最多 ${v}` + (v === 50 ? "（推荐）" : ""), String(v)));
+    let actionNote = "";
+
+    function renderActions(s: LifeStatus): void {
+        const a = s.settings.actions;
+        $<HTMLInputElement>("act-music").checked = a.music;
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>(".act-music"))) el.hidden = !a.music;
+        own.value = a.ownMusic;
+        $("act-own-note").textContent = OWN_MUSIC.find((o) => o.id === a.ownMusic)?.note ?? "";
+        maxVol.value = String(a.maxVolume);
+        if (!maxVol.value) {
+            maxVol.append(new Option(String(a.maxVolume), String(a.maxVolume)));
+            maxVol.value = String(a.maxVolume);
+        }
+        $<HTMLInputElement>("act-find").checked = a.findNew;
+        $<HTMLInputElement>("act-library").checked = a.library;
+        const st = s.actions;
+        $("act-songs-note").textContent =
+            "这台 Mac 上 Spotify 放过半分钟的歌，记歌名、歌手、几次、常在什么时候听，存在她记忆文件夹的「听过的歌.json」；你们聊到音乐时，常听的十几首随那条消息发给 Claude。要开着「她能看到的」→「Spotify 在放的歌」才记得到；她自己放的歌总会记。" +
+            (st.songs ? `现在记着 ${st.songs} 首。` : "");
+        $("act-songs-row").hidden = !a.music || st.songs === 0;
+        $("act-top").textContent = st.top.length ? `最常听：${st.top.map((t) => `《${t.title}》${t.plays ? ` ${t.plays} 次` : ""}`).join("、")}` : "";
+        renderPlaylists(a);
+        sysVol.value = a.systemVolume ? String(a.maxSystemVolume) : "off";
+        if (!sysVol.value) {
+            sysVol.append(new Option(`最多 ${a.maxSystemVolume}`, String(a.maxSystemVolume)));
+            sysVol.value = String(a.maxSystemVolume);
+        }
+        $<HTMLInputElement>("act-links").checked = a.openLinks;
+        $<HTMLInputElement>("act-apps-on").checked = a.openApps;
+        $("act-apps-row").hidden = !a.openApps;
+        const apps = $<HTMLInputElement>("act-apps");
+        if (document.activeElement !== apps) apps.value = a.apps.join("、");
+        for (const [id, v] of [
+            ["act-dnd-on", a.dndOn],
+            ["act-dnd-off", a.dndOff],
+            ["act-cal-name", a.calendarName]
+        ] as const) {
+            const el = $<HTMLInputElement>(id);
+            if (document.activeElement !== el) el.value = v;
+        }
+        $<HTMLInputElement>("act-reminders").checked = a.remindersApp;
+        $<HTMLInputElement>("act-calendar").checked = a.calendar;
+        $("act-cal-row").hidden = !a.calendar;
+        $("act-today-note").textContent = !st.supported
+            ? "只有 macOS 上能用"
+            : actionNote || (st.today.length ? `${st.today.length} 次${st.ownPlays ? `，其中她自己放歌 ${st.ownPlays} 次` : ""}` : "还没有");
+        renderLog($("act-log"), st.today);
+    }
+
+    function renderPlaylists(a: ActionSettings): void {
+        const box = $("act-playlists");
+        box.textContent = "";
+        for (const p of a.playlists) {
+            const row = document.createElement("div");
+            row.className = "row sub reminder";
+            const tag = document.createElement("span");
+            tag.className = "tag";
+            tag.textContent = p.mood;
+            const what = document.createElement("span");
+            what.className = "what small dim";
+            what.textContent = p.uri;
+            const del = document.createElement("a");
+            del.className = "small";
+            del.textContent = "删除";
+            del.addEventListener("click", () => setAct({ playlists: a.playlists.filter((x) => x !== p) }));
+            row.append(tag, what, del);
+            box.appendChild(row);
+        }
+    }
+
+    const setAct = (patch: Partial<ActionSettings>): void => void life.setSettings({ actions: patch }).then(render);
+    $<HTMLInputElement>("act-music").addEventListener("change", (e) => setAct({ music: (e.target as HTMLInputElement).checked }));
+    own.addEventListener("change", () => setAct({ ownMusic: own.value as OwnMusic }));
+    maxVol.addEventListener("change", () => setAct({ maxVolume: Number(maxVol.value) }));
+    $<HTMLInputElement>("act-find").addEventListener("change", (e) => setAct({ findNew: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>("act-library").addEventListener("change", (e) => setAct({ library: (e.target as HTMLInputElement).checked }));
+    $("act-clear-songs").addEventListener("click", () => void life.clearSongs().then(render));
+    $("pl-add").addEventListener("click", () => {
+        const mood = $<HTMLInputElement>("pl-mood").value.trim();
+        const uri = spotifyUri($<HTMLInputElement>("pl-link").value);
+        if (!mood || !uri || !st) {
+            actionNote = !mood ? "先写一个心情" : "这不像 Spotify 的歌单链接（在 Spotify 里点「分享 → 复制链接」）";
+            if (st) render(st);
+            return;
+        }
+        actionNote = "";
+        $<HTMLInputElement>("pl-mood").value = "";
+        $<HTMLInputElement>("pl-link").value = "";
+        setAct({ playlists: [...st.settings.actions.playlists, { mood, uri }] });
+    });
+    sysVol.addEventListener("change", () => setAct(sysVol.value === "off" ? { systemVolume: false } : { systemVolume: true, maxSystemVolume: Number(sysVol.value) }));
+    $<HTMLInputElement>("act-links").addEventListener("change", (e) => setAct({ openLinks: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>("act-apps-on").addEventListener("change", (e) => setAct({ openApps: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>("act-apps").addEventListener("change", (e) => setAct({ apps: splitApps((e.target as HTMLInputElement).value) }));
+    $<HTMLInputElement>("act-dnd-on").addEventListener("change", (e) => setAct({ dndOn: (e.target as HTMLInputElement).value }));
+    $<HTMLInputElement>("act-dnd-off").addEventListener("change", (e) => setAct({ dndOff: (e.target as HTMLInputElement).value }));
+    $<HTMLInputElement>("act-reminders").addEventListener("change", (e) => setAct({ remindersApp: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>("act-calendar").addEventListener("change", (e) => setAct({ calendar: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>("act-cal-name").addEventListener("change", (e) => setAct({ calendarName: (e.target as HTMLInputElement).value }));
 
     function renderOutings(s: LifeStatus): void {
         const o = s.settings.outings;
@@ -350,6 +460,29 @@ export function setupRights(): void {
     void life.status().then(render);
     life.onProfile(renderProfile);
     void life.profile().then(renderProfile);
+}
+
+/** Today's actions, latest first: 「21:05 放了《晴天》— 周杰伦」, failures greyed with why */
+export function renderLog(box: HTMLElement, today: ActionLogEntry[]): void {
+    box.textContent = "";
+    for (const e of [...today].reverse().slice(0, 20)) {
+        const row = document.createElement("div");
+        row.className = `row act-entry${e.ok ? "" : " failed"}`;
+        const when = document.createElement("span");
+        when.className = "when";
+        when.textContent = hhmm(e.at);
+        const what = document.createElement("span");
+        what.className = "what";
+        what.textContent = e.ok ? e.what : `没做成：${e.what}`;
+        if (e.note) {
+            const why = document.createElement("span");
+            why.className = "why";
+            why.textContent = e.note;
+            what.appendChild(why);
+        }
+        row.append(when, what);
+        box.appendChild(row);
+    }
 }
 
 export function setupSnooze(): void {
