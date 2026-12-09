@@ -12,6 +12,7 @@
 # lighting per time of day (灯光_早晨 / 灯光_午后 / 灯光_傍晚 / 灯光_夜里) for study_export.py to render:
 #   blender -b <out>/弗洛洛的书房.blend -P tools/blender/study_export.py -- --samples 256
 # --quick makes the pictures small and fast (for trying a layout).
+# --haze adds a thin haze to the air in the daytime lightings (sunbeams; greys the room, slow).
 import bpy, bmesh, math, random, sys, os, glob
 from mathutils import Matrix, Vector
 
@@ -1298,8 +1299,9 @@ both(glass_rain, night)
 for r in rain_objs:
     both(r, night)
 
-# a little haze in the air for the sunbeams (slow on a CPU: skipped in --quick)
-if not QUICK:
+# a little haze in the air for the sunbeams: only with --haze (it greyed the whole room in a test, and the room as
+# Breeze approved it has none; slow on a CPU)
+if "--haze" in flags:
     haze = box("haze", (W - 0.1, D - 0.1, CEIL - 0.05), ((LEFT_X + RIGHT_X) / 2, (FRONT_Y + BACK_Y) / 2, CEIL / 2), None)
     hm = bpy.data.materials.new("haze")
     hm.use_nodes = True
