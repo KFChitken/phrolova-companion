@@ -19,7 +19,9 @@
 #   Cameras        every camera is a view (机位); the scene's active camera comes first.
 #   Lightings      collections named "灯光_<名字>" (e.g. 灯光_夜里, 灯光_白天): one picture per camera for each,
 #                  with only that collection's lights on. Custom properties on the collection:
-#                  hours = "19-7" (when it shows, by the clock), world = name of a World to use for it.
+#                  hours = "19-7" (when it shows, by the clock), world = name of a World to use for it,
+#                  exposure = the picture's exposure for it, ambient = [r, g, b] the light round her (linear; the
+#                  app's guess from the World otherwise).
 #                  Lights outside these collections are on in every lighting. No such collection = one lighting.
 #   Stand-ins      collection "替身" (or "proxy"): low-poly boxes where the desk, chair, floor … are. They are
 #                  hidden in the pictures. An object with the custom property 替身 = 1 is exported as one as well
@@ -205,12 +207,17 @@ def main():
         variants.append({"id": "default", "name": "默认", "hours": None, "world": None, "collection": None})
     for v in variants:
         w = bpy.data.worlds.get(v["world"]) if v["world"] else scene.world
-        v["ambient"] = world_ambient(w)
+        given = v["collection"].get("ambient") if v["collection"] else None
+        v["ambient"] = [round(float(x), 5) for x in given] if given is not None and len(given) == 3 else world_ambient(w)
+        e = v["collection"].get("exposure") if v["collection"] else None
+        v["exposure"] = float(e) if e is not None else None
 
     lights = []
     for o in scene.objects:
         if o.type != "LIGHT":
             continue
+        if o.data.type == "AREA" and getattr(o.data, "is_portal", False):
+            continue  # a portal only guides Cycles' sampling of the sky; it gives no light of its own
         variant = None
         for v in variants:
             if v["collection"] and o.name in v["collection"].all_objects:
@@ -258,6 +265,7 @@ def main():
                 excluded[v["id"]] = (lc, lc.exclude)
     world0 = scene.world
     camera0 = scene.camera
+    exposure0 = scene.view_settings.exposure
 
     views = []
     for cam in cams:
@@ -282,6 +290,7 @@ def main():
                 if other["id"] in excluded:
                     excluded[other["id"]][0].exclude = other["id"] != v["id"]
             scene.world = bpy.data.worlds.get(v["world"]) if v["world"] else world0
+            scene.view_settings.exposure = v["exposure"] if v["exposure"] is not None else exposure0
             scene.camera = cam
             print(f"[书房] 渲染 {cam.name} · {v['name']} …", flush=True)
             if loops:
@@ -311,6 +320,7 @@ def main():
         lc.exclude = ex
     scene.world = world0
     scene.camera = camera0
+    scene.view_settings.exposure = exposure0
 
     # ---- stand-ins, her things, the file ----
     has_proxies = export_glb(proxies, os.path.join(out, "proxies.glb"), materials=False)
