@@ -1873,7 +1873,9 @@ function exposeForTests(): void {
         startFall,
         chat: {
             script: (replies: string[]) => chat?.test.script(replies),
-            requests: () => chat?.test.requests() ?? []
+            requests: () => chat?.test.requests() ?? [],
+            decide: (verdicts: { speak: boolean; why: string }[]) => chat?.test.decide(verdicts),
+            decisions: () => chat?.test.decisions() ?? []
         },
         life: {
             /** Dim the screen as at bedtime (0 = off): the dimmer windows and the snooze bar */

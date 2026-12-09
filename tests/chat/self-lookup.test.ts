@@ -176,7 +176,7 @@ describe("looking something up from the chat", () => {
         expect(u.outings.lookUpContext()).toEqual([]);
 
         const v = setup();
-        v.ledger.add(4.95);
+        v.ledger.add(4.95, "reply");
         expect((await v.outings.lookUp("什么")).note).toContain("总花费");
     });
 });

@@ -191,7 +191,8 @@ export async function consolidate(
     model: ModelId,
     signature: string | null = null,
     listened: string[] = [],
-    mood: string | null = null
+    mood: string | null = null,
+    signal?: AbortSignal
 ): Promise<{ usage: TokenUsage; extras: ConsolidationExtras } | null> {
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
@@ -206,7 +207,8 @@ export async function consolidate(
         model,
         system: req.system,
         messages: [{ role: "user", content: req.user }],
-        schema: CONSOLIDATION_SCHEMA as unknown as Record<string, unknown>
+        schema: CONSOLIDATION_SCHEMA as unknown as Record<string, unknown>,
+        signal
     });
     applyConsolidation(memory, value, req.days);
     memory.markConsolidated(upTo);

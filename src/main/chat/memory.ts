@@ -505,6 +505,11 @@ export class MemoryStore {
         return out;
     }
 
+    /** ISO time of the last log entry already folded into memory (null before the first time) */
+    consolidatedUpTo(): string | null {
+        return this.readState().consolidatedUpTo;
+    }
+
     markConsolidated(upTo: string): void {
         const state = this.readState();
         if (state.consolidatedUpTo && state.consolidatedUpTo >= upTo) return;

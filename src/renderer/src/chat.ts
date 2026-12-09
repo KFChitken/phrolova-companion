@@ -1,7 +1,7 @@
 // The chat history window (#history), the chat settings window (#settings), her rights (#rights) and the bedtime
 // snooze bar (#snooze).
 import type { CompanionApi } from "../../preload/index";
-import { CHAT_MODELS, type ChatEvent, type ChatStatus, type LogEntry, MEMORY_MODELS } from "../../shared/chat";
+import { CHAT_MODELS, type ChatEvent, type ChatStatus, JUDGE_MODELS, type LogEntry, MEMORY_MODELS, type ModelId, SPEND_PURPOSES } from "../../shared/chat";
 import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
@@ -277,6 +277,13 @@ function setupSettings(): void {
         if (id) void chat.setSettings({ memoryModel: id }).then(render);
     });
 
+    const judgeSelect = $<HTMLSelectElement>("judge-model");
+    for (const m of JUDGE_MODELS) judgeSelect.appendChild(new Option(m.id === "off" ? "不先想" : m.label.replace("Claude ", ""), m.id));
+    judgeSelect.addEventListener("change", () => {
+        const id = JUDGE_MODELS.find((m) => m.id === judgeSelect.value)?.id;
+        if (id) void chat.setSettings({ proactiveJudge: id }).then(render);
+    });
+
     function render(s: ChatStatus): void {
         current = s;
         memoryModel.value = s.settings.memoryModel;
@@ -303,6 +310,9 @@ function setupSettings(): void {
         const budget = $<HTMLInputElement>("budget");
         if (document.activeElement !== budget) budget.value = String(s.settings.dailyBudgetUsd);
         $("spend").textContent = `今天 $${s.todayUsd.toFixed(2)} · 本月 $${s.monthUsd.toFixed(2)}（按官方价格估算）`;
+        judgeSelect.value = s.settings.proactiveJudge;
+        $("judge-note").textContent = judgeNote(s);
+        renderSpend($<HTMLTableElement>("spend-detail"), s);
     }
 
     $("open-rights").addEventListener("click", () => chat.openWindow("rights"));
@@ -435,6 +445,58 @@ function setupSettings(): void {
 }
 
 if (location.hash !== "#snooze") setupProfile();
+/** "Opus 5.5" from "claude-opus-5-5" */
+function shortModel(id: ModelId): string {
+    const m = /^claude-(\w+)-(\d+)-(\d+)$/.exec(id);
+    return m ? `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}.${m[3]}` : id;
+}
+
+const PRICE_RANK: Record<ModelId, number> = { "claude-haiku-5-5": 0, "claude-sonnet-5-5": 1, "claude-opus-5-5": 2, "claude-fable-5-2": 3 };
+
+/** The line under 「开口前先想一想」: what the choice costs, and whether it does anything with the chat model chosen */
+function judgeNote(s: ChatStatus): string {
+    const j = s.settings.proactiveJudge;
+    const note = JUDGE_MODELS.find((m) => m.id === j)?.note ?? "";
+    if (j !== "off" && PRICE_RANK[j] >= PRICE_RANK[s.settings.model]) return `${note}聊天模型不比它贵，所以现在这一步不起作用。`;
+    return note;
+}
+
+/** Today's spending by purpose: what it was for, how many calls, which models, how much */
+function renderSpend(table: HTMLTableElement, s: ChatStatus): void {
+    table.replaceChildren();
+    const row = (cells: { text: string; cls?: string }[], title?: string, cls?: string): void => {
+        const tr = table.insertRow();
+        if (cls) tr.className = cls;
+        if (title) tr.title = title;
+        for (const c of cells) {
+            const td = tr.insertCell();
+            td.textContent = c.text;
+            if (c.cls) td.className = c.cls;
+        }
+    };
+    const n = (v: number): string => v.toLocaleString("en-US");
+    for (const line of s.todaySpend) {
+        const label = SPEND_PURPOSES.find((p) => p.id === line.purpose)?.label ?? line.purpose;
+        const models = Object.entries(line.models)
+            .filter(([, c]) => (c ?? 0) > 0)
+            .map(([id, c]) => (Object.keys(line.models).length > 1 ? `${shortModel(id as ModelId)}×${c}` : shortModel(id as ModelId)))
+            .join("、");
+        const t = line.tokens;
+        row(
+            [{ text: label }, { text: `${line.calls} 次`, cls: "num" }, { text: models, cls: "model" }, { text: `$${line.usd.toFixed(2)}`, cls: "usd" }],
+            `输入 ${n(t.input)} · 写缓存 ${n(t.cacheWrite)} · 读缓存 ${n(t.cacheRead)} · 输出 ${n(t.output)} token`
+        );
+    }
+    // money spent today before the ledger kept purposes (the day this version was installed)
+    const rest = s.todayUsd - s.todaySpend.reduce((sum, l) => sum + l.usd, 0);
+    if (rest >= 0.005) row([{ text: "更新前，没分用途" }, { text: "", cls: "num" }, { text: "", cls: "model" }, { text: `$${rest.toFixed(2)}`, cls: "usd" }], undefined, "old");
+    if (!table.rows.length) {
+        const td = table.insertRow().insertCell();
+        td.className = "empty-line";
+        td.textContent = "今天还没花钱。";
+    }
+}
+
 if (location.hash === "#settings") setupSettings();
 else if (location.hash === "#rights") setupRights();
 else if (location.hash === "#eyes") setupEyes();

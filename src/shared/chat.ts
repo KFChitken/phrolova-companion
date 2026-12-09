@@ -80,6 +80,18 @@ export const MEMORY_MODELS: { id: MemoryModelId; label: string; note: string }[]
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", note: "Haiku：最便宜，不推荐，记忆会很简略。" }
 ];
 
+/**
+ * Before she speaks first on her own (startup, you coming back, late at night, something she noticed, 陪你看), a cheaper
+ * model thinks it over as her: does she want to say anything? Only a "yes" calls the chat model. "off" = no such step.
+ */
+export type JudgeModelId = "off" | "claude-haiku-5-5" | "claude-sonnet-5-5";
+
+export const JUDGE_MODELS: { id: JudgeModelId; label: string; note: string }[] = [
+    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5（推荐）", note: "想一次不到 1 美分。" },
+    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", note: "判断更像她，想一次约 3–5 美分。" },
+    { id: "off", label: "不先想，直接用聊天模型", note: "每个时机都直接问聊天模型，她不想说也照样花钱。" }
+];
+
 export interface ChatSettings {
     /** Model for talking */
     model: ChatModelId;
@@ -91,6 +103,8 @@ export interface ChatSettings {
     hotkey: string;
     /** Stop calling Claude for the rest of the day once this much (USD) has been spent */
     dailyBudgetUsd: number;
+    /** Which model first decides, as her, whether she wants to speak first (see JudgeModelId) */
+    proactiveJudge: JudgeModelId;
 }
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
@@ -98,7 +112,8 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
     memoryModel: "claude-opus-5-5",
     proactive: true,
     hotkey: "Alt+Space",
-    dailyBudgetUsd: 5
+    dailyBudgetUsd: 5,
+    proactiveJudge: "claude-haiku-5-5"
 };
 
 /** One line in a day's chat log (聊天记录/YYYY-MM-DD.jsonl) */
@@ -135,6 +150,31 @@ export interface HistoryDay {
     entries: LogEntry[];
 }
 
+/** What a call was for, in the spending ledger (chat-usage.json) */
+export type SpendPurpose = "reply" | "proactive" | "judge" | "memory" | "outing" | "lookup" | "vision" | "avatar";
+
+export const SPEND_PURPOSES: { id: SpendPurpose; label: string }[] = [
+    { id: "reply", label: "回你的话" },
+    { id: "proactive", label: "她主动开口" },
+    { id: "judge", label: "想要不要开口" },
+    { id: "vision", label: "看画面" },
+    { id: "memory", label: "整理记忆" },
+    { id: "outing", label: "出门上网" },
+    { id: "lookup", label: "去查东西" },
+    { id: "avatar", label: "挑头像" }
+];
+
+/** One purpose's spending on one day */
+export interface SpendLine {
+    purpose: SpendPurpose;
+    /** Calls made (an outing counts once, however many requests it took) */
+    calls: number;
+    usd: number;
+    /** Calls per model */
+    models: Partial<Record<ModelId, number>>;
+    tokens: { input: number; cacheWrite: number; cacheRead: number; output: number };
+}
+
 export interface ChatStatus {
     hasKey: boolean;
     /** Where the key comes from */
@@ -142,6 +182,8 @@ export interface ChatStatus {
     settings: ChatSettings;
     todayUsd: number;
     monthUsd: number;
+    /** Today's spending by purpose, biggest first (lines with nothing spent are left out) */
+    todaySpend: SpendLine[];
     memoryDir: string;
     /** False when the shortcut could not be registered (taken by another app) */
     hotkeyOk: boolean;

@@ -138,6 +138,13 @@
       .money { display: flex; align-items: center; gap: 4px; font-family: var(--mono); }
       #budget { width: 70px; font-family: var(--mono); text-align: right; }
       .stat { font: 12px/1.5 var(--mono); }
+      #judge-model { max-width: 150px; }
+      .spend-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+      .spend-table td { padding: 3px 0; vertical-align: baseline; }
+      .spend-table td.num, .spend-table td.usd { font: 12px/1.5 var(--mono); text-align: right; white-space: nowrap; padding-left: 10px; }
+      .spend-table td.model { font: 11.5px/1.5 var(--mono); color: var(--dim); padding-left: 10px; }
+      .spend-table tr.old td { color: var(--dim); }
+      .spend-table .empty-line { color: var(--dim); font-size: 12px; }
       .row.stack { flex-direction: column; align-items: stretch; }
       #stt-words { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.5; }
       .msgline { font-size: 12px; margin: 6px 4px 0; }
@@ -267,6 +274,10 @@
             <label class="switch"><input type="checkbox" id="proactive" /><span></span></label>
           </div>
           <div class="row">
+            <div class="label">开口前先想一想<span class="note">她自己找时机开口时（启动、你回来、深夜、看到你在放的东西、陪你看），先让便宜的模型按她的性格、心情和你们刚聊的想一想要不要说，想说才叫聊天模型。拿不准就算想说。催睡、提醒、你让她看、查完回来不经过这一步。<span id="judge-note"></span></span></div>
+            <select class="field" id="judge-model"></select>
+          </div>
+          <div class="row">
             <div class="label">打开输入框的快捷键<span class="note">在她身上双击也可以；单击只会戳一下</span></div>
             <input class="field" id="hotkey" type="text" readonly title="点一下，然后按下新的组合键" />
           </div>
@@ -302,6 +313,10 @@
           </div>
           <div class="row">
             <div class="label stat" id="spend"></div>
+          </div>
+          <div class="row stack">
+            <div class="label">今天花在哪<span class="note">按用途分（官方价格估算）；鼠标停在一行上看 token 数</span></div>
+            <table class="spend-table" id="spend-detail"></table>
           </div>
         </div>
 

@@ -246,7 +246,7 @@ describe("an outing", () => {
 
     it("keeps within the money: the day's cap for outings, and the whole day's budget", async () => {
         const t = setup({ settings: { dailyCapUsd: 0.3 } });
-        t.ledger.add(4.9);
+        t.ledger.add(4.9, "reply");
         expect((await t.outings.goNow()).note).toContain("总花费");
         const u = setup({ settings: { dailyCapUsd: 0.2 } });
         u.provider.browseReplies.push(u.found);

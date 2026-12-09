@@ -21,8 +21,8 @@ import type { ChatSettings } from "../../shared/chat";
 import { LOOKUP_CAP_USD, LOOKUPS_PER_DAY, type OutingSettings, type OutingStatus, type SeenLink } from "../../shared/life";
 import { dayKey, formatSeenItem, FILES, type MemoryStore, SEEN_NOTE, SELF_VIEW_CHARS, type SeenItem } from "../chat/memory";
 import { characterText, formatTime, type ProactiveCue } from "../chat/prompt";
-import type { BrowseRequest, BrowseResult, ChatProvider } from "../chat/provider";
-import { costOf, type TokenUsage, type UsageLedger } from "../chat/usage";
+import { type BrowseRequest, type BrowseResult, ChatError, type ChatProvider } from "../chat/provider";
+import { costOf, type SpendDetail, type TokenUsage, type UsageLedger } from "../chat/usage";
 
 const MIN = 60_000;
 /** Away from the computer this long, she goes out (so she has something when you come back) */
@@ -535,7 +535,7 @@ export class Outings {
         // she went where she wanted to; a new wish comes from her next reorganising
         if (browsed.stop === "submitted") this.state.wish = null;
         let cost = browseCost(s.model, browsed);
-        this.spend(cost);
+        this.spend(cost, { model: s.model, usage: browsed.usage });
         const seenUrls = new Set(memory.listSeenDays().slice(-7).flatMap((d) => [...(memory.readSeen(d) ?? "").matchAll(/^- 链接：(\S+)/gm)].map((m) => canon(m[1]!))));
         const notes = cleanNotes(browsed.notes, browsed.sources, seenUrls);
 
@@ -553,8 +553,9 @@ export class Outings {
         }
 
         // 2. her thoughts
-        const { thoughts, costUsd: tc } = await this.think(provider, notes);
-        this.spend(tc);
+        const { thoughts, costUsd: tc, spent } = await this.think(provider, notes);
+        // her thoughts belong to the same outing: no second call counted
+        this.spend(tc, { ...spent, calls: 0 });
         cost += tc;
 
         const shareIndex = Number.isInteger(thoughts.share) && thoughts.share >= 1 && thoughts.share <= notes.length ? thoughts.share - 1 : -1;
@@ -579,7 +580,7 @@ export class Outings {
     }
 
     /** Her thoughts on the notes (and on what people write about her, when they do); empty when the call fails */
-    private async think(provider: ChatProvider, notes: NoteDraft[]): Promise<{ thoughts: Thoughts; costUsd: number }> {
+    private async think(provider: ChatProvider, notes: NoteDraft[]): Promise<{ thoughts: Thoughts; costUsd: number; spent: SpendDetail }> {
         const memory = this.deps.memory;
         const model = this.deps.chatSettings().model;
         try {
@@ -596,11 +597,12 @@ export class Outings {
                 memory.writeSelfView(`${text.trimEnd()}\n`);
                 this.deps.log?.("[出门] 她改写了「别人眼里的我」");
             }
-            return { thoughts: value, costUsd: costOf(model, usage) };
+            return { thoughts: value, costUsd: costOf(model, usage), spent: { model, usage } };
         } catch (err) {
-            // the notes are still worth keeping without her thoughts
+            // the notes are still worth keeping without her thoughts (what the failed call used is still paid for)
             this.deps.log?.(`[出门] 写感想失败：${(err as Error).message}`);
-            return { thoughts: { thoughts: [], share: 0, opener: "" }, costUsd: 0 };
+            const usage = err instanceof ChatError ? err.usage : undefined;
+            return { thoughts: { thoughts: [], share: 0, opener: "" }, costUsd: usage ? costOf(model, usage) : 0, spent: { model, usage } };
         }
     }
 
@@ -672,15 +674,15 @@ export class Outings {
             overBudget: (spent) => browseCost(s.model, spent) > room
         });
         let cost = browseCost(s.model, browsed);
-        this.spendLookUp(cost);
+        this.spendLookUp(cost, { model: s.model, usage: browsed.usage });
         const notes = cleanNotes(browsed.notes, browsed.sources, new Set()).slice(0, LOOKUP_ITEMS);
         if (notes.length === 0) {
             this.deps.logEvent(`去网上查了「${topic}」，没查到想记下的。`);
             this.deps.log?.(`[去查] 「${topic}」没查到，花了 $${cost.toFixed(3)}`);
             return { ok: browsed.stop === "submitted", items: 0, costUsd: cost, note: "没查到", topic, found: "" };
         }
-        const { thoughts, costUsd: tc } = await this.think(provider, notes);
-        this.spendLookUp(tc);
+        const { thoughts, costUsd: tc, spent } = await this.think(provider, notes);
+        this.spendLookUp(tc, { ...spent, calls: 0 });
         cost += tc;
         const items: SeenItem[] = notes.map((n, i) => ({ ...n, thought: clip(thoughts.thoughts?.[i], 80), told: false, said: false }));
         const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
@@ -697,9 +699,9 @@ export class Outings {
         return { ok: true, items: items.length, costUsd: cost, note: `记下了 ${items.length} 件事`, topic, found };
     }
 
-    private spendLookUp(usd: number): void {
+    private spendLookUp(usd: number, detail: SpendDetail): void {
         this.state.lookUpUsd += usd;
-        this.deps.ledger.add(usd);
+        this.deps.ledger.add(usd, "lookup", detail);
     }
 
     /** What she said, while reorganising her memory, she wants to look at next time ("" = keep what she said before) */
@@ -711,9 +713,9 @@ export class Outings {
         this.deps.changed();
     }
 
-    private spend(usd: number): void {
+    private spend(usd: number, detail: SpendDetail): void {
         this.state.spentUsd += usd;
-        this.deps.ledger.add(usd);
+        this.deps.ledger.add(usd, "outing", detail);
     }
 
     private finish(now: Date, items: number, cost: number, b: BrowseResult, error: string | null): void {
