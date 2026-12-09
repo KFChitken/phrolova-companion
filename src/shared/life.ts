@@ -179,8 +179,10 @@ export interface LifeStatus {
     /** Reminders not yet brought up, soonest first (her "ask" ones included: they are hers, but you can see them) */
     reminders: Reminder[];
     proposal: BedtimeProposal | null;
-    /** Focus time running until (ISO), or null */
+    /** Focus time running until (ISO), or null; paused, as long from now as is left */
     focusUntil: string | null;
+    /** Focus time paused: how much is left (ms); null when it runs or there is none */
+    focusPausedLeft: number | null;
     /** "今晚别管我" is on for tonight */
     skipTonight: boolean;
     /** Tonight's bedtime ("HH:MM") when bedtime is on */
