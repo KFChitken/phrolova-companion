@@ -26,6 +26,9 @@
 #                  app's guess from the World otherwise). After each lighting's picture from the first camera, a
 #                  grey ball where her chest will be is rendered in a small crop: how bright it looks ("grey" in
 #                  the file) sets how strongly the app lights her in that lighting.
+#                  Each picture also gets a small "share map" (<camera>-<lighting>-share.png): how much of the light
+#                  at each spot comes straight from the light that lights her most, so her shadow on the stand-ins
+#                  takes away just that.
 #                  Lights outside these collections are on in every lighting. No such collection = one lighting.
 #   Stand-ins      collection "替身" (or "proxy"): low-poly boxes where the desk, chair, floor … are. They are
 #                  hidden in the pictures. An object with the custom property 替身 = 1 is exported as one as well
@@ -274,6 +277,8 @@ def main():
     if opt["force"]:
         greys = {k: g for k, g in greys.items() if lightings and k not in lightings}
     seat = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("座位", "seat")), None)
+    # where her chest will be (the app works out her key light from there, and so does this)
+    chest = (seat.matrix_world.translation.x, seat.matrix_world.translation.y, seat.matrix_world.translation.z + 0.40) if seat else None
 
     # ---- the pictures ----
     hidden_colls = [(c, c.hide_render) for c in proxy_colls + prop_colls]
@@ -306,7 +311,8 @@ def main():
             if opt["only"] == "json" or (lightings and v["id"] not in lightings):
                 continue
             have = os.path.exists(base + ext) and not opt["force"]
-            if have and (cam != cams[0] or v["id"] in greys):
+            need_share = render.engine == "CYCLES" and chest and key_light(lights, v["id"], chest) and (not os.path.exists(base + "-share.png") or opt["force"])
+            if have and (cam != cams[0] or v["id"] in greys) and not need_share:
                 print(f"[书房] 已经有了，跳过：{rel}")
                 continue
             for other in variants:
@@ -325,6 +331,11 @@ def main():
                     set_still(scene)
                     render.filepath = base + ".png"
                     bpy.ops.render.render(write_still=True)
+            key = key_light(lights, v["id"], chest) if chest else None
+            share_file = base + "-share.png"
+            if key and render.engine == "CYCLES" and (not os.path.exists(share_file) or opt["force"]):
+                print(f"[书房] 影子图 {cam.name} · {v['name']}（{key['name']}）…", flush=True)
+                share_map(scene, key["name"], share_file)
             if cam == cams[0] and seat is not None:
                 g = grey_probe(scene, cam, seat, plates_dir)
                 if g is not None:
@@ -344,6 +355,15 @@ def main():
             "height": height,
             "plates": plates,
         })
+
+    # each picture's share map, where there is one (made now or by an earlier run)
+    for view in views:
+        for plate in view["plates"]:
+            key = key_light(lights, plate["variant"], chest) if chest else None
+            share = re.sub(r"\.(png|mp4)$", "", plate["file"]) + "-share.png"
+            if key and os.path.exists(os.path.join(out, share)):
+                plate["share"] = share
+                plate["shareLight"] = key["name"]
 
     for c, h in hidden_colls:
         c.hide_render = h
@@ -373,6 +393,91 @@ def main():
         json.dump(data, f, ensure_ascii=False, indent=1)
     print(f"[书房] 写好了：{path}")
     print(f"[书房] {len(views)} 个机位 · {len(variants)} 种灯光 · {len(lights)} 盏灯 · 替身 {len(proxies)} · 道具 {len(props)} · 标记 {', '.join(anchors) or '无'}")
+
+
+def light_at(l, at):
+    """How much light reaches a spot from an exported light (as the app reckons it, shared/study.ts lightAt)"""
+    if l["type"] == "SUN":
+        return l["energy"]
+    m = l["matrix"]
+    pos = (m[3], m[7], m[11])
+    d = (-m[2], -m[6], -m[10])
+    dl = math.sqrt(sum(x * x for x in d)) or 1.0
+    d = tuple(x / dl for x in d)
+    to = tuple(a - b for a, b in zip(at, pos))
+    d2 = max(0.01, sum(x * x for x in to))
+    tl = math.sqrt(d2)
+    along = sum(a / tl * b for a, b in zip(to, d))
+    if l["type"] == "SPOT":
+        return 0.0 if along < math.cos(l["spotSize"] / 2) else l["energy"] / (4 * math.pi * d2)
+    if l["type"] == "AREA":
+        return 0.0 if along <= 0 else l["energy"] * along / (math.pi * d2)
+    return l["energy"] / (4 * math.pi * d2)
+
+
+def key_light(lights, variant, at):
+    """The light that lights her most in a lighting (the app gives it her shadow), or None"""
+    best, most = None, 0.0
+    for l in lights:
+        if l["variant"] not in (None, variant):
+            continue
+        e = light_at(l, at)
+        if e > most:
+            best, most = l, e
+    return best
+
+
+def share_map(scene, key, path):
+    """Where the key light lights the room directly, as a share of all the light there (0..1, a small grey
+    picture): two small renders, everything and the key light alone without bounces. The app darkens her shadow
+    on the stand-ins by it (a shadow only takes away the light that one lamp gives)."""
+    render = scene.render
+    tmp = tempfile.mkdtemp(prefix="study-share-")
+    saved = (render.resolution_percentage, render.filepath, scene.world, scene.cycles.samples, scene.cycles.max_bounces)
+    lamps = [(o, o.hide_render) for o in scene.objects if o.type == "LIGHT"]
+    black = bpy.data.worlds.new("_黑")
+    try:
+        render.resolution_percentage = max(5, round(48000 / max(1, render.resolution_x)))  # about 480 wide
+        scene.cycles.samples = min(saved[3], 48)
+        s = render.image_settings
+        if hasattr(s, "media_type"):
+            s.media_type = "IMAGE"
+        s.file_format = "OPEN_EXR"
+        s.color_mode = "RGB"
+        s.color_depth = "16"
+        out = []
+        for alone in (False, True):
+            if alone:
+                for o, _ in lamps:
+                    o.hide_render = o.name != key
+                scene.world = black
+                scene.cycles.max_bounces = 0
+            render.filepath = os.path.join(tmp, "key.exr" if alone else "all.exr")
+            bpy.ops.render.render(write_still=True)
+            img = bpy.data.images.load(render.filepath)
+            out.append((img.size[0], img.size[1], img.pixels[:]))
+            bpy.data.images.remove(img)
+        (w, h, every), (_, _, mine) = out
+        pic = bpy.data.images.new("_share", w, h, alpha=False)
+        pic.colorspace_settings.name = "Non-Color"
+        px = [0.0] * (w * h * 4)
+        for i in range(0, w * h * 4, 4):
+            a = 0.2126 * every[i] + 0.7152 * every[i + 1] + 0.0722 * every[i + 2]
+            k = 0.2126 * mine[i] + 0.7152 * mine[i + 1] + 0.0722 * mine[i + 2]
+            v = min(1.0, max(0.0, k / a)) if a > 1e-5 else 0.0
+            px[i] = px[i + 1] = px[i + 2] = v
+            px[i + 3] = 1.0
+        pic.pixels[:] = px
+        pic.filepath_raw = path
+        pic.file_format = "PNG"
+        pic.save()
+        bpy.data.images.remove(pic)
+    finally:
+        for o, hr in lamps:
+            o.hide_render = hr
+        render.resolution_percentage, render.filepath, scene.world, scene.cycles.samples, scene.cycles.max_bounces = saved
+        bpy.data.worlds.remove(black)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def grey_probe(scene, cam, seat, folder):

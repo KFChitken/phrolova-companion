@@ -66,6 +66,13 @@ export interface StudyPlate {
     variant: string;
     /** Relative to the .study.json: a picture (still) or a video (a seamless loop) */
     file: string;
+    /**
+     * A small grey picture of the same view (relative to the .study.json): how much of the light at each spot
+     * comes straight from `shareLight`, the light that lights her most there. Her shadow on the stand-ins takes
+     * away just that much. null: worked out from the lamp's distance.
+     */
+    share: string | null;
+    shareLight: string | null;
 }
 
 export interface StudyView {
@@ -206,7 +213,9 @@ export function parseStudy(raw: unknown): StudyParse {
                     if (!isObj(p)) continue;
                     const file = relFile(p["file"]);
                     const variant = str(p["variant"]) ?? variants[0]?.id ?? "default";
-                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file });
+                    const share = relFile(p["share"]);
+                    const shareLight = share ? str(p["shareLight"]) : null;
+                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file, share: shareLight ? share : null, shareLight });
                 }
             }
             if (!plates.length) {

@@ -35,7 +35,7 @@ import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
 import { attachParts } from "../modelParts";
 import { applySnowbreakStyle } from "../renderStyle";
-import { createStage, loadModel } from "../stage";
+import { createStage, loadModel, toLocalUrl } from "../stage";
 import { attachChatVoice } from "../voice/chatVoice";
 import { setupEars } from "../voice/ears";
 import { attachMouth } from "../voice/mouth";
@@ -111,9 +111,14 @@ async function boot(): Promise<void> {
     let variant = variantFor(scene.variants, new Date().getHours());
     const plateFor = (v: StudyView): string | null => (v.plates.find((p) => p.variant === variant?.id) ?? v.plates[0])?.file ?? null;
     const backdrop = createBackdrop(stage.scene, state.dir);
+    // the stand-ins read the room's share map at the picture's place, so they follow its fit too (once they exist)
+    let fitTo: ((scale: [number, number], offset: [number, number]) => void) | null = null;
+    let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
     const fitView = (): void => {
         const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900);
         backdrop.fit(fit.scale, fit.offset);
+        lastFit = fit;
+        fitTo?.(fit.scale, fit.offset);
     };
     const first = plateFor(view);
     if (!first) return message("这个书房还没有渲染好的画面（plates）。<br />在 Blender 里运行 study_export.py 渲染。");
@@ -136,6 +141,8 @@ async function boot(): Promise<void> {
         }
     }
     const proxies = setupProxies(stage.scene, proxyMeshes, prefs.shadow);
+    fitTo = (scale, offset) => proxies.setFit(scale, offset);
+    fitTo(lastFit.scale, lastFit.offset);
 
     let propList: Prop[] = [];
     if (scene.props) {
@@ -249,6 +256,9 @@ async function boot(): Promise<void> {
         lights.apply(variant, { ...prefs, brightness: prefs.brightness * herLevel(scene.variants, variant) }, chest(), backdrop.average);
         proxies.setStrength(prefs.shadow);
         proxies.setLamp(lights.lamp);
+        // the room's own share map, when it was made for the lamp she is lit by
+        const plate = view.plates.find((p) => p.variant === variant?.id);
+        proxies.setShareMap(plate?.share && plate.shareLight === lights.key ? toLocalUrl(join(plate.share)) : null);
     };
     body.computeWorldMatrix(true);
     relight();

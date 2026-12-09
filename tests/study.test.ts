@@ -165,6 +165,34 @@ test("a study file without cameras, pictures or a seat says what is missing", ()
     assert.match((parseStudy({ ...minimal(), version: 99 }) as { error: string }).error, /新版本/);
 });
 
+test("a picture's share map comes with the light it was made for; one outside the folder or without its light is dropped", () => {
+    const view = (minimal()["views"] as Record<string, unknown>[])[0]!;
+    const parsed = parseStudy(
+        minimal({
+            views: [
+                {
+                    ...view,
+                    plates: [
+                        { variant: "night", file: "plates/desk-night.png", share: "plates/desk-night-share.png", shareLight: "lamp" },
+                        { variant: "day", file: "plates/desk-day.png", share: "../../secret.png", shareLight: "sun" }
+                    ]
+                },
+                {
+                    ...view,
+                    id: "window",
+                    plates: [{ variant: "night", file: "plates/window-night.png", share: "plates/window-night-share.png" }]
+                }
+            ]
+        })
+    );
+    assert.ok("scene" in parsed);
+    const [desk, win] = parsed.scene.views;
+    assert.deepEqual(desk!.plates[0], { variant: "night", file: "plates/desk-night.png", share: "plates/desk-night-share.png", shareLight: "lamp" });
+    assert.equal(desk!.plates[1]!.share, null);
+    assert.equal(desk!.plates[1]!.shareLight, null);
+    assert.equal(win!.plates[0]!.share, null);
+});
+
 test("files stay inside the scene's folder; unknown lightings come from the plates", () => {
     const parsed = parseStudy(
         minimal({
@@ -175,7 +203,7 @@ test("files stay inside the scene's folder; unknown lightings come from the plat
     );
     assert.ok("scene" in parsed);
     assert.equal(parsed.scene.proxies, null);
-    assert.deepEqual(parsed.scene.views[0]!.plates, [{ variant: "rain", file: "a.png" }]);
+    assert.deepEqual(parsed.scene.views[0]!.plates, [{ variant: "rain", file: "a.png", share: null, shareLight: null }]);
     assert.deepEqual(parsed.scene.variants.map((v) => v.id), ["rain"]);
     assert.equal(parsed.scene.views[0]!.camera.lens, 50);
 });
