@@ -282,6 +282,21 @@ try {
     // the corner window: studying, you go to another desktop; she keeps working at her desk in the corner
     if (miniShots) {
         await page.evaluate(() => window.__study.freeze(false));
+        // picking how long to study: one click on the time
+        await page.locator("#timer-time").click();
+        await sleep(400);
+        const pickBox = await page.locator("#timer-pick").boundingBox();
+        const timerBox = await page.locator("#timer").boundingBox();
+        if (pickBox && timerBox) {
+            const x0 = Math.max(0, Math.min(pickBox.x, timerBox.x) - 24);
+            const y0 = Math.max(0, Math.min(pickBox.y, timerBox.y) - 24);
+            const x1 = Math.max(pickBox.x + pickBox.width, timerBox.x + timerBox.width) + 24;
+            const y1 = Math.max(pickBox.y + pickBox.height, timerBox.y + timerBox.height) + 24;
+            await page.screenshot({ path: join(outDir, "计时器-改时长.png"), clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, timeout: 180_000 });
+            console.log("  计时器-改时长.png");
+        }
+        await page.keyboard.press("Escape");
+        await sleep(300);
         await page.locator("#timer-btn").click();
         await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 20_000 });
         const opened = app.waitForEvent("window", { timeout: 60_000 });
@@ -313,12 +328,30 @@ try {
         }
         // the buttons, as when the mouse is over it
         await mini.evaluate(() => {
-            const buttons = document.getElementById("mini-buttons");
-            buttons.style.transition = "none";
-            buttons.style.opacity = "1";
+            for (const id of ["mini-buttons", "mini-controls"]) {
+                const buttons = document.getElementById(id);
+                buttons.style.transition = "none";
+                buttons.style.opacity = "1";
+            }
         });
         await mini.screenshot({ path: join(outDir, "小窗-鼠标移上去.png"), omitBackground: true, timeout: 180_000 });
         console.log("  小窗-鼠标移上去.png");
+        // paused
+        await mini.locator("#mini-pause").click({ force: true });
+        await sleep(1500);
+        await ministep(2, 1 / 30);
+        await mini.screenshot({ path: join(outDir, "小窗-暂停.png"), omitBackground: true, timeout: 180_000 });
+        console.log("  小窗-暂停.png");
+        await mini.locator("#mini-pause").click({ force: true });
+        await sleep(1000);
+        // talking to her there, and what she says back (a line shown as if she said it)
+        await mini.locator("#mini-talk").click({ force: true });
+        await mini.locator("#chat-text").fill("我有点困了");
+        await mini.evaluate(() => window.__study.chatUi.say("困了就起来走两步，喝口水。我在这儿等你。"));
+        await sleep(600);
+        await ministep(2, 1 / 30);
+        await mini.screenshot({ path: join(outDir, "小窗-跟她说话.png"), omitBackground: true, timeout: 180_000 });
+        console.log("  小窗-跟她说话.png");
     }
 } finally {
     await app.close().catch(() => undefined);

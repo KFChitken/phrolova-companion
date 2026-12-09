@@ -14,7 +14,12 @@ export interface Focus {
     startedAt: number;
     until: number;
     minutes: number;
+    /** Paused at (ms): the time left stays as it was until it goes on */
+    pausedAt?: number | null;
 }
+
+/** What you can do with focus time while it runs */
+export type FocusAction = "pause" | "resume" | "restart" | "extend";
 
 export interface BreakState {
     focus: Focus | null;
@@ -53,7 +58,43 @@ export class BreakPlanner {
 
     focusing(now: Date): Focus | null {
         const f = this.state.focus;
-        return f && now.getTime() < f.until ? f : null;
+        return f && (f.pausedAt != null || now.getTime() < f.until) ? f : null;
+    }
+
+    /** How long is left of the focus time (ms), paused or not */
+    focusLeft(now: Date): number {
+        const f = this.focusing(now);
+        return f ? Math.max(0, f.until - (f.pausedAt ?? now.getTime())) : 0;
+    }
+
+    /** Pause, go on, start the round again from its full length, or give it more minutes; false = nothing to do */
+    controlFocus(action: FocusAction, now: Date, minutes = 5): boolean {
+        const f = this.focusing(now);
+        if (!f) return false;
+        const t = now.getTime();
+        switch (action) {
+            case "pause":
+                if (f.pausedAt != null) return false;
+                f.pausedAt = t;
+                return true;
+            case "resume":
+                if (f.pausedAt == null) return false;
+                f.until += t - f.pausedAt;
+                f.pausedAt = null;
+                return true;
+            case "restart":
+                f.startedAt = t;
+                f.until = t + f.minutes * MIN;
+                f.pausedAt = null;
+                return true;
+            case "extend": {
+                const m = Math.max(1, Math.min(60, Math.round(minutes)));
+                if (f.minutes + m > 240) return false;
+                f.until += m * MIN;
+                f.minutes += m;
+                return true;
+            }
+        }
     }
 
     startFocus(minutes: number, now: Date): Focus {
@@ -88,7 +129,7 @@ export class BreakPlanner {
 
         const present = i.idleSec < PRESENT_SEC;
         const f = this.state.focus;
-        if (f && now >= f.until) {
+        if (f && f.pausedAt == null && now >= f.until) {
             this.state.focus = null;
             this.state.focusEnded = f;
         }

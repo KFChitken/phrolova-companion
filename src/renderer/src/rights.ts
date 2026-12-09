@@ -261,9 +261,15 @@ export function setupRights(): void {
         const buttons = $("focus-buttons");
         buttons.textContent = "";
         const until = st?.focusUntil ? Date.parse(st.focusUntil) : 0;
-        const left = Math.ceil((until - Date.now()) / 60_000);
+        const paused = st?.focusPausedLeft ?? null;
+        const left = Math.ceil((paused ?? until - Date.now()) / 60_000);
         if (until && left > 0) {
-            state.textContent = `专注中，还剩 ${left} 分钟`;
+            state.textContent = paused !== null ? `专注暂停了，还剩 ${left} 分钟` : `专注中，还剩 ${left} 分钟`;
+            const toggle = document.createElement("button");
+            toggle.className = "btn";
+            toggle.textContent = paused !== null ? "继续" : "暂停";
+            toggle.addEventListener("click", () => void life.focusControl(paused !== null ? "resume" : "pause").then(render));
+            buttons.appendChild(toggle);
             const end = document.createElement("button");
             end.className = "btn";
             end.textContent = "结束";

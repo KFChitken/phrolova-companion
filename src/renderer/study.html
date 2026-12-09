@@ -134,6 +134,29 @@
         border: 0; border-radius: 999px; padding: 6px 12px; cursor: pointer; color: #fff; font: 12px/1 -apple-system, "PingFang SC", sans-serif;
         background: linear-gradient(135deg, var(--accent), var(--accent-2));
       }
+      #timer .time { cursor: pointer; border-radius: 6px; }
+      #timer .time:hover { background: rgba(127, 140, 160, 0.16); }
+      #timer button.icon { width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+      #timer button[hidden] { display: none; }
+      #timer.paused .label { color: #e0a23a; }
+      #timer-pick {
+        position: fixed; left: 22px; bottom: 70px; padding: 10px 12px; border-radius: 14px; z-index: 11; display: none;
+        font-size: 12px;
+      }
+      #timer-pick.show { display: block; }
+      #timer-pick .pick-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+      #timer-pick .what { width: 30px; color: var(--ink-dim); }
+      #timer-pick .presets { display: flex; gap: 4px; }
+      #timer-pick button {
+        border: 1px solid var(--glass-line); background: rgba(127, 140, 160, 0.1); color: var(--ink); border-radius: 9px;
+        padding: 4px 8px; font: 12px/1.2 -apple-system, "PingFang SC", sans-serif; cursor: pointer;
+      }
+      #timer-pick button.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-color: transparent; }
+      #timer-pick input {
+        width: 48px; border: 1px solid var(--glass-line); background: rgba(127, 140, 160, 0.08); color: var(--ink); border-radius: 8px;
+        padding: 3px 6px; font: 12px/1.4 -apple-system, "PingFang SC", sans-serif;
+      }
+      body.mini #timer-pick { display: none !important; }
       #timer.focus .label { color: var(--accent); }
       #timer.break .label { color: #e0a23a; }
       body.idle-ui #timer:not(:hover):not(.focus):not(.break) { opacity: 0.35; }
@@ -164,6 +187,33 @@
         box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); backdrop-filter: blur(8px);
       }
       #mini-buttons button:hover { color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+      #mini-controls { position: fixed; right: 8px; bottom: 8px; display: flex; gap: 5px; z-index: 10; opacity: 0; transition: opacity .2s; }
+      body.mini:hover #mini-controls { opacity: 1; }
+      #mini-controls button {
+        -webkit-app-region: no-drag; border: 0; border-radius: 999px; min-width: 28px; height: 28px; padding: 0 8px; cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center;
+        font: 600 12px/1 -apple-system, "PingFang SC", sans-serif; color: #f4efe9; background: rgba(18, 16, 22, 0.74);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); backdrop-filter: blur(8px);
+      }
+      #mini-controls button.icon { padding: 0; width: 28px; }
+      #mini-controls button:hover, #mini-controls button.on { color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+      #mini-controls button[hidden] { display: none; }
+      #mini-controls svg, #timer button.icon svg { width: 14px; height: 14px; fill: currentColor; }
+      #mini-time.paused .label { color: #e0a23a; }
+      /* talking to her in the corner window: a small input bar at the bottom, what she says at the top */
+      body.mini.talking #chat-input {
+        display: flex !important; left: 8px; right: 8px; bottom: 8px; width: auto; transform: none; -webkit-app-region: no-drag;
+      }
+      body.mini.talking #chat-input .row { padding: 2px 2px 2px 10px; }
+      body.mini.talking #chat-input input { font-size: 12px; line-height: 24px; }
+      body.mini.talking #chat-input button, body.mini.talking #chat-input .accessories > * { width: 24px; height: 24px; font-size: 12px; line-height: 24px; }
+      body.mini.talking #chat-hint { display: none !important; }
+      body.mini.talking #mini-time, body.mini.talking #mini-controls { display: none; }
+      body.mini #bubble.show {
+        display: block !important; transform: none !important; left: 8px; top: 8px; right: 8px; max-width: none; max-height: 52%; overflow: hidden;
+        padding: 6px 10px 7px; border-radius: 12px; font-size: 12px; line-height: 1.45;
+      }
+      body.mini:hover #bubble.show { top: 42px; }
 
     </style>
   </head>
@@ -187,8 +237,13 @@
 
     <div id="timer" class="glass">
       <span class="label" id="timer-label">一起学习</span>
-      <span class="time" id="timer-time"></span>
+      <span class="time" id="timer-time" title="点一下改专注和休息的时长"></span>
+      <button id="timer-pause" class="icon" hidden title="暂停"></button>
       <button id="timer-btn">开始</button>
+    </div>
+    <div id="timer-pick" class="glass">
+      <div class="pick-row"><span class="what">专注</span><span class="presets" id="pick-focus-presets"></span><input type="number" id="pick-focus" min="5" max="180" /><span>分钟</span></div>
+      <div class="pick-row"><span class="what">休息</span><span class="presets" id="pick-break-presets"></span><input type="number" id="pick-break" min="0" max="60" /><span>分钟</span></div>
     </div>
 
     <div id="mini-ui">
@@ -196,6 +251,12 @@
       <div id="mini-buttons">
         <button id="mini-back" title="回到书房">回书房</button>
         <button id="mini-close" title="这次学习不显示小窗">×</button>
+      </div>
+      <div id="mini-controls">
+        <button id="mini-pause" class="icon" title="暂停"></button>
+        <button id="mini-restart" class="icon" title="这一轮从头开始"></button>
+        <button id="mini-more" title="多学 5 分钟">+5</button>
+        <button id="mini-talk" class="icon" title="跟她说话"></button>
       </div>
     </div>
 
