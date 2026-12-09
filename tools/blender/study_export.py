@@ -14,6 +14,8 @@
 #   --views a,b       only these cameras;  --lightings x,y  only these lightings
 #   --loops           render the frame range as a looping video (rain on the window …); default: one still each
 #   --force           render pictures again that are already there (default: skip them, so a night can resume)
+#   --gpu             render on the graphics card (Metal on a Mac, else OptiX / CUDA / HIP / oneAPI, whichever
+#                     Blender finds); the CPU if there is none
 #
 # How the .blend tells it what is what (names can be Chinese or English):
 #   Cameras        every camera is a view (机位); the scene's active camera comes first.
@@ -52,11 +54,11 @@ ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "
 
 def args():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    out = {"out": None, "only": None, "samples": None, "percent": None, "views": None, "lightings": None, "loops": False, "force": False}
+    out = {"out": None, "only": None, "samples": None, "percent": None, "views": None, "lightings": None, "loops": False, "force": False, "gpu": False}
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--loops", "--force"):
+        if a in ("--loops", "--force", "--gpu"):
             out[a[2:]] = True
         elif a in ("--out", "--only", "--samples", "--percent", "--views", "--lightings") and i + 1 < len(argv):
             out[a[2:]] = argv[i + 1]
@@ -249,6 +251,8 @@ def main():
     pct = int(opt["percent"]) if opt["percent"] else render.resolution_percentage
     width = round(render.resolution_x * pct / 100)
     height = round(render.resolution_y * pct / 100)
+    if opt["gpu"] and render.engine == "CYCLES":
+        use_gpu(scene)
     if opt["samples"] and render.engine == "CYCLES":
         scene.cycles.samples = int(opt["samples"])
     render.resolution_percentage = pct
@@ -455,6 +459,29 @@ def grey_probe(scene, cam, seat, folder):
         bpy.data.materials.remove(mat)
         if os.path.exists(path):
             os.remove(path)
+
+
+def use_gpu(scene):
+    """Cycles on the graphics card, the first kind of device Blender finds; says so, or that it stays on the CPU"""
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+    except KeyError:
+        print("[书房] 没有 Cycles 设置，用 CPU 渲。")
+        return
+    for kind in ("METAL", "OPTIX", "CUDA", "HIP", "ONEAPI"):
+        try:
+            prefs.compute_device_type = kind
+        except TypeError:
+            continue
+        prefs.refresh_devices()
+        gpus = [d for d in prefs.devices if d.type == kind]
+        if gpus:
+            for d in prefs.devices:
+                d.use = d.type == kind
+            scene.cycles.device = "GPU"
+            print(f"[书房] 用显卡渲：{kind}（{', '.join(d.name for d in gpus)}）")
+            return
+    print("[书房] 没找到能用的显卡，用 CPU 渲。")
 
 
 def set_still(scene):
