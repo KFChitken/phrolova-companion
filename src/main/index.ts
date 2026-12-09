@@ -332,6 +332,8 @@ function createPetWindow(): void {
         ({ x, y } = saved);
     }
     hidden = false;
+    tuckedAway = false;
+    orderedOut = false;
     perch = null;
     settledOnce = false;
 
@@ -355,7 +357,7 @@ function createPetWindow(): void {
         // macOS: a non-activating panel. Clicking her must not bring the whole app to the front: when the app comes
         // to the front, macOS switches to the desktop (Space) of its other windows, such as her home open full
         // screen on a desktop of its own, and takes you away from your work. A panel also floats over full-screen
-        // apps and is on every desktop, like she is.
+        // apps and is on every desktop, like she is, as long as it is never taken off screen: see tuckPetAway.
         ...(process.platform === "darwin" ? { type: "panel" } : {}),
         webPreferences: {
             preload: join(here, "../preload/index.cjs"),
@@ -814,6 +816,43 @@ function ensureOnScreen(): void {
 
 let hidden = false;
 let hideTimer: NodeJS.Timeout | null = null;
+/** The window no longer shows her: taken off screen, or (macOS) made fully transparent */
+let tuckedAway = false;
+/** The window was taken off screen (hide()) and has to be ordered back in */
+let orderedOut = false;
+
+/**
+ * macOS: the pet is a panel (see createPetWindow), and a panel that is off screen while her full-screen home opens
+ * and closes comes back pinned to the one desktop it reappears on: it no longer follows you to every desktop (tried
+ * on the Mac: hiding it again with the "every desktop" setting re-applied, toggled, or a delay, all stay pinned; a
+ * panel that is never taken off screen keeps following). So there she is never taken off screen: hiding makes the
+ * window fully transparent and click-through, and she stops drawing as before. PHROLOVA_PET_TUCK=opacity does the
+ * same elsewhere (tests).
+ */
+const tuckByOpacity = process.platform === "darwin" || process.env["PHROLOVA_PET_TUCK"] === "opacity";
+
+/** Puts the faded-out window away once she has said goodbye */
+function tuckPetAway(): void {
+    if (!pet || pet.isDestroyed()) return;
+    tuckedAway = true;
+    pet.setIgnoreMouseEvents(true, { forward: true });
+    if (tuckByOpacity) {
+        pet.setOpacity(0);
+    } else {
+        orderedOut = true;
+        pet.hide();
+    }
+}
+
+/** The window shows her again (she fades back in on "pet:show") */
+function bringPetBack(): void {
+    if (!pet || pet.isDestroyed()) return;
+    tuckedAway = false;
+    pet.setOpacity(1);
+    // ordering a window back in is what pins the macOS panel, so only a window that really was taken off is
+    if (orderedOut || !tuckByOpacity) pet.showInactive();
+    orderedOut = false;
+}
 
 /** `quiet`: she went home, so no goodbye line (the home greets you instead) */
 function hidePet(quiet = false): void {
@@ -823,8 +862,8 @@ function hidePet(quiet = false): void {
     updateWatcher();
     pet.setIgnoreMouseEvents(true, { forward: true });
     pet.webContents.send("pet:hide", { quiet });
-    // the pet says goodbye and fades out, then answers "pet:hidden-ready"; hide anyway if it does not
-    hideTimer = setTimeout(() => pet?.hide(), quiet ? 1000 : 2500);
+    // the pet says goodbye and fades out, then answers "pet:hidden-ready"; put it away anyway if it does not
+    hideTimer = setTimeout(tuckPetAway, quiet ? 1000 : 2500);
 }
 
 function showPet(): void {
@@ -841,7 +880,7 @@ function showPet(): void {
     hidden = false;
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = null;
-    pet.showInactive();
+    bringPetBack();
     pet.webContents.send("pet:show");
     // the window she stood on may have moved or closed meanwhile
     void settle();
@@ -1570,6 +1609,8 @@ function registerIpc(): void {
         if (process.platform === "darwin") void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
     });
     ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
+        // put away she stays click-through: on macOS the transparent window is still there, over everything
+        if (hidden && !ignore) return;
         ignoringMouse = ignore;
         pet?.setIgnoreMouseEvents(ignore, { forward: true });
     });
@@ -1619,7 +1660,7 @@ function registerIpc(): void {
         saveConfigSoon();
     });
     ipcMain.on("pet:hidden-ready", () => {
-        if (hidden) pet?.hide();
+        if (hidden) tuckPetAway();
     });
 
     // The pet reports its status once a second; forward it to the panel
@@ -1880,7 +1921,10 @@ function exposeForTests(): void {
         },
         state: () => ({
             hidden,
-            visible: pet?.isVisible() ?? false,
+            // shown to you (macOS puts her away by transparency, so the window itself stays on screen)
+            visible: !!pet && pet.isVisible() && !tuckedAway,
+            orderedIn: pet?.isVisible() ?? false,
+            opacity: pet?.getOpacity() ?? 0,
             perch,
             falling: !!fall,
             dragging,

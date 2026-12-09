@@ -1885,7 +1885,8 @@ try {
         configPath,
         JSON.stringify({ models: [{ name: "测试模型（有腿）", path: legsModel }], currentModel: legsModel, home: { rooms: [{ name: "测试房间", path: roomPath }], currentRoom: roomPath } }, null, 2)
     );
-    run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    // the pet is put away the macOS way here (made transparent, never taken off screen; see tuckPetAway)
+    run = await launch({ PHROLOVA_FAKE_CHAT: "1", PHROLOVA_PET_TUCK: "opacity" });
     const homeHooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     check(JSON.stringify(await homeHooks("return h.menuLabels()")).includes("回家"), "the menu offers 回家");
     const homeWinPromise = run.app.waitForEvent("window");
@@ -1904,6 +1905,10 @@ try {
     let hs = await homeState();
     check(hs.open && hs.present && hs.fullScreen, "the home opens full screen");
     check(!(await petVisible()), "the desktop pet is hidden while she is home");
+    // a macOS panel taken off screen while the full-screen home comes and goes is pinned to one desktop afterwards
+    let pst = await homeHooks("return h.state()");
+    // (Electron cannot change a window's opacity on Linux: there the faded-out page is what hides her)
+    check(pst.hidden && pst.orderedIn && (pst.opacity === 0 || process.platform === "linux"), `put away, her window stays on screen, fully transparent (${JSON.stringify({ hidden: pst.hidden, orderedIn: pst.orderedIn, opacity: pst.opacity })})`);
     const homePixels = () =>
         run.app.evaluate(async ({ BrowserWindow }) => {
             const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "弗洛洛的家");
@@ -2178,6 +2183,8 @@ try {
     await sleep(1500);
     hs = await homeState();
     check(!hs.open && (await petVisible()), "going out closes the home and the pet is back");
+    pst = await homeHooks("return h.state()");
+    check(pst.orderedIn && pst.opacity === 1, `back on the desktop: the same window, opaque again (${JSON.stringify({ orderedIn: pst.orderedIn, opacity: pst.opacity })})`);
 
     // with her motion files (a walk and a sitting VMD): they play instead of the built-in poses
     const motionDir = join(homeDir, "动作");
