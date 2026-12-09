@@ -247,6 +247,12 @@ function registerListenHotkey(): void {
 }
 
 function listen(): void {
+    // studying on another desktop: she listens in the corner window, and you stay where you are
+    const corner = home?.miniWindow();
+    if (corner) {
+        corner.webContents.send("voice:listen");
+        return;
+    }
     showPet();
     const target = home?.isPresent() ? home.window() : pet;
     if (!target || target.isDestroyed()) return;
@@ -887,6 +893,13 @@ function showPet(): void {
 }
 
 function togglePet(): void {
+    // studying on another desktop: the shortcut opens the corner window's input bar, and you stay where you are
+    const corner = home?.miniWindow();
+    if (corner) {
+        corner.focus();
+        corner.webContents.send("home:mini-talk");
+        return;
+    }
     if (hidden || !pet) showPet();
     else hidePet();
 }

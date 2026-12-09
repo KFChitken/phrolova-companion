@@ -10,6 +10,7 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { CompanionApi } from "../../../preload/index";
 import { armPoseFor, chestFor, partChoiceFor } from "../../../shared/config";
 import type { Action, Emotion } from "../../../shared/chat";
+import type { LifeStatus } from "../../../shared/life";
 import { actionAllowed, METERS_TO_MMD, type HomeSettings, type StudySoundLevels } from "../../../shared/home";
 import {
     activitySeconds,
@@ -56,6 +57,11 @@ declare global {
 
 const api = window.companion;
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+const ICON_PAUSE = `<svg viewBox="0 0 16 16"><rect x="3.5" y="2.5" width="3" height="11" rx="1"/><rect x="9.5" y="2.5" width="3" height="11" rx="1"/></svg>`;
+const ICON_PLAY = `<svg viewBox="0 0 16 16"><path d="M4.5 2.6v10.8c0 .6.6.9 1.1.6l8.2-5.4c.4-.3.4-.9 0-1.2L5.6 2c-.5-.3-1.1 0-1.1.6z"/></svg>`;
+const ICON_RESTART = `<svg viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 1-5.2 7.3.9.9 0 0 1 1.7-.6A3.7 3.7 0 1 0 8 4.3H6.9l1.4 1.4a.9.9 0 0 1-1.3 1.3L4 4l3-3a.9.9 0 0 1 1.3 1.3l-.2.2H8z"/></svg>`;
+const ICON_TALK = `<svg viewBox="0 0 16 16"><path d="M8 2C4.4 2 1.5 4.3 1.5 7.2c0 1.6.9 3 2.3 4l-.6 2.3c-.1.4.3.7.7.5L6.7 12c.4.1.9.1 1.3.1 3.6 0 6.5-2.3 6.5-5.2S11.6 2 8 2z"/></svg>`;
 const canvas = $<HTMLCanvasElement>("stage");
 const bubble = $("bubble");
 const loading = $("loading");
@@ -358,15 +364,15 @@ async function boot(): Promise<void> {
         if (e.type === "start" || e.type === "sentence" || e.type === "user") lookAtYou(4000);
     });
 
-    if (!mini) attachChatVoice(voice, () => true, () => present);
-    const ears = mini
-        ? null
-        : setupEars({
+    // in the corner window she answers out loud only what you said to her there (its input bar, its mic, the shortcut)
+    let talkUntil = 0;
+    attachChatVoice(voice, () => true, mini ? () => performance.now() < talkUntil : () => present);
+    const ears = setupEars({
         chatUi,
         voice,
         form: $<HTMLFormElement>("chat-input"),
         input: $<HTMLInputElement>("chat-text"),
-        here: () => present
+        here: mini ? () => true : () => present
     });
 
     // ---------- sounds ----------
@@ -402,7 +408,9 @@ async function boot(): Promise<void> {
 
     // ---------- studying together ----------
     let focusUntil: number | null = null;
+    let pausedLeft: number | null = null;
     const timer = $("timer");
+    const timerPause = $<HTMLButtonElement>("timer-pause");
     const timerLabel = $("timer-label");
     const timerTime = $("timer-time");
     const timerBtn = $<HTMLButtonElement>("timer-btn");
@@ -422,15 +430,20 @@ async function boot(): Promise<void> {
         updateContext();
     };
     const tickClock = (): void => {
-        const next = stepClock(clock, focusUntil, Date.now(), prefs.breakMinutes);
+        const next = stepClock(clock, focusUntil, Date.now(), prefs.breakMinutes, pausedLeft);
         clock = next.clock;
         onClock(next.event);
         const now = Date.now();
         timer.classList.toggle("focus", clock.mode === "focus");
         timer.classList.toggle("break", clock.mode === "break");
         focusBtn.classList.toggle("on", clock.mode === "focus");
+        const paused = clock.mode === "focus" && clock.pausedLeft !== null;
+        timer.classList.toggle("paused", paused);
+        timerPause.hidden = clock.mode !== "focus";
+        timerPause.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
+        timerPause.title = paused ? "继续" : "暂停";
         if (clock.mode === "focus" && clock.focusUntil) {
-            timerLabel.textContent = "专注";
+            timerLabel.textContent = paused ? "暂停" : "专注";
             timerTime.textContent = clockText(clock.focusUntil - now);
             timerBtn.textContent = "结束";
         } else if (clock.mode === "break" && clock.breakUntil) {
@@ -445,17 +458,32 @@ async function boot(): Promise<void> {
         if (mini) {
             const until = clock.mode === "focus" ? clock.focusUntil : clock.mode === "break" ? clock.breakUntil : null;
             miniTime.classList.toggle("break", clock.mode === "break");
-            miniTime.innerHTML = until ? `<span class="label">${clock.mode === "focus" ? "专注" : "休息"}</span>${clockText(until - now)}` : "";
+            miniTime.classList.toggle("paused", paused);
+            miniTime.innerHTML = until ? `<span class="label">${paused ? "暂停" : clock.mode === "focus" ? "专注" : "休息"}</span>${clockText(until - now)}` : "";
+            miniPause.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
+            miniPause.title = paused ? "继续" : "暂停";
+            for (const b of [miniPause, miniRestart, miniMore]) b.hidden = clock.mode !== "focus";
         }
     };
-    api.life.onStatus((st) => {
+    const miniPause = $<HTMLButtonElement>("mini-pause");
+    const miniRestart = $<HTMLButtonElement>("mini-restart");
+    const miniMore = $<HTMLButtonElement>("mini-more");
+    const applyLife = (st: LifeStatus): void => {
         focusUntil = st.focusUntil ? Date.parse(st.focusUntil) : null;
+        pausedLeft = st.focusPausedLeft;
         tickClock();
-    });
-    void api.life.status().then((st) => {
-        focusUntil = st.focusUntil ? Date.parse(st.focusUntil) : null;
-        tickClock();
-    });
+    };
+    api.life.onStatus(applyLife);
+    void api.life.status().then(applyLife);
+    const pauseOrGoOn = (): void => {
+        noteInput();
+        if (clock.mode === "focus") void api.life.focusControl(clock.pausedLeft !== null ? "resume" : "pause").then(applyLife);
+    };
+    timerPause.addEventListener("click", pauseOrGoOn);
+    miniPause.addEventListener("click", pauseOrGoOn);
+    miniRestart.addEventListener("click", () => void api.life.focusControl("restart").then(applyLife));
+    miniMore.addEventListener("click", () => void api.life.focusControl("extend", 5).then(applyLife));
+    miniRestart.innerHTML = ICON_RESTART;
     const toggleFocus = (): void => {
         noteInput();
         if (clock.mode === "focus") void api.life.focus(0);
@@ -519,6 +547,51 @@ async function boot(): Promise<void> {
     };
     numberBox("set-focus", "focusMinutes");
     numberBox("set-break", "breakMinutes");
+
+    // ---------- how long: click the time on the timer ----------
+    const timerPick = $("timer-pick");
+    const pickRow = (key: "focusMinutes" | "breakMinutes", presets: number[], inputId: string, settingsId: string, label: (m: number) => string): (() => void) => {
+        const box = $(key === "focusMinutes" ? "pick-focus-presets" : "pick-break-presets");
+        const input = $<HTMLInputElement>(inputId);
+        const set = (v: number): void => {
+            if (Number.isFinite(v)) savePrefs({ [key]: Math.round(v) } as Partial<StudyPrefs>);
+            show();
+            $<HTMLInputElement>(settingsId).value = String(prefs[key]);
+            tickClock();
+        };
+        const buttons = presets.map((m) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.textContent = label(m);
+            b.addEventListener("click", () => set(m));
+            box.appendChild(b);
+            return { b, m };
+        });
+        input.addEventListener("change", () => set(Number(input.value)));
+        const show = (): void => {
+            for (const { b, m } of buttons) b.classList.toggle("on", prefs[key] === m);
+            input.value = String(prefs[key]);
+        };
+        return show;
+    };
+    const showFocusPick = pickRow("focusMinutes", [25, 45, 50, 90], "pick-focus", "set-focus", (m) => String(m));
+    const showBreakPick = pickRow("breakMinutes", [0, 5, 10, 15], "pick-break", "set-break", (m) => (m ? String(m) : "不休息"));
+    const togglePick = (open = !timerPick.classList.contains("show")): void => {
+        if (open) {
+            showFocusPick();
+            showBreakPick();
+        }
+        timerPick.classList.toggle("show", open);
+    };
+    timerTime.addEventListener("click", (e) => {
+        e.stopPropagation();
+        noteInput();
+        togglePick();
+    });
+    document.addEventListener("pointerdown", (e) => {
+        if (timerPick.classList.contains("show") && !timerPick.contains(e.target as Node) && e.target !== timerTime) togglePick(false);
+    });
+
     for (const r of Array.from(document.querySelectorAll<HTMLInputElement>("input[name=quality]"))) {
         r.checked = r.value === home.quality;
         r.addEventListener("change", async () => {
@@ -576,7 +649,17 @@ async function boot(): Promise<void> {
     });
     if (!scene.sounds) $("set-sound").parentElement!.append(" （这个书房没有带声音，只有音乐）");
     $("settings-note").textContent = [`${scene.name} · ${scene.views.length} 个机位 · ${scene.variants.length} 种灯光`, lights.key ? `她的主光：${lights.key}` : "", ...state.warnings].filter(Boolean).join("\n");
+    // the sliders' brass fill up to the knob (the track is drawn by the page's style, from --fill)
+    const paintRange = (el: HTMLInputElement): void => {
+        const min = Number(el.min || 0);
+        const max = Number(el.max || 100);
+        el.style.setProperty("--fill", `${(((Number(el.value) - min) / (max - min || 1)) * 100).toFixed(1)}%`);
+    };
+    panel.addEventListener("input", (e) => {
+        if (e.target instanceof HTMLInputElement && e.target.type === "range") paintRange(e.target);
+    });
     const toggleSettings = (on = !panel.classList.contains("show")): void => {
+        if (on) panel.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach(paintRange);
         panel.classList.toggle("show", on);
         $("btn-settings").classList.toggle("on", on);
     };
@@ -610,9 +693,11 @@ async function boot(): Promise<void> {
     $("btn-rooms").addEventListener("click", () => api.home.menu("rooms"));
     window.addEventListener("keydown", (e) => {
         noteInput();
-        if (e.key !== "Escape" || e.isComposing) return;
+        // the corner window has no way out but its buttons
+        if (e.key !== "Escape" || e.isComposing || mini) return;
         if (document.activeElement === $("chat-text")) return;
-        if (panel.classList.contains("show")) toggleSettings(false);
+        if (timerPick.classList.contains("show")) togglePick(false);
+        else if (panel.classList.contains("show")) toggleSettings(false);
         else goOut();
     });
     api.home.onLeave(goOut);
@@ -705,6 +790,35 @@ async function boot(): Promise<void> {
     if (mini) {
         $("mini-back").addEventListener("click", () => api.home.miniBack());
         $("mini-close").addEventListener("click", () => api.home.miniClose());
+        // talking to her here: the input bar (with its mic) comes up; it goes again once you have stopped and she
+        // has finished
+        const talkBtn = $<HTMLButtonElement>("mini-talk");
+        talkBtn.innerHTML = ICON_TALK;
+        const text = $<HTMLInputElement>("chat-text");
+        text.placeholder = "跟她说……";
+        const TALK_MS = 90_000;
+        const openTalk = (): void => {
+            talkUntil = performance.now() + TALK_MS;
+            document.body.classList.add("talking");
+            text.focus();
+        };
+        const closeTalk = (): void => {
+            document.body.classList.remove("talking");
+            text.blur();
+        };
+        talkBtn.addEventListener("click", () => (document.body.classList.contains("talking") ? closeTalk() : openTalk()));
+        text.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") closeTalk();
+            else talkUntil = performance.now() + TALK_MS;
+        });
+        api.home.onMiniTalk(openTalk);
+        api.voice.onListen(openTalk);
+        api.chat.onEvent((e) => {
+            if (e.type === "user" || e.type === "sentence") talkUntil = Math.max(talkUntil, performance.now() + TALK_MS);
+        });
+        window.setInterval(() => {
+            if (document.body.classList.contains("talking") && performance.now() > talkUntil && !text.value && !chatUi.talking()) closeTalk();
+        }, 3000);
         // she gets on with her own work at her desk
         const work = (["write", "read"] as const).filter((a) => poser.can(a));
         if (work.length) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 200 + Math.random() * 200);
