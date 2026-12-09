@@ -269,6 +269,25 @@ test("focus that runs its time is followed by a break; one ended early is not", 
     assert.equal(again.event, "focus-start");
 });
 
+test("studying: paused, it stays focus time with what is left; going on or adding minutes starts nothing new", () => {
+    const t0 = Date.UTC(2026, 11, 9, 14, 0);
+    const until = t0 + 25 * 60_000;
+    const running = stepClock(IDLE_CLOCK, until, t0, 10).clock;
+    const paused = stepClock(running, null, t0 + 2 * 60 * 60_000, 10, 15 * 60_000);
+    assert.equal(paused.event, null);
+    assert.equal(paused.clock.mode, "focus");
+    assert.equal(paused.clock.pausedLeft, 15 * 60_000);
+    assert.equal(paused.clock.focusUntil, t0 + 2 * 60 * 60_000 + 15 * 60_000);
+    const goingOn = stepClock(paused.clock, t0 + 3 * 60 * 60_000, t0 + 2 * 60 * 60_000 + 1000, 10);
+    assert.equal(goingOn.event, null);
+    assert.equal(goingOn.clock.pausedLeft, null);
+    const more = stepClock(goingOn.clock, t0 + 3 * 60 * 60_000 + 5 * 60_000, t0 + 2 * 60 * 60_000 + 2000, 10);
+    assert.equal(more.event, null);
+    // ended while paused: ended early, no break
+    const stopped = stepClock(paused.clock, null, t0 + 2 * 60 * 60_000 + 1000, 10);
+    assert.equal(stopped.event, "focus-stopped");
+});
+
 test("clock text and settings", () => {
     assert.equal(clockText(50 * 60_000), "50:00");
     assert.equal(clockText(61_500), "1:02");

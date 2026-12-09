@@ -5,8 +5,9 @@
 //   her hand and goes back to where it was; writing: the pen is in her hand, and the chat knows what she is doing
 //   focus time started from the study's timer (her life engine's focus): the clock and the chat know; 结束 ends it
 //   studying, you swipe to another desktop: she stays at her desk (no pet), until the focus ends; meanwhile the
-//   corner window shows her there (on top, her own page: no talking, the time left); it goes when the focus ends,
-//   and × keeps it away until you are back in the study
+//   corner window shows her there (on top, her own page: no talking, the time left); its buttons pause and go on,
+//   add five minutes and start the round again, and 💬 brings up a small input bar with the mic; it goes when the
+//   focus ends, and × keeps it away until you are back in the study. Clicking the timer's time picks how long
 //   sounds: the room's (rain and clock in this lighting) and hers, from what she does (cup, sip, page, pen)
 //   her light comes from the scene's own lamp; 出门 closes the window
 //   her memory: the visit (how long, what she did at her desk) and the focus time go into the chat log as time spent
@@ -155,6 +156,18 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     // studying together, you go to another desktop: she stays at her desk (no pet), the time still counts; once the
     // focus ends while you are away, she follows you out as the pet; back, the pet goes again
     const petShown = async () => (await hooks("return h.state()")).visible;
+    // how long: click the time on the timer, pick 25, and back to 50
+    await page.locator("#timer-time").click();
+    await sleep(300);
+    const pickOpen = await page.evaluate(() => getComputedStyle(document.getElementById("timer-pick")).display !== "none");
+    await page.locator("#pick-focus-presets button", { hasText: "25" }).click();
+    await sleep(300);
+    const picked = await page.evaluate(() => ({ minutes: window.__study.prefs().focusMinutes, shown: document.getElementById("timer-time").textContent }));
+    await page.locator("#pick-focus-presets button", { hasText: "50" }).click();
+    await page.keyboard.press("Escape");
+    await sleep(300);
+    const pickShut = await page.evaluate(() => getComputedStyle(document.getElementById("timer-pick")).display === "none" && !!window.__study);
+    check(pickOpen && picked.minutes === 25 && picked.shown.includes("25") && pickShut, `clicking the timer's time picks how long (25 → ${picked.shown}), Esc closes the picker only`);
     await page.locator("#timer-btn").click();
     await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
     const miniOpened = run.app.waitForEvent("window", { timeout: 20_000 }).catch(() => null);
@@ -186,6 +199,47 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
             `in it she works at her desk (${m.doing}), the time left shows (${m.time}), no buttons or chat bar`
         );
         if (shots) await miniPage.screenshot({ path: join(shots, "study-corner.png") });
+
+        // its buttons: pause and go on, five more minutes, the round from the start
+        const life = () => miniPage.evaluate(() => window.companion.life.status());
+        const before = await life();
+        await miniPage.locator("#mini-pause").click({ force: true });
+        await sleep(1200);
+        const paused = await life();
+        const pausedView = await miniPage.evaluate(() => document.getElementById("mini-time").textContent);
+        const mainPaused = await page.evaluate(() => ({ left: window.__study.clock().pausedLeft, label: document.getElementById("timer-label").textContent }));
+        await miniPage.locator("#mini-pause").click({ force: true });
+        await sleep(1200);
+        const goneOn = await life();
+        check(
+            paused.focusPausedLeft !== null && pausedView.includes("暂停") && mainPaused.left !== null && mainPaused.label === "暂停" && goneOn.focusPausedLeft === null && !!goneOn.focusUntil,
+            `the corner window pauses the focus and goes on (${pausedView}; the study's timer: ${mainPaused.label})`
+        );
+        await miniPage.locator("#mini-more").click({ force: true });
+        await sleep(1000);
+        const more = await life();
+        const added = Math.round((Date.parse(more.focusUntil) - Date.parse(goneOn.focusUntil)) / 60_000);
+        await miniPage.locator("#mini-restart").click({ force: true });
+        await sleep(1000);
+        const restarted = await life();
+        const leftNow = Math.round((Date.parse(restarted.focusUntil) - Date.now()) / 60_000);
+        check(added === 5 && leftNow === 55 && !!before.focusUntil, `+5 adds five minutes (${added}); ↺ starts the round again from its full length (${leftNow} min left)`);
+
+        // talking to her there: the input bar comes up with its mic, Esc puts it away (and she stays)
+        await miniPage.locator("#mini-talk").click({ force: true });
+        await sleep(500);
+        const talk = await miniPage.evaluate(() => ({
+            on: document.body.classList.contains("talking"),
+            bar: getComputedStyle(document.getElementById("chat-input")).display,
+            mic: !!document.querySelector("#chat-accessories .mic"),
+            focused: document.activeElement === document.getElementById("chat-text")
+        }));
+        if (shots) await miniPage.screenshot({ path: join(shots, "study-corner-talk.png") });
+        await miniPage.locator("#chat-text").press("Escape");
+        await sleep(500);
+        const talkShut = await miniPage.evaluate(() => !document.body.classList.contains("talking"));
+        st = await hooks("return h.home.state()");
+        check(talk.on && talk.bar !== "none" && talk.mic && talk.focused && talkShut && !!st.mini && st.open, `💬 opens a small input bar with the mic in the corner window; Esc closes it, the study stays (${talk.bar})`);
     }
     await page.locator("#timer-btn").click();
     await sleep(2500);
@@ -203,19 +257,25 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     const again = run.app.waitForEvent("window", { timeout: 20_000 }).catch(() => null);
     await hooks("h.home.away()");
     const mini2 = await again;
+    // waits (up to 8 s) for the corner window to be there or gone
+    const miniIs = async (open) => {
+        for (let i = 0; i < 16; i++) {
+            st = await hooks("return h.home.state()");
+            if (!!st.mini === open) return true;
+            await sleep(500);
+        }
+        return false;
+    };
     if (mini2) {
         await mini2.waitForFunction(() => !!window.__study, null, { timeout: 90_000 }).catch(() => undefined);
         await mini2.locator("#mini-close").click({ force: true });
-        await sleep(1000);
     }
-    st = await hooks("return h.home.state()");
-    const closedByYou = !!mini2 && !st.mini;
+    const closedByYou = !!mini2 && (await miniIs(false));
     await hooks("h.home.back()");
     await sleep(500);
     await hooks("h.home.away()");
-    await sleep(500);
-    st = await hooks("return h.home.state()");
-    check(closedByYou && !!st.mini, "× closes the corner window; back in the study and away again, it is there again");
+    await miniIs(true);
+    check(closedByYou && !!st.mini, `× closes the corner window; back in the study and away again, it is there again (opened ${!!mini2}, closed by ×: ${closedByYou}, again: ${!!st.mini})`);
     await page.locator("#timer-btn").click();
     await sleep(1500);
     await hooks("h.home.back()");

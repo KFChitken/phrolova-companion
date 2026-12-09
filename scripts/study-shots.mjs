@@ -4,6 +4,7 @@
 // --clip: what she does in the video, one after another (activity:seconds); default write:9,tea:16. --only - skips the stills.
 // The video comes with 书房-声音.json: what the room and she sounded like, on the video's clock (seconds from its
 // first frame), for putting the sounds under it. --mini: pictures of the corner window (studying, you away).
+// --ui: the whole screen with the study's own buttons, timer, chat bar, her words and the settings panel.
 // Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched). On Linux
 // without a display it re-runs itself under xvfb-run at 1600×900. The video needs ffmpeg.
 import { spawnSync } from "node:child_process";
@@ -44,6 +45,9 @@ if (hands) args.splice(handsAt, 1);
 const miniAt = args.indexOf("--mini");
 const miniShots = miniAt >= 0;
 if (miniShots) args.splice(miniAt, 1);
+const uiAt = args.indexOf("--ui");
+const uiShots = uiAt >= 0;
+if (uiShots) args.splice(uiAt, 1);
 const [model, study, outDir] = args.map((a) => resolve(a));
 if (!model || !study || !outDir) {
     console.error("usage: node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质,…] [--video 秒] [--only 写谱子,…]");
@@ -279,9 +283,63 @@ try {
             console.log(`  ffmpeg failed; the frames are in ${join(outDir, "frames")}`);
         }
     }
+    // the study's own interface over the room: as it is, studying, the settings, the loading screen
+    if (uiShots) {
+        const full = async (file) => {
+            await step(2, 1 / 30);
+            await page.screenshot({ path: join(outDir, file), timeout: 180_000 });
+            console.log(`  ${file}`);
+        };
+        await page.evaluate(() => {
+            document.body.classList.remove("idle-ui");
+            window.__study.start("write", 60);
+        });
+        await step(40, 0.15);
+        await page.evaluate(() => window.__study.chatUi.say("今天的谱子写到第二乐章了。你要是累了，就先歇一会儿。", 600_000));
+        await page.locator("#chat-text").fill("在写什么呀");
+        await full("界面-平时.png");
+        await page.locator("#chat-text").fill("");
+        await page.evaluate(() => window.__study.chatUi.say("", 1));
+        await page.evaluate(() => window.__study.freeze(false));
+        await page.locator("#timer-btn").click();
+        await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 20_000 });
+        await sleep(1500);
+        await page.evaluate(() => window.__study.freeze(true));
+        await full("界面-一起学习中.png");
+        await page.locator("#btn-settings").click();
+        await sleep(300);
+        await full("界面-设置.png");
+        await page.locator("#settings-close").click();
+        await page.evaluate(() => window.__study.freeze(false));
+        await page.locator("#timer-btn").click();
+        await page.waitForFunction(() => window.__study.clock().mode !== "focus", null, { timeout: 20_000 });
+        await page.evaluate(() => window.__study.freeze(true));
+        await page.evaluate(() => {
+            const l = document.getElementById("loading");
+            l.style.transition = "none";
+            l.classList.remove("done");
+        });
+        await full("界面-进门.png");
+        await page.evaluate(() => document.getElementById("loading").classList.add("done"));
+    }
     // the corner window: studying, you go to another desktop; she keeps working at her desk in the corner
     if (miniShots) {
         await page.evaluate(() => window.__study.freeze(false));
+        // picking how long to study: one click on the time
+        await page.locator("#timer-time").click();
+        await sleep(400);
+        const pickBox = await page.locator("#timer-pick").boundingBox();
+        const timerBox = await page.locator("#timer").boundingBox();
+        if (pickBox && timerBox) {
+            const x0 = Math.max(0, Math.min(pickBox.x, timerBox.x) - 24);
+            const y0 = Math.max(0, Math.min(pickBox.y, timerBox.y) - 24);
+            const x1 = Math.max(pickBox.x + pickBox.width, timerBox.x + timerBox.width) + 24;
+            const y1 = Math.max(pickBox.y + pickBox.height, timerBox.y + timerBox.height) + 24;
+            await page.screenshot({ path: join(outDir, "计时器-改时长.png"), clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, timeout: 180_000 });
+            console.log("  计时器-改时长.png");
+        }
+        await page.keyboard.press("Escape");
+        await sleep(300);
         await page.locator("#timer-btn").click();
         await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 20_000 });
         const opened = app.waitForEvent("window", { timeout: 60_000 });
@@ -313,12 +371,30 @@ try {
         }
         // the buttons, as when the mouse is over it
         await mini.evaluate(() => {
-            const buttons = document.getElementById("mini-buttons");
-            buttons.style.transition = "none";
-            buttons.style.opacity = "1";
+            for (const id of ["mini-buttons", "mini-controls"]) {
+                const buttons = document.getElementById(id);
+                buttons.style.transition = "none";
+                buttons.style.opacity = "1";
+            }
         });
         await mini.screenshot({ path: join(outDir, "小窗-鼠标移上去.png"), omitBackground: true, timeout: 180_000 });
         console.log("  小窗-鼠标移上去.png");
+        // paused
+        await mini.locator("#mini-pause").click({ force: true });
+        await sleep(1500);
+        await ministep(2, 1 / 30);
+        await mini.screenshot({ path: join(outDir, "小窗-暂停.png"), omitBackground: true, timeout: 180_000 });
+        console.log("  小窗-暂停.png");
+        await mini.locator("#mini-pause").click({ force: true });
+        await sleep(1000);
+        // talking to her there, and what she says back (a line shown as if she said it)
+        await mini.locator("#mini-talk").click({ force: true });
+        await mini.locator("#chat-text").fill("我有点困了");
+        await mini.evaluate(() => window.__study.chatUi.say("困了就起来走两步，喝口水。我在这儿等你。"));
+        await sleep(600);
+        await ministep(2, 1 / 30);
+        await mini.screenshot({ path: join(outDir, "小窗-跟她说话.png"), omitBackground: true, timeout: 180_000 });
+        console.log("  小窗-跟她说话.png");
     }
 } finally {
     await app.close().catch(() => undefined);

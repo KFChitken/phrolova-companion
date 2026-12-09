@@ -126,6 +126,8 @@ export interface HomeFeature {
     keepsHer: () => boolean;
     /** Focus time started or ended: studying, she stays at her desk; once it is over she follows you out */
     focusChanged: () => void;
+    /** The corner window, while it is open (you talk to her there while you study elsewhere) */
+    miniWindow: () => BrowserWindow | null;
     /** Tests: pretend the desktop was swiped away / back */
     test: { away: () => void; back: () => void; state: () => Record<string, unknown>; layoutPath: (room: string) => string; mini: () => BrowserWindow | null };
     dispose: () => void;
@@ -813,6 +815,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         },
         keepsHer: () => !!win && !win.isDestroyed() && (present || !home().followOut || stayedToStudy),
         focusChanged,
+        miniWindow: () => (mini && !mini.isDestroyed() ? mini : null),
         test: {
             away,
             back,
