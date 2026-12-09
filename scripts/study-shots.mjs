@@ -313,7 +313,9 @@ try {
         }
         // the buttons, as when the mouse is over it
         await mini.evaluate(() => {
-            document.getElementById("mini-buttons").style.opacity = "1";
+            const buttons = document.getElementById("mini-buttons");
+            buttons.style.transition = "none";
+            buttons.style.opacity = "1";
         });
         await mini.screenshot({ path: join(outDir, "小窗-鼠标移上去.png"), omitBackground: true, timeout: 180_000 });
         console.log("  小窗-鼠标移上去.png");
