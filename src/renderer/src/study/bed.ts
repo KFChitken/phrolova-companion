@@ -185,14 +185,19 @@ export function createBedPoser(stage: Stage): BedPoser {
             aim: { along: h.along, palm: h.palm, w: 1 }
         };
     };
+    /** Where you are, in her model space */
+    let viewer: Vector3 | null = null;
+    let attention = 0;
     /** Head turn toward you (yaw, pitch), from her head in her rest space */
     const towardYou = (): { yaw: number; pitch: number } => {
-        if (!poser.viewer) return { yaw: 0, pitch: 0 };
-        const d = poser.viewer.subtract(headMid);
+        if (!viewer) return { yaw: 0, pitch: 0 };
+        const d = viewer.subtract(headMid);
         return { yaw: clamp(Math.atan2(-d.x, -d.z), -1.1, 1.1), pitch: clamp(Math.atan2(d.y, Math.hypot(d.x, d.z)), -0.55, 0.25) };
     };
+    /** How high the pillow under her head is above the mattress (units) */
+    let pillow = 0.8 * s;
     /** The forward bend of her neck that puts her head on the pillow */
-    const onPillow = (): number => clamp((poser.pillow - 0.6 * s) / (2.6 * s), 0, 0.55);
+    const onPillow = (): number => clamp((pillow - 0.6 * s) / (2.6 * s), 0, 0.55);
 
     const base = (breathe: number): BedPose => ({
         upper: 0,
@@ -229,7 +234,7 @@ export function createBedPoser(stage: Stage): BedPoser {
         const c = t % 26;
         const wander = seg(c, 9, 11) * (1 - seg(c, 15, 17));
         const glance = seg(c, 19, 20.5) * (1 - seg(c, 23, 24.5));
-        const k = Math.max(poser.attention, glance * 0.6);
+        const k = Math.max(attention, glance * 0.6);
         p.neck = p.neck.add(V(0, lerp(0.25 * wander, you.yaw * 0.35, k), 0));
         p.head = p.head.add(V(lerp(0.05 * Math.sin(t * 0.21), you.pitch * 0.6, k), lerp(0.35 * wander + 0.05 * Math.sin(t * 0.13), you.yaw * 0.55, k), 0));
         p.eyes = woke ? 1 - seg(t, 0.4, 3.2) : 0;
@@ -306,15 +311,30 @@ export function createBedPoser(stage: Stage): BedPoser {
         get done(): boolean {
             return time >= length;
         },
-        attention: 0,
-        viewer: null,
+        get attention(): number {
+            return attention;
+        },
+        set attention(v: number) {
+            attention = v;
+        },
+        get viewer(): Vector3 | null {
+            return viewer;
+        },
+        set viewer(v: Vector3 | null) {
+            viewer = v;
+        },
         get pose(): BedPose {
             return pose;
         },
         hipY: hipRest.y,
         hipAbove: headRest.y * 0.07,
         headFromHip: headMid.y - hipRest.y,
-        pillow: 0.8 * s,
+        get pillow(): number {
+            return pillow;
+        },
+        set pillow(v: number) {
+            pillow = v;
+        },
         start(a: BedActivity, seconds: number): void {
             woke = current === "sleep" && a === "lie" && time > 0;
             from = pose;
