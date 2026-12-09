@@ -14,12 +14,21 @@
 #   --views a,b       only these cameras;  --lightings x,y  only these lightings
 #   --loops           render the frame range as a looping video (rain on the window …); default: one still each
 #   --force           render pictures again that are already there (default: skip them, so a night can resume)
+#   --gpu             render on the graphics card (Metal on a Mac, else OptiX / CUDA / HIP / oneAPI, whichever
+#                     Blender finds); the CPU if there is none
 #
 # How the .blend tells it what is what (names can be Chinese or English):
 #   Cameras        every camera is a view (机位); the scene's active camera comes first.
 #   Lightings      collections named "灯光_<名字>" (e.g. 灯光_夜里, 灯光_白天): one picture per camera for each,
 #                  with only that collection's lights on. Custom properties on the collection:
-#                  hours = "19-7" (when it shows, by the clock), world = name of a World to use for it.
+#                  hours = "19-7" (when it shows, by the clock), world = name of a World to use for it,
+#                  exposure = the picture's exposure for it, ambient = [r, g, b] the light round her (linear; the
+#                  app's guess from the World otherwise). After each lighting's picture from the first camera, a
+#                  grey ball where her chest will be is rendered in a small crop: how bright it looks ("grey" in
+#                  the file) sets how strongly the app lights her in that lighting.
+#                  Each picture also gets a small "share map" (<camera>-<lighting>-share.png): how much of the light
+#                  at each spot comes straight from the light that lights her most, so her shadow on the stand-ins
+#                  takes away just that.
 #                  Lights outside these collections are on in every lighting. No such collection = one lighting.
 #   Stand-ins      collection "替身" (or "proxy"): low-poly boxes where the desk, chair, floor … are. They are
 #                  hidden in the pictures. An object with the custom property 替身 = 1 is exported as one as well
@@ -48,11 +57,11 @@ ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "
 
 def args():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    out = {"out": None, "only": None, "samples": None, "percent": None, "views": None, "lightings": None, "loops": False, "force": False}
+    out = {"out": None, "only": None, "samples": None, "percent": None, "views": None, "lightings": None, "loops": False, "force": False, "gpu": False}
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--loops", "--force"):
+        if a in ("--loops", "--force", "--gpu"):
             out[a[2:]] = True
         elif a in ("--out", "--only", "--samples", "--percent", "--views", "--lightings") and i + 1 < len(argv):
             out[a[2:]] = argv[i + 1]
@@ -205,12 +214,17 @@ def main():
         variants.append({"id": "default", "name": "默认", "hours": None, "world": None, "collection": None})
     for v in variants:
         w = bpy.data.worlds.get(v["world"]) if v["world"] else scene.world
-        v["ambient"] = world_ambient(w)
+        given = v["collection"].get("ambient") if v["collection"] else None
+        v["ambient"] = [round(float(x), 5) for x in given] if given is not None and len(given) == 3 else world_ambient(w)
+        e = v["collection"].get("exposure") if v["collection"] else None
+        v["exposure"] = float(e) if e is not None else None
 
     lights = []
     for o in scene.objects:
         if o.type != "LIGHT":
             continue
+        if o.data.type == "AREA" and getattr(o.data, "is_portal", False):
+            continue  # a portal only guides Cycles' sampling of the sky; it gives no light of its own
         variant = None
         for v in variants:
             if v["collection"] and o.name in v["collection"].all_objects:
@@ -240,11 +254,31 @@ def main():
     pct = int(opt["percent"]) if opt["percent"] else render.resolution_percentage
     width = round(render.resolution_x * pct / 100)
     height = round(render.resolution_y * pct / 100)
+    if opt["gpu"] and render.engine == "CYCLES":
+        use_gpu(scene)
     if opt["samples"] and render.engine == "CYCLES":
         scene.cycles.samples = int(opt["samples"])
     render.resolution_percentage = pct
     loops = opt["loops"] and scene.frame_end > scene.frame_start
     lightings = set(opt["lightings"].split(",")) if opt["lightings"] else None
+
+    # how bright a grey ball where her chest will be looks in each lighting (her light follows it in the app);
+    # kept from an earlier export when this run renders nothing or not that lighting
+    greys = {}
+    json_path = os.path.join(out, f"{safe(name)}.study.json")
+    if os.path.exists(json_path):
+        try:
+            with open(json_path, encoding="utf-8") as f:
+                for pv in json.load(f).get("variants", []):
+                    if isinstance(pv.get("grey"), (int, float)):
+                        greys[str(pv.get("id"))] = float(pv["grey"])
+        except (OSError, ValueError, AttributeError):
+            pass
+    if opt["force"]:
+        greys = {k: g for k, g in greys.items() if lightings and k not in lightings}
+    seat = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("座位", "seat")), None)
+    # where her chest will be (the app works out her key light from there, and so does this)
+    chest = (seat.matrix_world.translation.x, seat.matrix_world.translation.y, seat.matrix_world.translation.z + 0.40) if seat else None
 
     # ---- the pictures ----
     hidden_colls = [(c, c.hide_render) for c in proxy_colls + prop_colls]
@@ -258,6 +292,7 @@ def main():
                 excluded[v["id"]] = (lc, lc.exclude)
     world0 = scene.world
     camera0 = scene.camera
+    exposure0 = scene.view_settings.exposure
 
     views = []
     for cam in cams:
@@ -275,21 +310,37 @@ def main():
             plates.append({"variant": v["id"], "file": rel})
             if opt["only"] == "json" or (lightings and v["id"] not in lightings):
                 continue
-            if os.path.exists(base + ext) and not opt["force"]:
+            have = os.path.exists(base + ext) and not opt["force"]
+            need_share = render.engine == "CYCLES" and chest and key_light(lights, v["id"], chest) and (not os.path.exists(base + "-share.png") or opt["force"])
+            if have and (cam != cams[0] or v["id"] in greys) and not need_share:
                 print(f"[书房] 已经有了，跳过：{rel}")
                 continue
             for other in variants:
                 if other["id"] in excluded:
                     excluded[other["id"]][0].exclude = other["id"] != v["id"]
             scene.world = bpy.data.worlds.get(v["world"]) if v["world"] else world0
+            scene.view_settings.exposure = v["exposure"] if v["exposure"] is not None else exposure0
             scene.camera = cam
-            print(f"[书房] 渲染 {cam.name} · {v['name']} …", flush=True)
-            if loops:
-                render_loop(scene, base)
+            if have:
+                print(f"[书房] 已经有了，跳过：{rel}")
             else:
-                set_still(scene)
-                render.filepath = base + ".png"
-                bpy.ops.render.render(write_still=True)
+                print(f"[书房] 渲染 {cam.name} · {v['name']} …", flush=True)
+                if loops:
+                    render_loop(scene, base)
+                else:
+                    set_still(scene)
+                    render.filepath = base + ".png"
+                    bpy.ops.render.render(write_still=True)
+            key = key_light(lights, v["id"], chest) if chest else None
+            share_file = base + "-share.png"
+            if key and render.engine == "CYCLES" and (not os.path.exists(share_file) or opt["force"]):
+                print(f"[书房] 影子图 {cam.name} · {v['name']}（{key['name']}）…", flush=True)
+                share_map(scene, key["name"], share_file)
+            if cam == cams[0] and seat is not None:
+                g = grey_probe(scene, cam, seat, plates_dir)
+                if g is not None:
+                    greys[v["id"]] = g
+                    print(f"[书房] 灰球亮度 {v['name']}：{g}", flush=True)
         views.append({
             "id": safe(cam.name),
             "name": str(cam.get("名字") or cam.name),
@@ -305,12 +356,22 @@ def main():
             "plates": plates,
         })
 
+    # each picture's share map, where there is one (made now or by an earlier run)
+    for view in views:
+        for plate in view["plates"]:
+            key = key_light(lights, plate["variant"], chest) if chest else None
+            share = re.sub(r"\.(png|mp4)$", "", plate["file"]) + "-share.png"
+            if key and os.path.exists(os.path.join(out, share)):
+                plate["share"] = share
+                plate["shareLight"] = key["name"]
+
     for c, h in hidden_colls:
         c.hide_render = h
     for lc, ex in excluded.values():
         lc.exclude = ex
     scene.world = world0
     scene.camera = camera0
+    scene.view_settings.exposure = exposure0
 
     # ---- stand-ins, her things, the file ----
     has_proxies = export_glb(proxies, os.path.join(out, "proxies.glb"), materials=False)
@@ -319,18 +380,213 @@ def main():
         "version": VERSION,
         "name": name,
         "views": views,
-        "variants": [{k: v[k] for k in ("id", "name", "hours", "ambient")} for v in variants],
+        "variants": [dict({k: v[k] for k in ("id", "name", "hours", "ambient")}, **({"grey": greys[v["id"]]} if v["id"] in greys else {}))
+                     for v in variants],
         "lights": lights,
         "anchors": anchors,
         "proxies": "proxies.glb" if has_proxies else None,
         "props": "props.glb" if has_props else None,
         "floor": float(scene.get("floor", 0.0)),
     }
-    path = os.path.join(out, f"{safe(name)}.study.json")
+    path = json_path
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     print(f"[书房] 写好了：{path}")
     print(f"[书房] {len(views)} 个机位 · {len(variants)} 种灯光 · {len(lights)} 盏灯 · 替身 {len(proxies)} · 道具 {len(props)} · 标记 {', '.join(anchors) or '无'}")
+
+
+def light_at(l, at):
+    """How much light reaches a spot from an exported light (as the app reckons it, shared/study.ts lightAt)"""
+    if l["type"] == "SUN":
+        return l["energy"]
+    m = l["matrix"]
+    pos = (m[3], m[7], m[11])
+    d = (-m[2], -m[6], -m[10])
+    dl = math.sqrt(sum(x * x for x in d)) or 1.0
+    d = tuple(x / dl for x in d)
+    to = tuple(a - b for a, b in zip(at, pos))
+    d2 = max(0.01, sum(x * x for x in to))
+    tl = math.sqrt(d2)
+    along = sum(a / tl * b for a, b in zip(to, d))
+    if l["type"] == "SPOT":
+        return 0.0 if along < math.cos(l["spotSize"] / 2) else l["energy"] / (4 * math.pi * d2)
+    if l["type"] == "AREA":
+        return 0.0 if along <= 0 else l["energy"] * along / (math.pi * d2)
+    return l["energy"] / (4 * math.pi * d2)
+
+
+def key_light(lights, variant, at):
+    """The light that lights her most in a lighting (the app gives it her shadow), or None"""
+    best, most = None, 0.0
+    for l in lights:
+        if l["variant"] not in (None, variant):
+            continue
+        e = light_at(l, at)
+        if e > most:
+            best, most = l, e
+    return best
+
+
+def share_map(scene, key, path):
+    """Where the key light lights the room directly, as a share of all the light there (0..1, a small grey
+    picture): two small renders, everything and the key light alone without bounces. The app darkens her shadow
+    on the stand-ins by it (a shadow only takes away the light that one lamp gives)."""
+    render = scene.render
+    tmp = tempfile.mkdtemp(prefix="study-share-")
+    saved = (render.resolution_percentage, render.filepath, scene.world, scene.cycles.samples, scene.cycles.max_bounces)
+    lamps = [(o, o.hide_render) for o in scene.objects if o.type == "LIGHT"]
+    black = bpy.data.worlds.new("_黑")
+    try:
+        render.resolution_percentage = max(5, round(48000 / max(1, render.resolution_x)))  # about 480 wide
+        scene.cycles.samples = min(saved[3], 48)
+        s = render.image_settings
+        if hasattr(s, "media_type"):
+            s.media_type = "IMAGE"
+        s.file_format = "OPEN_EXR"
+        s.color_mode = "RGB"
+        s.color_depth = "16"
+        out = []
+        for alone in (False, True):
+            if alone:
+                for o, _ in lamps:
+                    o.hide_render = o.name != key
+                scene.world = black
+                scene.cycles.max_bounces = 0
+            render.filepath = os.path.join(tmp, "key.exr" if alone else "all.exr")
+            bpy.ops.render.render(write_still=True)
+            img = bpy.data.images.load(render.filepath)
+            out.append((img.size[0], img.size[1], img.pixels[:]))
+            bpy.data.images.remove(img)
+        (w, h, every), (_, _, mine) = out
+        pic = bpy.data.images.new("_share", w, h, alpha=False)
+        pic.colorspace_settings.name = "Non-Color"
+        px = [0.0] * (w * h * 4)
+        for i in range(0, w * h * 4, 4):
+            a = 0.2126 * every[i] + 0.7152 * every[i + 1] + 0.0722 * every[i + 2]
+            k = 0.2126 * mine[i] + 0.7152 * mine[i + 1] + 0.0722 * mine[i + 2]
+            v = min(1.0, max(0.0, k / a)) if a > 1e-5 else 0.0
+            px[i] = px[i + 1] = px[i + 2] = v
+            px[i + 3] = 1.0
+        pic.pixels[:] = px
+        pic.filepath_raw = path
+        pic.file_format = "PNG"
+        pic.save()
+        bpy.data.images.remove(pic)
+    finally:
+        for o, hr in lamps:
+            o.hide_render = hr
+        render.resolution_percentage, render.filepath, scene.world, scene.cycles.samples, scene.cycles.max_bounces = saved
+        bpy.data.worlds.remove(black)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def grey_probe(scene, cam, seat, folder):
+    """How bright a grey ball (18 % grey, matt) where her chest will be, 40 cm over her seat, looks from the camera
+    in the lighting that is on: rendered in a small crop of the picture with everything else hidden from the camera
+    (but still lighting it and casting shadows), the mean brightness of its middle as shown, 0..1. None if the
+    camera cannot see that spot."""
+    from bpy_extras.object_utils import world_to_camera_view
+    from mathutils import Vector
+    import bmesh
+
+    r = 0.07
+    at = seat.matrix_world.translation + Vector((0, 0, 0.40))
+    c = world_to_camera_view(scene, cam, at)
+    if c.z <= 0 or not (0 < c.x < 1 and 0 < c.y < 1):
+        return None
+    right = cam.matrix_world.to_3x3() @ Vector((1, 0, 0))
+    rx = abs(world_to_camera_view(scene, cam, at + right * r).x - c.x)
+    ry = rx * scene.render.resolution_x / scene.render.resolution_y
+    box = (max(0.0, c.x - 1.4 * rx), min(1.0, c.x + 1.4 * rx), max(0.0, c.y - 1.4 * ry), min(1.0, c.y + 1.4 * ry))
+
+    me = bpy.data.meshes.new("_灰球")
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=r)
+    bm.to_mesh(me)
+    bm.free()
+    for poly in me.polygons:
+        poly.use_smooth = True
+    mat = bpy.data.materials.new("_灰球")
+    mat.use_nodes = True
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Base Color"].default_value = (0.18, 0.18, 0.18, 1)
+    bsdf.inputs["Roughness"].default_value = 1.0
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.0
+    me.materials.append(mat)
+    ball = bpy.data.objects.new("_灰球", me)
+    scene.collection.objects.link(ball)
+    ball.location = at
+
+    render = scene.render
+    hidden = [(o, o.visible_camera) for o in scene.objects if o != ball and hasattr(o, "visible_camera")]
+    for o, _ in hidden:
+        o.visible_camera = False
+    saved = (render.use_border, render.use_crop_to_border, render.border_min_x, render.border_max_x,
+             render.border_min_y, render.border_max_y, render.filepath, scene.camera)
+    samples = scene.cycles.samples if render.engine == "CYCLES" else None
+    path = os.path.join(folder, "_grey.png")
+    try:
+        render.use_border = True
+        render.use_crop_to_border = True
+        render.border_min_x, render.border_max_x, render.border_min_y, render.border_max_y = box
+        if samples is not None:
+            scene.cycles.samples = min(samples, 64)
+        scene.camera = cam
+        set_still(scene)
+        render.filepath = path
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(path)
+        w, h = img.size
+        px = img.pixels[:]
+        bpy.data.images.remove(img)
+        # the ball's middle in the crop (images count rows from the bottom, as the camera's view does)
+        cx = (c.x - box[0]) / (box[1] - box[0]) * w
+        cy = (c.y - box[2]) / (box[3] - box[2]) * h
+        rad = 0.7 * rx / (box[1] - box[0]) * w
+        total, n = 0.0, 0
+        for y in range(max(0, int(cy - rad)), min(h, int(cy + rad) + 1)):
+            for x in range(max(0, int(cx - rad)), min(w, int(cx + rad) + 1)):
+                if (x - cx) ** 2 + (y - cy) ** 2 <= rad * rad:
+                    i = 4 * (y * w + x)
+                    total += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]
+                    n += 1
+        return round(total / n, 4) if n else None
+    finally:
+        for o, v in hidden:
+            o.visible_camera = v
+        (render.use_border, render.use_crop_to_border, render.border_min_x, render.border_max_x,
+         render.border_min_y, render.border_max_y, render.filepath, scene.camera) = saved
+        if samples is not None:
+            scene.cycles.samples = samples
+        bpy.data.objects.remove(ball)
+        bpy.data.meshes.remove(me)
+        bpy.data.materials.remove(mat)
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def use_gpu(scene):
+    """Cycles on the graphics card, the first kind of device Blender finds; says so, or that it stays on the CPU"""
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+    except KeyError:
+        print("[书房] 没有 Cycles 设置，用 CPU 渲。")
+        return
+    for kind in ("METAL", "OPTIX", "CUDA", "HIP", "ONEAPI"):
+        try:
+            prefs.compute_device_type = kind
+        except TypeError:
+            continue
+        prefs.refresh_devices()
+        gpus = [d for d in prefs.devices if d.type == kind]
+        if gpus:
+            for d in prefs.devices:
+                d.use = d.type == kind
+            scene.cycles.device = "GPU"
+            print(f"[书房] 用显卡渲：{kind}（{', '.join(d.name for d in gpus)}）")
+            return
+    print("[书房] 没找到能用的显卡，用 CPU 渲。")
 
 
 def set_still(scene):

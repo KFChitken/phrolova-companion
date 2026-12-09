@@ -66,6 +66,13 @@ export interface StudyPlate {
     variant: string;
     /** Relative to the .study.json: a picture (still) or a video (a seamless loop) */
     file: string;
+    /**
+     * A small grey picture of the same view (relative to the .study.json): how much of the light at each spot
+     * comes straight from `shareLight`, the light that lights her most there. Her shadow on the stand-ins takes
+     * away just that much. null: worked out from the lamp's distance.
+     */
+    share: string | null;
+    shareLight: string | null;
 }
 
 export interface StudyView {
@@ -85,6 +92,11 @@ export interface StudyVariant {
     hours: [number, number] | null;
     /** The world's colour (ambient light), linear RGB × strength */
     ambient: V3;
+    /**
+     * How bright a mid-grey ball where her chest is looks in this lighting's picture (0..1, as shown); null = not
+     * measured. Her light follows it: the lighting where the ball is brightest lights her fully, a darker one less.
+     */
+    grey: number | null;
 }
 
 export type StudyLightType = "POINT" | "SPOT" | "SUN" | "AREA";
@@ -181,7 +193,8 @@ export function parseStudy(raw: unknown): StudyParse {
                 Array.isArray(h) && h.length === 2 && h.every((x) => typeof x === "number" && Number.isFinite(x))
                     ? [((Math.round(h[0] as number) % 24) + 24) % 24, ((Math.round(h[1] as number) % 24) + 24) % 24]
                     : null;
-            variants.push({ id, name: str(v["name"]) ?? id, hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]) });
+            const grey = typeof v["grey"] === "number" && Number.isFinite(v["grey"]) && v["grey"] > 0 ? Math.min(1, v["grey"]) : null;
+            variants.push({ id, name: str(v["name"]) ?? id, hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey });
         }
     }
 
@@ -200,7 +213,9 @@ export function parseStudy(raw: unknown): StudyParse {
                     if (!isObj(p)) continue;
                     const file = relFile(p["file"]);
                     const variant = str(p["variant"]) ?? variants[0]?.id ?? "default";
-                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file });
+                    const share = relFile(p["share"]);
+                    const shareLight = share ? str(p["shareLight"]) : null;
+                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file, share: shareLight ? share : null, shareLight });
                 }
             }
             if (!plates.length) {
@@ -227,7 +242,7 @@ export function parseStudy(raw: unknown): StudyParse {
     // every lighting a plate names is a variant, even when the file did not list it
     for (const v of views) {
         for (const p of v.plates) {
-            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06] });
+            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06], grey: null });
         }
     }
 
@@ -335,6 +350,17 @@ const inHours = (hours: [number, number], h: number): boolean => (hours[0] <= ho
 /** The lighting for this hour: the first whose hours include it, else one for any time, else the first */
 export function variantFor(variants: StudyVariant[], hour: number): StudyVariant | null {
     return variants.find((v) => v.hours && inHours(v.hours, hour)) ?? variants.find((v) => !v.hours) ?? variants[0] ?? null;
+}
+
+/**
+ * How strongly her lights shine in a lighting, against the brightest of the room's lightings (1): the grey ball's
+ * brightness in its picture over the brightest one's, never below 0.3 so she never vanishes (her brightness
+ * setting still applies on top). 1 when the room did not measure it.
+ */
+export function herLevel(variants: StudyVariant[], variant: StudyVariant | null): number {
+    const top = Math.max(0, ...variants.map((v) => v.grey ?? 0));
+    if (!variant?.grey || top <= 0) return 1;
+    return Math.max(0.3, Math.min(1, variant.grey / top));
 }
 
 /** The lights on in a lighting */

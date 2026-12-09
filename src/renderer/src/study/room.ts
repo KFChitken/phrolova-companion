@@ -7,6 +7,7 @@ import "@babylonjs/core/Layers/layerSceneComponent";
 
 import { Camera } from "@babylonjs/core/Cameras/camera";
 import type { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
+import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import type { Engine } from "@babylonjs/core/Engines/engine";
 import { Layer } from "@babylonjs/core/Layers/layer";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
@@ -21,6 +22,7 @@ import { ShaderLanguage } from "@babylonjs/core/Materials/shaderLanguage";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { UniformBuffer } from "@babylonjs/core/Materials/uniformBuffer";
 import { Effect } from "@babylonjs/core/Materials/effect";
+import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { VideoTexture } from "@babylonjs/core/Materials/Textures/videoTexture";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
@@ -91,9 +93,17 @@ export function createBackdrop(scene: Scene, dir: string): Backdrop {
     let average = new Color3(0.2, 0.2, 0.2);
     const url = (file: string): string => toLocalUrl(dir.replace(/[\\/]+$/, "") + "/" + file);
 
+    // The layer stays over the whole window: its own scale and offset move the quad on the screen (the picture is
+    // still sampled at the screen's place, so a narrower window got black bars), the texture's crop the picture
     const applyFit = (l: Layer): void => {
-        l.scale.set(scale[0], scale[1]);
-        l.offset.set(offset[0], offset[1]);
+        l.scale.set(1, 1);
+        l.offset.set(0, 0);
+        const t = l.texture;
+        if (!(t instanceof Texture)) return;
+        t.uScale = scale[0];
+        t.vScale = scale[1];
+        t.uOffset = offset[0];
+        t.vOffset = offset[1];
     };
 
     /** Average colour of an image or a video frame (a 16×9 copy) */
@@ -258,9 +268,18 @@ class ShadowCatcherPlugin extends MaterialPluginBase {
     /** per capsule: (end a, radius), (end b, 0), in app space */
     capsules = new Float32Array(MAX_CAPSULES * 8);
     capsuleCount = 0;
+    /** The room's share map for the key lamp (see `setShareMap`), and the picture's fit to the window */
+    shareMap: Texture | null = null;
+    fit: [number, number, number, number] = [1, 1, 0, 0];
 
     constructor(material: Material) {
-        super(material, "StudyShadowCatcher", 300, { CUSTOMUSERLIGHTING: false }, true, true);
+        super(material, "StudyShadowCatcher", 300, { CUSTOMUSERLIGHTING: false, SC_SHAREMAP: false }, true, true);
+    }
+
+    setShareMap(t: Texture | null): void {
+        const had = !!this.shareMap;
+        this.shareMap = t;
+        if (had !== !!t) this.markAllDefinesAsDirty();
     }
 
     override getClassName(): string {
@@ -273,6 +292,23 @@ class ShadowCatcherPlugin extends MaterialPluginBase {
 
     override prepareDefines(defines: MaterialDefines): void {
         defines["CUSTOMUSERLIGHTING"] = true;
+        defines["SC_SHAREMAP"] = !!this.shareMap;
+    }
+
+    override isReadyForSubMesh(): boolean {
+        return !this.shareMap || this.shareMap.isReady();
+    }
+
+    override getSamplers(samplers: string[]): void {
+        samplers.push("scShareMap");
+    }
+
+    override getActiveTextures(active: BaseTexture[]): void {
+        if (this.shareMap) active.push(this.shareMap);
+    }
+
+    override hasTexture(t: BaseTexture): boolean {
+        return t === this.shareMap;
     }
 
     override getUniforms(): { ubo: { name: string; size: number; type: string; arraySize?: number }[]; fragment: string } {
@@ -283,13 +319,15 @@ class ShadowCatcherPlugin extends MaterialPluginBase {
                 { name: "scLight", size: 4, type: "vec4" }, // x soft edge, y energy, z the other lamps, w strength
                 { name: "scTint", size: 4, type: "vec4" }, // rgb the shadow's colour, w how many capsules
                 { name: "scContact", size: 4, type: "vec4" }, // x how dark her contact shadow is
+                { name: "scMap", size: 4, type: "vec4" }, // the picture's fit: xy scale, zw offset
+                { name: "scView", size: 4, type: "vec4" }, // xy 1 / the drawing size in pixels
                 { name: "scCaps", size: 4, type: "vec4", arraySize: MAX_CAPSULES * 2 }
             ],
-            fragment: `uniform vec4 scLamp;\nuniform vec4 scDir;\nuniform vec4 scLight;\nuniform vec4 scTint;\nuniform vec4 scContact;\nuniform vec4 scCaps[${MAX_CAPSULES * 2}];\n`
+            fragment: `uniform vec4 scLamp;\nuniform vec4 scDir;\nuniform vec4 scLight;\nuniform vec4 scTint;\nuniform vec4 scContact;\nuniform vec4 scMap;\nuniform vec4 scView;\nuniform vec4 scCaps[${MAX_CAPSULES * 2}];\n`
         };
     }
 
-    override bindForSubMesh(uniformBuffer: UniformBuffer): void {
+    override bindForSubMesh(uniformBuffer: UniformBuffer, _scene: Scene, engine: AbstractEngine): void {
         const l = this.lamp;
         // no lamp: nothing to darken
         const strength = l ? this.strength : 0;
@@ -301,6 +339,9 @@ class ShadowCatcherPlugin extends MaterialPluginBase {
         uniformBuffer.updateFloat4("scTint", this.tint.r, this.tint.g, this.tint.b, this.capsuleCount);
         uniformBuffer.updateFloat4("scContact", this.contact * (this.strength > 0 || l ? 1 : 0), 0, 0, 0);
         uniformBuffer.updateFloatArray("scCaps", this.capsules);
+        uniformBuffer.updateFloat4("scMap", this.fit[0], this.fit[1], this.fit[2], this.fit[3]);
+        uniformBuffer.updateFloat4("scView", 1 / Math.max(1, engine.getRenderWidth()), 1 / Math.max(1, engine.getRenderHeight()), 0, 0);
+        if (this.shareMap) uniformBuffer.setTexture("scShareMap", this.shareMap);
     }
 
     // called from the base constructor (before the fields are set): fixed code only
@@ -309,6 +350,9 @@ class ShadowCatcherPlugin extends MaterialPluginBase {
         return {
             // every light's shadow passes through here: keep the darkest (only the key lamp casts one)
             CUSTOM_FRAGMENT_DEFINITIONS: `
+#ifdef SC_SHAREMAP
+uniform sampler2D scShareMap;
+#endif
 float scShadow = 1.0;
 vec3 computeCustomDiffuseLighting(lightingInfo info, vec3 diffuseBase, float shadow) {
     scShadow = min(scShadow, shadow);
@@ -355,7 +399,12 @@ float scContactShadow(vec3 p, vec3 n) {
 }
 `,
             CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR: `
+#ifdef SC_SHAREMAP
+// the room's own answer, rendered with it: this pixel of the picture, how much of its light the lamp gave directly
+float scShare = texture2D(scShareMap, gl_FragCoord.xy * scView.xy * scMap.xy + scMap.zw).r;
+#else
 float scShare = scLampShare(vPositionW, normalW);
+#endif
 float scDirect = scLight.w * (1.0 - clamp(scShadow, 0.0, 1.0)) * scShare;
 // the contact shadow takes away bounced light: less of it where the lamp does most of the lighting
 float scNear = scContact.x * scContactShadow(vPositionW, normalW) * (1.0 - 0.5 * scShare);
@@ -371,6 +420,13 @@ export interface ShadowCatchers {
     setLamp(lamp: ShadowLamp | null): void;
     /** her body parts as capsules (see `herCapsules`), each frame */
     setCapsules(data: Float32Array, count: number): void;
+    /**
+     * The room's share map for the lamp her shadow comes from (a picture the size of the room's, from
+     * study_export.py), or null to work it out from the lamp's distance instead
+     */
+    setShareMap(url: string | null): void;
+    /** How the room's picture is fitted to the window (as the backdrop is) */
+    setFit(scale: [number, number], offset: [number, number]): void;
     readonly material: StandardMaterial;
 }
 
@@ -412,6 +468,35 @@ export function setupProxies(scene: Scene, meshes: AbstractMesh[], shadowStrengt
         setCapsules(data, count) {
             plugin.capsules.set(data.subarray(0, MAX_CAPSULES * 8));
             plugin.capsuleCount = Math.min(count, MAX_CAPSULES);
+        },
+        setShareMap(url) {
+            if ((plugin.shareMap?.url ?? null) === url) return;
+            const old = plugin.shareMap;
+            if (!url) {
+                plugin.setShareMap(null);
+                old?.dispose();
+                return;
+            }
+            // keep the old one until the new one is there
+            const t: Texture = new Texture(url, scene, {
+                noMipmap: true,
+                invertY: true,
+                samplingMode: Texture.BILINEAR_SAMPLINGMODE,
+                onLoad: () => {
+                    plugin.setShareMap(t);
+                    old?.dispose();
+                },
+                onError: () => {
+                    t.dispose();
+                    plugin.setShareMap(null);
+                    old?.dispose();
+                }
+            });
+            t.wrapU = Texture.CLAMP_ADDRESSMODE;
+            t.wrapV = Texture.CLAMP_ADDRESSMODE;
+        },
+        setFit(scale, offset) {
+            plugin.fit = [scale[0], scale[1], offset[0], offset[1]];
         }
     };
 }
