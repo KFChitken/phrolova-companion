@@ -1,7 +1,9 @@
 // Pictures and a short video of her in a study, for checking how she looks at her desk.
-//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--clip write:9,tea:16] [--only 写谱子,…] [--hands]
+//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--clip write:9,tea:16] [--only 写谱子,…] [--hands] [--mini]
 // --hands adds a close-up of her hands (without the room) after each still where her hands do something.
 // --clip: what she does in the video, one after another (activity:seconds); default write:9,tea:16. --only - skips the stills.
+// The video comes with 书房-声音.json: what the room and she sounded like, on the video's clock (seconds from its
+// first frame), for putting the sounds under it. --mini: pictures of the corner window (studying, you away).
 // Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched). On Linux
 // without a display it re-runs itself under xvfb-run at 1600×900. The video needs ffmpeg.
 import { spawnSync } from "node:child_process";
@@ -39,6 +41,9 @@ const only = (flag("--only") ?? "").split(",").filter(Boolean);
 const handsAt = args.indexOf("--hands");
 const hands = handsAt >= 0;
 if (hands) args.splice(handsAt, 1);
+const miniAt = args.indexOf("--mini");
+const miniShots = miniAt >= 0;
+if (miniShots) args.splice(miniAt, 1);
 const [model, study, outDir] = args.map((a) => resolve(a));
 if (!model || !study || !outDir) {
     console.error("usage: node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质,…] [--video 秒] [--only 写谱子,…]");
@@ -234,6 +239,7 @@ try {
         mkdirSync(frames, { recursive: true });
         await page.evaluate(([a, n]) => window.__study.start(a, n), clip[0]);
         await step(60);
+        const t0 = await page.evaluate(() => window.__study.herClock());
         let next = 1;
         const fps = 30;
         for (let f = 0; f < videoSeconds * fps; f++) {
@@ -246,6 +252,24 @@ try {
             await page.screenshot({ path: join(frames, `f${String(f).padStart(5, "0")}.png`), timeout: 180_000 });
             if (f % 30 === 0) console.log(`  frame ${f} / ${videoSeconds * fps}`);
         }
+        // what was heard, on the video's clock
+        const heard = await page.evaluate(() => ({ log: window.__study.sound.log ?? [], sounds: window.__study.scene.sounds, levels: window.__study.prefs() }));
+        const t1 = t0 + videoSeconds;
+        const room = [...heard.log].reverse().find((e) => e.kind === "room" && e.t <= t0) ?? { levels: {} };
+        writeFileSync(
+            join(outDir, "书房-声音.json"),
+            JSON.stringify(
+                {
+                    seconds: videoSeconds,
+                    dir: dirname(study),
+                    sounds: heard.sounds,
+                    room: room.levels,
+                    events: heard.log.filter((e) => e.t >= t0 && e.t <= t1 && e.kind !== "room").map((e) => ({ ...e, t: +(e.t - t0).toFixed(3) }))
+                },
+                null,
+                1
+            )
+        );
         const out = join(outDir, "书房.mp4");
         const r = spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", String(fps), "-i", join(frames, "f%05d.png"), "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-movflags", "+faststart", out], { stdio: "inherit" });
         if (r.status === 0) console.log(`  ${basename(out)}`);
@@ -254,6 +278,45 @@ try {
             cpSync(frames, join(outDir, "frames"), { recursive: true });
             console.log(`  ffmpeg failed; the frames are in ${join(outDir, "frames")}`);
         }
+    }
+    // the corner window: studying, you go to another desktop; she keeps working at her desk in the corner
+    if (miniShots) {
+        await page.evaluate(() => window.__study.freeze(false));
+        await page.locator("#timer-btn").click();
+        await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 20_000 });
+        const opened = app.waitForEvent("window", { timeout: 60_000 });
+        await hooks("h.home.away()");
+        const mini = await opened;
+        mini.on("console", (m) => (m.type() === "error" ? console.log(`  [mini] ${m.text()}`) : undefined));
+        await mini.waitForFunction(() => !!window.__study, null, { timeout: 300_000 });
+        await sleep(2000);
+        await mini.evaluate(() => window.__study.freeze(true));
+        const ministep = (n, dt) =>
+            mini.evaluate(
+                async ([k, d]) => {
+                    for (let i = 0; i < k; i++) {
+                        window.__study.step(d);
+                        await new Promise((r) => requestAnimationFrame(() => r()));
+                    }
+                },
+                [n, dt]
+            );
+        for (const [a, label] of [
+            ["write", "小窗-写谱子"],
+            ["read", "小窗-看书"]
+        ]) {
+            await mini.evaluate(([act]) => window.__study.start(act, 60), [a]);
+            await ministep(40, 0.15);
+            await ministep(30, 1 / 30);
+            await mini.screenshot({ path: join(outDir, `${label}.png`), omitBackground: true, timeout: 180_000 });
+            console.log(`  ${label}.png`);
+        }
+        // the buttons, as when the mouse is over it
+        await mini.evaluate(() => {
+            document.getElementById("mini-buttons").style.opacity = "1";
+        });
+        await mini.screenshot({ path: join(outDir, "小窗-鼠标移上去.png"), omitBackground: true, timeout: 180_000 });
+        console.log("  小窗-鼠标移上去.png");
     }
 } finally {
     await app.close().catch(() => undefined);

@@ -89,7 +89,24 @@ export interface DeskPose {
     book: Held;
     /** Her pen: 0 on the desk, 1 in her right hand */
     pen: number;
+    /** What can be heard of what she does */
+    sound: DeskSound;
 }
+
+/**
+ * What can be heard of what she does, 0..1 each: her pen moving on the page; a page turning over (rises from 0 to 1
+ * as it goes); how far the cup and the book are off the desk; sipping; a fingertip coming down on the desk (1 as it
+ * lands)
+ */
+export interface DeskSound {
+    pen: number;
+    page: number;
+    cup: number;
+    book: number;
+    sip: number;
+    tap: number;
+}
+export const QUIET: DeskSound = { pen: 0, page: 0, cup: 0, book: 0, sip: 0, tap: 0 };
 
 /**
  * Something in her hands: 0 on the desk, 1 held; where it is and how it is turned (her space) from how it lies on the
@@ -148,7 +165,9 @@ export function mixPose(a: DeskPose, b: DeskPose, t: number): DeskPose {
         eyes: lerp(a.eyes, b.eyes, t),
         cup: mixHeld(a.cup, b.cup, t),
         book: mixHeld(a.book, b.book, t),
-        pen: t < 0.5 ? a.pen : b.pen
+        pen: t < 0.5 ? a.pen : b.pen,
+        // the one being left goes quiet, but what is still off the desk keeps its place until it is down
+        sound: { ...QUIET, cup: lerp(a.sound.cup, b.sound.cup, t), book: lerp(a.sound.book, b.sound.book, t), ...(t < 0.5 ? {} : { pen: b.sound.pen, page: b.sound.page, sip: b.sound.sip, tap: b.sound.tap }) }
     };
 }
 
@@ -799,7 +818,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         eyes: 0,
         cup: { held: 0, at: cupHome, turn: Quaternion.Identity(), grip: { R: 0, L: 0 } },
         book: { held: 0, at: bookHome, turn: Quaternion.Identity(), grip: { R: 0, L: 0 } },
-        pen: 0
+        pen: 0,
+        sound: { ...QUIET }
     });
     /** The cup hand is the one on its side; it holds the cup from the outside */
     const cupSide: "R" | "L" = cupHome.x <= 0 ? "R" : "L";
@@ -891,7 +911,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const PEN_ON_PAPER = 0.11;
     // writing: lines across the page, left to right as she sees it (her left is +X), moving down the page
     const writeAt = D.add(V(-0.55 * s, 0, 1.25 * s));
-    const stroke = (t: number): { at: Vector3; pause: number } => {
+    const stroke = (t: number): { at: Vector3; pause: number; down: number } => {
         // every ~20 s she stops for a moment and thinks
         const cycle = t % 21;
         const pause = seg(cycle, 15.5, 16.2) * (1 - seg(cycle, 17.8, 18.5));
@@ -902,7 +922,9 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const across = u < 0.88 ? lerp(1.1, -1.5, u / 0.88) : lerp(-1.5, 1.1, ease((u - 0.88) / 0.12));
         const lift = (u < 0.88 ? 0.05 * Math.max(0, Math.sin(w * 7.1)) : 0.28 * Math.sin(((u - 0.88) / 0.12) * Math.PI)) + 0.45 * pause;
         const wiggle = 0.035 * Math.sin(w * 23) + 0.02 * Math.sin(w * 31 + 1);
-        return { at: writeAt.add(V((across + wiggle) * s, (lift + 0.025 * Math.sin(w * 17)) * s, (line * 0.24 + 0.03 * Math.sin(w * 11)) * s)), pause };
+        // the pen is on the page (and moving) while it writes along a line, off it between words and lines
+        const down = u < 0.88 ? clamp(1 - lift / 0.025, 0, 1) * (1 - clamp(pause * 3, 0, 1)) : 0;
+        return { at: writeAt.add(V((across + wiggle) * s, (lift + 0.025 * Math.sin(w * 17)) * s, (line * 0.24 + 0.03 * Math.sin(w * 11)) * s)), pause, down };
     };
 
     const head0 = posed(headRest, bendOf(base()));
@@ -972,6 +994,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         };
         p.L = mixHand(p.L, leftHand, seg(t, 0.6, 2.0) * (1 - seg(t, T - 2, T - 0.6)));
         p.pen = t > 1.1 && t < T - 1.1 ? 1 : 0;
+        p.sound.pen = t > 2.3 ? sw.down * into * into : 0;
         const k = into;
         p.lean = lerp(p.lean, -0.24, k);
         p.lean2 = lerp(p.lean2, -0.08, k);
@@ -1009,6 +1032,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         handR.at = handR.at.subtract(f.x.scale(Math.sin(Math.PI * turn) * 0.9 * L));
         p.R = mixHand(p.R, handR, both);
         p.book = { held: t > 1.3 && t < T - 1.4 ? 1 : 0, at: bookAt, turn: f.turn, grip: { L: reachL, R: both * (1 - turn) } };
+        p.sound.book = lift;
+        p.sound.page = both > 0.5 && page >= 13 ? sweep : 0;
         p.lean = lerp(p.lean, -0.05, lift);
         p.head = mixV(p.head, V(-0.3, 0.04 * Math.sin(t * 0.9), 0.04), lift);
         p.neck = mixV(p.neck, V(-0.1, 0, 0), lift);
@@ -1053,6 +1078,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const grip = { R: 0, L: 0 };
         grip[cupSide] = reachK;
         p.cup = { held: t > 1.4 && t < T - 4.6 ? 1 : 0, at, turn: held.turn, grip };
+        p.sound.cup = lifted;
+        p.sound.sip = sip;
         return p;
     };
 
@@ -1132,6 +1159,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const finger = which === 3 ? 2 : which === 2 ? 3 : which + 1;
         curl[finger] = lerp(SHAPE.relaxed[finger]!, 0.05, (1 - hit) * 0.8);
         p.R = { ...p.R, at: p.R.at.add(V(0, 0.12 * s * (1 - hit) * k, 0)), curl: mixCurl(SHAPE.relaxed, curl, k) };
+        p.sound.tap = hit * (k > 0.9 ? 1 : 0);
         p.head = mixV(p.head, V(-0.1 - 0.04 * hit, 0.1, 0.06 * Math.sin(t * 0.8)), k);
         return p;
     };

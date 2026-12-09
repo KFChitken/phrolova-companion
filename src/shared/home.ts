@@ -29,7 +29,32 @@ export interface HomeSettings {
     motionFolder: string | null;
     /** Folder with piano pieces she plays at the piano (picked at random); null = no music */
     musicFolder: string | null;
+    /** The study: her corner window while you study on another desktop (on, where it was put) */
+    studyCorner: boolean;
+    studyCornerBounds: CornerBounds | null;
+    /** The study's sounds: the room's own (rain, the clock…), hers (pen, pages, cup) and your music, 0..1 each */
+    studySounds: StudySoundLevels;
+    /** Folder with music to play quietly in the study; null = none */
+    studyMusicFolder: string | null;
 }
+
+export interface CornerBounds {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+export interface StudySoundLevels {
+    on: boolean;
+    room: number;
+    her: number;
+    music: number;
+    /** Your music plays (when there is a folder) */
+    musicOn: boolean;
+}
+
+export const DEFAULT_STUDY_SOUNDS: StudySoundLevels = { on: true, room: 0.6, her: 0.7, music: 0.35, musicOn: true };
 
 export const DEFAULT_HOME: HomeSettings = {
     rooms: [],
@@ -40,7 +65,11 @@ export const DEFAULT_HOME: HomeSettings = {
     quality: "standard",
     fps: 60,
     motionFolder: null,
-    musicFolder: null
+    musicFolder: null,
+    studyCorner: true,
+    studyCornerBounds: null,
+    studySounds: DEFAULT_STUDY_SOUNDS,
+    studyMusicFolder: null
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -72,9 +101,39 @@ export function normalizeHome(raw: unknown): HomeSettings {
         quality: r["quality"] === "high" ? "high" : "standard",
         fps: num(r["fps"], 60) <= 30 ? 30 : 60,
         motionFolder: str(r["motionFolder"]),
-        musicFolder: str(r["musicFolder"])
+        musicFolder: str(r["musicFolder"]),
+        studyCorner: r["studyCorner"] !== false,
+        studyCornerBounds: cornerBounds(r["studyCornerBounds"]),
+        studySounds: soundLevels(r["studySounds"]),
+        studyMusicFolder: str(r["studyMusicFolder"])
     };
 }
+
+function cornerBounds(v: unknown): CornerBounds | null {
+    if (!isObj(v)) return null;
+    const x = num(v["x"], NaN);
+    const y = num(v["y"], NaN);
+    const width = num(v["width"], NaN, CORNER_MIN[0], CORNER_MAX[0]);
+    const height = num(v["height"], NaN, CORNER_MIN[1], CORNER_MAX[1]);
+    return [x, y, width, height].every(Number.isFinite) ? { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) } : null;
+}
+
+function soundLevels(v: unknown): StudySoundLevels {
+    const r = isObj(v) ? v : {};
+    const d = DEFAULT_STUDY_SOUNDS;
+    return {
+        on: r["on"] !== false,
+        room: num(r["room"], d.room, 0, 1),
+        her: num(r["her"], d.her, 0, 1),
+        music: num(r["music"], d.music, 0, 1),
+        musicOn: r["musicOn"] !== false
+    };
+}
+
+/** The corner window: 4:3, from small to about a quarter of a laptop screen */
+export const CORNER_SIZE: [number, number] = [320, 240];
+export const CORNER_MIN: [number, number] = [200, 150];
+export const CORNER_MAX: [number, number] = [720, 540];
 
 /** Room and furniture files the home can load */
 export const ROOM_FILE = /\.(pmx|glb|gltf)$/i;

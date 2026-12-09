@@ -267,6 +267,9 @@ const home = {
     menu: (which: "wardrobe" | "rooms"): void => ipcRenderer.send("home:menu", which),
     /** She has walked out of the door: close the home */
     left: (): void => ipcRenderer.send("home:left"),
+    /** The corner window: back to the study (its desktop) / not this time (until you are back in the study) */
+    miniBack: (): void => ipcRenderer.send("home:mini-back"),
+    miniClose: (): void => ipcRenderer.send("home:mini-close"),
     /** 出门 (from a menu): walk her to the door */
     onLeave: (cb: () => void): void => {
         ipcRenderer.on("home:leave", () => cb());

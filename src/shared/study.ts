@@ -97,6 +97,8 @@ export interface StudyVariant {
      * measured. Her light follows it: the lighting where the ball is brightest lights her fully, a darker one less.
      */
     grey: number | null;
+    /** How loud each of the room's sounds is in this lighting (a `sounds.room` id → 0..1); missing = silent */
+    sounds: Record<string, number>;
 }
 
 export type StudyLightType = "POINT" | "SPOT" | "SUN" | "AREA";
@@ -136,6 +138,29 @@ export interface StudyScene {
     props: string | null;
     /** Height of the floor (Blender z, metres) */
     floor: number;
+    /** What the room sounds like, and the sounds of what she does; null = a quiet room */
+    sounds: StudySounds | null;
+}
+
+// ---------- sounds ----------
+
+/**
+ * The sounds of what she does at her desk: the pen on the paper (a recording of writing, played while her pen moves
+ * on the page), a page turned, the cup lifted off its saucer and put back, a sip, her fingers tapping the desk, the
+ * book taken up and laid down, the clock striking the hour (one stroke of its bell: it is struck as many times as
+ * the hour)
+ */
+export const HER_SOUNDS = ["pen", "page", "cupUp", "cupDown", "sip", "tap", "bookUp", "bookDown", "chime"] as const;
+export type HerSound = (typeof HER_SOUNDS)[number];
+
+export interface StudySounds {
+    /**
+     * The room's own sounds, looped (rain on the window, the clock ticking, the sea…): files relative to the
+     * .study.json and how loud each is at most (0..1). Each lighting says how much of each it has.
+     */
+    room: Record<string, { file: string; gain: number }>;
+    /** Hers: one or more recordings of each (one is picked at random); none of one = it makes no sound */
+    her: Partial<Record<HerSound, string[]>>;
 }
 
 /** The names her spots go by (an empty called 座位 or seat …) */
@@ -194,7 +219,9 @@ export function parseStudy(raw: unknown): StudyParse {
                     ? [((Math.round(h[0] as number) % 24) + 24) % 24, ((Math.round(h[1] as number) % 24) + 24) % 24]
                     : null;
             const grey = typeof v["grey"] === "number" && Number.isFinite(v["grey"]) && v["grey"] > 0 ? Math.min(1, v["grey"]) : null;
-            variants.push({ id, name: str(v["name"]) ?? id, hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey });
+            const sounds: Record<string, number> = {};
+            if (isObj(v["sounds"])) for (const [k, x] of Object.entries(v["sounds"])) if (typeof x === "number" && Number.isFinite(x) && x > 0) sounds[k] = Math.min(1, x);
+            variants.push({ id, name: str(v["name"]) ?? id, hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds });
         }
     }
 
@@ -242,7 +269,7 @@ export function parseStudy(raw: unknown): StudyParse {
     // every lighting a plate names is a variant, even when the file did not list it
     for (const v of views) {
         for (const p of v.plates) {
-            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06], grey: null });
+            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06], grey: null, sounds: {} });
         }
     }
 
@@ -288,10 +315,46 @@ export function parseStudy(raw: unknown): StudyParse {
             anchors,
             proxies: relFile(raw["proxies"]),
             props: relFile(raw["props"]),
-            floor: num(raw["floor"], 0)
+            floor: num(raw["floor"], 0),
+            sounds: parseSounds(raw["sounds"], warnings)
         },
         warnings
     };
+}
+
+function parseSounds(raw: unknown, warnings: string[]): StudySounds | null {
+    if (!isObj(raw)) return null;
+    const room: StudySounds["room"] = {};
+    if (isObj(raw["room"])) {
+        for (const [id, v] of Object.entries(raw["room"])) {
+            const file = relFile(isObj(v) ? v["file"] : v);
+            if (!file) {
+                warnings.push(`房间的声音「${id}」没有文件，跳过了。`);
+                continue;
+            }
+            room[id] = { file, gain: isObj(v) ? num(v["gain"], 1, 0, 1) : 1 };
+        }
+    }
+    const her: StudySounds["her"] = {};
+    if (isObj(raw["her"])) {
+        for (const kind of HER_SOUNDS) {
+            const v = raw["her"][kind];
+            const files = (Array.isArray(v) ? v : [v]).map(relFile).filter((f): f is string => !!f);
+            if (files.length) her[kind] = files;
+        }
+    }
+    return Object.keys(room).length || Object.keys(her).length ? { room, her } : null;
+}
+
+/** How loud each of the room's sounds is in a lighting (its own level × the lighting's), only the ones it has */
+export function roomSoundLevels(sounds: StudySounds | null, variant: StudyVariant | null): Record<string, number> {
+    const out: Record<string, number> = {};
+    if (!sounds || !variant) return out;
+    for (const [id, level] of Object.entries(variant.sounds)) {
+        const s = sounds.room[id];
+        if (s && level > 0 && s.gain > 0) out[id] = level * s.gain;
+    }
+    return out;
 }
 
 // ---------- cameras ----------
@@ -341,6 +404,62 @@ export function coverFit(plateW: number, plateH: number, viewW: number, viewH: n
     }
     const sy = plate / view;
     return { scale: [1, sy], offset: [0, (1 - sy) / 2], fov: 2 * Math.atan(Math.tan(vfov / 2) * sy) };
+}
+
+/** Where a point (app space) is in a view's picture: u from its left, v from its bottom (0..1); null = behind it */
+export function plateUv(view: Pick<StudyView, "camera" | "width" | "height">, p: V3): [number, number] | null {
+    const cam = cameraPose(view.camera);
+    const d = sub(p, cam.pos);
+    const z = dot(d, cam.forward);
+    if (z <= 1e-6) return null;
+    // the app's space is left-handed: right = up × forward
+    const u = cam.up;
+    const f = cam.forward;
+    const right: V3 = [u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]];
+    const t = Math.tan(verticalFov(view.camera, view.width, view.height) / 2);
+    const aspect = view.width / view.height;
+    return [(dot(d, right) / (z * t * aspect) + 1) / 2, (dot(d, cam.up) / (z * t) + 1) / 2];
+}
+
+export interface CropFit extends CoverFit {
+    /** The view of the whole picture squeezed onto the part shown: clip x' = sx·x + tx·w, y' = sy·y + ty·w */
+    clip: [number, number, number, number];
+}
+
+/**
+ * A window showing part of the picture (the corner window: her and her desk): `height` of the picture's height
+ * round `center` (u, v), as wide as the window's shape needs, moved (never shrunk below the window's shape) to
+ * stay inside the picture. The 3D camera keeps the picture's own field of view and is cropped with it.
+ */
+export function cropFit(plateW: number, plateH: number, viewW: number, viewH: number, vfov: number, center: [number, number], height: number): CropFit {
+    const plate = plateW / plateH;
+    const view = Math.max(1e-6, viewW) / Math.max(1e-6, viewH);
+    let h = Math.min(1, Math.max(0.05, height));
+    let w = (h * view) / plate;
+    if (w > 1) {
+        h /= w;
+        w = 1;
+    }
+    const u0 = Math.min(1 - w, Math.max(0, center[0] - w / 2));
+    const v0 = Math.min(1 - h, Math.max(0, center[1] - h / 2));
+    return { scale: [w, h], offset: [u0, v0], fov: vfov, clip: [1 / w, 1 / h, -(2 * u0 + w - 1) / w, -(2 * v0 + h - 1) / h] };
+}
+
+/**
+ * The corner window's part of the picture: from the floor under her seat to a little above her head (about 85 cm
+ * above the seat), with some room round it, centred on her
+ */
+export function cornerCrop(view: Pick<StudyView, "camera" | "width" | "height">, seat: V3, floorY: number): { center: [number, number]; height: number } {
+    const U = METERS_TO_MMD;
+    const head = plateUv(view, [seat[0], seat[1] + 0.85 * U, seat[2]]);
+    const floor = plateUv(view, [seat[0], floorY, seat[2]]);
+    const chest = plateUv(view, [seat[0], seat[1] + 0.4 * U, seat[2]]);
+    if (!head || !floor || !chest) return { center: [0.5, 0.5], height: 1 };
+    // what is out of the picture anyway does not count
+    const top = Math.min(1, head[1]);
+    const bottom = Math.max(0, floor[1]);
+    const span = Math.max(0.05, top - bottom);
+    return { center: [chest[0], (top + bottom) / 2 + span * 0.05], height: span * 1.3 };
 }
 
 // ---------- lighting ----------
