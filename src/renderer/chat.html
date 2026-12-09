@@ -168,6 +168,10 @@
       .times { display: flex; gap: 6px; }
       #for-you { flex: 1; }
       .outing-state { font-size: 12.5px; }
+      .act-entry .what { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12.5px; }
+      .act-entry .when { font: 12px/1.4 var(--mono); color: var(--dim); white-space: nowrap; }
+      .act-entry.failed .what { color: var(--dim); }
+      .act-entry .why { display: block; font-size: 11.5px; color: var(--dim); }
       .outing-state .share { display: block; margin-top: 2px; color: var(--accent); }
       .row .actions { display: flex; gap: 6px; flex-wrap: wrap; }
       .me { display: flex; align-items: center; gap: 12px; }
@@ -462,10 +466,13 @@
             <textarea class="field never" id="never-sites" rows="5" spellcheck="false"></textarea>
           </div>
         </div>
-        <div class="footnote">无痕窗口、通话和会议网站一律不看不听。她只读，不切歌、不点网页；只有你让她看、或开着「陪你看」时才截图，截图看完就丢。</div>
+        <div class="footnote">无痕窗口、通话和会议网站一律不看不听。这里她只读；放歌、切歌、打开网页在「她的权利」→「她能动手的」里另外开。只有你让她看、或开着「陪你看」时才截图，截图看完就丢。</div>
 
         <div class="section-title">今天发给 Claude 的</div>
         <div class="group" id="sent-list"></div>
+
+        <div class="section-title">今天她动过的手</div>
+        <div class="group" id="eyes-acts"></div>
       </div>
     </section>
 
@@ -616,6 +623,82 @@
             <button class="btn" id="open-eyes">打开…</button>
           </div>
         </div>
+
+        <div class="section-title">她能动手的</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">放歌<span class="note">用这台 Mac 上的 Spotify 桌面版：你让她放歌、暂停、切歌、调音量时她直接做。第一次会弹「允许控制 Spotify」。</span></div>
+            <label class="switch"><input type="checkbox" id="act-music" /><span></span></label>
+          </div>
+          <div class="row sub act-music">
+            <div class="label">她想自己放歌时<span class="note" id="act-own-note"></span></div>
+            <select class="field" id="act-own"></select>
+          </div>
+          <div class="row sub act-music">
+            <div class="label">Spotify 音量最多<span class="note">她调大不会超过这个；调小随时可以</span></div>
+            <select class="field" id="act-max-volume"></select>
+          </div>
+          <div class="row sub act-music">
+            <div class="label">找你没听过的歌<span class="note">把她写的歌名发给苹果的公开音乐搜索和 song.link（都免费、不用账号）换成 Spotify 链接；找不到就打开 Spotify 的搜索页，你点一下就能放。</span></div>
+            <label class="switch"><input type="checkbox" id="act-find" /><span></span></label>
+          </div>
+          <div class="row sub act-music">
+            <div class="label">记住我们听过的歌<span class="note" id="act-songs-note"></span></div>
+            <label class="switch"><input type="checkbox" id="act-library" /><span></span></label>
+          </div>
+          <div class="row sub act-music" id="act-songs-row">
+            <div class="label small dim" id="act-top"></div>
+            <button class="btn" id="act-clear-songs">清空</button>
+          </div>
+          <div class="row sub act-music">
+            <div class="label">你的歌单<span class="note">贴 Spotify 歌单（或专辑）的链接，标一个心情：安静、学习、睡前……她按心情放。</span></div>
+          </div>
+          <div id="act-playlists" class="act-music"></div>
+          <div class="row sub act-music">
+            <input class="field" id="pl-mood" type="text" placeholder="心情" maxlength="20" style="width: 72px" />
+            <input class="field" id="pl-link" type="text" placeholder="https://open.spotify.com/playlist/…" spellcheck="false" style="flex: 1" />
+            <button class="btn" id="pl-add">添加</button>
+          </div>
+          <div class="row">
+            <div class="label">调电脑的音量<span class="note">Mac 本身的音量，她调大不会超过这个</span></div>
+            <select class="field" id="act-system-volume"></select>
+          </div>
+          <div class="row">
+            <div class="label">打开网页<span class="note">在你的浏览器里打开；「永远不看」里的网站不开。</span></div>
+            <label class="switch"><input type="checkbox" id="act-links" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">打开 App<span class="note">只开下面这些（用顿号或逗号隔开）；想开别的，她会发通知问你。终端、系统设置、密码类的 App 永远不开。</span></div>
+            <label class="switch"><input type="checkbox" id="act-apps-on" /><span></span></label>
+          </div>
+          <div class="row sub" id="act-apps-row">
+            <input class="field" id="act-apps" type="text" spellcheck="false" style="flex: 1" />
+          </div>
+          <div class="row">
+            <div class="label">勿扰模式<span class="note">macOS 不让别的程序直接开勿扰：在「快捷指令」App 里新建一个快捷指令，加上「设定专注模式 → 勿扰 → 打开」，起个名字填在左边；关的那个填右边。空着她就不碰。</span></div>
+          </div>
+          <div class="row sub">
+            <input class="field" id="act-dnd-on" type="text" placeholder="打开勿扰的快捷指令" spellcheck="false" style="flex: 1" />
+            <input class="field" id="act-dnd-off" type="text" placeholder="关掉勿扰的快捷指令" spellcheck="false" style="flex: 1" />
+          </div>
+          <div class="row">
+            <div class="label">她记下的提醒也加进「提醒事项」<span class="note">这样你的 iPhone 到点也会响。第一次会弹「允许控制提醒事项」。</span></div>
+            <label class="switch"><input type="checkbox" id="act-reminders" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">让她往日历里加事<span class="note">你让她记进日历时用。第一次会弹「允许控制日历」。</span></div>
+            <label class="switch"><input type="checkbox" id="act-calendar" /><span></span></label>
+          </div>
+          <div class="row sub" id="act-cal-row">
+            <div class="label">加到哪个日历<span class="note">空着 = 第一个能写的</span></div>
+            <input class="field" id="act-cal-name" type="text" spellcheck="false" style="width: 140px" />
+          </div>
+          <div class="row">
+            <div class="label">今天她动过的手<span class="note" id="act-today-note">还没有</span></div>
+          </div>
+          <div id="act-log"></div>
+        </div>
+        <div class="footnote">她只能做这里列出的事，每一样都是写死的；付钱、输入或读取密码、改系统设置、装删软件、删文件、替你发消息，她都做不了。她动手时头上会冒一个小音符或小手。她主动开口（不是在回你）时，只会按「她想自己放歌时」的规矩放歌，别的都不做。</div>
 
         <div class="section-title">她的脾气</div>
         <div class="group">

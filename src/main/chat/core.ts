@@ -37,7 +37,7 @@ export interface CoreDeps {
      * Lines about her life beside you for the <context> block (focus time, tonight's bedtime, her promises, what she
      * means to tell you). `cue` is why she speaks first, or null when you wrote to her.
      */
-    lifeContext?: (cue: ProactiveCue | null, viaPhone: boolean) => string[];
+    lifeContext?: (cue: ProactiveCue | null, viaPhone: boolean, talk: { text: string; lastReply: string } | null) => string[];
     /** Songs you played that she may remember in her diary */
     listened?: () => string[];
     /** Things she asked the program to do in a reply's tags (keep a reminder, a bedtime …) */
@@ -650,7 +650,7 @@ export class ChatCore {
             oldDiaries,
             pastEntries,
             teased: this.teasedRecently(),
-            life: [...this.lifeLines(cue, source === "phone" || source === "call"), ...this.togetherLines(), ...extraLines],
+            life: [...this.lifeLines(cue, source === "phone" || source === "call", text ? { text, lastReply } : null), ...this.togetherLines(), ...extraLines],
             seen
         });
         this.pokes = 0;
@@ -698,9 +698,9 @@ export class ChatCore {
         }
     }
 
-    private lifeLines(cue: ProactiveCue | null, viaPhone: boolean): string[] {
+    private lifeLines(cue: ProactiveCue | null, viaPhone: boolean, talk: { text: string; lastReply: string } | null): string[] {
         try {
-            return this.deps.lifeContext?.(cue, viaPhone) ?? [];
+            return this.deps.lifeContext?.(cue, viaPhone, talk) ?? [];
         } catch (err) {
             this.deps.log?.(`[对话] 读取当下情况出错：${(err as Error).message}`);
             return [];

@@ -308,10 +308,11 @@ export class LifeEngine {
         this.fallback(p);
     }
 
-    /** Commands from the tags of her reply */
-    onCommands(commands: LifeCommand[], now: Date): void {
+    /** Commands from the tags of her reply; returns the reminders she wrote down */
+    onCommands(commands: LifeCommand[], now: Date): Reminder[] {
         const s = this.settings;
         let changed = false;
+        const added: Reminder[] = [];
         for (const c of commands) {
             if (c.kind === "remind" || c.kind === "ask") {
                 if (!s.reminders) {
@@ -321,6 +322,7 @@ export class LifeEngine {
                 const r = this.reminders.add(c.kind, c.at, c.text, now);
                 if (r) {
                     changed = true;
+                    added.push(r);
                     this.deps.log?.(`[提醒] 记下了：${prettyAt(r.at)} ${r.kind === "remind" ? "提醒" : "问"}「${r.text}」`);
                 }
             } else if (c.kind === "bedtime") {
@@ -350,6 +352,7 @@ export class LifeEngine {
             this.save();
             this.deps.out.changed();
         }
+        return added;
     }
 
     // ---------- her mood ----------
@@ -497,8 +500,8 @@ export class LifeEngine {
         return lines;
     }
 
-    /** What the rights page shows (the outings part comes from the outing keeper) */
-    status(now: Date): Omit<LifeStatus, "outings"> {
+    /** What the rights page shows (the outings and actions parts come from their own keepers) */
+    status(now: Date): Omit<LifeStatus, "outings" | "actions"> {
         const s = this.settings;
         const focus = this.breaks.focusing(now);
         return {

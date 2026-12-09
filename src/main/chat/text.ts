@@ -81,10 +81,43 @@ export interface ParsedSentence {
     commands: LifeCommand[];
 }
 
-/** 〔…〕 can hold a reminder, so it may be long; other brackets are ordinary punctuation more often than tags */
-const TAG_RE = /〔([^〔〕]{1,80})〕|[【［\[]([^〔〕【】［］\[\]]{1,24})[】］\]]/g;
-const KEYED = /^(提醒|问|睡觉|专注|心情|去查)[=＝:：]\s*(.+)$/;
-const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像"]);
+/** 〔…〕 can hold a reminder or a web address, so it may be long; other brackets are ordinary punctuation more often than tags */
+const TAG_RE = /〔([^〔〕]{1,240})〕|[【［\[]([^〔〕【】［］\[\]]{1,24})[】］\]]/g;
+const KEYED = /^(提醒|问|睡觉|专注|心情|去查|放歌|歌单|电脑音量|音量|跳到|随机|循环|打开|勿扰|日历)[=＝:：]\s*(.+)$/;
+const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像", "暂停", "继续放", "下一首", "上一首", "勿扰"]);
+/** Spotify's buttons as tags of their own */
+const PLAYER_FLAGS: Record<string, LifeCommand> = {
+    暂停: { kind: "player", op: "pause" },
+    继续放: { kind: "player", op: "resume" },
+    下一首: { kind: "player", op: "next" },
+    上一首: { kind: "player", op: "previous" }
+};
+
+const ON = /^(开|打开|开启|on|是)$/i;
+const OFF = /^(关|关掉|关闭|off|否|不)$/i;
+
+/** "40", "+10", "-10", "大一点" → a volume change; null when it isn't one */
+export function readVolume(value: string): { value: number; relative: boolean } | null {
+    const v = value.trim().replace(/[％%]$/, "");
+    if (/^(大一?点|大点儿?|调大)$/.test(v)) return { value: 10, relative: true };
+    if (/^(小一?点|小点儿?|调小)$/.test(v)) return { value: -10, relative: true };
+    const m = v.match(/^([+＋\-－−])?\s*(\d{1,3})$/);
+    if (!m) return null;
+    const n = Number(m[2]);
+    if (m[1]) return { value: /[+＋]/.test(m[1]) ? n : -n, relative: true };
+    return n <= 100 ? { value: n, relative: false } : null;
+}
+
+/** "1:30", "90", "1分30秒" → seconds; null when it isn't a time */
+export function readSeek(value: string): number | null {
+    const v = value.trim();
+    const hms = v.match(/^(?:(\d{1,2})[:：])?(\d{1,3})[:：](\d{2})$/);
+    if (hms) return (Number(hms[1] ?? 0) * 60 + Number(hms[2])) * 60 + Number(hms[3]);
+    const words = v.match(/^(?:(\d{1,3})\s*分(?:钟)?)?\s*(?:(\d{1,2})\s*秒)?$/);
+    if (words && (words[1] || words[2])) return Number(words[1] ?? 0) * 60 + Number(words[2] ?? 0);
+    const sec = v.match(/^(\d{1,5})\s*(?:秒|s)?$/);
+    return sec ? Number(sec[1]) : null;
+}
 
 /** A "key=value" part of a tag as a command, or null when the value makes no sense */
 function readCommand(key: string, value: string, now: Date): LifeCommand | null {
@@ -117,6 +150,49 @@ function readCommand(key: string, value: string, now: Date): LifeCommand | null 
     if (key === "专注") {
         const minutes = Number(value.match(/\d+/)?.[0]);
         return Number.isFinite(minutes) && minutes >= 5 && minutes <= 240 ? { kind: "focus", minutes: Math.round(minutes) } : null;
+    }
+    if (key === "放歌") {
+        const what = Array.from(value.trim().replace(/^《(.+)》$/, "$1")).slice(0, 80).join("").trim();
+        return what ? { kind: "play", what } : null;
+    }
+    if (key === "歌单") {
+        const mood = Array.from(value.trim()).slice(0, 20).join("").trim();
+        return mood ? { kind: "playlist", mood } : null;
+    }
+    if (key === "音量" || key === "电脑音量") {
+        const v = readVolume(value);
+        return v ? { kind: "volume", target: key === "音量" ? "spotify" : "system", ...v } : null;
+    }
+    if (key === "跳到") {
+        const sec = readSeek(value);
+        return sec !== null ? { kind: "seek", sec } : null;
+    }
+    if (key === "随机" || key === "循环") {
+        const on = ON.test(value.trim()) ? true : OFF.test(value.trim()) ? false : null;
+        if (on === null) return null;
+        return { kind: "player", op: key === "随机" ? (on ? "shuffle_on" : "shuffle_off") : on ? "repeat_on" : "repeat_off" };
+    }
+    if (key === "打开") {
+        const what = value.trim().slice(0, 300);
+        return what ? { kind: "open", what } : null;
+    }
+    if (key === "勿扰") {
+        const v = value.trim();
+        return ON.test(v) ? { kind: "dnd", on: true } : OFF.test(v) ? { kind: "dnd", on: false } : null;
+    }
+    if (key === "日历") {
+        const m = value.match(/^(\S+(?:\s+|T)\d{1,2}[:：]\d{2})\s*(.*)$/);
+        const at = m ? cleanDateTime(m[1]!, now) : null;
+        let text = m?.[2]?.trim().replace(/^[，,：:]\s*/, "") ?? "";
+        let minutes = 60;
+        const long = text.match(/[，,\s]*(\d{1,3})\s*分钟$/) ?? text.match(/[，,\s]*(\d{1,2}(?:\.\d)?)\s*(?:个)?小时$/);
+        if (long) {
+            const n = Number(long[1]);
+            minutes = long[0].includes("小时") ? Math.round(n * 60) : n;
+            text = text.slice(0, long.index).trim();
+        }
+        if (!at || !text || !(minutes >= 5 && minutes <= 12 * 60)) return null;
+        return { kind: "calendar", at, minutes, text: text.slice(0, 60) };
     }
     return null;
 }
@@ -153,6 +229,8 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
                     if (!commands.some((c) => c.kind === "new_avatar")) commands.push({ kind: "new_avatar" });
                 }
                 else if (p === "今晚不催") commands.push({ kind: "skip_tonight" });
+                else if (Object.hasOwn(PLAYER_FLAGS, p)) commands.push({ ...PLAYER_FLAGS[p]! });
+                else if (p === "勿扰") commands.push({ kind: "dnd", on: true });
                 else if (keyed) {
                     const c = readCommand(keyed[1]!, keyed[2]!.trim(), now);
                     if (c) commands.push(c);

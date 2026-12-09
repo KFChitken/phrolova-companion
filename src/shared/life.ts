@@ -2,6 +2,7 @@
 // her outings on the web and the avatar and signature she picks for herself. Plain data shared by the main
 // process, the settings window and the tests.
 
+import { type ActionSettings, type ActionsStatus, DEFAULT_ACTIONS, normalizeActions } from "./actions.ts";
 import type { Emotion } from "./chat.ts";
 import { DEFAULT_SENSE, normalizeSense, type SenseSettings } from "./sense.ts";
 
@@ -53,6 +54,8 @@ export interface LifeSettings {
     avatarLocked: boolean;
     /** What she may see of what you are doing (「她能看到的」) */
     sense: SenseSettings;
+    /** What she may do on your Mac (「她能动手的」) */
+    actions: ActionSettings;
 }
 
 /** Models she can browse with (her thoughts on what she read always use the chat model) */
@@ -95,7 +98,8 @@ export const DEFAULT_LIFE: LifeSettings = {
     temper: "free",
     outings: { perDay: 1, when: "away", times: ["18:00", "12:00"], model: "claude-sonnet-5-5", dailyCapUsd: 0.6, forYou: "", lookUps: true },
     avatarLocked: false,
-    sense: DEFAULT_SENSE
+    sense: DEFAULT_SENSE,
+    actions: DEFAULT_ACTIONS
 };
 
 export const SIT_CHOICES = [0, 60, 90, 120];
@@ -148,7 +152,8 @@ export function normalizeLife(raw: unknown): LifeSettings {
             lookUps: o["lookUps"] !== false
         },
         avatarLocked: r["avatarLocked"] === true,
-        sense: normalizeSense(r["sense"])
+        sense: normalizeSense(r["sense"]),
+        actions: normalizeActions(r["actions"])
     };
 }
 
@@ -192,6 +197,7 @@ export interface LifeStatus {
     /** Her mood right now, or null when she is just herself */
     mood: MoodView | null;
     outings: OutingStatus;
+    actions: ActionsStatus;
 }
 
 /** A mood she set for herself, as the rights page and the pet see it */
@@ -284,7 +290,25 @@ export type LifeCommand =
     /** Her mood passed (〔心情=平常〕) */
     | { kind: "mood_clear" }
     /** She goes to look something up on the web, from the chat (〔思考·去查=网上怎么说我的强度〕) */
-    | { kind: "look_up"; topic: string };
+    | { kind: "look_up"; topic: string }
+    /** Play a song (「放歌=晴天 - 周杰伦」, or a Spotify link) */
+    | { kind: "play"; what: string }
+    /** Play one of your playlists, by its mood (「歌单=安静」) */
+    | { kind: "playlist"; mood: string }
+    /** Spotify's buttons (「暂停」「继续放」「下一首」「上一首」「随机=开」「循环=关」) */
+    | { kind: "player"; op: PlayerOp }
+    /** Jump to a point in the song (「跳到=1:30」) */
+    | { kind: "seek"; sec: number }
+    /** Spotify's volume or the Mac's (「音量=40」「音量=+10」「电脑音量=30」) */
+    | { kind: "volume"; target: "spotify" | "system"; value: number; relative: boolean }
+    /** Open a web page or an app (「打开=https://…」「打开=备忘录」) */
+    | { kind: "open"; what: string }
+    /** Do Not Disturb, through your shortcut (「勿扰」「勿扰=关」) */
+    | { kind: "dnd"; on: boolean }
+    /** An event in Calendar (「日历=2026-12-10 15:00 看牙」, an hour unless it says 「，90分钟」) */
+    | { kind: "calendar"; at: string; minutes: number; text: string };
+
+export type PlayerOp = "pause" | "resume" | "next" | "previous" | "shuffle_on" | "shuffle_off" | "repeat_on" | "repeat_off";
 
 /** Words that mean her mood has passed */
 const MOOD_GONE = /^(平常|平静|正常|没事了?|消气了?|气消了|好了|无)$/;
@@ -337,7 +361,7 @@ export function prettyAt(at: string): string {
 
 /** Something she tells you outside the chat bubble. The desktop acts on the level (say = the bubble is enough,
  *  notify = a system notification too, dim / screen_off = the bedtime steps); the phone listens to the same stream */
-export type NoticeKind = "bedtime" | "reminder" | "break" | "share" | "avatar";
+export type NoticeKind = "bedtime" | "reminder" | "break" | "share" | "avatar" | "action";
 export type NoticeLevel = "say" | "notify" | "dim" | "screen_off";
 export interface LifeNotice {
     kind: NoticeKind;

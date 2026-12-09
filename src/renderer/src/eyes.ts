@@ -2,7 +2,9 @@
 // 让她看一眼 and 陪你看, the 「永远不看」 lists, and what went to Claude today.
 import type { CompanionApi } from "../../preload/index";
 import { LAYER_INFO, type LayerView, SENSE_LAYERS, type SenseLayer, type SenseStatus } from "../../shared/sense";
+import type { LifeStatus } from "../../shared/life";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
+import { renderLog } from "./rights";
 
 const isMac = navigator.userAgent.includes("Mac");
 
@@ -215,6 +217,21 @@ export function setupEyes(): void {
 
     sense.onStatus(render);
     apply(sense.status());
+
+    // what she did on the Mac today (「她能动手的」)
+    const life = (window as unknown as { companion: CompanionApi }).companion.life;
+    const renderActs = (st: LifeStatus): void => {
+        const box = $("eyes-acts");
+        renderLog(box, st.actions.today);
+        if (!st.actions.today.length) {
+            const row = document.createElement("div");
+            row.className = "row";
+            row.innerHTML = `<div class="label"><span class="note">今天她还没动过手。她能做什么在「她的权利」→「她能动手的」里。</span></div>`;
+            box.appendChild(row);
+        }
+    };
+    life.onStatus(renderActs);
+    void life.status().then(renderActs);
     // the values move (song position, minutes in an app): ask again now and then while the panel is open
     setInterval(() => {
         if (!document.hidden) apply(sense.status());
