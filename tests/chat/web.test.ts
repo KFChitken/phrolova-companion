@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ChatError } from "../../src/main/chat/provider";
 import { bailianSearch, forbidsAi, htmlToText, PageError, privateHost, publicUrl, readPage, readSearchReply, SEARCH_MODEL } from "../../src/main/chat/web";
 
-const page = (body: string | Uint8Array, init: { status?: number; type?: string; url?: string; headers?: Record<string, string> } = {}): Response => {
+const page = (body: string | Uint8Array<ArrayBuffer>, init: { status?: number; type?: string; url?: string; headers?: Record<string, string> } = {}): Response => {
     const res = new Response(body, { status: init.status ?? 200, headers: { "content-type": init.type ?? "text/html; charset=utf-8", ...init.headers } });
     if (init.url) Object.defineProperty(res, "url", { value: init.url });
     return res;

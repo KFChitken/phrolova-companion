@@ -105,7 +105,8 @@ export function htmlToText(html: string): { title: string; text: string } {
     const og = html.match(/<meta\b[^>]*property\s*=\s*["']og:title["'][^>]*>/i)?.[0].match(/content\s*=\s*["']([^"']*)["']/i)?.[1];
     const titleTag = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1];
     const title = decodeEntities((og || titleTag || "").replace(/\s+/g, " ").trim());
-    let body = html.match(/<body\b[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
+    // the head (title, metadata) is not part of the text, even on a page without a <body> tag
+    let body = html.match(/<body\b[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html.replace(/<head\b[\s\S]*?<\/head>|<title\b[\s\S]*?<\/title>/gi, " ");
     // the article itself, when the page marks it
     const main = body.match(/<(article|main)\b[^>]*>([\s\S]*?)<\/\1>/i)?.[2];
     if (main && main.replace(/<[^>]+>/g, "").trim().length > 200) body = main;

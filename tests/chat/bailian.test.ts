@@ -204,7 +204,8 @@ describe("talking through 百炼's Claude-format endpoint (local stand-in)", () 
         expect(r).toEqual({ stopReason: "end_turn", usage: { input: 300, cacheWrite: 0, cacheRead: 2000, output: 12 } });
         const req = seen[0]!;
         expect(req.path).toBe("/apps/anthropic/v1/messages");
-        expect(req.headers["x-api-key"]).toBe("sk-bailian-test");
+        // this SDK sends the key as a bearer token, which 百炼 takes as well as x-api-key
+        expect(req.headers["authorization"]).toBe("Bearer sk-bailian-test");
         expect(req.headers["anthropic-beta"]).toBeUndefined();
         expect(req.body).toMatchObject({ model: "qwen3.7-plus", stream: true, max_tokens: 2048, thinking: { type: "disabled" } });
         for (const k of ["betas", "fallbacks", "output_config"]) expect(req.body).not.toHaveProperty(k);
@@ -308,25 +309,25 @@ describe("talking through 百炼's Claude-format endpoint (local stand-in)", () 
 
 // ---------- her outings with the app searching and reading ----------
 
-function fakeWeb(o: { hits?: Record<string, SearchOutcome["hits"]>; pages?: Record<string, PageOutcome | Error>; searchError?: Error }): WebTools & { searched: string[]; read: string[] } {
+function fakeWeb(o: { hits?: Record<string, SearchOutcome["hits"]>; pages?: Record<string, PageOutcome | Error>; searchError?: Error }): WebTools & { searched: string[]; opened: string[] } {
     const searched: string[] = [];
-    const read: string[] = [];
+    const opened: string[] = [];
     return {
         searched,
-        read,
+        opened,
         async search(query) {
             searched.push(query);
             if (o.searchError) throw o.searchError;
             return { hits: o.hits?.[query] ?? [], overview: `关于「${query}」的概览 [1]`, searches: 1, tokenUsd: 0.0004 };
         },
         async read(url) {
-            read.push(url);
+            opened.push(url);
             const p = o.pages?.[url];
             if (!p) throw new PageError("打不开（HTTP 404）");
             if (p instanceof Error) throw p;
             return p;
         }
-    } as WebTools & { searched: string[]; read: string[] };
+    };
 }
 
 const toolUse = (id: string, name: string, input: Record<string, unknown>) => ({ type: "tool_use", id, name, input });
@@ -366,7 +367,7 @@ describe("an outing where the app searches and reads", () => {
         expect(r.usage).toEqual({ input: 3000, cacheWrite: 0, cacheRead: 0, output: 300 });
         // a blocked site from the search is neither listed nor readable
         expect(r.sources.map((s) => s.url)).toEqual([VIOLIN]);
-        expect(web.read).toEqual([VIOLIN]);
+        expect(web.opened).toEqual([VIOLIN]);
         // what the model saw: the results, and a refusal for the page that was never found
         const afterSearch = JSON.stringify(sent[1]);
         expect(afterSearch).toContain(VIOLIN);
