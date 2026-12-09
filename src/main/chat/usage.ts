@@ -1,8 +1,8 @@
 // What talking to her costs: prices per model, and a small ledger of what was spent each day,
-// so the daily cap can stop calls and the menu can show the month's total.
+// so the daily cap can stop calls and the settings can show the month's total and what today's money went on.
 import { readFileSync, writeFileSync } from "node:fs";
 
-import type { ModelId } from "../../shared/chat";
+import { type ModelId, SPEND_PURPOSES, type SpendLine, type SpendPurpose } from "../../shared/chat";
 
 /** USD per million tokens (prompts of 100K tokens or fewer, which is always the case here) */
 export const PRICES: Record<ModelId, { input: number; cacheWrite: number; cacheRead: number; output: number }> = {
@@ -24,13 +24,29 @@ export function costOf(model: ModelId, u: TokenUsage): number {
     return (u.input * p.input + u.cacheWrite * p.cacheWrite + u.cacheRead * p.cacheRead + u.output * p.output) / 1_000_000;
 }
 
+/** Days of the by-purpose breakdown kept in the file (the daily totals are kept for good) */
+const KEEP_PURPOSE_DAYS = 62;
+
+type PurposeEntry = Omit<SpendLine, "purpose">;
+
 interface LedgerFile {
     /** USD spent per day (YYYY-MM-DD, the same 4 AM day as the memory files) */
     days: Record<string, number>;
+    /** The same money by what it was for, per day (files from before 2026-12-09 have none) */
+    purposes?: Record<string, Partial<Record<SpendPurpose, PurposeEntry>>>;
 }
 
+export interface SpendDetail {
+    model?: ModelId;
+    usage?: TokenUsage;
+    /** Calls this counts as (default 1; 0 for a second request that belongs to a call already counted) */
+    calls?: number;
+}
+
+const isPurpose = (p: string): p is SpendPurpose => SPEND_PURPOSES.some((x) => x.id === p);
+
 export class UsageLedger {
-    private data: LedgerFile = { days: {} };
+    private data: LedgerFile = { days: {}, purposes: {} };
 
     constructor(
         private readonly file: string,
@@ -39,20 +55,44 @@ export class UsageLedger {
         try {
             const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<LedgerFile>;
             if (parsed.days && typeof parsed.days === "object") this.data.days = parsed.days;
+            if (parsed.purposes && typeof parsed.purposes === "object") this.data.purposes = parsed.purposes;
         } catch {
             // No ledger yet
         }
     }
 
-    add(usd: number): void {
+    /** Adds money spent, and what it was for */
+    add(usd: number, purpose: SpendPurpose, detail: SpendDetail = {}): void {
         if (!(usd > 0)) return;
         const day = this.today();
         this.data.days[day] = (this.data.days[day] ?? 0) + usd;
+        const purposes = (this.data.purposes ??= {});
+        const byPurpose = (purposes[day] ??= {});
+        const e = (byPurpose[purpose] ??= { calls: 0, usd: 0, models: {}, tokens: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 } });
+        const calls = detail.calls ?? 1;
+        e.calls += calls;
+        e.usd += usd;
+        if (detail.model && calls > 0) e.models[detail.model] = (e.models[detail.model] ?? 0) + calls;
+        if (detail.usage) {
+            e.tokens.input += detail.usage.input;
+            e.tokens.cacheWrite += detail.usage.cacheWrite;
+            e.tokens.cacheRead += detail.usage.cacheRead;
+            e.tokens.output += detail.usage.output;
+        }
+        const old = Object.keys(purposes).sort().slice(0, -KEEP_PURPOSE_DAYS);
+        for (const d of old) delete purposes[d];
         try {
             writeFileSync(this.file, JSON.stringify(this.data, null, 2), "utf8");
         } catch {
             // Losing a ledger write only makes the cap a little late
         }
+    }
+
+    /** Prices the tokens a call used and adds them; returns the cost */
+    charge(purpose: SpendPurpose, model: ModelId, usage: TokenUsage, calls = 1): number {
+        const usd = costOf(model, usage);
+        this.add(usd, purpose, { model, usage, calls });
+        return usd;
     }
 
     todayUsd(): number {
@@ -64,5 +104,14 @@ export class UsageLedger {
         return Object.entries(this.data.days)
             .filter(([d]) => d.startsWith(month))
             .reduce((sum, [, v]) => sum + v, 0);
+    }
+
+    /** A day's spending by purpose, biggest first */
+    breakdown(day = this.today()): SpendLine[] {
+        const byPurpose = this.data.purposes?.[day] ?? {};
+        return Object.entries(byPurpose)
+            .filter((entry): entry is [SpendPurpose, PurposeEntry] => isPurpose(entry[0]) && !!entry[1] && entry[1].usd > 0)
+            .map(([purpose, e]) => ({ purpose, calls: e.calls, usd: e.usd, models: { ...e.models }, tokens: { ...e.tokens } }))
+            .sort((a, b) => b.usd - a.usd);
     }
 }

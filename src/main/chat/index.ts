@@ -74,11 +74,15 @@ export interface ChatFeature {
     life: LifeFeature;
     /**
      * A line in the chat log that her memory picks up. `together`: time you two spent together (kept even when
-     * nothing was said); `ended`: that time is over, so it is folded into her memory once things go quiet
+     * nothing was said); `ended`: that time is over. It is folded into her memory with everything else at the next
+     * quiet spell, the new day or the next start (not on its own: that cost a call each time)
      */
     logEvent: (text: string, together?: TogetherKind, ended?: boolean) => void;
-    /** Tests (PHROLOVA_FAKE_CHAT=1 only): what she answers next, and the requests the fake model got */
-    test: { script: (replies: string[]) => void; requests: () => unknown[] };
+    /**
+     * Tests (PHROLOVA_FAKE_CHAT=1 only): what she answers next, the requests the fake model got, and what the
+     * fake deciding model says next about speaking first (with none scripted she wants to speak)
+     */
+    test: { script: (replies: string[]) => void; requests: () => unknown[]; decide: (verdicts: { speak: boolean; why: string }[]) => void; decisions: () => unknown[] };
 }
 
 /** Scripted replies for PHROLOVA_FAKE_CHAT=1 (screenshots and tests: no key, no cost) */
@@ -180,14 +184,16 @@ export function setupChat(host: ChatHost): ChatFeature {
     });
     core.init();
 
-    /** A line in the chat log for her memory; time together that just ended is folded in once things go quiet */
-    function logEvent(text: string, together?: TogetherKind, ended = false): void {
+    /**
+     * A line in the chat log for her memory. Time together that just ended waits for the next fold (a quiet spell after
+     * talking, 4 AM, the next start), which takes everything since the last one; until then she is reminded of it
+     */
+    function logEvent(text: string, together?: TogetherKind, _ended = false): void {
         try {
             memory.appendLog({ t: new Date().toISOString(), role: "event", text, ...(together ? { together } : {}) });
         } catch (err) {
             console.warn(`[记忆] 写聊天记录失败：${(err as Error).message}`);
         }
-        if (together && ended) core.noteTogether();
     }
 
     life = setupLife({
@@ -305,6 +311,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             settings: settings(),
             todayUsd: ledger.todayUsd(),
             monthUsd: ledger.monthUsd(),
+            todaySpend: ledger.breakdown(),
             memoryDir,
             hotkeyOk
         };
@@ -394,6 +401,8 @@ export function setupChat(host: ChatHost): ChatFeature {
         sense: life?.senseCue() ?? null
     });
     let lastDay = memory.today();
+    // the new day's fold waits while she is talking, and is tried again on the next tick
+    let dayFoldDue = false;
     const timer = setInterval(() => {
         const decision = scheduler.tick(proactiveInput());
         // telling you what she saw doesn't count toward her daily limit
@@ -405,7 +414,11 @@ export function setupChat(host: ChatHost): ChatFeature {
         const today = memory.today();
         if (today !== lastDay) {
             lastDay = today;
-            if (!core.busy()) void core.consolidateNow();
+            dayFoldDue = true;
+        }
+        if (dayFoldDue && !core.busy()) {
+            dayFoldDue = false;
+            void core.consolidateNow();
         }
     }, 30_000);
 
@@ -438,7 +451,9 @@ export function setupChat(host: ChatHost): ChatFeature {
         logEvent,
         test: {
             script: (replies) => void fakeProvider?.replies.splice(0, fakeProvider.replies.length, ...replies),
-            requests: () => fakeProvider?.requests ?? []
+            requests: () => fakeProvider?.requests ?? [],
+            decide: (verdicts) => void fakeProvider?.decideReplies.splice(0, fakeProvider.decideReplies.length, ...verdicts),
+            decisions: () => fakeProvider?.decideRequests ?? []
         },
         menuItems: () => {
             const s = settings();

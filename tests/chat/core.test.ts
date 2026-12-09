@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ChatEvent, type ChatSettings, DEFAULT_CHAT_SETTINGS } from "../../src/shared/chat";
-import { ChatCore, historyFromLog, IDLE_MS, LINES } from "../../src/main/chat/core";
+import { ChatCore, historyFromLog, IDLE_MS, KEEP_HISTORY, leanContent, LINES, MAX_HISTORY } from "../../src/main/chat/core";
 import { MemoryStore } from "../../src/main/chat/memory";
-import { ChatError, FakeProvider } from "../../src/main/chat/provider";
+import { apiMessages, ChatError, FakeProvider } from "../../src/main/chat/provider";
 import { UsageLedger } from "../../src/main/chat/usage";
 import { DEFAULT_LIFE, type LifeCommand, type LifeSettings } from "../../src/shared/life";
 
@@ -146,17 +146,42 @@ describe("a reply", () => {
         expect(t.provider.requests[2]!.messages[4]!.content).not.toContain("<past");
     });
 
-    it("keeps history alternating and append-only", async () => {
-        const t = setup({ replies: ["〔平静〕一。", "〔平静〕二。"] });
+    it("keeps history alternating; older messages keep only the time of their context, changed once", async () => {
+        const t = setup({ replies: ["〔平静〕一。", "〔平静〕二。", "〔平静〕三。"] });
         t.core.send("甲", "pet");
         await waitFor(() => t.ends().length === 1);
         t.core.send("乙", "voice", { userEmotion: "开心" });
         await waitFor(() => t.ends().length === 2);
+        const first = t.provider.requests[0]!.messages;
         const msgs = t.provider.requests[1]!.messages;
         expect(msgs.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
         expect(msgs[1]!.content).toBe("〔平静〕一。");
         expect(msgs[2]!.content).toContain("语气听起来：开心");
-        expect(t.provider.requests[0]!.messages[0]).toEqual(msgs[0]);
+        // the first message, now old, keeps its time and words but not the rest of its context
+        expect(first[0]!.content).toContain("这是你们第一次说话。");
+        expect(msgs[0]!.content).toBe(leanContent(first[0]!.content));
+        expect(msgs[0]!.content).toBe("<context>\n现在：2026年12月6日 星期日 20:00（晚上）\n</context>\n甲");
+        t.core.send("丙", "pet");
+        await waitFor(() => t.ends().length === 3);
+        const third = t.provider.requests[2]!.messages;
+        // everything up to her previous reply is exactly what was sent last time (a cached prefix)
+        expect(third.slice(0, 2)).toEqual(msgs.slice(0, 2));
+        expect(third[2]!.content).not.toContain("语气听起来");
+        expect(third[2]!.content).toMatch(/现在：.*\n<\/context>\n乙$/);
+        expect(third[4]!.content).toContain("对方这条消息");
+    });
+
+    it("puts the message cache breakpoint on her latest reply, not on the newest message", () => {
+        const api = apiMessages([
+            { role: "user", content: "a" },
+            { role: "assistant", content: "b" },
+            { role: "user", content: "c" },
+            { role: "assistant", content: "d" },
+            { role: "user", content: "e" }
+        ], { cacheLastReply: true });
+        expect(api[3]!.content).toEqual([{ type: "text", text: "d", cache_control: { type: "ephemeral" } }]);
+        expect(api.filter((m) => typeof m.content !== "string").length).toBe(1);
+        expect(apiMessages([{ role: "user", content: "a" }], { cacheLastReply: true })).toEqual([{ role: "user", content: "a" }]);
     });
 
     it("only allows walking to furniture from the latest context", async () => {
@@ -275,7 +300,7 @@ describe("from the phone", () => {
 describe("when Claude can't be used", () => {
     it("stops at the daily budget with a local line, without calling Claude", async () => {
         const t = setup({ settings: { dailyBudgetUsd: 0.5 } });
-        t.ledger.add(0.6);
+        t.ledger.add(0.6, "reply");
         t.core.send("在吗", "pet");
         await waitFor(() => t.ends().length === 1);
         expect(t.provider.requests.length).toBe(0);

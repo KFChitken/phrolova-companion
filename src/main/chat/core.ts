@@ -16,11 +16,12 @@ import {
 } from "../../shared/chat";
 import type { LifeCommand, LifeSettings, SeenLink } from "../../shared/life";
 import { consolidate, type ConsolidationExtras } from "./consolidate";
+import { buildJudgeRequest, judged, judgeModel, readVerdict, VERDICT_SCHEMA } from "./judge";
 import { shiftDay, type MemoryStore } from "./memory";
 import { buildContext, buildSystem, countSentences, formatTime, type ProactiveCue, proactiveNote, userContent } from "./prompt";
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
 import { cutAt, parseSentence, SentenceSplitter, teasedIn, toSpeakText } from "./text";
-import { costOf, type UsageLedger } from "./usage";
+import type { UsageLedger } from "./usage";
 import type { Shot } from "../sense/vision";
 
 export interface CoreDeps {
@@ -55,14 +56,25 @@ export interface CoreDeps {
     log?: (message: string) => void;
 }
 
-/** A conversation is over after this long without a message; then it is folded into memory */
-export const IDLE_MS = 10 * 60_000;
+/**
+ * A conversation is over after this long without a message; then it is folded into memory. Anything not folded in
+ * yet (time in the study, focus time, a conversation cut short by quitting) waits for the next quiet spell, the new day
+ * at 4 AM or the next start: each fold takes everything since the last one, so nothing is skipped.
+ */
+export const IDLE_MS = 30 * 60_000;
 /** Voice counts as in use if it reported playback this recently */
 const VOICE_ACTIVE_MS = 10 * 60_000;
 /** If the voice never says it finished, log the reply anyway after this long */
 const SETTLE_TIMEOUT_MS = 3 * 60_000;
-const MAX_HISTORY = 100;
-const KEEP_HISTORY = 60;
+/**
+ * Messages sent with each reply: once there are more than MAX_HISTORY, the oldest are dropped down to KEEP_HISTORY
+ * (in one go, so the cached prefix changes only then). What was said before is in her memory (it is folded in before
+ * it drops out).
+ */
+export const MAX_HISTORY = 30;
+export const KEEP_HISTORY = 20;
+/** Time together not yet folded into memory that she is reminded of (the latest few lines) */
+const TOGETHER_LINES = 3;
 /** An entry of her past that came to mind isn't brought up again for this many entries (it is still in the history) */
 const RECENT_PAST = 6;
 /** A day of her web notes that came to mind isn't brought up again for this many messages */
@@ -98,6 +110,8 @@ interface Sentence {
 interface Turn {
     id: number;
     proactive: boolean;
+    /** Why she speaks first (null when she answers you) */
+    cue: ProactiveCue | null;
     /** Where the message she answers came from; null when she speaks first */
     source: ChatSource | null;
     abort: AbortController;
@@ -130,7 +144,11 @@ export class ChatCore {
     private lastChatAt: Date | null = null;
     private lastPlaybackAt = -Infinity;
     private idleTimer: ReturnType<typeof setTimeout> | null = null;
-    private consolidating: Promise<void> | null = null;
+    private consolidating: { done: Promise<void>; abort: AbortController } | null = null;
+    /** Messages that dropped out of the history weren't in her memory yet: fold them in once this turn is over */
+    private foldPending = false;
+    /** When each message in the history was first said (ISO), to tell whether it is in her memory yet */
+    private bornAt = new WeakMap<ChatMessage, string>();
     private readonly now: () => Date;
 
     constructor(private readonly deps: CoreDeps) {
@@ -141,7 +159,9 @@ export class ChatCore {
     init(): void {
         this.deps.memory.ensure();
         const entries = this.deps.memory.recentLog(KEEP_HISTORY);
-        this.history = historyFromLog(entries);
+        const built = buildHistory(entries);
+        this.history = built.map((b) => b.message);
+        for (const b of built) this.bornAt.set(b.message, b.at);
         const last = entries[entries.length - 1];
         this.lastChatAt = last ? new Date(last.t) : null;
     }
@@ -212,7 +232,7 @@ export class ChatCore {
         if (opts.shot && cue.reason === "look") this.writeLog({ t: this.now().toISOString(), role: "event", text: `让她看了一眼：${opts.shot.what}（截图没有保存）` });
         this.pushUser(userContent(context, proactiveNote(cue)), opts.shot);
         if (opts.count !== false) this.deps.memory.bumpProactive();
-        return this.startTurn(true, null);
+        return this.startTurn(true, null, cue);
     }
 
     /** A reply is being written, or is still being spoken */
@@ -226,7 +246,7 @@ export class ChatCore {
 
     /** Folds the conversation so far into memory (no-op when there is nothing new) */
     consolidateNow(): Promise<void> {
-        if (this.consolidating) return this.consolidating;
+        if (this.consolidating) return this.consolidating.done;
         const provider = this.deps.getProvider();
         if (!provider) return Promise.resolve();
         const model = this.deps.getSettings().memoryModel;
@@ -242,42 +262,57 @@ export class ChatCore {
         } catch (err) {
             this.deps.log?.(`[记忆] 读心情出错：${(err as Error).message}`);
         }
-        this.consolidating = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened, mood)
-            .then((done) => {
-                if (done) {
-                    this.deps.ledger.add(costOf(model, done.usage));
+        const abort = new AbortController();
+        const done = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened, mood, abort.signal)
+            .then((result) => {
+                if (result) {
+                    this.deps.ledger.charge("memory", model, result.usage);
                     this.deps.log?.("[记忆] 整理完成");
                     try {
-                        this.deps.onConsolidated?.(done.extras);
+                        this.deps.onConsolidated?.(result.extras);
                     } catch (err) {
                         this.deps.log?.(`[记忆] 处理签名和头像出错：${(err as Error).message}`);
                     }
                 }
             })
-            .catch((err: unknown) => this.deps.log?.(`[记忆] 整理失败，下次再试：${(err as Error).message}`))
+            .catch((err: unknown) => {
+                // what a failed or stopped call used is still paid for
+                if (err instanceof ChatError && err.usage) this.deps.ledger.charge("memory", model, err.usage);
+                this.deps.log?.(`[记忆] 整理失败，下次再试：${(err as Error).message}`);
+            })
             .finally(() => {
                 this.consolidating = null;
             });
-        return this.consolidating;
+        this.consolidating = { done, abort };
+        return done;
     }
 
-    /** Time spent together just ended (a study visit, a stretch of focus): fold it into memory once things go quiet */
-    noteTogether(): void {
-        this.resetIdle();
-    }
-
-    /** Called when quitting: finish the current reply's log, then fold it into memory */
+    /**
+     * Called when quitting: finishes the current reply's log. No new fold is started (it would take longer than quitting
+     * may, and be cut off and paid for twice): what is left is folded in after the next start. One already running gets
+     * `timeoutMs` to finish, then is stopped (and what it used is still counted).
+     */
     async shutdown(timeoutMs = 20_000): Promise<void> {
         this.interrupt("manual");
         if (this.idleTimer) clearTimeout(this.idleTimer);
         this.idleTimer = null;
-        await Promise.race([this.consolidateNow(), new Promise((r) => setTimeout(r, timeoutMs))]);
+        const running = this.consolidating;
+        if (!running) return;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const timedOut = await Promise.race([running.done.then(() => false), new Promise<boolean>((r) => (timer = setTimeout(() => r(true), timeoutMs)))]);
+        if (timer) clearTimeout(timer);
+        if (timedOut) {
+            running.abort.abort();
+            // let it count what it used before the app goes
+            await Promise.race([running.done, new Promise((r) => setTimeout(r, 1000))]);
+        }
     }
 
     dispose(): void {
         if (this.idleTimer) clearTimeout(this.idleTimer);
         if (this.current?.settleTimer) clearTimeout(this.current.settleTimer);
         this.current?.abort.abort();
+        this.consolidating?.abort.abort();
     }
 
     /** For tests */
@@ -287,10 +322,11 @@ export class ChatCore {
 
     // ---------- one reply ----------
 
-    private startTurn(proactive: boolean, source: ChatSource | null): number {
+    private startTurn(proactive: boolean, source: ChatSource | null, cue: ProactiveCue | null = null): number {
         const turn: Turn = {
             id: ++this.turnSeq,
             proactive,
+            cue,
             source,
             abort: new AbortController(),
             generating: true,
@@ -323,6 +359,20 @@ export class ChatCore {
             this.finishTurn(turn);
             emit({ type: "end", turnId: turn.id, reason: "budget" });
             return;
+        }
+
+        // Speaking first when it is up to her: a cheaper model, as her, decides first whether she wants to
+        if (turn.cue && judged(turn.cue)) {
+            const wants = await this.judge(provider, settings);
+            if (turn.aborted) return;
+            if (!wants) {
+                this.popUser();
+                turn.generating = false;
+                turn.settled = true;
+                this.finishTurn(turn);
+                emit({ type: "end", turnId: turn.id, reason: "silent" });
+                return;
+            }
         }
 
         const splitter = new SentenceSplitter();
@@ -371,13 +421,9 @@ export class ChatCore {
         }, this.deps.memory.readPastOverview(), this.deps.getLife?.() ?? null);
 
         const withImage = this.history.some((m) => m.image);
+        const purpose = withImage ? "vision" : turn.proactive ? "proactive" : "reply";
         const chargeImage = (usd: number): void => {
-            if (!withImage) return;
-            try {
-                this.deps.onImageCost?.(usd);
-            } catch (err) {
-                this.deps.log?.(`[对话] 记看图的花费出错：${(err as Error).message}`);
-            }
+            if (withImage) this.chargeVision(usd);
         };
         try {
             const result = await provider.stream(
@@ -389,8 +435,7 @@ export class ChatCore {
                 },
                 turn.abort.signal
             );
-            this.deps.ledger.add(costOf(settings.model, result.usage));
-            chargeImage(costOf(settings.model, result.usage));
+            chargeImage(this.deps.ledger.charge(purpose, settings.model, result.usage));
             this.dropImages();
             if (turn.aborted) return;
             for (const s of splitter.flush()) handle(s);
@@ -416,7 +461,7 @@ export class ChatCore {
                 }
                 this.localLine(turn, LINES.empty);
             }
-            this.history.push({ role: "assistant", content: turn.rawText.trim() || joinRaw(turn.sentences) });
+            this.pushAssistant(turn.rawText.trim() || joinRaw(turn.sentences));
             turn.assistantInHistory = true;
             this.trimHistory();
             emit({ type: "end", turnId: turn.id, reason: "done" });
@@ -427,10 +472,7 @@ export class ChatCore {
             }
         } catch (err) {
             const e = err instanceof ChatError ? err : new ChatError("other", String(err));
-            if (e.usage) {
-                this.deps.ledger.add(costOf(settings.model, e.usage));
-                chargeImage(costOf(settings.model, e.usage));
-            }
+            if (e.usage) chargeImage(this.deps.ledger.charge(purpose, settings.model, e.usage));
             this.dropImages();
             if (turn.aborted) return;
             this.deps.log?.(`[对话] 出错（${e.kind}）：${e.message}`);
@@ -495,7 +537,7 @@ export class ChatCore {
             if (turn.assistantInHistory && last?.role === "assistant") {
                 if (interrupted) last.content = raw;
             } else {
-                this.history.push({ role: "assistant", content: raw });
+                this.pushAssistant(raw);
                 turn.assistantInHistory = true;
             }
             this.writeAssistantLog(turn, said, cutOff);
@@ -543,6 +585,42 @@ export class ChatCore {
     private finishTurn(turn: Turn): void {
         if (turn.settleTimer) clearTimeout(turn.settleTimer);
         turn.settleTimer = null;
+        // messages that dropped out of the history go into her memory before she could forget them
+        if (this.foldPending && !this.busy()) {
+            this.foldPending = false;
+            void this.consolidateNow();
+        }
+    }
+
+    /**
+     * Whether she wants to speak first now, as a cheaper model sees her (true when the step is off, or fails).
+     * The cue is the last message of the history.
+     */
+    private async judge(provider: ChatProvider, settings: ChatSettings): Promise<boolean> {
+        const model = judgeModel(settings.proactiveJudge ?? "off", settings.model);
+        if (!model) return true;
+        const withImage = !!this.history[this.history.length - 1]?.image;
+        try {
+            const req = buildJudgeRequest(this.deps.memory, this.history);
+            const { value, usage } = await provider.decide<unknown>({ model, ...req, schema: VERDICT_SCHEMA as unknown as Record<string, unknown> });
+            const usd = this.deps.ledger.charge("judge", model, usage);
+            if (withImage) this.chargeVision(usd);
+            const verdict = readVerdict(value);
+            if (!verdict.speak) this.deps.log?.(`[主动] 她想了想，没开口${verdict.why ? `：${verdict.why}` : ""}`);
+            return verdict.speak;
+        } catch (err) {
+            if (err instanceof ChatError && err.usage) this.deps.ledger.charge("judge", model, err.usage);
+            this.deps.log?.(`[主动] 想要不要开口时出错，直接问她：${(err as Error).message}`);
+            return true;
+        }
+    }
+
+    private chargeVision(usd: number): void {
+        try {
+            this.deps.onImageCost?.(usd);
+        } catch (err) {
+            this.deps.log?.(`[对话] 记看图的花费出错：${(err as Error).message}`);
+        }
     }
 
     // ---------- helpers ----------
@@ -572,12 +650,36 @@ export class ChatCore {
             oldDiaries,
             pastEntries,
             teased: this.teasedRecently(),
-            life: [...this.lifeLines(cue, source === "phone" || source === "call"), ...extraLines],
+            life: [...this.lifeLines(cue, source === "phone" || source === "call"), ...this.togetherLines(), ...extraLines],
             seen
         });
         this.pokes = 0;
         this.wasInterrupted = false;
         return ctx;
+    }
+
+    /**
+     * Time you spent together today that isn't in her memory yet (it is folded in at the next quiet spell): so right
+     * after a study visit or focus time she knows it happened
+     */
+    private togetherLines(): string[] {
+        try {
+            const memory = this.deps.memory;
+            const upTo = memory.consolidatedUpTo();
+            const recent = memory
+                .readLog(memory.today())
+                .filter((e) => e.role === "event" && !!e.together && (!upTo || e.t > upTo))
+                .slice(-TOGETHER_LINES);
+            if (!recent.length) return [];
+            const hhmm = (t: string): string => {
+                const d = new Date(t);
+                return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+            };
+            return ["今天你们一起度过的时间（还没写进日记）：", ...recent.map((e) => `- ${hhmm(e.t)} ${e.text}`)];
+        } catch (err) {
+            this.deps.log?.(`[对话] 读一起度过的时间出错：${(err as Error).message}`);
+            return [];
+        }
     }
 
     /** How many of her latest replies teased you */
@@ -613,7 +715,11 @@ export class ChatCore {
             .map((m) => countSentences(m.content));
     }
 
-    /** Adds a user message; one that never got an answer is merged with the new one */
+    /**
+     * Adds a user message; one that never got an answer is merged with the new one. Earlier messages lose their
+     * <context> blocks (all but the time) once a new one comes: only the latest needs them. Each message is changed
+     * this way once, so everything before the last reply stays a cached prefix.
+     */
     private pushUser(content: string, shot?: Shot): void {
         const last = this.history[this.history.length - 1];
         const image = shot ? { mediaType: shot.mediaType, data: shot.data } : undefined;
@@ -621,8 +727,17 @@ export class ChatCore {
             last.content += "\n" + content;
             if (image) last.image = image;
         } else {
-            this.history.push(image ? { role: "user", content, image } : { role: "user", content });
+            for (const m of this.history) if (m.role === "user") m.content = leanContent(m.content);
+            const m: ChatMessage = image ? { role: "user", content, image } : { role: "user", content };
+            this.history.push(m);
+            this.bornAt.set(m, this.now().toISOString());
         }
+    }
+
+    private pushAssistant(content: string): void {
+        const m: ChatMessage = { role: "assistant", content };
+        this.history.push(m);
+        this.bornAt.set(m, this.now().toISOString());
     }
 
     /** A picture is shown once: after the request that carried it, only the line saying it was shown stays */
@@ -638,7 +753,17 @@ export class ChatCore {
         if (this.history.length <= MAX_HISTORY) return;
         let start = this.history.length - KEEP_HISTORY;
         while (start < this.history.length && this.history[start]!.role !== "user") start++;
+        const lastDropped = this.history[start - 1];
         this.history = this.history.slice(start);
+        // what drops out must be in her memory: if it isn't yet, fold it in once this turn is over
+        const at = lastDropped ? this.bornAt.get(lastDropped) : undefined;
+        let upTo: string | null = null;
+        try {
+            upTo = this.deps.memory.consolidatedUpTo();
+        } catch {
+            // unreadable state: fold to be safe
+        }
+        if (at && (!upTo || at > upTo)) this.foldPending = true;
     }
 
     private voiceActive(): boolean {
@@ -677,35 +802,45 @@ function leadingTags(s: Sentence): string {
     return s.raw.match(/^\s*(?:〔[^〔〕]*〕\s*)+/)?.[0].trim() ?? tagOf(s);
 }
 
+/** A user message as it stays in the history once it is no longer the latest: each <context> block cut to its time */
+export function leanContent(content: string): string {
+    return content.replace(/<context>\n([^\n]*)\n[\s\S]*?<\/context>/g, (_all, first: string) => (first.startsWith("现在：") ? `<context>\n${first}\n</context>` : "<context>\n</context>"));
+}
+
 function joinRaw(sentences: Sentence[]): string {
     return sentences.map((s) => (s.raw.includes("〔") ? s.raw : tagOf(s) + s.raw)).join("");
 }
 
 /** Rebuilds the message list sent to Claude from the chat log (user and assistant turns alternate) */
 export function historyFromLog(entries: LogEntry[]): ChatMessage[] {
-    const out: ChatMessage[] = [];
+    return buildHistory(entries).map((b) => b.message);
+}
+
+/** The message list rebuilt from the chat log, with when each message was first said */
+function buildHistory(entries: LogEntry[]): { message: ChatMessage; at: string }[] {
+    const out: { message: ChatMessage; at: string }[] = [];
     for (const e of entries) {
         if (e.role === "event") continue;
-        const last = out[out.length - 1];
+        const last = out[out.length - 1]?.message;
         const stamp = `<context>\n现在：${formatTime(new Date(e.t))}\n</context>\n`;
         if (e.role === "user") {
             if (last?.role === "user") last.content += "\n" + e.text;
-            else out.push({ role: "user", content: stamp + e.text });
+            else out.push({ message: { role: "user", content: stamp + e.text }, at: e.t });
             continue;
         }
         const content = e.raw || e.text;
         if (!content) continue;
         if (!last || (last.role === "assistant" && e.proactive)) {
             if (!e.proactive) continue; // can't start with her reply to something we no longer have
-            out.push({ role: "user", content: stamp + "（对方没有说话，你主动开了口。）" });
-            out.push({ role: "assistant", content });
+            out.push({ message: { role: "user", content: stamp + "（对方没有说话，你主动开了口。）" }, at: e.t });
+            out.push({ message: { role: "assistant", content }, at: e.t });
         } else if (last.role === "assistant") {
             last.content += content;
         } else {
-            out.push({ role: "assistant", content });
+            out.push({ message: { role: "assistant", content }, at: e.t });
         }
     }
     // A message that never got an answer
-    while (out[out.length - 1]?.role === "user") out.pop();
+    while (out[out.length - 1]?.message.role === "user") out.pop();
     return out;
 }

@@ -17,7 +17,7 @@ import type { AvatarInfo, LifeNotice, ProfileView } from "../../shared/life";
 import { dayKey, type MemoryStore } from "../chat/memory";
 import { characterText } from "../chat/prompt";
 import type { ChatProvider, ContentPart } from "../chat/provider";
-import { costOf, type UsageLedger } from "../chat/usage";
+import type { UsageLedger } from "../chat/usage";
 
 const DAY_MS = 24 * 3600_000;
 /** She changes her avatar on her own at most this often */
@@ -472,7 +472,7 @@ export class AvatarKeeper {
             messages: [{ role: "user", content }],
             schema: PICK_SCHEMA as unknown as Record<string, unknown>
         });
-        this.deps.ledger.add(costOf(model, usage));
+        this.deps.ledger.charge("avatar", model, usage);
         const reason = Array.from(String(value.reason ?? "").replace(/\s+/g, " ").trim()).slice(0, 60).join("");
         const n = Number.isInteger(value.choice) ? value.choice : 0;
         if (n < 1 || n > shown.length) {

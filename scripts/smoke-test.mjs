@@ -1123,6 +1123,14 @@ try {
     await sleep(400);
     check(readConfig().chat?.memoryModel === "claude-fable-5-2", "Fable 5.2 can be chosen to fold memory");
     check((await settingsWin.locator("#memory-model-note").textContent())?.includes("Fable"), "the memory model note follows the choice");
+    check((await settingsWin.locator("#judge-model").inputValue()) === "claude-haiku-5-5", "she thinks it over with Haiku before speaking first, by default");
+    await settingsWin.locator("#judge-model").selectOption("off");
+    await sleep(400);
+    check(readConfig().chat?.proactiveJudge === "off", "thinking it over first can be switched off, and is saved");
+    await settingsWin.locator("#judge-model").selectOption("claude-haiku-5-5");
+    await sleep(400);
+    const spendRows = await settingsWin.locator("#spend-detail tr").allInnerTexts();
+    check(spendRows.some((r) => r.includes("回你的话") && /\d+ 次/.test(r) && r.includes("Sonnet 5.5") && r.includes("$")), `today's spending is shown by purpose (${spendRows.join(" | ").replace(/\s+/g, " ")})`);
     check(!JSON.stringify(readConfig()).includes("sk-ant"), "no API key in config.json");
     if (shots) {
         // Grow the settings window to fit everything, then capture each window in light and dark appearance
@@ -1587,6 +1595,19 @@ try {
     const watchMsg = watchReq.messages.at(-1);
     check(watchMsg.image?.mediaType === "image/jpeg" && watchMsg.content.includes("陪你看") && watchMsg.content.includes("〔静默〕"), "陪你看 sends a picture now and then, and she may stay quiet");
     await sleep(800);
+    // a cheaper model looks at the picture first, as her; when she doesn't want to say anything, the chat model isn't called
+    await mainHooks(`h.chat.decide([{ speak: false, why: "没什么好说的" }])`);
+    const decBefore = (await mainHooks("return h.chat.decisions()")).length;
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await eyes.evaluate(() => window.companion.sense.testWatchNow());
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.decisions()")).length <= decBefore; i++) await sleep(100);
+    await sleep(600);
+    const decision = (await mainHooks("return h.chat.decisions()")).at(-1);
+    const reqAfter = (await mainHooks("return h.chat.requests()")).length;
+    check(
+        decision?.model === "claude-haiku-5-5" && decision.messages[0].content[0].type === "image" && reqAfter === reqBefore,
+        `陪你看: Haiku looks first, and its "no" costs no chat call (${decision?.model}, ${reqAfter - reqBefore} chat calls)`
+    );
     await eyes.locator("label:has(#sense-watch)").click();
     for (let i = 0; i < 40 && (mark = await eyeWindow()) !== null; i++) await sleep(100);
     check(mark === null && readConfig().life?.sense?.look === true, "turning 陪你看 off takes the eye away");

@@ -21,12 +21,25 @@ export interface ChatMessage {
     image?: { mediaType: "image/jpeg" | "image/png"; data: string };
 }
 
-/** The messages as the API takes them: a message with a picture becomes [image, text] */
-export function apiMessages(messages: ChatMessage[]): { role: "user" | "assistant"; content: string | ContentPart[] }[] {
-    return messages.map((m) =>
+type CachedText = { type: "text"; text: string; cache_control: { type: "ephemeral" } };
+
+/**
+ * The messages as the API takes them: a message with a picture becomes [image, text]. With `cacheLastReply`, her
+ * latest reply carries a cache breakpoint: everything up to it stays the same next time (only the newest message
+ * changes, when it loses its <context> block), so the next request reads it from the cache.
+ */
+export function apiMessages(
+    messages: ChatMessage[],
+    opts: { cacheLastReply?: boolean } = {}
+): { role: "user" | "assistant"; content: string | (ContentPart | CachedText)[] }[] {
+    let cacheAt = -1;
+    if (opts.cacheLastReply) for (let i = messages.length - 1; i >= 0 && cacheAt < 0; i--) if (messages[i]!.role === "assistant" && !messages[i]!.image) cacheAt = i;
+    return messages.map((m, i) =>
         m.image
             ? { role: m.role, content: [{ type: "image", source: { type: "base64", media_type: m.image.mediaType, data: m.image.data } }, { type: "text", text: m.content }] }
-            : { role: m.role, content: m.content }
+            : i === cacheAt
+              ? { role: m.role, content: [{ type: "text", text: m.content, cache_control: { type: "ephemeral" } }] }
+              : { role: m.role, content: m.content }
     );
 }
 
@@ -46,6 +59,16 @@ export interface JsonMessage {
 
 export interface JsonRequest {
     model: ModelId;
+    system: SystemBlock[];
+    messages: JsonMessage[];
+    schema: Record<string, unknown>;
+    /** Stops the request (quitting while memory is being reorganised); the tokens used so far come with the error */
+    signal?: AbortSignal;
+}
+
+/** A quick decision by a small model, as her: a short JSON answer, little thinking */
+export interface DecideRequest {
+    model: "claude-haiku-5-5" | "claude-sonnet-5-5";
     system: SystemBlock[];
     messages: JsonMessage[];
     schema: Record<string, unknown>;
@@ -108,8 +131,13 @@ export class ChatError extends Error {
 export interface ChatProvider {
     /** Streams a reply; `onText` gets each piece of text as it arrives */
     stream(req: ChatRequest, onText: (text: string) => void, signal: AbortSignal): Promise<StreamResult>;
-    /** One reply that follows a JSON schema (used to reorganise memory, her thoughts on an outing, picking an avatar) */
+    /**
+     * One reply that follows a JSON schema (used to reorganise memory, her thoughts on an outing, picking an avatar).
+     * When it fails part-way, the ChatError carries the tokens already used.
+     */
     json<T>(req: JsonRequest): Promise<{ value: T; usage: TokenUsage }>;
+    /** A short JSON answer from a small model, quickly (whether she wants to speak first) */
+    decide<T>(req: DecideRequest): Promise<{ value: T; usage: TokenUsage }>;
     /** An outing on the web (web search + reading pages, both run by Anthropic's servers) */
     browse(req: BrowseRequest): Promise<BrowseResult>;
 }
@@ -254,10 +282,9 @@ export class AnthropicProvider implements ChatProvider {
                 {
                     model: req.model,
                     system: req.system,
-                    messages: apiMessages(req.messages),
+                    // the system blocks carry two breakpoints; her last reply the third (see apiMessages)
+                    messages: apiMessages(req.messages, { cacheLastReply: true }),
                     output_config: { effort: "low" },
-                    // Cache the whole conversation so far, on top of the breakpoints in the system blocks
-                    cache_control: { type: "ephemeral" },
                     ...modelOptions(req.model)
                 } as Parameters<Anthropic["beta"]["messages"]["stream"]>[0],
                 { signal }
@@ -276,24 +303,66 @@ export class AnthropicProvider implements ChatProvider {
     }
 
     async json<T>(req: JsonRequest): Promise<{ value: T; usage: TokenUsage }> {
+        let usage = EMPTY_USAGE;
         try {
             const options = modelOptions(req.model);
-            const stream = this.client.beta.messages.stream({
-                model: req.model,
-                system: req.system,
-                messages: req.messages,
-                output_config: { effort: "medium", format: { type: "json_schema", schema: req.schema } },
-                ...options,
-                // Room for the model's own thinking on top of every memory file it rewrites
-                max_tokens: 32000
-            } as Parameters<Anthropic["beta"]["messages"]["stream"]>[0]);
+            const stream = this.client.beta.messages.stream(
+                {
+                    model: req.model,
+                    system: req.system,
+                    messages: req.messages,
+                    output_config: { effort: "medium", format: { type: "json_schema", schema: req.schema } },
+                    ...options,
+                    // Room for the model's own thinking on top of every memory file it rewrites
+                    max_tokens: 32000
+                } as Parameters<Anthropic["beta"]["messages"]["stream"]>[0],
+                { signal: req.signal }
+            );
+            // follow the usage as it comes, so a request that fails or is stopped part-way still says what it used
+            for await (const ev of stream) {
+                if (ev.type === "message_start") usage = toUsage(ev.message.usage as RawUsage);
+                else if (ev.type === "message_delta") usage = toUsage(ev.usage as RawUsage, usage);
+            }
             const final = await stream.finalMessage();
-            if (final.stop_reason === "refusal") throw new ChatError("other", "refusal");
-            if (final.stop_reason === "max_tokens") throw new ChatError("other", "reply cut off at max_tokens");
+            usage = toUsage(final.usage as RawUsage, usage);
+            if (final.stop_reason === "refusal") throw new ChatError("other", "refusal", usage);
+            if (final.stop_reason === "max_tokens") throw new ChatError("other", "reply cut off at max_tokens", usage);
             const text = final.content.map((b) => (b.type === "text" ? b.text : "")).join("");
-            return { value: JSON.parse(text) as T, usage: toUsage(final.usage as RawUsage) };
+            try {
+                return { value: JSON.parse(text) as T, usage };
+            } catch {
+                throw new ChatError("other", "reply was not valid JSON", usage);
+            }
         } catch (err) {
-            if (err instanceof SyntaxError) throw new ChatError("other", "reply was not valid JSON");
+            const e = classifyError(err);
+            throw e.usage ? e : new ChatError(e.kind, e.message, usage);
+        }
+    }
+
+    async decide<T>(req: DecideRequest): Promise<{ value: T; usage: TokenUsage }> {
+        try {
+            const final = await this.client.beta.messages.create(
+                {
+                    model: req.model,
+                    system: req.system,
+                    messages: req.messages,
+                    ...modelOptions(req.model),
+                    // a yes or no and one line of why: no room or need for long thinking
+                    output_config: { effort: "low", format: { type: "json_schema", schema: req.schema } },
+                    max_tokens: 1024
+                } as Parameters<Anthropic["beta"]["messages"]["create"]>[0],
+                { timeout: 30_000 }
+            );
+            const message = final as { stop_reason?: string | null; usage?: RawUsage; content: { type: string; text?: string }[] };
+            const usage = toUsage(message.usage);
+            if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") throw new ChatError("other", `decision ended with ${message.stop_reason}`, usage);
+            const text = message.content.map((b) => (b.type === "text" ? (b.text ?? "") : "")).join("");
+            try {
+                return { value: JSON.parse(text) as T, usage };
+            } catch {
+                throw new ChatError("other", "decision was not valid JSON", usage);
+            }
+        } catch (err) {
             throw classifyError(err);
         }
     }
@@ -366,12 +435,31 @@ export class FakeProvider implements ChatProvider {
         return { stopReason: "end_turn", usage: { input: 1000, cacheWrite: 0, cacheRead: 0, output: Math.ceil(chars.length / 2) } };
     }
 
+    /** Tokens a failed JSON call says it used (null: none, like a request that never got through) */
+    jsonFailUsage: TokenUsage | null = null;
+
     async json<T>(req: JsonRequest): Promise<{ value: T; usage: TokenUsage }> {
         this.requests.push(structuredClone({ model: req.model, system: req.system, messages: req.messages as ChatMessage[] }));
         if (this.failWith) throw this.failWith;
+        if (this.delay && req.signal) {
+            await new Promise((r) => setTimeout(r, this.delay * 10));
+            if (req.signal.aborted) throw new ChatError("aborted", "aborted", { input: 2000, cacheWrite: 0, cacheRead: 0, output: 0 });
+        }
         const value = this.jsonReplies.shift();
-        if (value === undefined) throw new ChatError("other", "no scripted JSON reply");
+        if (value === undefined) throw new ChatError("other", "no scripted JSON reply", this.jsonFailUsage ?? undefined);
         return { value: value as T, usage: { input: 2000, cacheWrite: 0, cacheRead: 0, output: 500 } };
+    }
+
+    /** Decisions answer from `decideReplies`; with none left she wants to speak */
+    decideReplies: unknown[] = [];
+    readonly decideRequests: DecideRequest[] = [];
+
+    async decide<T>(req: DecideRequest): Promise<{ value: T; usage: TokenUsage }> {
+        this.decideRequests.push(structuredClone(req));
+        if (this.failWith) throw this.failWith;
+        const next = this.decideReplies.shift();
+        if (next instanceof ChatError) throw next;
+        return { value: (next ?? { speak: true, why: "" }) as T, usage: { input: 3000, cacheWrite: 0, cacheRead: 0, output: 40 } };
     }
 
     /** Outings answer from `browseReplies`: each is what the model hands back, with the pages it "found" */

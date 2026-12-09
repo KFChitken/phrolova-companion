@@ -1,7 +1,7 @@
 import type { OutfitChoice } from "./outfits.ts";
 import type { PartChoice } from "./parts.ts";
 // .ts extensions: the Node test runner loads these files directly
-import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, MEMORY_MODELS } from "./chat.ts";
+import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, JUDGE_MODELS, MEMORY_MODELS } from "./chat.ts";
 import { type ChestMode, type ChestStrength, isChestMode, isChestStrength } from "./chest.ts";
 import type { ModelExtent } from "./fit.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
@@ -195,6 +195,7 @@ export function normalizeChatSettings(raw: unknown): ChatSettings {
     if (typeof r.hotkey === "string") out.hotkey = r.hotkey.trim();
     const budget = Number(r.dailyBudgetUsd);
     if (Number.isFinite(budget) && budget >= 0) out.dailyBudgetUsd = Math.round(budget * 100) / 100;
+    if (JUDGE_MODELS.some((m) => m.id === r.proactiveJudge)) out.proactiveJudge = r.proactiveJudge!;
     return out;
 }
 
