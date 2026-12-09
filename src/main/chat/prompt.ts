@@ -2,6 +2,7 @@
 // reply rules] and [memory]. Things that change every message (the time, pokes, where she is, older diaries
 // and parts of her past that came to mind) go in a <context> block at the start of each user message, so the
 // cached prefix stays the same.
+import type { ActionSettings, OwnMusic } from "../../shared/actions";
 import { ACTIONS, EMOTIONS } from "../../shared/chat";
 import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode, type TemperMode } from "../../shared/life";
 import { activeLayers, type SenseLayer } from "../../shared/sense";
@@ -99,6 +100,7 @@ export function lifeRules(s: LifeSettings): string {
     }
     if (!s.avatarLocked) lines.push("- 对方请你换个头像时，在那句的标签里加「换头像」，程序会找几张图给你挑。你自己想换，整理记忆时会有机会说。");
     lines.push("- 「问」「分享」是你自己的事；其余几样只在对方提到时用，不要自作主张。<context> 里列着你已经记下的约定，别重复记。");
+    lines.push(...actionRules(s.actions));
     const seen = activeLayers(s.sense);
     if (seen.length) {
         const what: Record<SenseLayer, string> = {
@@ -123,6 +125,44 @@ export function lifeRules(s: LifeSettings): string {
         }
     }
     return lines.join("\n");
+}
+
+const OWN_MUSIC_RULE: Record<OwnMusic, string> = {
+    ask: "- 你自己想放歌（不是对方让你放）时，先问一句要不要听、想放哪首、为什么；对方答应了再加「放歌」。一天最多主动提两次；对方在开会、通话、专注，或者已经在听歌时别提。",
+    play: "- 你自己想放歌时可以直接放，一天最多两次（程序会数）；对方在开会、通话、专注，或者已经在听歌时不放。",
+    off: "- 只在对方让你放时放，你自己不主动提放歌。"
+};
+
+/** The rules for the things she may do on your Mac (「她能动手的」); empty when every switch is off */
+export function actionRules(a: ActionSettings): string[] {
+    const any = a.music || a.systemVolume || a.openLinks || a.openApps || !!a.dndOn || !!a.dndOff || a.calendar || a.remindersApp;
+    if (!any) return [];
+    const lines = [
+        "",
+        "# 你能在对方电脑上动手的事",
+        "对方在「她的权利」里允许了下面这些。也是写在那句话的标签里，程序替你做。你只能做这里写着的；付钱、输密码、删东西、替对方发消息这些你做不到，也别答应。"
+    ];
+    if (a.music) {
+        const moods = [...new Set(a.playlists.map((p) => p.mood))];
+        lines.push(
+            `- 放歌（这台 Mac 上的 Spotify）：「放歌=歌名 - 歌手」，例：〔微笑·放歌=晴天 - 周杰伦〕听这个吧。也可以写 Spotify 链接。聊到音乐时，<context> 会列出你们听过的歌${moods.length ? "和对方的歌单" : ""}，先从那里挑；想放别的也行，程序会去找，找不到就打开 Spotify 的搜索页让对方点。歌在你说完那句话以后才开始放。`
+        );
+        if (moods.length) lines.push(`- 放对方的歌单：「歌单=心情」。对方标过的心情：${moods.join("、")}。`);
+        lines.push(
+            `- Spotify 的按钮：「暂停」「继续放」「下一首」「上一首」「随机=开」「循环=关」「跳到=1:30」；音量写「音量=40」或「音量=+10」「音量=-10」（最多 ${a.maxVolume}）。`,
+            OWN_MUSIC_RULE[a.ownMusic]
+        );
+    }
+    if (a.systemVolume) lines.push(`- 电脑本身的音量：「电脑音量=30」或「电脑音量=-10」（最多 ${a.maxSystemVolume}）。`);
+    if (a.openLinks) lines.push("- 在对方的浏览器里打开一个网页：「打开=https://…」。");
+    if (a.openApps) lines.push(`- 打开 App：「打开=备忘录」。对方允许你直接开的：${a.apps.join("、") || "（还没有）"}；别的程序会先去问对方。`);
+    if (a.dndOn || a.dndOff) lines.push(`- 勿扰模式：${[a.dndOn ? "「勿扰」打开" : "", a.dndOff ? "「勿扰=关」关掉" : ""].filter(Boolean).join("，")}。`);
+    if (a.calendar) lines.push("- 往对方的日历里加一件事：「日历=2026-12-10 15:00 看牙」（默认一小时，别的长度在后面写「，90分钟」）。只在对方让你记进日历时用；到时候要你提醒的，用「提醒」。");
+    if (a.remindersApp) lines.push("- 你用「提醒」记下的事，程序也会加进对方手机能看到的「提醒事项」。");
+    lines.push(
+        `- 这些只在对方让你做、或你问了对方说好时才用。你主动开口（不是在回对方的话）时，${a.music && a.ownMusic === "play" ? "只有放歌、切歌、调 Spotify 音量会执行" : "程序什么都不会替你做"}。做没做成，下一条消息的 <context> 会告诉你；没做成就照实说，别假装做了。`
+    );
+    return lines;
 }
 
 export interface MemorySnapshot {

@@ -1307,6 +1307,51 @@ try {
     await rights.waitForFunction(() => document.getElementById("mood-note")?.textContent?.includes("心情平常"), null, { timeout: 5000 }).catch(() => undefined);
     check((await rights.locator("#mood-note").innerText()).includes("心情平常"), "she lets her mood go when she says so");
 
+    // her hands: music on Spotify and the small things she may do (a fake Mac writes down what it is asked)
+    check(sys0.includes("# 你能在对方电脑上动手的事") && sys0.includes("放歌=歌名 - 歌手") && sys0.includes("先问一句要不要听"), "her rules list what she may do on the Mac, and that she asks before playing music on her own");
+    await mainHooks(`h.chat.script(["〔微笑·放歌=晴天 - 周杰伦〕听这个吧。", "〔平静·打开=微信〕我去开。"])`);
+    await history.locator("#text").fill("放首歌吧");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("听这个吧"), null, { timeout: 10_000 });
+    check(!(await history.locator("#log").innerText()).includes("放歌="), "her music tag never shows in the chat");
+    let hands = null;
+    for (let i = 0; i < 50 && !hands?.calls?.some((c) => c.startsWith("play ")); i++) {
+        hands = await rights.evaluate(() => window.companion.life.testHands());
+        if (!hands?.calls?.some((c) => c.startsWith("play "))) await sleep(100);
+    }
+    check(!!hands?.calls?.some((c) => /^play spotify:track:\w+/.test(c)), `the song she named is looked up and played on Spotify (${JSON.stringify(hands?.calls)})`);
+    await rights.waitForFunction(() => document.getElementById("act-log")?.textContent?.includes("晴天"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#act-log").innerText()).includes("放了《晴天》"), "the rights page lists what she did today");
+    const handsBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("再帮我开一下微信");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= handsBefore; i++) await sleep(100);
+    const handsUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
+    check(handsUser.includes("你刚才动手的结果：放了《晴天》"), `the next message tells her how it went (${handsUser.slice(0, 300).replace(/\n/g, " / ")})`);
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("我去开"), null, { timeout: 10_000 });
+    await rights.waitForFunction(() => document.getElementById("act-log")?.textContent?.includes("微信"), null, { timeout: 5000 }).catch(() => undefined);
+    hands = await rights.evaluate(() => window.companion.life.testHands());
+    check(!hands.calls.some((c) => c.includes("微信")) && (await rights.locator("#act-log").innerText()).includes("没做成：打开「微信」"), "an app you didn't list isn't opened; she asks you instead");
+    await rights.locator("#act-own").selectOption("play");
+    await sleep(300);
+    check(readConfig().life?.actions?.ownMusic === "play" && (await rights.locator("#act-own-note").innerText()).includes("每天最多 2 次"), "how she may play music on her own is saved and says what it means");
+    await rights.locator("#act-own").selectOption("ask");
+    await rights.evaluate(() => document.getElementById("act-music").click());
+    await sleep(300);
+    check(readConfig().life?.actions?.music === false && (await rights.locator("#act-own").isHidden()), "music can be switched off, and its details fold away");
+    await rights.evaluate(() => document.getElementById("act-music").click());
+    await sleep(300);
+    check(readConfig().life?.actions?.music === true, "and back on");
+    if (shots) {
+        for (const theme of ["light", "dark"]) {
+            await rights.emulateMedia({ colorScheme: theme });
+            await rights.locator("#act-music").scrollIntoViewIfNeeded().catch(() => undefined);
+            await sleep(300);
+            await rights.screenshot({ path: join(shots, `rights-actions${theme === "dark" ? "-dark" : ""}.png`) });
+        }
+        await rights.emulateMedia({ colorScheme: null });
+    }
+
     // the dimmer and the snooze bar
     await mainHooks("h.life.dim(0.3)");
     let snooze = null;

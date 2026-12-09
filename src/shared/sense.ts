@@ -159,7 +159,7 @@ export const LAYER_INFO: Record<SenseLayer, { title: string; note: string; intro
     spotify: {
         title: "Spotify 在放的歌",
         note: "歌名、歌手、专辑、放到哪、暂停没有。第一次会弹「允许控制 Spotify」。",
-        intro: "她会知道 Spotify 在放哪首、放到哪。系统会问一次能不能控制 Spotify，点允许就行（她只读，不切歌）。开着歌词时，歌名和歌手会发给免费的歌词库 LRCLIB 去查歌词。她开口时，歌名、歌手和正唱到的几句歌词随那句话发给 Claude。"
+        intro: "她会知道 Spotify 在放哪首、放到哪。系统会问一次能不能控制 Spotify，点允许就行（这一层她只读；放歌、切歌是「她的权利」→「她能动手的」里另一个开关）。你在这台 Mac 上听过的歌会记进她记忆文件夹的「听过的歌.json」（那边可以关掉、清空）。开着歌词时，歌名和歌手会发给免费的歌词库 LRCLIB 去查歌词。她开口时，歌名、歌手和正唱到的几句歌词随那句话发给 Claude。"
     },
     nowPlaying: {
         title: "别的播放器在放什么",

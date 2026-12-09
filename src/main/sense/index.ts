@@ -15,12 +15,12 @@ import { Hearing, type Recognised, RATE } from "./hear";
 import { fakeHearHelper, macHearHelper } from "./hearHelper";
 import { type Capture, captureWindow, fakeCapture, screenPermission } from "./look";
 import { findLyrics, type Lyrics, type SongQuery } from "./lyrics";
-import { type FakeSenseState, fakeProbes, macProbes } from "./probes";
+import { type FakeSenseState, fakeProbes, macProbes, type SpotifyTrack } from "./probes";
 import { asksToLook, LOOK_EST_USD, type Shot, WatchClock } from "./vision";
 import { FAST_MS, type SenseCue, SenseWatcher } from "./watcher";
 
-/** The small eye above her head: a blink when she looks, and steady while 陪你看 is on */
-export type EyeMark = "flash" | "watch" | null;
+/** The small mark above her head: a blink when she looks, steady while 陪你看 is on, a note or a hand when she acts */
+export type EyeMark = "flash" | "watch" | "note" | "act" | null;
 
 export interface SenseHost {
     getConfig: () => AppConfig;
@@ -39,6 +39,8 @@ export interface SenseHost {
     interrupt: () => void;
     busy: () => boolean;
     mark: (m: EyeMark) => void;
+    /** Spotify was read: 「我们听过的歌」 counts from here */
+    onSpotify?: (track: SpotifyTrack | null) => void;
 }
 
 export interface SenseFeature {
@@ -51,6 +53,8 @@ export interface SenseFeature {
     shotFor: (text: string) => Promise<Shot | null>;
     /** What a turn with a picture cost */
     addVisionCost: (usd: number) => void;
+    /** The mark above her head for a moment (then back to 陪你看's eye, if it is on) */
+    flash: (kind: "flash" | "note" | "act") => void;
     onChatEvent: (e: ChatEvent) => void;
     status: () => SenseStatus;
     menuItems: () => MenuItemConstructorOptions[];
@@ -151,6 +155,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         statePath: join(host.userData, "sense-state.json"),
         changed: notify,
         launcher: host.fake ? "终端" : launcherName(),
+        onSpotify: (t) => host.onSpotify?.(t),
         log: (m) => console.log(m)
     });
 
@@ -190,8 +195,8 @@ export function setupSense(host: SenseHost): SenseFeature {
     // ---- 让她看一眼 ----
 
     let flashTimer: NodeJS.Timeout | null = null;
-    function flash(): void {
-        host.mark("flash");
+    function flash(kind: "flash" | "note" | "act" = "flash"): void {
+        host.mark(kind);
         if (flashTimer) clearTimeout(flashTimer);
         flashTimer = setTimeout(() => {
             flashTimer = null;
@@ -456,6 +461,7 @@ export function setupSense(host: SenseHost): SenseFeature {
             return r.shot;
         },
         addVisionCost: (usd) => watcher.addVision(usd),
+        flash: (kind) => flash(kind),
         onChatEvent: (e) => {
             if (watchTurn !== null && e.type === "sentence" && e.turnId === watchTurn) {
                 clock.spoke(Date.now());

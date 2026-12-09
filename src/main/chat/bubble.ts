@@ -20,16 +20,25 @@ const FOLLOW_MS = 33;
 
 const finite = (n: unknown, fallback: number): number => (typeof n === "number" && Number.isFinite(n) ? n : fallback);
 
-/** The small eye above her head: a blink when she takes a look, steady while 陪你看 is on */
-export type EyeMark = "flash" | "watch" | null;
+/** The small mark above her head: a blink when she takes a look, steady while 陪你看 is on, a note when she puts music
+ *  on, a hand when she does something else on the Mac */
+export type EyeMark = "flash" | "watch" | "note" | "act" | null;
 const MARK_SIZE = { width: 30, height: 22 } as const;
 
-function markPage(kind: "flash" | "watch"): string {
+const EYE_SVG = `<svg width="26" height="18" viewBox="0 0 26 18"><path d="M1.5 9C5 3.2 9 1.5 13 1.5S21 3.2 24.5 9C21 14.8 17 16.5 13 16.5S5 14.8 1.5 9Z" fill="#f4f1ff" stroke="#5b4a86" stroke-width="1.4"/><circle cx="13" cy="9" r="4.2" fill="#7a5cc9"/><circle cx="13" cy="9" r="1.9" fill="#1c1430"/><circle cx="14.6" cy="7.4" r="1" fill="#fff"/></svg>`;
+const NOTE_SVG = `<svg width="26" height="18" viewBox="0 0 26 18"><path d="M11 3.2 19.5 1.5v10.3" fill="none" stroke="#5b4a86" stroke-width="3.2" stroke-linejoin="round"/><path d="M11 3.2 19.5 1.5v10.3M11 3.2v11" fill="none" stroke="#f4f1ff" stroke-width="1.6" stroke-linejoin="round"/><ellipse cx="8.6" cy="14.4" rx="3.1" ry="2.3" fill="#7a5cc9" stroke="#f4f1ff" stroke-width="1"/><ellipse cx="17.1" cy="12.2" rx="3.1" ry="2.3" fill="#7a5cc9" stroke="#f4f1ff" stroke-width="1"/></svg>`;
+const HAND_SVG = `<svg width="26" height="18" viewBox="0 0 26 18"><path d="M9.5 16.5c-1.6-1.2-3.6-3.4-4.6-5-.6-1 .4-2 1.4-1.3l1.9 1.6V3.2c0-1.4 2-1.4 2 0v5.2-6.3c0-1.4 2-1.4 2 0v6.3-5.4c0-1.4 2-1.4 2 0v5.6-4c0-1.4 2-1.4 2 0v7.2c0 2.6-1.3 4.7-3 4.7Z" fill="#f4f1ff" stroke="#5b4a86" stroke-width="1.3" stroke-linejoin="round"/><circle cx="21.5" cy="4" r="1.3" fill="#7a5cc9"/><circle cx="23.2" cy="8.2" r=".9" fill="#7a5cc9"/></svg>`;
+
+function markPage(kind: Exclude<EyeMark, null>): string {
     const anim =
         kind === "flash"
             ? "@keyframes blink{0%{transform:scaleY(.1);opacity:0}20%{transform:none;opacity:1}55%{transform:none}70%{transform:scaleY(.1)}85%{transform:none}100%{opacity:1}} svg{animation:blink 1.2s ease both}"
-            : "@keyframes breathe{0%,100%{opacity:.55}50%{opacity:.95}} svg{animation:breathe 3.2s ease-in-out infinite}";
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>她在看</title><style>html,body{margin:0;background:transparent;overflow:hidden}svg{display:block;margin:2px auto;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}${anim}</style></head><body><svg width="26" height="18" viewBox="0 0 26 18"><path d="M1.5 9C5 3.2 9 1.5 13 1.5S21 3.2 24.5 9C21 14.8 17 16.5 13 16.5S5 14.8 1.5 9Z" fill="#f4f1ff" stroke="#5b4a86" stroke-width="1.4"/><circle cx="13" cy="9" r="4.2" fill="#7a5cc9"/><circle cx="13" cy="9" r="1.9" fill="#1c1430"/><circle cx="14.6" cy="7.4" r="1" fill="#fff"/></svg></body></html>`;
+            : kind === "watch"
+              ? "@keyframes breathe{0%,100%{opacity:.55}50%{opacity:.95}} svg{animation:breathe 3.2s ease-in-out infinite}"
+              : "@keyframes pop{0%{transform:translateY(5px) scale(.6);opacity:0}25%{transform:none;opacity:1}80%{opacity:1}100%{transform:translateY(-3px);opacity:0}} svg{animation:pop 1.4s ease both}";
+    const svg = kind === "note" ? NOTE_SVG : kind === "act" ? HAND_SVG : EYE_SVG;
+    const title = kind === "note" ? "她在放歌" : kind === "act" ? "她在动手" : "她在看";
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>html,body{margin:0;background:transparent;overflow:hidden}svg{display:block;margin:2px auto;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}${anim}</style></head><body>${svg}</body></html>`;
     return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
