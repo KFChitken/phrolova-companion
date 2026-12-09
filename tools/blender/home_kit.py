@@ -219,6 +219,10 @@ def model(pid, name, loc, yaw=0.0, scale=1.0, coll_=None, only=None, floor=True)
         if o.name.startswith("wdg_") or "_stash" in o.name or o.name.startswith("Sphere_stash"):
             bpy.data.objects.remove(o)
             continue
+        # some assets ship their preview cameras and lights; the export would take those as views
+        if o.type in ("CAMERA", "LIGHT", "LIGHT_PROBE", "SPEAKER"):
+            bpy.data.objects.remove(o)
+            continue
         if only and o.type == "MESH" and not any(k in o.name for k in only):
             bpy.data.objects.remove(o)
             continue
