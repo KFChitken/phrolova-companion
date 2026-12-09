@@ -1,6 +1,7 @@
 // A study: her home as a finely rendered room (pictures made in Blender) with her drawn live at her desk, doing
 // her own things — writing, reading, tea, looking out of the window — and studying with you: focus time with a
 // timer, quiet while you work, a break after it. Talking, her voice and listening work as in the walk-around home.
+// The same page is the corner window (mini): while you study on another desktop, just her at her desk, quietly.
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
@@ -9,13 +10,14 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { CompanionApi } from "../../../preload/index";
 import { armPoseFor, chestFor, partChoiceFor } from "../../../shared/config";
 import type { Action, Emotion } from "../../../shared/chat";
-import { actionAllowed, METERS_TO_MMD, type HomeSettings } from "../../../shared/home";
+import { actionAllowed, METERS_TO_MMD, type HomeSettings, type StudySoundLevels } from "../../../shared/home";
 import {
     activitySeconds,
     anchorOf,
     anchorPose,
     clockText,
     type ClockEvent,
+    cornerCrop,
     DESK_ACTIVITIES,
     type DeskActivity,
     IDLE_CLOCK,
@@ -44,6 +46,7 @@ import { loadObject } from "../home/room";
 import { createDeskPoser, type DeskPlaces, type DeskPoser } from "./desk";
 import { attachProps, findProps, makePen, prepareProp, type Prop } from "./props";
 import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
+import { createSoundscape } from "./sounds";
 
 declare global {
     interface Window {
@@ -93,6 +96,10 @@ async function boot(): Promise<void> {
     if (!state.scene) return message(`书房打不开：<br />${state.error ?? "不知道为什么"}`);
     const scene = state.scene;
     for (const w of state.warnings) console.warn("[书房]", w);
+    /** The corner window: her at her desk while you study elsewhere (no talking, no buttons but its own) */
+    const mini = state.mini;
+    document.body.classList.toggle("mini", mini);
+    document.documentElement.classList.toggle("mini", mini);
     let prefs: StudyPrefs = state.prefs;
     let home: HomeSettings = config.home;
     const savePrefs = (patch: Partial<StudyPrefs>): void => {
@@ -114,8 +121,11 @@ async function boot(): Promise<void> {
     // the stand-ins read the room's share map at the picture's place, so they follow its fit too (once they exist)
     let fitTo: ((scale: [number, number], offset: [number, number]) => void) | null = null;
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
+    // the corner window shows the part of the picture round her: from the floor under her seat to above her head
+    const seatPos = anchorPose(anchorOf(scene, "seat")!).pos;
+    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => (mini ? cornerCrop(v, seatPos, scene.floor * U) : null);
     const fitView = (): void => {
-        const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900);
+        const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900, cropFor(view));
         backdrop.fit(fit.scale, fit.offset);
         lastFit = fit;
         fitTo?.(fit.scale, fit.offset);
@@ -268,7 +278,7 @@ async function boot(): Promise<void> {
     // ---------- what she does ----------
     let present = true;
     /** You are on another desktop while you study together: she stays at her desk (the chat still knows she is here) */
-    let staying = false;
+    let staying = mini;
     let leaving = false;
     let clock: StudyClock = IDLE_CLOCK;
     const recent: DeskActivity[] = [];
@@ -329,8 +339,9 @@ async function boot(): Promise<void> {
         attentionUntil = Math.max(attentionUntil, performance.now() + ms);
     };
     function speak(text: string): void {
-        // no talking in a room you are not looking at (the end of focus time while you are on another desktop)
-        if (!present || chatUi.talking()) return;
+        // no talking in a room you are not looking at (the end of focus time while you are on another desktop), nor
+        // in the corner window
+        if (!present || mini || chatUi.talking()) return;
         lookAtYou(2500 + text.length * 180);
         const ok = voice.speak(text, {
             onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
@@ -347,8 +358,10 @@ async function boot(): Promise<void> {
         if (e.type === "start" || e.type === "sentence" || e.type === "user") lookAtYou(4000);
     });
 
-    attachChatVoice(voice, () => true, () => present);
-    const ears = setupEars({
+    if (!mini) attachChatVoice(voice, () => true, () => present);
+    const ears = mini
+        ? null
+        : setupEars({
         chatUi,
         voice,
         form: $<HTMLFormElement>("chat-input"),
@@ -356,9 +369,27 @@ async function boot(): Promise<void> {
         here: () => present
     });
 
+    // ---------- sounds ----------
+    // the room (rain, the clock…) and your music play here while she is here or stays at her desk for you; what she
+    // does is heard where you see her (in the corner window while you are away, quieter)
+    let soundLevels: StudySoundLevels = home.studySounds;
+    const sound = createSoundscape(state.dir, scene.sounds, soundLevels, { record: !!api.debug, herGain: mini ? 0.6 : 1, clock: () => herClock / 1000 });
+    sound.setVariant(variant, 0);
+    sound.setMusic(mini ? [] : state.music);
+    sound.setParts(mini ? { room: false, her: true } : { room: true, her: true }, 2500);
+    // the clock strikes the hour, as many strokes as the hour (from the room you are in or studying in)
+    let hourStruck = new Date().getHours();
+    window.setInterval(() => {
+        const h = new Date().getHours();
+        if (h === hourStruck) return;
+        hourStruck = h;
+        if (!mini && (present || staying)) sound.play("chime", h % 12 || 12);
+    }, 20_000);
+
     // ---------- clicking her ----------
     const herSet = new Set<AbstractMesh>(herMeshes);
     canvas.addEventListener("pointerdown", (e) => {
+        if (mini) return;
         noteInput();
         const r = canvas.getBoundingClientRect();
         const k = engine.getRenderWidth() / Math.max(1, r.width);
@@ -376,6 +407,7 @@ async function boot(): Promise<void> {
     const timerTime = $("timer-time");
     const timerBtn = $<HTMLButtonElement>("timer-btn");
     const focusBtn = $("btn-focus");
+    const miniTime = $("mini-time");
     const onClock = (event: ClockEvent): void => {
         if (!event) return;
         if (event === "focus-start") {
@@ -410,6 +442,11 @@ async function boot(): Promise<void> {
             timerTime.textContent = `${prefs.focusMinutes} 分钟`;
             timerBtn.textContent = "开始";
         }
+        if (mini) {
+            const until = clock.mode === "focus" ? clock.focusUntil : clock.mode === "break" ? clock.breakUntil : null;
+            miniTime.classList.toggle("break", clock.mode === "break");
+            miniTime.innerHTML = until ? `<span class="label">${clock.mode === "focus" ? "专注" : "休息"}</span>${clockText(until - now)}` : "";
+        }
     };
     api.life.onStatus((st) => {
         focusUntil = st.focusUntil ? Date.parse(st.focusUntil) : null;
@@ -440,6 +477,7 @@ async function boot(): Promise<void> {
         const next = variantFor(scene.variants, new Date().getHours());
         if (next?.id !== variant?.id) {
             variant = next;
+            sound.setVariant(next, 6000);
             // her light turns over halfway through the room's fade, not with a jump after it
             window.setTimeout(relight, 3000);
             void showView(view, 6000);
@@ -494,6 +532,49 @@ async function boot(): Promise<void> {
             home = await api.home.setSettings({ fps: Number(r.value) as HomeSettings["fps"] });
         });
     }
+    const cornerBox = $<HTMLInputElement>("set-corner");
+    cornerBox.checked = home.studyCorner;
+    cornerBox.addEventListener("change", async () => {
+        home = await api.home.setSettings({ studyCorner: cornerBox.checked });
+    });
+    const saveSound = async (patch: Partial<StudySoundLevels>): Promise<void> => {
+        soundLevels = { ...soundLevels, ...patch };
+        sound.setLevels(soundLevels);
+        home = await api.home.setSettings({ studySounds: soundLevels });
+    };
+    const soundBox = $<HTMLInputElement>("set-sound");
+    soundBox.checked = soundLevels.on;
+    soundBox.addEventListener("change", () => void saveSound({ on: soundBox.checked }));
+    const soundSlider = (id: string, key: "room" | "her" | "music"): void => {
+        const input = $<HTMLInputElement>(id);
+        const out = $(`${id}-v`);
+        input.value = String(soundLevels[key]);
+        out.textContent = `${Math.round(soundLevels[key] * 100)}%`;
+        input.addEventListener("input", () => {
+            out.textContent = `${Math.round(Number(input.value) * 100)}%`;
+            void saveSound({ [key]: Number(input.value) });
+        });
+    };
+    soundSlider("set-sound-room", "room");
+    soundSlider("set-sound-her", "her");
+    soundSlider("set-sound-music", "music");
+    const musicBox = $<HTMLInputElement>("set-music-on");
+    musicBox.checked = soundLevels.musicOn;
+    musicBox.addEventListener("change", () => void saveSound({ musicOn: musicBox.checked }));
+    const musicStatus = (folder: string | null, count: number): void => {
+        $("set-music-status").textContent = folder ? `${folder}\n${count} 首` : "还没选音乐文件夹（mp3、m4a、wav、flac 都行）。";
+    };
+    musicStatus(home.studyMusicFolder, state.music.length);
+    $("set-music-folder").addEventListener("click", async () => {
+        const folder = await api.home.pick("study-music-folder");
+        if (!folder) return;
+        const fresh = await api.home.getStudy();
+        home = fresh?.config.home ?? home;
+        const files = fresh?.music ?? [];
+        musicStatus(folder, files.length);
+        sound.setMusic(files);
+    });
+    if (!scene.sounds) $("set-sound").parentElement!.append(" （这个书房没有带声音，只有音乐）");
     $("settings-note").textContent = [`${scene.name} · ${scene.views.length} 个机位 · ${scene.variants.length} 种灯光`, lights.key ? `她的主光：${lights.key}` : "", ...state.warnings].filter(Boolean).join("\n");
     const toggleSettings = (on = !panel.classList.contains("show")): void => {
         panel.classList.toggle("show", on);
@@ -517,6 +598,7 @@ async function boot(): Promise<void> {
         leaving = true;
         toggleSettings(false);
         if (!chatUi.talking()) chatUi.say(pick(LEAVE_LINES), 1800);
+        sound.setParts({ room: false, her: false }, 1400);
         window.setTimeout(() => {
             fade.classList.add("on");
             api.chat.setContext(null);
@@ -538,6 +620,8 @@ async function boot(): Promise<void> {
         present = false;
         staying = info.staying;
         backdrop.setPlaying(false);
+        // studying while you are away: the room's sounds and your music go on (her own are in the corner window)
+        sound.setParts({ room: staying, her: false }, staying ? 800 : 1500);
         if (staying) {
             // studying together while you are away: she gets on with her own work at her desk
             const work = (["write", "read"] as const).filter((a) => poser.can(a));
@@ -549,6 +633,7 @@ async function boot(): Promise<void> {
         present = true;
         staying = false;
         leaving = false;
+        sound.setParts({ room: true, her: true }, 1500);
         fade.classList.remove("on");
         backdrop.setPlaying(true);
         updateContext(true);
@@ -580,13 +665,15 @@ async function boot(): Promise<void> {
         herClock += dt * 1000;
         poser.update(dt);
         if (poser.done) nextActivity();
+        sound.hear(poser.pose.sound, voice.speaking);
         stage.scene.render();
         placeBubble();
     };
     engine.runRenderLoop(() => {
         if (!present || frozen) return;
         const now = performance.now();
-        if (home.fps <= 30 && now - lastFrame < 1000 / 31) return;
+        // the corner window is small and in the corner: 30 frames a second are enough
+        if ((mini || home.fps <= 30) && now - lastFrame < 1000 / 31) return;
         lastFrame = now;
         const dt = (Math.min(0.05, (now - last) / 1000) || 1 / 60) * timeScale;
         last = now;
@@ -614,6 +701,15 @@ async function boot(): Promise<void> {
         bubble.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
     }
 
+    // ---------- the corner window's buttons ----------
+    if (mini) {
+        $("mini-back").addEventListener("click", () => api.home.miniBack());
+        $("mini-close").addEventListener("click", () => api.home.miniClose());
+        // she gets on with her own work at her desk
+        const work = (["write", "read"] as const).filter((a) => poser.can(a));
+        if (work.length) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 200 + Math.random() * 200);
+    }
+
     // ---------- start ----------
     tickClock();
     updateContext(true);
@@ -635,8 +731,11 @@ async function boot(): Promise<void> {
             ears,
             body,
             clock: () => clock,
+            herClock: () => herClock / 1000,
             prefs: () => prefs,
             context: () => lastContext,
+            sound,
+            mini,
             /** Tests: do this now, for this long */
             start: (a: DeskActivity, seconds: number) => startActivity(a, seconds),
             /** Tests: run her time faster (software rendering draws a few frames a second) */

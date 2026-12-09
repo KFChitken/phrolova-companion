@@ -4,7 +4,10 @@
 //   the props in the scene are found (cup, book); a room without a pen gets one; tea: the cup leaves the desk for
 //   her hand and goes back to where it was; writing: the pen is in her hand, and the chat knows what she is doing
 //   focus time started from the study's timer (her life engine's focus): the clock and the chat know; 结束 ends it
-//   studying, you swipe to another desktop: she stays at her desk (no pet), until the focus ends
+//   studying, you swipe to another desktop: she stays at her desk (no pet), until the focus ends; meanwhile the
+//   corner window shows her there (on top, her own page: no talking, the time left); it goes when the focus ends,
+//   and × keeps it away until you are back in the study
+//   sounds: the room's (rain and clock in this lighting) and hers, from what she does (cup, sip, page, pen)
 //   her light comes from the scene's own lamp; 出门 closes the window
 //   her memory: the visit (how long, what she did at her desk) and the focus time go into the chat log as time spent
 //   together (PHROLOVA_STUDY_VISIT_MS shortens the minute a visit needs to count)
@@ -108,19 +111,32 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
         return { activity: S.poser.activity, moved: Math.hypot(p.x, p.y, p.z) };
     });
     check(cupBack.moved < 0.01, `the cup goes back where it was (${cupBack.moved.toFixed(3)} off, now ${cupBack.activity})`);
+    const heard = () =>
+        page.evaluate(() => (window.__study.sound.log ?? []).map((e) => (e.kind === "her" ? e.sound : e.kind === "room" ? "room:" + Object.keys(e.levels).sort().join("+") : e.kind)));
+    let sounds = await heard();
+    check(
+        sounds.includes("room:clock+rain") && ["cupUp", "sip", "cupDown"].every((k) => sounds.includes(k)),
+        `the room sounds of its lighting (rain, the clock) and her tea is heard: cup up, sip, cup down (${[...new Set(sounds)].join(", ")})`
+    );
 
     // reading: the book held up in both hands
-    await page.evaluate(() => window.__study.start("read", 14));
+    // (long enough for a page: she turns one every 16 s, the first after about 19 s)
+    await page.evaluate(() => window.__study.start("read", 25));
     await run_(5);
     const reading = await page.evaluate(() => ({ held: window.__study.poser.pose.book.held, gap: window.__handGap("book") }));
     check(reading.held === 1 && Math.max(reading.gap.R, reading.gap.L) < reading.gap.size, `she holds her book up in both hands (hands ${reading.gap.R.toFixed(2)} and ${reading.gap.L.toFixed(2)} from its middle; book ${reading.gap.size.toFixed(2)} across)`);
-    await run_(10);
+    await run_(21);
+    sounds = await heard();
+    check(["bookUp", "page", "bookDown"].every((k) => sounds.includes(k)), `reading is heard: the book taken up, a page turned, the book put down (${[...new Set(sounds)].join(", ")})`);
 
     // writing: pen in hand, and the chat knows
     await page.evaluate(() => window.__study.start("write", 20));
     await run_(3);
     const writing = await page.evaluate(() => ({ pen: window.__study.poser.pose.pen, context: window.__study.context() }));
     check(writing.pen === 1 && writing.context.includes("写谱子"), `she writes with her pen; the chat is told (${writing.context})`);
+    await run_(4);
+    sounds = await heard();
+    check(sounds.includes("pen"), "her pen is heard on the page while it moves");
     if (shots) await page.screenshot({ path: join(shots, "study-write.png") });
 
     // studying together: the timer starts her life engine's focus time
@@ -137,6 +153,7 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     const petShown = async () => (await hooks("return h.state()")).visible;
     await page.locator("#timer-btn").click();
     await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
+    const miniOpened = run.app.waitForEvent("window", { timeout: 20_000 }).catch(() => null);
     await hooks("h.home.away()");
     await sleep(2000);
     let st = await hooks("return h.home.state()");
@@ -145,14 +162,60 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
         !(await petShown()) && st.visit && !st.visit.away && /write|read/.test(studyingAway.doing) && studyingAway.context.includes("专注"),
         `studying, you swipe away: she stays at her desk working (${studyingAway.doing}; ${studyingAway.context}), no pet, the visit goes on`
     );
+    // the corner window: her at her desk, over your work
+    const miniPage = await miniOpened;
+    check(!!miniPage && !!st.mini && st.mini.onTop, `the corner window opens, on top (${st.mini ? `${st.mini.bounds.width}×${st.mini.bounds.height}` : "none"})`);
+    if (miniPage) {
+        run.watch(miniPage, "mini");
+        await miniPage.waitForFunction(() => !!window.__study || document.getElementById("message")?.style.display === "block", null, { timeout: 90_000 }).catch(() => undefined);
+        await sleep(1500);
+        const m = await miniPage.evaluate(() => ({
+            mini: window.__study?.mini ?? null,
+            doing: window.__study?.poser.activity ?? null,
+            time: document.getElementById("mini-time").textContent,
+            toolbar: getComputedStyle(document.getElementById("toolbar")).display,
+            chat: getComputedStyle(document.getElementById("chat-input")).display,
+            fov: window.__study?.stage.camera.fov ?? null
+        }));
+        check(
+            m.mini === true && /write|read/.test(m.doing ?? "") && m.time.includes("专注") && m.toolbar === "none" && m.chat === "none",
+            `in it she works at her desk (${m.doing}), the time left shows (${m.time}), no buttons or chat bar`
+        );
+        if (shots) await miniPage.screenshot({ path: join(shots, "study-corner.png") });
+    }
     await page.locator("#timer-btn").click();
     await sleep(2500);
     st = await hooks("return h.home.state()");
     check((await petShown()) && st.visit?.away === true, "the focus ends while you are away: she comes out as the pet, the visit pauses");
+    check(!st.mini && (!miniPage || miniPage.isClosed()), "the corner window goes with the focus");
     await hooks("h.home.back()");
     await sleep(2000);
     st = await hooks("return h.home.state()");
     check(st.present && !(await petShown()) && st.visit && !st.visit.away, "back in the study: the pet goes, the visit goes on");
+
+    // × on the corner window: not again this time, until you are back in the study
+    await page.locator("#timer-btn").click();
+    await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
+    const again = run.app.waitForEvent("window", { timeout: 20_000 }).catch(() => null);
+    await hooks("h.home.away()");
+    const mini2 = await again;
+    if (mini2) {
+        await mini2.waitForFunction(() => !!window.__study, null, { timeout: 90_000 }).catch(() => undefined);
+        await mini2.locator("#mini-close").click({ force: true });
+        await sleep(1000);
+    }
+    st = await hooks("return h.home.state()");
+    const closedByYou = !!mini2 && !st.mini;
+    await hooks("h.home.back()");
+    await sleep(500);
+    await hooks("h.home.away()");
+    await sleep(500);
+    st = await hooks("return h.home.state()");
+    check(closedByYou && !!st.mini, "× closes the corner window; back in the study and away again, it is there again");
+    await page.locator("#timer-btn").click();
+    await sleep(1500);
+    await hooks("h.home.back()");
+    await sleep(1000);
 
     const light = await page.evaluate(() => ({ key: window.__study.lights.key, n: window.__study.lights.lights.length, shadow: !!window.__study.lights.shadow, lamp: window.__study.lights.lamp?.kind ?? null }));
     check(light.key === "台灯" && light.shadow, `her light is the scene's lamp, and it casts her shadow (${light.key}, ${light.n} light(s))`);

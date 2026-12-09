@@ -2,6 +2,7 @@
 // gradient PNG), stand-ins (desk, chair seat, floor) and props (a cup and a book) as GLB, and the .study.json with
 // one camera, one lighting with a desk lamp, and her seat and desk marked. Blender space: metres, Z up; she sits at
 // the origin facing +X (the empty's -Y turned by 90°); the camera looks at her from her left, a little in front.
+// Its sounds are made up too (noise and clicks as WAV): the room's rain and clock, and hers (pen, page, cup…).
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -32,6 +33,27 @@ function png(width, height, pixel) {
     ihdr[8] = 8;
     ihdr[9] = 2;
     return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+/** A short mono 16-bit WAV: `sample(i, rate)` −1..1 */
+function wav(seconds, sample, rate = 22050) {
+    const n = Math.round(seconds * rate);
+    const data = Buffer.alloc(n * 2);
+    for (let i = 0; i < n; i++) data.writeInt16LE(Math.round(Math.max(-1, Math.min(1, sample(i, rate))) * 32767), i * 2);
+    const h = Buffer.alloc(44);
+    h.write("RIFF", 0, "ascii");
+    h.writeUInt32LE(36 + data.length, 4);
+    h.write("WAVEfmt ", 8, "ascii");
+    h.writeUInt32LE(16, 16);
+    h.writeUInt16LE(1, 20);
+    h.writeUInt16LE(1, 22);
+    h.writeUInt32LE(rate, 24);
+    h.writeUInt32LE(rate * 2, 28);
+    h.writeUInt16LE(2, 32);
+    h.writeUInt16LE(16, 34);
+    h.write("data", 36, "ascii");
+    h.writeUInt32LE(data.length, 40);
+    return Buffer.concat([h, data]);
 }
 
 /** Axis-aligned boxes in Blender space (min, max corners), as glTF (Y up: x, z, -y) */
@@ -158,6 +180,16 @@ export function makeTestStudy(dir) {
         })
     );
     const { seat, desk, cup, book } = TEST_STUDY;
+    mkdirSync(join(dir, "sounds"), { recursive: true });
+    let seed = 1;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    const blip = (hz) => (i, r) => Math.sin((2 * Math.PI * hz * i) / r) * Math.exp((-30 * i) / r) * 0.5;
+    writeFileSync(join(dir, "sounds", "rain.wav"), wav(2, () => noise() * 0.2));
+    writeFileSync(join(dir, "sounds", "clock.wav"), wav(1, (i, r) => (i % (r / 2) < 200 ? noise() * 0.5 : 0)));
+    writeFileSync(join(dir, "sounds", "pen.wav"), wav(1, () => noise() * 0.15));
+    for (const [name, hz] of [["page", 900], ["cup-up", 2400], ["cup-down", 2000], ["sip", 500], ["tap", 300], ["book", 200], ["chime", 660]]) {
+        writeFileSync(join(dir, "sounds", `${name}.wav`), wav(0.2, blip(hz)));
+    }
     writeFileSync(
         join(dir, "proxies.glb"),
         glb([
@@ -188,7 +220,21 @@ export function makeTestStudy(dir) {
                 plates: [{ variant: "夜里", file: "plates/书桌旁-夜里.png" }]
             }
         ],
-        variants: [{ id: "夜里", name: "夜里", hours: null, ambient: [0.02, 0.02, 0.04] }],
+        variants: [{ id: "夜里", name: "夜里", hours: null, ambient: [0.02, 0.02, 0.04], sounds: { rain: 0.8, clock: 0.5 } }],
+        sounds: {
+            room: { rain: "sounds/rain.wav", clock: { file: "sounds/clock.wav", gain: 0.6 } },
+            her: {
+                pen: "sounds/pen.wav",
+                page: "sounds/page.wav",
+                cupUp: "sounds/cup-up.wav",
+                cupDown: "sounds/cup-down.wav",
+                sip: "sounds/sip.wav",
+                tap: "sounds/tap.wav",
+                bookUp: "sounds/book.wav",
+                bookDown: "sounds/book.wav",
+                chime: "sounds/chime.wav"
+            }
+        },
         lights: [{ name: "台灯", type: "SPOT", variant: "夜里", matrix: lamp, color: [1, 0.7, 0.45], energy: 120, spotSize: 2.0, spotBlend: 0.3, radius: 0.04 }],
         anchors: {
             // she faces the empty's -Y; turned 90° about Z, -Y points along +X (to the desk)

@@ -139,6 +139,32 @@
       body.idle-ui #timer:not(:hover):not(.focus):not(.break) { opacity: 0.35; }
       body.idle-ui #chat-input:not(:focus-within) { opacity: 0.55; }
 
+      /* the corner window: just her at her desk, the time left, and two buttons when the mouse is over it */
+      html.mini, body.mini { background: transparent; }
+      body.mini { -webkit-app-region: drag; }
+      body.mini canvas { border-radius: 14px; }
+      body.mini #toolbar, body.mini #chat-input, body.mini #timer, body.mini .panel, body.mini #bubble, body.mini #hover-label,
+      body.mini #toast, body.mini #fade { display: none !important; }
+      body.mini #loading { border-radius: 14px; font-size: 13px; }
+      body.mini #loading .sub { display: none; }
+      #mini-ui { display: none; }
+      body.mini #mini-ui { display: block; }
+      #mini-time {
+        position: fixed; left: 8px; bottom: 8px; padding: 4px 10px; border-radius: 999px; z-index: 10;
+        font: 600 12px/1.3 -apple-system, "SF Mono", "PingFang SC", sans-serif; font-variant-numeric: tabular-nums;
+      }
+      #mini-time:empty { display: none; }
+      #mini-time .label { color: var(--accent); font-weight: 500; margin-right: 5px; }
+      #mini-time.break .label { color: #e0a23a; }
+      #mini-buttons { position: fixed; top: 8px; right: 8px; display: flex; gap: 5px; z-index: 10; opacity: 0; transition: opacity .2s; }
+      body.mini:hover #mini-buttons { opacity: 1; }
+      #mini-buttons button {
+        -webkit-app-region: no-drag; border: 0; border-radius: 999px; padding: 6px 11px; cursor: pointer;
+        font: 12px/1 -apple-system, "PingFang SC", sans-serif; color: #f4efe9; background: rgba(18, 16, 22, 0.74);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); backdrop-filter: blur(8px);
+      }
+      #mini-buttons button:hover { color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+
     </style>
   </head>
   <body>
@@ -165,6 +191,14 @@
       <button id="timer-btn">开始</button>
     </div>
 
+    <div id="mini-ui">
+      <div id="mini-time" class="glass"></div>
+      <div id="mini-buttons">
+        <button id="mini-back" title="回到书房">回书房</button>
+        <button id="mini-close" title="这次学习不显示小窗">×</button>
+      </div>
+    </div>
+
     <form id="chat-input" class="ui show" autocomplete="off">
       <div id="chat-hint" class="glass">还没有填 API 密钥 · 点这里打开对话设置</div>
       <div class="row glass">
@@ -185,6 +219,14 @@
       <h4>一起学习</h4>
       <div class="row">专注 <input type="number" id="set-focus" min="5" max="180" /> 分钟，之后休息 <input type="number" id="set-break" min="0" max="60" /> 分钟</div>
       <div class="note">专注时她不主动说话；时间到了她会叫你休息。</div>
+      <div class="row"><label><input type="checkbox" id="set-corner" /> 专注时划到别的桌面，她在屏幕角落的小窗里陪你</label></div>
+      <h4>声音</h4>
+      <div class="row"><label><input type="checkbox" id="set-sound" /> 书房里的声音</label></div>
+      <div class="slider"><span>房间</span><input type="range" id="set-sound-room" min="0" max="1" step="0.01" /><span class="v" id="set-sound-room-v"></span></div>
+      <div class="slider"><span>她的动静</span><input type="range" id="set-sound-her" min="0" max="1" step="0.01" /><span class="v" id="set-sound-her-v"></span></div>
+      <div class="slider"><span>音乐</span><input type="range" id="set-sound-music" min="0" max="1" step="0.01" /><span class="v" id="set-sound-music-v"></span></div>
+      <div class="row"><label><input type="checkbox" id="set-music-on" /> 放我的音乐</label><span class="grow"></span><button id="set-music-folder">选文件夹…</button></div>
+      <div class="note" id="set-music-status"></div>
       <h4>画质</h4>
       <div class="row"><label><input type="radio" name="quality" value="standard" /> 标准（省电）</label><label><input type="radio" name="quality" value="high" /> 高（可能发烫）</label></div>
       <div class="row"><label><input type="radio" name="fps" value="60" /> 每秒 60 帧</label><label><input type="radio" name="fps" value="30" /> 30 帧（更省电）</label></div>

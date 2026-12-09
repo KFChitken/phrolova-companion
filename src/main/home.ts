@@ -16,6 +16,10 @@ import type { TogetherKind } from "../shared/chat";
 import type { AppConfig } from "../shared/config";
 import {
     type ClipName,
+    CORNER_MAX,
+    CORNER_MIN,
+    CORNER_SIZE,
+    type CornerBounds,
     fileStem,
     findClips,
     type HomeSettings,
@@ -91,9 +95,13 @@ export interface StudyState {
     warnings: string[];
     prefs: StudyPrefs;
     platform: NodeJS.Platform;
+    /** This is the corner window (her at her desk while you study on another desktop), not the study itself */
+    mini: boolean;
+    /** Music to play quietly in the study (your study music folder) */
+    music: string[];
 }
 
-export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "vmd";
+export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "vmd";
 
 export interface HomeFeature {
     /** 回家: open the home (asks for a room first when there is none) */
@@ -119,7 +127,7 @@ export interface HomeFeature {
     /** Focus time started or ended: studying, she stays at her desk; once it is over she follows you out */
     focusChanged: () => void;
     /** Tests: pretend the desktop was swiped away / back */
-    test: { away: () => void; back: () => void; state: () => Record<string, unknown>; layoutPath: (room: string) => string };
+    test: { away: () => void; back: () => void; state: () => Record<string, unknown>; layoutPath: (room: string) => string; mini: () => BrowserWindow | null };
     dispose: () => void;
 }
 
@@ -262,11 +270,15 @@ export function setupHome(host: HomeHost): HomeFeature {
         return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same };
     }
 
-    function studyState(): StudyState | null {
+    function studyState(isMini: boolean): StudyState | null {
         const room = currentRoom();
         if (!room || !isStudy(room)) return null;
         const study = readStudy(room.path);
-        return { config: config(), room, dir: dirname(room.path), ...study, prefs: readStudyPrefs(room.path), platform: process.platform };
+        const folder = home().studyMusicFolder;
+        const music = listDir(folder)
+            .filter((f) => MUSIC_FILE.test(f))
+            .map((f) => join(folder!, f));
+        return { config: config(), room, dir: dirname(room.path), ...study, prefs: readStudyPrefs(room.path), platform: process.platform, mini: isMini, music };
     }
 
     /** The page for the current room: a study, or a room she walks around in */
@@ -351,6 +363,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         for (const r of home().rooms) dirs.add(dirname(r.path));
         if (home().motionFolder) dirs.add(home().motionFolder!);
         if (home().musicFolder) dirs.add(home().musicFolder!);
+        if (home().studyMusicFolder) dirs.add(home().studyMusicFolder!);
         for (const f of layoutCache?.furniture ?? []) dirs.add(dirname(f.path));
         for (const p of layoutCache?.points ?? []) if (p.motion) dirs.add(dirname(p.motion));
         return [...dirs].map((d) => resolve(d));
@@ -400,6 +413,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             if (win === w) win = null;
             present = false;
             stayedToStudy = false;
+            closeMini();
             if (leaving) clearTimeout(leaving);
             leaving = null;
             syncVisit();
@@ -429,6 +443,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     }
 
     function close(): void {
+        closeMini();
         const w = win;
         if (!w || w.isDestroyed()) return;
         // destroy() skips the "close" event, so this never asks her to walk out again
@@ -461,12 +476,14 @@ export function setupHome(host: HomeHost): HomeFeature {
         win.webContents.send("home:pause", { staying: stayedToStudy });
         syncVisit();
         if (home().followOut && !stayedToStudy) host.showPet();
+        if (stayedToStudy) openMini();
     }
 
     function focusChanged(): void {
         if (stayedToStudy && !studying() && win && !win.isDestroyed() && !present && !leaving) {
             // the studying is over while you are away: now she follows you out, as she does otherwise
             stayedToStudy = false;
+            closeMini();
             win.webContents.send("home:pause", { staying: false });
             if (home().followOut) host.showPet();
         }
@@ -477,9 +494,97 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!win || present) return;
         present = true;
         stayedToStudy = false;
+        miniDismissed = false;
+        closeMini();
         host.hidePet();
         win.webContents.send("home:resume");
         syncVisit();
+    }
+
+    // ---------- the corner window ----------
+    // While you study on another desktop she stays at her desk; the corner window shows her there, small, on every
+    // desktop, over your work. It never takes the focus (on macOS a non-activating panel, like the pet: clicking it
+    // does not switch you to the study's desktop). Made fresh each time and destroyed after: a panel taken off the
+    // screen while a full-screen window comes and goes stays stuck on one desktop (see tuckPetAway in index.ts).
+
+    let mini: BrowserWindow | null = null;
+    /** You closed it: not again until you are back in the study */
+    let miniDismissed = false;
+    let miniSaveTimer: NodeJS.Timeout | null = null;
+
+    function cornerBounds(): CornerBounds {
+        const saved = home().studyCornerBounds;
+        if (saved) {
+            const d = screen.getDisplayMatching(saved).workArea;
+            // still (mostly) on a screen: where you put it
+            const overlap = Math.max(0, Math.min(saved.x + saved.width, d.x + d.width) - Math.max(saved.x, d.x)) * Math.max(0, Math.min(saved.y + saved.height, d.y + d.height) - Math.max(saved.y, d.y));
+            if (overlap > saved.width * saved.height * 0.5) return saved;
+        }
+        // bottom right of the screen you are on
+        const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+        const [width, height] = saved ? [saved.width, saved.height] : CORNER_SIZE;
+        return { x: d.x + d.width - width - 24, y: d.y + d.height - height - 24, width, height };
+    }
+
+    function openMini(): void {
+        if (mini || miniDismissed || !home().studyCorner || !isStudy(currentRoom())) return;
+        const b = cornerBounds();
+        const w = new BrowserWindow({
+            ...b,
+            show: false,
+            title: "弗洛洛（书房）",
+            frame: false,
+            transparent: true,
+            backgroundColor: "#00000000",
+            hasShadow: true,
+            resizable: true,
+            minWidth: CORNER_MIN[0],
+            minHeight: CORNER_MIN[1],
+            maxWidth: CORNER_MAX[0],
+            maxHeight: CORNER_MAX[1],
+            minimizable: false,
+            maximizable: false,
+            fullscreenable: false,
+            skipTaskbar: true,
+            alwaysOnTop: true,
+            acceptFirstMouse: true,
+            ...(process.platform === "darwin" ? { type: "panel" } : {}),
+            webPreferences: {
+                preload: host.preload,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: false,
+                backgroundThrottling: false
+            }
+        });
+        mini = w;
+        w.setAspectRatio(CORNER_SIZE[0] / CORNER_SIZE[1]);
+        w.setAlwaysOnTop(true, "floating");
+        w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+        w.once("ready-to-show", () => {
+            if (!w.isDestroyed()) w.showInactive();
+        });
+        const remember = (): void => {
+            if (miniSaveTimer) clearTimeout(miniSaveTimer);
+            miniSaveTimer = setTimeout(() => {
+                if (w.isDestroyed()) return;
+                home().studyCornerBounds = w.getBounds();
+                host.saveConfig();
+            }, 500);
+        };
+        w.on("moved", remember);
+        w.on("resized", remember);
+        w.on("closed", () => {
+            if (mini === w) mini = null;
+        });
+        if (process.env["PHROLOVA_DEBUG"]) w.webContents.on("console-message", (e) => console.log(`[mini:${e.level}] ${e.message}`));
+        host.loadPage(w, "study.html", "mini");
+    }
+
+    function closeMini(): void {
+        const w = mini;
+        mini = null;
+        if (w && !w.isDestroyed()) w.destroy();
     }
 
     function onScreenCheck(done: (onScreen: boolean | null) => void): void {
@@ -590,12 +695,21 @@ export function setupHome(host: HomeHost): HomeFeature {
     // ---------- IPC (only from the home window) ----------
 
     const fromHome = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => !!win && !win.isDestroyed() && e.sender === win.webContents;
+    const fromMini = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => !!mini && !mini.isDestroyed() && e.sender === mini.webContents;
 
     ipcMain.handle("home:get-state", (e) => (fromHome(e) ? state() : null));
-    ipcMain.handle("home:get-study", (e) => (fromHome(e) ? studyState() : null));
+    ipcMain.handle("home:get-study", (e) => (fromHome(e) ? studyState(false) : fromMini(e) ? studyState(true) : null));
+    ipcMain.on("home:mini-back", (e) => {
+        if (fromMini(e)) focus();
+    });
+    ipcMain.on("home:mini-close", (e) => {
+        if (!fromMini(e)) return;
+        miniDismissed = true;
+        closeMini();
+    });
     // what she is doing at her desk, for the visit's summary in her memory
     ipcMain.on("home:study-activity", (e, a: unknown) => {
-        if (!fromHome(e) || !visit || !isDeskActivity(a)) return;
+        if (!(fromHome(e) || fromMini(e)) || !visit || !isDeskActivity(a)) return;
         noteVisitActivity(visit, a, Date.now());
     });
     ipcMain.on("home:save-study-prefs", (e, raw: unknown) => {
@@ -637,7 +751,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             if (room) reloadPage();
             return room?.path ?? null;
         }
-        const folder = kind === "motion-folder" || kind === "music-folder";
+        const folder = kind === "motion-folder" || kind === "music-folder" || kind === "study-music-folder";
         const res = await dialog.showOpenDialog(win, {
             title:
                 kind === "furniture"
@@ -646,7 +760,9 @@ export function setupHome(host: HomeHost): HomeFeature {
                       ? "选择动作（VMD）"
                       : kind === "motion-folder"
                         ? "选择放她动作文件的文件夹（走路.vmd、坐下.vmd……）"
-                        : "选择放钢琴曲的文件夹",
+                        : kind === "study-music-folder"
+                          ? "选择书房里放的音乐的文件夹"
+                          : "选择放钢琴曲的文件夹",
             properties: folder ? ["openDirectory"] : ["openFile"],
             filters: folder ? [] : kind === "vmd" ? [{ name: "VMD", extensions: ["vmd"] }] : [{ name: "家具", extensions: ["pmx", "glb", "gltf"] }]
         });
@@ -654,6 +770,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (res.canceled || !path) return null;
         if (folder) {
             if (kind === "motion-folder") home().motionFolder = path;
+            else if (kind === "study-music-folder") home().studyMusicFolder = path;
             else home().musicFolder = path;
             host.saveConfig();
             return path;
@@ -705,14 +822,18 @@ export function setupHome(host: HomeHost): HomeFeature {
                 fullScreen: win && !win.isDestroyed() ? win.isFullScreen() : false,
                 bounds: win && !win.isDestroyed() ? win.getBounds() : null,
                 room: currentRoom()?.path ?? null,
-                visit: visit ? { name: visit.name, logged: visit.logged, away: visit.since === null, doing: visit.current?.activity ?? null } : null
+                visit: visit ? { name: visit.name, logged: visit.logged, away: visit.since === null, doing: visit.current?.activity ?? null } : null,
+                stayed: stayedToStudy,
+                mini: mini && !mini.isDestroyed() ? { bounds: mini.getBounds(), visible: mini.isVisible(), onTop: mini.isAlwaysOnTop() } : null
             }),
-            layoutPath: layoutFile
+            layoutPath: layoutFile,
+            mini: () => mini
         },
         dispose(): void {
             clearVisitTimers();
             if (spaceSubscription !== null) systemPreferences.unsubscribeWorkspaceNotification(spaceSubscription);
             if (spaceTimer) clearTimeout(spaceTimer);
+            closeMini();
             if (win && !win.isDestroyed()) win.destroy();
             win = null;
         }

@@ -26,7 +26,7 @@ import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { VideoTexture } from "@babylonjs/core/Materials/Textures/videoTexture";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
-import { type Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { PostProcess } from "@babylonjs/core/PostProcesses/postProcess";
 import type { Scene } from "@babylonjs/core/scene";
@@ -36,6 +36,7 @@ import {
     blenderPoint,
     cameraPose,
     coverFit,
+    cropFit,
     keyLight,
     lightAt,
     lightPose,
@@ -54,17 +55,43 @@ const VIDEO = /\.(mp4|m4v|mov|webm)$/i;
 
 // ---------- the camera ----------
 
-/** Puts the camera where the picture was rendered from; returns the field of view for this window */
-export function placeCamera(camera: FreeCamera, view: StudyView, plateW: number, plateH: number, viewW: number, viewH: number): ReturnType<typeof coverFit> {
+/**
+ * Puts the camera where the picture was rendered from; returns the part of the picture this window shows. With
+ * `crop` (the corner window) it shows just that part of the picture round her: the camera keeps the picture's own
+ * field of view and its view is squeezed onto the window the same way.
+ */
+export function placeCamera(
+    camera: FreeCamera,
+    view: StudyView,
+    plateW: number,
+    plateH: number,
+    viewW: number,
+    viewH: number,
+    crop?: { center: [number, number]; height: number } | null
+): ReturnType<typeof coverFit> {
     const pose = cameraPose(view.camera);
     camera.position.set(...pose.pos);
     camera.upVector = new Vector3(...pose.up);
     camera.setTarget(new Vector3(pose.pos[0] + pose.forward[0] * 10, pose.pos[1] + pose.forward[1] * 10, pose.pos[2] + pose.forward[2] * 10));
-    const fit = coverFit(plateW, plateH, viewW, viewH, verticalFov(view.camera, view.width, view.height));
+    const vfov = verticalFov(view.camera, view.width, view.height);
     camera.fovMode = Camera.FOVMODE_VERTICAL_FIXED;
-    camera.fov = fit.fov;
     camera.minZ = 0.5;
     camera.maxZ = 4000;
+    if (!crop) {
+        camera.unfreezeProjectionMatrix();
+        const fit = coverFit(plateW, plateH, viewW, viewH, vfov);
+        camera.fov = fit.fov;
+        return fit;
+    }
+    const fit = cropFit(plateW, plateH, viewW, viewH, vfov, crop.center, crop.height);
+    camera.fov = vfov;
+    const engine = camera.getEngine();
+    const reverse = engine.useReverseDepthBuffer;
+    const full = new Matrix();
+    const perspective = camera.getScene().useRightHandedSystem ? Matrix.PerspectiveFovRHToRef : Matrix.PerspectiveFovLHToRef;
+    perspective(vfov, plateW / plateH, reverse ? camera.maxZ : camera.minZ, reverse ? camera.minZ : camera.maxZ, full, true, engine.isNDCHalfZRange, 0, reverse);
+    const [sx, sy, tx, ty] = fit.clip;
+    camera.freezeProjectionMatrix(full.multiply(Matrix.FromValues(sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1)));
     return fit;
 }
 

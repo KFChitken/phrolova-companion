@@ -8,7 +8,9 @@ import {
     blenderPoint,
     cameraPose,
     clockText,
+    cornerCrop,
     coverFit,
+    cropFit,
     DESK_ACTIVITY_NAMES,
     herLevel,
     IDLE_CLOCK,
@@ -17,6 +19,8 @@ import {
     normalizeStudyPrefs,
     parseStudy,
     pickActivity,
+    plateUv,
+    roomSoundLevels,
     stepClock,
     toHerSpace,
     variantFor,
@@ -102,7 +106,7 @@ test("the lighting follows the clock, also across midnight", () => {
     assert.equal(variantFor(variants, 3)!.id, "night");
     assert.equal(variantFor(variants, 6)!.id, "day");
     assert.equal(variantFor(variants, 18)!.id, "day");
-    assert.equal(variantFor([{ id: "only", name: "only", hours: null, ambient: [0, 0, 0], grey: null }], 12)!.id, "only");
+    assert.equal(variantFor([{ id: "only", name: "only", hours: null, ambient: [0, 0, 0], grey: null, sounds: {} }], 12)!.id, "only");
     assert.equal(variantFor([], 12), null);
 });
 
@@ -325,4 +329,110 @@ test("a visit to the study is remembered: how long you stayed and what she did",
     assert.equal(isDeskActivity("write"), true);
     assert.equal(isDeskActivity("toString"), false);
     assert.equal(isDeskActivity(3), false);
+});
+
+test("a point is found in the picture where the camera sees it", () => {
+    const parsed = parseStudy(minimal());
+    assert.ok("scene" in parsed);
+    const view = parsed.scene.views[0]!;
+    const cam = cameraPose(view.camera);
+    const ahead: V3 = [cam.pos[0] + cam.forward[0] * 40, cam.pos[1] + cam.forward[1] * 40, cam.pos[2] + cam.forward[2] * 40];
+    nearV([...plateUv(view, ahead)!, 0], [0.5, 0.5, 0]);
+    // up is up in the picture; behind the camera is nowhere
+    assert.ok(plateUv(view, [ahead[0], ahead[1] + 5, ahead[2]])![1] > 0.5);
+    assert.equal(plateUv(view, [cam.pos[0] - cam.forward[0], cam.pos[1] - cam.forward[1], cam.pos[2] - cam.forward[2]]), null);
+    // a point at the top edge of the field of view is at v = 1
+    const t = Math.tan(verticalFov(view.camera, view.width, view.height) / 2);
+    const top: V3 = [ahead[0] + cam.up[0] * 40 * t, ahead[1] + cam.up[1] * 40 * t, ahead[2] + cam.up[2] * 40 * t];
+    near(plateUv(view, top)![1], 1);
+    // and her left (the app's +X for this camera looking down -Z… ) is consistent with the right vector
+    const right: V3 = [cam.up[1] * cam.forward[2] - cam.up[2] * cam.forward[1], cam.up[2] * cam.forward[0] - cam.up[0] * cam.forward[2], cam.up[0] * cam.forward[1] - cam.up[1] * cam.forward[0]];
+    assert.ok(plateUv(view, [ahead[0] + right[0] * 5, ahead[1] + right[1] * 5, ahead[2] + right[2] * 5])![0] > 0.5);
+});
+
+test("the corner window shows a part of the picture round her, its own shape, inside the picture", () => {
+    const vfov = 0.7;
+    const c = cropFit(1920, 1080, 320, 240, vfov, [0.4, 0.45], 0.6);
+    near(c.scale[1], 0.6);
+    // 4:3 out of a 16:9 picture
+    near((c.scale[0] * 1920) / (c.scale[1] * 1080), 4 / 3);
+    near(c.offset[0], 0.4 - c.scale[0] / 2);
+    near(c.offset[1], 0.45 - 0.3);
+    near(c.fov, vfov);
+    // the squeezed camera puts the part's edges at the window's edges
+    const [sx, sy, tx, ty] = c.clip;
+    near(sx * (2 * c.offset[0] - 1) + tx, -1);
+    near(sx * (2 * (c.offset[0] + c.scale[0]) - 1) + tx, 1);
+    near(sy * (2 * c.offset[1] - 1) + ty, -1);
+    near(sy * (2 * (c.offset[1] + c.scale[1]) - 1) + ty, 1);
+    // near an edge it moves inside; too tall for the picture, it shrinks to fit
+    const edge = cropFit(1920, 1080, 320, 240, vfov, [0.02, 0.98], 0.5);
+    near(edge.offset[0], 0);
+    near(edge.offset[1] + edge.scale[1], 1);
+    const tall = cropFit(1920, 1080, 320, 240, vfov, [0.5, 0.5], 1.5);
+    near(tall.scale[1], 1);
+    near(tall.offset[1], 0);
+});
+
+test("the corner window frames her from the floor to above her head", () => {
+    const parsed = parseStudy(minimal());
+    assert.ok("scene" in parsed);
+    const view = parsed.scene.views[0]!;
+    const seat = anchorPose(parsed.scene.anchors["座位"]!).pos;
+    const crop = cornerCrop(view, seat, 0);
+    const head = plateUv(view, [seat[0], seat[1] + 0.85 * 12.5, seat[2]])!;
+    const floor = plateUv(view, [seat[0], 0, seat[2]])!;
+    assert.ok(crop.height > Math.min(1, head[1]) - Math.max(0, floor[1]));
+    const fit = cropFit(view.width, view.height, 320, 240, 0.6, crop.center, crop.height);
+    // her head inside; the floor too, or the picture's bottom when the floor is below it
+    assert.ok(fit.offset[1] <= Math.max(0, floor[1]) && fit.offset[1] + fit.scale[1] >= head[1], "head and floor inside");
+    assert.ok(fit.offset[0] <= head[0] && fit.offset[0] + fit.scale[0] >= head[0], "her inside");
+});
+
+test("the room's sounds: each lighting says how loud each is; hers are lists; files stay in the folder", () => {
+    const parsed = parseStudy(
+        minimal({
+            variants: [
+                { id: "night", name: "夜里", hours: [19, 6], ambient: [0.02, 0.03, 0.05], sounds: { rain: 0.9, clock: 0.5, gone: 1, sea: 0 } },
+                { id: "day", name: "白天", hours: [6, 19], ambient: [0.3, 0.3, 0.3], sounds: { sea: 0.7, clock: 2 } }
+            ],
+            sounds: {
+                room: { rain: "sounds/rain.flac", clock: { file: "sounds/clock.flac", gain: 0.5 }, sea: "sounds/sea.flac", bad: "../x.flac" },
+                her: { pen: "sounds/pen.flac", page: ["sounds/page-1.flac", "sounds/page-2.flac", "/etc/passwd"], cupUp: [], nope: "sounds/x.flac" }
+            }
+        })
+    );
+    assert.ok("scene" in parsed);
+    const { scene, warnings } = parsed;
+    assert.deepEqual(Object.keys(scene.sounds!.room).sort(), ["clock", "rain", "sea"]);
+    assert.ok(warnings.some((w) => w.includes("bad")));
+    assert.deepEqual(scene.sounds!.her, { pen: ["sounds/pen.flac"], page: ["sounds/page-1.flac", "sounds/page-2.flac"] });
+    const night = scene.variants.find((v) => v.id === "night")!;
+    const day = scene.variants.find((v) => v.id === "day")!;
+    assert.deepEqual(roomSoundLevels(scene.sounds, night), { rain: 0.9, clock: 0.25 });
+    assert.deepEqual(roomSoundLevels(scene.sounds, day), { sea: 0.7, clock: 0.5 });
+    assert.deepEqual(roomSoundLevels(null, night), {});
+    // a room without sounds is quiet
+    const quiet = parseStudy(minimal());
+    assert.ok("scene" in quiet);
+    assert.equal(quiet.scene.sounds, null);
+});
+
+test("the corner window and the study's sounds are remembered; nonsense is put right", async () => {
+    const { normalizeHome, DEFAULT_STUDY_SOUNDS } = await import("../src/shared/home.ts");
+    const d = normalizeHome({});
+    assert.equal(d.studyCorner, true);
+    assert.equal(d.studyCornerBounds, null);
+    assert.deepEqual(d.studySounds, DEFAULT_STUDY_SOUNDS);
+    const h = normalizeHome({
+        studyCorner: false,
+        studyCornerBounds: { x: 1200.4, y: 700, width: 5000, height: 100 },
+        studySounds: { on: false, room: 3, her: -1, music: 0.2, musicOn: false },
+        studyMusicFolder: "/Users/x/Music/lofi"
+    });
+    assert.equal(h.studyCorner, false);
+    assert.deepEqual(h.studyCornerBounds, { x: 1200, y: 700, width: 720, height: 150 });
+    assert.deepEqual(h.studySounds, { on: false, room: 1, her: 0, music: 0.2, musicOn: false });
+    assert.equal(h.studyMusicFolder, "/Users/x/Music/lofi");
+    assert.equal(normalizeHome({ studyCornerBounds: { x: "a", y: 1, width: 300, height: 200 } }).studyCornerBounds, null);
 });
