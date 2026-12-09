@@ -7,7 +7,7 @@
 //   GET  /api/status                  PhoneStatus
 //   GET  /api/history                 {days, today}
 //   GET  /api/history/YYYY-MM-DD      {day, entries}
-//   POST /api/send    {text, userEmotion?}  {turnId}
+//   POST /api/send    {text, userEmotion?, voice?}  {turnId}
 //   POST /api/interrupt
 //   GET  /api/events                  text/event-stream of PhoneEvent (status first, then every chat event)
 //   POST /api/voice/tts/stream        passed on to the voice service (her voice, NDJSON)
@@ -241,10 +241,14 @@ export class PhoneServer {
         const day = /^\/api\/history\/(\d{4}-\d{2}-\d{2})$/.exec(path)?.[1];
         if (day && method === "GET") return this.json(res, 200, { day, entries: this.o.backend.historyDay(day) });
         if (path === "/api/send" && method === "POST") {
-            const body = (await this.readJson(req)) as { text?: unknown; userEmotion?: unknown; via?: unknown };
+            const body = (await this.readJson(req)) as { text?: unknown; userEmotion?: unknown; via?: unknown; voice?: unknown };
             const text = typeof body.text === "string" ? body.text.trim().slice(0, 4000) : "";
             if (!text) throw new HttpError(400, "empty");
-            const meta: SendMeta = typeof body.userEmotion === "string" ? { userEmotion: body.userEmotion.slice(0, 20) } : {};
+            // checked field by field by the chat (cleanMeta)
+            const meta: SendMeta = {
+                ...(typeof body.userEmotion === "string" ? { userEmotion: body.userEmotion.slice(0, 20) } : {}),
+                ...(body.voice && typeof body.voice === "object" ? { voice: body.voice as SendMeta["voice"] } : {})
+            };
             const via = body.via === "call" && this.o.call?.active() ? "call" : "phone";
             return this.json(res, 200, { turnId: this.o.backend.send(text, meta, via) });
         }

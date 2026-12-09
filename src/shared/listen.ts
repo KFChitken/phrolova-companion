@@ -193,6 +193,35 @@ export class Downsampler {
     }
 }
 
+/** How a sentence sounded, measured by the voice service (voice-service/phrolova_voice/tone.py) */
+export interface VoiceTone {
+    /** Seconds of speech in it */
+    speech: number;
+    /** Median level of the speech, dBFS */
+    loud: number;
+    /** Median pitch, Hz */
+    pitch: number | null;
+    /** Pitch spread, semitones (10th to 90th percentile) */
+    range: number | null;
+    /** Quiet gaps of 0.3 s or more between stretches of speech */
+    pauses: number;
+    pauseSeconds: number;
+}
+
+/** Whose voice it was, by his voiceprint: him, someone else, or can't tell */
+export type SpeakerVerdict = "you" | "other" | "unsure";
+
+export interface SpeakerCheck {
+    score: number;
+    verdict: SpeakerVerdict;
+}
+
+/** emotion2vec+'s guess (only when 「更准地听情绪」 is on): angry, disgusted, fearful, happy, neutral, sad, surprised, other, unknown */
+export interface Emotion2 {
+    label: string;
+    score: number;
+}
+
 /** What the voice service's /stt answers */
 export interface Heard {
     text: string;
@@ -201,6 +230,57 @@ export interface Heard {
     lang: string | null;
     seconds: number;
     ms: number;
+    tone?: VoiceTone | null;
+    speaker?: SpeakerCheck | null;
+    emotion2?: Emotion2 | null;
+}
+
+/** What the chat is told about a spoken message besides its words (the main process puts it into words) */
+export interface HeardVoice {
+    /** SenseVoice's emotion tag (HAPPY, SAD, …) */
+    emotion: string | null;
+    /** SenseVoice's event tag (Speech, Laughter, Cough, …) */
+    event: string | null;
+    tone: VoiceTone | null;
+    speaker: SpeakerCheck | null;
+    emotion2: Emotion2 | null;
+}
+
+export function heardVoice(h: Heard): HeardVoice {
+    return { emotion: h.emotion ?? null, event: h.event ?? null, tone: h.tone ?? null, speaker: h.speaker ?? null, emotion2: h.emotion2 ?? null };
+}
+
+const num = (v: unknown, lo: number, hi: number): number | null => (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : null);
+const tag = (v: unknown): string | null => (typeof v === "string" && /^[A-Za-z_]{1,20}$/.test(v) ? v : null);
+
+/** A HeardVoice from another window or the phone, checked field by field (null when it isn't one) */
+export function readVoice(raw: unknown): HeardVoice | null {
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw as Record<string, unknown>;
+    const t = r["tone"] && typeof r["tone"] === "object" ? (r["tone"] as Record<string, unknown>) : null;
+    const speech = num(t?.["speech"], 0, 120);
+    const loud = num(t?.["loud"], -120, 0);
+    const tone: VoiceTone | null =
+        t && speech !== null && loud !== null
+            ? {
+                  speech,
+                  loud,
+                  pitch: num(t["pitch"], 30, 1000),
+                  range: num(t["range"], 0, 48),
+                  pauses: Math.round(num(t["pauses"], 0, 1000) ?? 0),
+                  pauseSeconds: num(t["pauseSeconds"], 0, 120) ?? 0
+              }
+            : null;
+    const s = r["speaker"] && typeof r["speaker"] === "object" ? (r["speaker"] as Record<string, unknown>) : null;
+    const verdict = s?.["verdict"];
+    const score = num(s?.["score"], -1, 1);
+    const speaker: SpeakerCheck | null =
+        s && score !== null && (verdict === "you" || verdict === "other" || verdict === "unsure") ? { score, verdict } : null;
+    const e = r["emotion2"] && typeof r["emotion2"] === "object" ? (r["emotion2"] as Record<string, unknown>) : null;
+    const label = typeof e?.["label"] === "string" && /^[a-z]{1,12}$/.test(e["label"]) ? e["label"] : null;
+    const escore = num(e?.["score"], 0, 1);
+    const emotion2: Emotion2 | null = label && escore !== null ? { label, score: escore } : null;
+    return { emotion: tag(r["emotion"]), event: tag(r["event"]), tone, speaker, emotion2 };
 }
 
 /**

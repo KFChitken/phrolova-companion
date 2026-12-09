@@ -6,6 +6,7 @@ import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } fr
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
 import { setupEyes } from "./eyes";
+import { setupHearing } from "./hearing";
 import { setupRights, setupSnooze, showAvatar } from "./rights";
 
 declare global {
@@ -442,6 +443,7 @@ function setupSettings(): void {
     });
     voice.onStatus(renderListen);
     void voice.getStatus().then(renderListen);
+    setupHearing();
 }
 
 if (location.hash !== "#snooze") setupProfile();

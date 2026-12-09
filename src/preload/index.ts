@@ -25,7 +25,7 @@ import type { StudyPrefs } from "../shared/study";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { ModelsWindowState } from "../shared/wardrobe";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
-import type { VoiceSettings, VoiceStatus } from "../shared/voice";
+import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
@@ -410,6 +410,11 @@ const api = {
         micAccess: (): Promise<{ granted: boolean; status: string }> => ipcRenderer.invoke("voice:mic-access"),
         /** System Settings › Privacy › Microphone */
         openMicSettings: (): void => ipcRenderer.send("voice:open-mic-settings"),
+        /** Recording his voiceprint: start, one sentence (16 kHz 16-bit PCM), finish (saves it) or cancel */
+        enrol: (step: EnrolStep): Promise<EnrolReply> => ipcRenderer.invoke("voice:enrol", step),
+        clearVoiceprint: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:voiceprint-clear"),
+        /** Forget how he usually sounds (start learning again) */
+        forgetHearing: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:hearing-forget"),
         /** The listening shortcut was pressed: start listening in this window */
         onListen: (cb: () => void): void => {
             ipcRenderer.on("voice:listen", () => cb());

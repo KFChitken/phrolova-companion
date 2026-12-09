@@ -18,7 +18,9 @@ import {
 } from "../../shared/chat";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
 import { type LifeFeature, setupLife } from "../life";
+import { readVoice } from "../../shared/listen";
 import { setupBubble } from "./bubble";
+import { Hearing, type HearingStatus } from "./hearing";
 import { ChatCore } from "./core";
 import { MemoryStore } from "./memory";
 import defaultHobbies from "../life/hobbies-default.md?raw";
@@ -27,6 +29,16 @@ import { ProactiveScheduler } from "./proactive";
 import { AnthropicProvider, type ChatProvider, FakeProvider, testKey } from "./provider";
 import { KeyStore } from "./secrets";
 import { UsageLedger } from "./usage";
+
+/** What came with a message from a window or the phone, checked */
+function cleanMeta(meta: unknown): SendMeta {
+    const m = meta && typeof meta === "object" ? (meta as Record<string, unknown>) : {};
+    const out: SendMeta = {};
+    if (typeof m["userEmotion"] === "string") out.userEmotion = m["userEmotion"].slice(0, 20);
+    const voice = readVoice(m["voice"]);
+    if (voice) out.voice = voice;
+    return out;
+}
 
 export interface ChatHost {
     getConfig: () => AppConfig;
@@ -78,6 +90,8 @@ export interface ChatFeature {
      * quiet spell, the new day or the next start (not on its own: that cost a call each time)
      */
     logEvent: (text: string, together?: TogetherKind, ended?: boolean) => void;
+    /** How you usually sound, as far as she has learnt it (for the settings), and forgetting it */
+    hearing: { status: () => HearingStatus; forget: () => void };
     /**
      * Tests (PHROLOVA_FAKE_CHAT=1 only): what she answers next, the requests the fake model got, and what the
      * fake deciding model says next about speaking first (with none scripted she wants to speak)
@@ -105,6 +119,7 @@ export function setupChat(host: ChatHost): ChatFeature {
     const memoryDir = join(userData, "弗洛洛的记忆");
     const memory = new MemoryStore(memoryDir, defaultPersona, undefined, { past: PAST, hobbies: defaultHobbies });
     const ledger = new UsageLedger(join(userData, "chat-usage.json"), () => memory.today());
+    const hearing = new Hearing(join(userData, "voice-tone.json"), undefined, (m) => console.warn(m));
     const keys = new KeyStore(join(userData, "api-key.bin"));
     const fake = process.env["PHROLOVA_FAKE_CHAT"] === "1";
     const fakeProvider = fake ? new FakeProvider({ delay: 40 }) : null;
@@ -173,6 +188,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         emit,
         getLife: () => host.getConfig().life,
         lifeContext: (cue, viaPhone, talk) => life?.context(cue, viaPhone, talk) ?? [],
+        hearing: (text, voice, source) => hearing.hear(text, voice, source, host.getConfig().voice.hearTone),
         listened: () => life?.listened() ?? [],
         onCommands: (commands, turnId) => life?.onCommands(commands, turnId),
         takeShare: () => life?.takeShare() ?? null,
@@ -340,7 +356,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         } catch (err) {
             console.warn("[眼睛] 截图出错：", (err as Error).message);
         }
-        return core.send(t, source ?? "pet", meta ?? {}, shot ? { shot } : {});
+        return core.send(t, source ?? "pet", cleanMeta(meta), shot ? { shot } : {});
     });
     ipcMain.on("chat:interrupt", (_e, reason: InterruptReason) => core.interrupt(reason ?? "manual"));
     ipcMain.on("chat:set-context", (_e, ctx: ChatContext | null) => core.setContext(ctx));
@@ -430,7 +446,7 @@ export function setupChat(host: ChatHost): ChatFeature {
     registerHotkey();
 
     const bridge: ChatBridge = {
-        send: (text, meta, via = "phone") => core.send(String(text ?? ""), via, meta ?? {}),
+        send: (text, meta, via = "phone") => core.send(String(text ?? ""), via, cleanMeta(meta)),
         setCallWindow: (win) => {
             callWindow = win;
         },
@@ -449,6 +465,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         bridge,
         life,
         logEvent,
+        hearing: { status: () => hearing.status("mac"), forget: () => hearing.forget() },
         test: {
             script: (replies) => void fakeProvider?.replies.splice(0, fakeProvider.replies.length, ...replies),
             requests: () => fakeProvider?.requests ?? [],

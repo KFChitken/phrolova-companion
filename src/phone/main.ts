@@ -4,7 +4,7 @@
 import "./style.css";
 
 import type { ChatEvent, LogEntry } from "../shared/chat";
-import { cleanHeard, type EndBy, inSpokenLanguage, userEmotionFrom } from "../shared/listen";
+import { cleanHeard, type EndBy, heardVoice, type HeardVoice, inSpokenLanguage, userEmotionFrom } from "../shared/listen";
 import { deviceNameFrom, type HistoryDayResponse, type HistoryResponse, type PairResponse, type PhoneStatus } from "../shared/phone";
 import { toSpeakText } from "../main/chat/text";
 import { Listener, type ListenOutcome, type ListenPhase } from "../renderer/src/voice/listen";
@@ -521,7 +521,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     }
 
     // ---- sending ----
-    async function send(text: string, meta?: { userEmotion?: string }): Promise<void> {
+    async function send(text: string, meta?: { userEmotion?: string; voice?: HeardVoice }): Promise<void> {
         if (!online) return toast("连不上 Mac，等她回来再发");
         voice.stop();
         if (viewing) {
@@ -641,7 +641,7 @@ function setupChat(): { start: () => void; stop: () => void } {
                 const text = cleanHeard(outcome.heard.text);
                 if (!text || !inSpokenLanguage(outcome.heard.lang)) return toast("没听清，再说一次？");
                 const userEmotion = userEmotionFrom(outcome.heard.emotion);
-                void send(text, userEmotion ? { userEmotion } : undefined);
+                void send(text, { ...(userEmotion ? { userEmotion } : {}), voice: heardVoice(outcome.heard) });
                 return;
             }
             case "nothing":
@@ -659,6 +659,7 @@ function setupChat(): { start: () => void; stop: () => void } {
                 console.warn("[听] 出错了：", outcome.message);
                 return toast("刚才没听到……再试一次？");
             case "cancelled":
+            case "audio":
                 return;
         }
     }

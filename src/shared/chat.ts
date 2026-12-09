@@ -1,5 +1,6 @@
 // Types shared by the chat core (main process), the pet window, the chat windows, and later the voice
 // and "home" features. Everything here is plain data so it can cross IPC.
+import type { HeardVoice, SpeakerVerdict } from "./listen.ts";
 
 /** The emotions Claude may tag a sentence with; each maps to facial morphs on the pet */
 export const EMOTIONS = ["平静", "微笑", "轻笑", "害羞", "不悦", "惊讶", "哀伤", "思考"] as const;
@@ -19,8 +20,10 @@ export type EndReason = "done" | "interrupted" | "budget" | "silent" | "error";
 export type PlaybackPhase = "start" | "progress" | "end";
 
 export interface SendMeta {
-    /** Emotion the speech recogniser heard in the user's voice (a hint, not a fact) */
+    /** Emotion the speech recogniser heard in the user's voice (a hint, not a fact); older pages send only this */
     userEmotion?: string;
+    /** A spoken message: how it sounded and whose voice it was (put into words by src/main/chat/hearing.ts) */
+    voice?: HeardVoice;
 }
 
 /** What the "home" feature tells the chat core about where she is; null fields = not at home */
@@ -39,7 +42,7 @@ export interface Playback {
 }
 
 export type ChatEvent =
-    | { type: "user"; text: string; source: ChatSource }
+    | { type: "user"; text: string; source: ChatSource; speaker?: SpeakerVerdict }
     /** `source`: where the message she is answering came from (null when she speaks first) */
     | { type: "start"; turnId: number; proactive: boolean; source: ChatSource | null }
     | {

@@ -32,7 +32,7 @@ export interface ServiceCommandOptions {
     projectDir: string;
     /** Where models and the Python environment live (userData/voice) */
     voiceDir: string;
-    settings: Pick<VoiceSettings, "device" | "bert">;
+    settings: Pick<VoiceSettings, "device" | "bert"> & Partial<Pick<VoiceSettings, "emotionModel">>;
     /** Tones instead of her voice: no models, no torch (tests) */
     fake: boolean;
 }
@@ -44,7 +44,7 @@ function uvRun(o: ServiceCommandOptions): string[] {
         "--project",
         o.projectDir,
         "--frozen",
-        ...(o.fake ? [] : ["--extra", "gsv", "--extra", "stt"]),
+        ...(o.fake ? [] : ["--extra", "gsv", "--extra", "stt", ...(o.settings.emotionModel ? ["--extra", "emotion"] : [])]),
         "--python",
         PYTHON_VERSION,
         "--quiet",
@@ -65,6 +65,7 @@ export function serveArgs(o: ServiceCommandOptions & { port: number; parentPid: 
         String(o.port),
         "--parent-pid",
         String(o.parentPid),
+        ...(o.settings.emotionModel ? ["--emotion-model"] : []),
         ...(o.fake ? ["--fake"] : [])
     ];
 }
