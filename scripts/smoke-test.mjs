@@ -1129,6 +1129,27 @@ try {
     check(readConfig().chat?.proactiveJudge === "off", "thinking it over first can be switched off, and is saved");
     await settingsWin.locator("#judge-model").selectOption("claude-haiku-5-5");
     await sleep(400);
+    // 「我在香港」: everything goes to 阿里云百炼, Claude can't be picked, the lists are 百炼's; off again, Claude is back
+    check(readConfig().chat?.provider === "claude" && (await settingsWin.locator("#in-hk").isChecked()) === false, "Claude is used by default, 「我在香港」 off");
+    await settingsWin.locator("label:has(#in-hk)").click();
+    await sleep(400);
+    check(readConfig().chat?.inHongKong === true, "「我在香港」 is saved to config.json");
+    check(await settingsWin.locator('#providers input[value="claude"]').isDisabled(), "in Hong Kong Claude can't be chosen");
+    check(await settingsWin.locator('#providers input[value="bailian"]').isChecked(), "in Hong Kong 阿里云百炼 is the one used");
+    const hkModels = await settingsWin.locator("#models").innerText();
+    check(hkModels.includes("Qwen3.7-Plus") && !hkModels.includes("Claude"), `the chat models listed are 百炼's (${hkModels.replace(/\s+/g, " ").slice(0, 60)})`);
+    await settingsWin.locator("#memory-model").selectOption("qwen3.7-plus");
+    await sleep(400);
+    check(readConfig().chat?.bailian?.memoryModel === "qwen3.7-plus" && readConfig().chat?.memoryModel === "claude-fable-5-2", "百炼's memory model is saved apart from Claude's");
+    await settingsWin.locator("#memory-model").selectOption("kimi-k3.1-pro");
+    await sleep(300);
+    if (shots) {
+        await settingsWin.evaluate(() => window.scrollTo(0, 0));
+        await settingsWin.screenshot({ path: join(shots, "chat-settings-hk.png") });
+    }
+    await settingsWin.locator("label:has(#in-hk)").click();
+    await sleep(400);
+    check(readConfig().chat?.inHongKong === false && (await settingsWin.locator("#models").innerText()).includes("Claude Sonnet 5.5"), "「我在香港」 off: Claude's models are back as they were");
     const spendRows = await settingsWin.locator("#spend-detail tr").allInnerTexts();
     check(spendRows.some((r) => r.includes("回你的话") && /\d+ 次/.test(r) && r.includes("Sonnet 5.5") && r.includes("$")), `today's spending is shown by purpose (${spendRows.join(" | ").replace(/\s+/g, " ")})`);
     check(!JSON.stringify(readConfig()).includes("sk-ant"), "no API key in config.json");

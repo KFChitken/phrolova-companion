@@ -1,5 +1,5 @@
 // The 「她能看到的」 panel (chat.html#eyes): each layer's switch and what she sees through it right now, the pause,
-// 让她看一眼 and 陪你看, the 「永远不看」 lists, and what went to Claude today.
+// 让她看一眼 and 陪你看, the 「永远不看」 lists, and what went to the model today (Claude, or 阿里云百炼 while it is used).
 import type { CompanionApi } from "../../preload/index";
 import { LAYER_INFO, type LayerView, SENSE_LAYERS, type SenseLayer, type SenseStatus } from "../../shared/sense";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
@@ -51,6 +51,17 @@ export function setupEyes(): void {
     const sense = senseApi();
     $("eyes").hidden = false;
     document.title = "她能看到的 · 弗洛洛";
+    // whose model hears what she sees: the texts say Claude, and 阿里云百炼 while that is in use
+    let modelName = "Claude";
+    const named = (text: string): string => text.replaceAll("Claude", modelName);
+    const nameModel = (provider: string): void => {
+        modelName = provider === "bailian" ? "阿里云百炼" : "Claude";
+        $("eyes-sub").textContent = `全部默认关；她开口时，才把这一刻的情况随那句话发给 ${modelName}`;
+        $("sent-title").textContent = `今天发给 ${modelName} 的`;
+    };
+    const chatApi = (window as unknown as { companion: CompanionApi }).companion.chat;
+    void chatApi.status().then((s) => nameModel(s.provider));
+    chatApi.onStatus((s) => nameModel(s.provider));
     for (const l of SENSE_LAYERS) {
         const note = document.querySelector<HTMLElement>(`[data-note="${l}"]`);
         if (note) note.textContent = LAYER_INFO[l].note;
@@ -151,7 +162,7 @@ export function setupEyes(): void {
         asking = layer;
         intro.hidden = !layer;
         if (layer) {
-            $("eye-intro-text").textContent = `「${LAYER_INFO[layer].title}」：${LAYER_INFO[layer].intro}`;
+            $("eye-intro-text").textContent = `「${LAYER_INFO[layer].title}」：${named(LAYER_INFO[layer].intro)}`;
             intro.scrollIntoView({ block: "nearest" });
         }
         if (last) render(last);

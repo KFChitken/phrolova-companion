@@ -148,6 +148,12 @@
       .row.stack { flex-direction: column; align-items: stretch; }
       #stt-words { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.5; }
       .msgline { font-size: 12px; margin: 6px 4px 0; }
+      .key-group + .msgline + .key-group, .key-group + .key-group { margin-top: 10px; }
+      .key-name { font-weight: 600; margin-right: 6px; }
+      .key-group .note { display: inline; }
+      .key-group.inactive { opacity: 0.62; }
+      .model.locked { cursor: default; opacity: 0.5; }
+      .provider-badge { font: 11px/1.4 var(--mono); color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0 7px; margin-left: 6px; white-space: nowrap; }
       .msgline:empty { display: none; }
 
       /* ---- her rights ---- */
@@ -242,10 +248,19 @@
         </div>
       </header>
       <div class="body">
-        <div class="section-title">API 密钥</div>
+        <div class="section-title">用哪家的模型</div>
         <div class="group">
           <div class="row">
-            <div class="label" id="key-status"></div>
+            <div class="label">我在香港<span class="note" id="hk-note"></span></div>
+            <label class="switch"><input type="checkbox" id="in-hk" /><span></span></label>
+          </div>
+          <div id="providers"></div>
+        </div>
+
+        <div class="section-title">API 密钥</div>
+        <div class="group key-group" id="key-group-claude">
+          <div class="row">
+            <div class="label"><span class="key-name">Claude</span><span class="note" id="key-status"></span></div>
             <a id="clear-key" class="small">删除</a>
           </div>
           <div class="row">
@@ -254,7 +269,18 @@
           </div>
         </div>
         <div class="msgline" id="key-msg"></div>
-        <div class="footnote">在 platform.claude.com 的 API Keys 页面创建。保存前会先免费验证；密钥加密后存在这台 Mac 的钥匙串里，不写进配置文件。</div>
+        <div class="group key-group" id="key-group-bailian">
+          <div class="row">
+            <div class="label"><span class="key-name">阿里云百炼</span><span class="note" id="bailian-key-status"></span></div>
+            <a id="clear-bailian-key" class="small">删除</a>
+          </div>
+          <div class="row">
+            <input class="field" id="bailian-key" type="password" placeholder="粘贴 sk- 开头的百炼密钥" spellcheck="false" autocomplete="off" style="flex: 1" />
+            <button class="btn primary" id="save-bailian-key">保存</button>
+          </div>
+        </div>
+        <div class="msgline" id="bailian-key-msg"></div>
+        <div class="footnote">Claude 的在 platform.claude.com 的 API Keys 页面创建；阿里云百炼的在国际站（新加坡区）控制台的 API Key 页面创建。保存前会先验证一次（Claude 免费，百炼花不到 0.001 美分）；密钥加密后存在这台 Mac 的钥匙串里，不写进配置文件。</div>
 
         <div class="section-title">聊天用的模型</div>
         <div class="group" id="models"></div>
@@ -308,7 +334,7 @@
         <div class="section-title">花费</div>
         <div class="group">
           <div class="row">
-            <div class="label">每天最多花<span class="note">到了就停止调用 Claude，她会说一句本地台词；凌晨 4 点重新计算</span></div>
+            <div class="label">每天最多花<span class="note">到了就停止调用模型，她会说一句本地台词；凌晨 4 点重新计算</span></div>
             <div class="money">$<input class="field" id="budget" type="number" min="0" step="0.5" /></div>
           </div>
           <div class="row">
@@ -464,7 +490,7 @@
         </div>
         <div class="footnote">无痕窗口、通话和会议网站一律不看不听。她只读，不切歌、不点网页；只有你让她看、或开着「陪你看」时才截图，截图看完就丢。</div>
 
-        <div class="section-title">今天发给 Claude 的</div>
+        <div class="section-title" id="sent-title">今天发给 Claude 的</div>
         <div class="group" id="sent-list"></div>
       </div>
     </section>

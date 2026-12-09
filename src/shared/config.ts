@@ -1,7 +1,18 @@
 import type { OutfitChoice } from "./outfits.ts";
 import type { PartChoice } from "./parts.ts";
 // .ts extensions: the Node test runner loads these files directly
-import { type ChatSettings, CHAT_MODELS, DEFAULT_CHAT_SETTINGS, JUDGE_MODELS, MEMORY_MODELS } from "./chat.ts";
+import {
+    BAILIAN_CHAT_MODELS,
+    BAILIAN_JUDGE_MODELS,
+    BAILIAN_MEMORY_MODELS,
+    type BailianModels,
+    type ChatSettings,
+    CHAT_MODELS,
+    DEFAULT_BAILIAN_MODELS,
+    DEFAULT_CHAT_SETTINGS,
+    JUDGE_MODELS,
+    MEMORY_MODELS
+} from "./chat.ts";
 import { type ChestMode, type ChestStrength, isChestMode, isChestStrength } from "./chest.ts";
 import type { ModelExtent } from "./fit.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
@@ -178,7 +189,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     rotation: 0,
     dropToSurface: true,
     hideShortcut: "Control+Alt+P",
-    chat: { ...DEFAULT_CHAT_SETTINGS },
+    chat: { ...DEFAULT_CHAT_SETTINGS, bailian: { ...DEFAULT_BAILIAN_MODELS } },
     voice: { ...DEFAULT_VOICE },
     home: { ...DEFAULT_HOME, rooms: [] },
     life: { ...DEFAULT_LIFE, bedtime: { ...DEFAULT_LIFE.bedtime, quietApps: [...DEFAULT_LIFE.bedtime.quietApps] } },
@@ -196,6 +207,15 @@ export function normalizeChatSettings(raw: unknown): ChatSettings {
     const budget = Number(r.dailyBudgetUsd);
     if (Number.isFinite(budget) && budget >= 0) out.dailyBudgetUsd = Math.round(budget * 100) / 100;
     if (JUDGE_MODELS.some((m) => m.id === r.proactiveJudge)) out.proactiveJudge = r.proactiveJudge!;
+    if (r.provider === "claude" || r.provider === "bailian") out.provider = r.provider;
+    out.inHongKong = r.inHongKong === true;
+    const b = (r.bailian && typeof r.bailian === "object" ? r.bailian : {}) as Partial<BailianModels>;
+    out.bailian = {
+        model: BAILIAN_CHAT_MODELS.some((m) => m.id === b.model) ? b.model! : DEFAULT_BAILIAN_MODELS.model,
+        memoryModel: BAILIAN_MEMORY_MODELS.some((m) => m.id === b.memoryModel) ? b.memoryModel! : DEFAULT_BAILIAN_MODELS.memoryModel,
+        judge: BAILIAN_JUDGE_MODELS.some((m) => m.id === b.judge) ? b.judge! : DEFAULT_BAILIAN_MODELS.judge,
+        outingModel: b.outingModel === "qwen3.7-flash" ? "qwen3.7-flash" : DEFAULT_BAILIAN_MODELS.outingModel
+    };
     return out;
 }
 

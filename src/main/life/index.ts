@@ -52,6 +52,7 @@ export interface LifeHost {
     memory: MemoryStore;
     ledger: UsageLedger;
     getProvider: () => ChatProvider | null;
+    /** The chat settings in use (the active provider's models: see effectiveChatSettings) */
     chatSettings: () => ChatSettings;
     /** Tests: no network (pictures are drawn) */
     fakeWeb: boolean;
@@ -306,7 +307,12 @@ export function setupLife(host: LifeHost): LifeFeature {
         ledger: host.ledger,
         getProvider: host.getProvider,
         chatSettings: host.chatSettings,
-        settings: () => settings().outings,
+        // on 阿里云百炼 she browses with its model (host.chatSettings() is already the one in use: see effectiveChatSettings)
+        settings: () => {
+            const chat = host.chatSettings();
+            const outings = settings().outings;
+            return chat.provider === "bailian" ? { ...outings, model: chat.bailian.outingModel } : outings;
+        },
         statePath: join(host.userData, "outings-state.json"),
         logEvent: host.logEvent,
         changed: broadcast,

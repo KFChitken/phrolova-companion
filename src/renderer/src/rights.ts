@@ -1,12 +1,13 @@
 // The 「她的权利」 page (chat.html#rights) and the snooze bar shown while the screen dims at bedtime (#snooze).
 import type { CompanionApi } from "../../preload/index";
+import type { ChatStatus } from "../../shared/chat";
 import {
+    BAILIAN_OUTING_MODELS,
     BEDTIME_LEVELS,
     type BedtimeLevel,
     type LifeStatus,
     OUTING_CAPS,
     OUTING_MODELS,
-    type OutingModel,
     prettyAt,
     type ProfileView,
     SIT_CHOICES,
@@ -87,8 +88,20 @@ export function setupRights(): void {
     const temper = $<HTMLSelectElement>("temper");
     for (const t of TEMPERS) temper.append(new Option(t.label, t.id));
 
+    // the outing model of whichever provider is in use (on 阿里云百炼 it is kept with the chat settings)
+    const chatApi = (window as unknown as { companion: CompanionApi }).companion.chat;
+    let chatSt: ChatStatus | null = null;
     const outModel = $<HTMLSelectElement>("out-model");
-    for (const m of OUTING_MODELS) outModel.append(new Option(m.label, m.id));
+    const outModels = (): { id: string; label: string; note: string }[] => (chatSt?.provider === "bailian" ? BAILIAN_OUTING_MODELS : OUTING_MODELS);
+    let outListed = "";
+    const fillOutModels = (): void => {
+        const list = outModels();
+        const key = list.map((m) => m.id).join();
+        if (key === outListed) return;
+        outListed = key;
+        outModel.replaceChildren(...list.map((m) => new Option(m.label, m.id)));
+    };
+    fillOutModels();
     const outCap = $<HTMLSelectElement>("out-cap");
     for (const c of OUTING_CAPS) outCap.append(new Option("$" + c + (c === 0.6 ? "（推荐）" : ""), String(c)));
 
@@ -146,8 +159,10 @@ export function setupRights(): void {
         if (document.activeElement !== t1) t1.value = o.times[0] ?? "18:00";
         if (document.activeElement !== t2) t2.value = o.times[1] ?? "12:00";
         t2.hidden = o.perDay < 2;
-        outModel.value = o.model;
-        $("out-model-note").textContent = (OUTING_MODELS.find((m) => m.id === o.model)?.note ?? "") + "；她的感想用聊天的模型写";
+        fillOutModels();
+        const using = chatSt?.provider === "bailian" ? chatSt.settings.bailian.outingModel : o.model;
+        outModel.value = using;
+        $("out-model-note").textContent = (outModels().find((m) => m.id === using)?.note ?? "") + "；她的感想用聊天的模型写";
         if (!OUTING_CAPS.includes(o.dailyCapUsd) && !outCap.querySelector(`option[value="${o.dailyCapUsd}"]`)) outCap.append(new Option("$" + o.dailyCapUsd, String(o.dailyCapUsd)));
         outCap.value = String(o.dailyCapUsd);
         const forYou = $<HTMLInputElement>("for-you");
@@ -314,7 +329,21 @@ export function setupRights(): void {
             if (times.every((t) => /^\d{2}:\d{2}$/.test(t))) setOut({ times });
         });
     }
-    outModel.addEventListener("change", () => setOut({ model: outModel.value as OutingModel }));
+    outModel.addEventListener("change", () => {
+        if (chatSt?.provider === "bailian") {
+            const id = BAILIAN_OUTING_MODELS.find((m) => m.id === outModel.value)?.id;
+            if (id) void chatApi.setSettings({ bailian: { outingModel: id } }).then(() => life.status().then(render));
+            return;
+        }
+        const id = OUTING_MODELS.find((m) => m.id === outModel.value)?.id;
+        if (id) setOut({ model: id });
+    });
+    const onChat = (c: ChatStatus): void => {
+        chatSt = c;
+        if (st) renderOutings(st);
+    };
+    void chatApi.status().then(onChat);
+    chatApi.onStatus(onChat);
     outCap.addEventListener("change", () => setOut({ dailyCapUsd: Number(outCap.value) }));
     $<HTMLInputElement>("for-you").addEventListener("change", (e) => setOut({ forYou: (e.target as HTMLInputElement).value }));
     $("go-out").addEventListener("click", () => {

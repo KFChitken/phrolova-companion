@@ -177,12 +177,20 @@ npm run dev
 
 ## 和她说话
 
-她用 Claude 回答，按自己的性格说话，并把聊过的事记在本机的普通文件里。
+她用 Claude（或阿里云百炼的 Qwen、Kimi）回答，按自己的性格说话，并把聊过的事记在本机的普通文件里。
 
 **第一次使用：填 API 密钥。**
 1. 在 [platform.claude.com](https://platform.claude.com) 的 API Keys 页面创建一个密钥。Ultra 订阅每个账单周期送的 API 额度，在 claude.ai「设置 → Billing」里绑定 Console 组织后可以用。
 2. 右键她 →「对话设置」→「模型、密钥、快捷键…」，粘贴密钥，点「保存」。程序会先免费验证一下，再用系统钥匙串加密保存在 `api-key.bin`。密钥不会写进 `config.json`，也不会进仓库。
 3. 从终端运行时，也可以用环境变量 `ANTHROPIC_API_KEY`。
+
+**在香港或中国大陆：换成阿里云百炼。** Anthropic 不允许人在香港、中国大陆时用 Claude（任何渠道都不行），所以「对话设置」最上面有两样：
+- **「我在香港」开关：** 开着时完全不调用 Claude（连验证 Claude 密钥也不做），聊天、主动开口、开口前先想一想、整理记忆、看画面、上网逛逛、挑头像全部走阿里云百炼；只有 Claude 能做的事（她自己点电脑）也关着。回去以后关上，Claude 的模型选择原样回来。
+- **用哪家：** 平时也可以手动选「阿里云百炼」省钱。
+
+百炼的密钥在国际站（新加坡区）控制台的 API Key 页面创建，粘贴到「阿里云百炼」那一栏保存；程序先发一个最小的请求验证（花不到 0.001 美分），再加密存在 `bailian-key.bin`。也可以用环境变量 `DASHSCOPE_API_KEY`。程序默认连 `dashscope-intl.aliyuncs.com`（任何工作空间的密钥都能用），想用工作空间自己的域名可以设环境变量 `PHROLOVA_BAILIAN_HOST`。
+
+百炼下默认用：聊天、看画面、写感想、挑头像用 Qwen3.7-Plus（关着思考，开口快）；整理记忆用 Kimi K3.1 Pro（一直先思考）；开口前先想一想用 Qwen3.7-Flash；上网逛逛用 Qwen3.7-Plus。都能在设置里换，和 Claude 那边的选择分开保存。上网逛逛在百炼下由程序自己做：搜索用百炼自带的联网搜索（每次 0.01 美元，背后的小模型只看到搜索词），网页由程序自己打开、只取正文；只能读搜索结果里出现过的网址，不读本机和内网地址，不读写明不许 AI 读取的网站。聊到被百炼内容审核拦下的话题时，她会说一句不想谈，换个话题。
 
 **怎么聊：**
 - **打开输入框：** 按 ⌥空格（全局快捷键，可在设置里改），或者在她身上双击。输入框出现在她脚下，回车发送，Esc 关闭。输入法正在选字时按回车不会发出去。
@@ -208,9 +216,9 @@ npm run dev
 
 **说多少：** 她平常回一两句，你随口一句她也许只回「嗯」；好奇或心里有话时会多说几句，但不是每次都这样。程序每轮会告诉她你这句有多长、她最近几次说了多少。
 
-**花费：** 设置里显示今天和本月按官方价格估算的花费，还有今天按用途分的明细（回你的话、她主动开口、想要不要开口、看画面、整理记忆、出门、去查、挑头像：各几次、什么模型、多少钱）；账本是 `chat-usage.json`。每日上限默认 5 美元，到了就停止调用 Claude，她会用一句本地台词告诉你。每次回复只带最近 20 到 30 条消息，旧消息只留时间和原话。
+**花费：** 设置里显示今天和本月按官方价格估算的花费，还有今天按用途分的明细（回你的话、她主动开口、想要不要开口、看画面、整理记忆、出门、去查、挑头像：各几次、什么模型、多少钱）；账本是 `chat-usage.json`。每日上限默认 5 美元，到了就停止调用模型，她会用一句本地台词告诉你。每次回复只带最近 20 到 30 条消息，旧消息只留时间和原话。
 
-**测试模式：** 用 `PHROLOVA_FAKE_CHAT=1 npm run dev` 启动，她会用写好的假回复，不调用 Claude，也不需要密钥。
+**测试模式：** 用 `PHROLOVA_FAKE_CHAT=1 npm run dev` 启动，她会用写好的假回复，不调用 Claude 或百炼，也不需要密钥。
 
 ## 在手机上和她聊天
 
@@ -258,7 +266,7 @@ npm run dev
 | `tests/*.test.ts` | 单元测试：落点计算、屏幕修正、衣柜移除、衣柜按角色分组和整文件夹导入、认出隐藏开关、废纸篓安全规则 |
 | `scripts/make-test-model.mjs` | 生成测试用的小模型（没有贴图，不涉及任何官方文件） |
 | `src/renderer/src/main.ts` | 启动、鼠标命中检测、单击/双击、本地台词（有声音时出声，没有时只显示文字） |
-| `src/main/chat/` | 对话核心（主进程）：`core.ts` 对话和打断，`provider.ts` 调用 Claude，`prompt.ts` 提示词，`text.ts` 拆句和标签，`memory.ts` 记忆文件，`consolidate.ts` 整理记忆，`search.ts` 找旧日记和过去的条目，`proactive.ts` 主动说话，`judge.ts` 开口前先想一想，`usage.ts` 花费和按用途的账本，`secrets.ts` 密钥，`persona-default.md` 人设卡初稿，`her-past/` 她的过去 |
+| `src/main/chat/` | 对话核心（主进程）：`core.ts` 对话和打断，`provider.ts` 调用 Claude，`bailian.ts` 调用阿里云百炼（同一种 Claude 格式接口），`web.ts` 百炼下出门时程序自己搜索和读网页，`prompt.ts` 提示词，`text.ts` 拆句和标签，`memory.ts` 记忆文件，`consolidate.ts` 整理记忆，`search.ts` 找旧日记和过去的条目，`proactive.ts` 主动说话，`judge.ts` 开口前先想一想，`usage.ts` 花费和按用途的账本，`secrets.ts` 密钥，`persona-default.md` 人设卡初稿，`her-past/` 她的过去 |
 | `src/renderer/src/chatUi.ts` | 脚下输入框、气泡里显示什么（语音功能可以通过 `addAccessory` / `submit` 接入麦克风按钮） |
 | `src/renderer/bubble.html`、`src/renderer/src/bubble.ts`、`src/main/chat/bubble.ts`、`src/shared/bubble.ts` | 说话气泡：她头旁边的一个透明小窗，尾巴指向她的嘴，靠屏幕边时换边 |
 | `src/renderer/chat.html`、`src/renderer/src/chat.ts` | 聊天记录窗口和对话设置窗口 |

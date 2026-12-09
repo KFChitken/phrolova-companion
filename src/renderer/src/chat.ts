@@ -1,7 +1,25 @@
 // The chat history window (#history), the chat settings window (#settings), her rights (#rights) and the bedtime
 // snooze bar (#snooze).
 import type { CompanionApi } from "../../preload/index";
-import { CHAT_MODELS, type ChatEvent, type ChatStatus, JUDGE_MODELS, type LogEntry, MEMORY_MODELS, type ModelId, SPEND_PURPOSES } from "../../shared/chat";
+import {
+    BAILIAN_CHAT_MODELS,
+    BAILIAN_JUDGE_MODELS,
+    BAILIAN_MEMORY_MODELS,
+    CHAT_MODELS,
+    type ChatEvent,
+    type ChatSettingsPatch,
+    type ChatStatus,
+    effectiveChatSettings,
+    JUDGE_MODELS,
+    type KeyInfo,
+    type LogEntry,
+    MEMORY_MODELS,
+    type ModelId,
+    PROVIDERS,
+    type ProviderId,
+    shortModelName,
+    SPEND_PURPOSES
+} from "../../shared/chat";
 import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
@@ -19,9 +37,9 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 
-const modelName = (id: string): string => CHAT_MODELS.find((m) => m.id === id)?.label.replace("（推荐）", "") ?? id;
+const modelName = (id: string): string => [...CHAT_MODELS, ...BAILIAN_CHAT_MODELS].find((m) => m.id === id)?.label.replace("（推荐）", "") ?? id;
 
-/** "● 在线 · Claude Sonnet 5.5" under her name */
+/** "● 在线 · Claude Sonnet 5.5" (or "● 在线 · 阿里云百炼 · Qwen3.7-Plus") under her name */
 function presence(el: HTMLElement, s: ChatStatus, typing = false): void {
     el.textContent = "";
     const dot = document.createElement("span");
@@ -31,8 +49,10 @@ function presence(el: HTMLElement, s: ChatStatus, typing = false): void {
         : s.keySource === "fake"
           ? "测试模式 · 假回复"
           : s.hasKey
-            ? `在线 · ${modelName(s.settings.model)}`
-            : "未连接 · 还没有填 API 密钥";
+            ? `在线 · ${s.provider === "bailian" ? "阿里云百炼 · " : ""}${modelName(effectiveChatSettings(s.settings).model)}`
+            : s.provider === "bailian"
+              ? "未连接 · 还没有填阿里云百炼的密钥"
+              : "未连接 · 还没有填 API 密钥";
     el.append(dot, text);
 }
 /** Where a message was sent from, after its time: typed at the Mac says nothing */
@@ -254,53 +274,114 @@ function setupSettings(): void {
     const isMac = navigator.platform.toLowerCase().includes("mac");
     let current: ChatStatus | null = null;
 
-    const models = $("models");
-    for (const m of CHAT_MODELS) {
+    // ---- whose models: 「我在香港」 and the provider ----
+    const providers = $("providers");
+    for (const p of PROVIDERS) {
         const label = document.createElement("label");
-        label.className = "row model";
-        label.innerHTML = `<input type="radio" name="model" value="${m.id}" /><span class="check"></span><span class="label"><span class="name"></span><span class="note"></span></span>`;
-        label.querySelector(".name")!.textContent = m.label;
-        label.querySelector(".note")!.textContent = m.note;
-        label.querySelector("input")!.addEventListener("change", () => void chat.setSettings({ model: m.id }).then(render));
-        models.appendChild(label);
+        label.className = "row model provider";
+        label.dataset["provider"] = p.id;
+        label.innerHTML = `<input type="radio" name="provider" value="${p.id}" /><span class="check"></span><span class="label"><span class="name"></span><span class="note"></span></span>`;
+        label.querySelector(".name")!.textContent = p.label;
+        label.querySelector(".note")!.textContent = p.note;
+        label.querySelector("input")!.addEventListener("change", () => void chat.setSettings({ provider: p.id }).then(render));
+        providers.appendChild(label);
     }
+    $<HTMLInputElement>("in-hk").addEventListener("change", (e) => void chat.setSettings({ inHongKong: (e.target as HTMLInputElement).checked }).then(render));
 
+    // ---- models: the lists of whichever provider is in use (the other provider's choices are kept for later) ----
+    const models = $("models");
     const memoryModel = $<HTMLSelectElement>("memory-model");
-    for (const m of MEMORY_MODELS) {
-        const o = document.createElement("option");
-        o.value = m.id;
-        o.textContent = m.label.replace("（推荐）", "");
-        memoryModel.appendChild(o);
+    const judgeSelect = $<HTMLSelectElement>("judge-model");
+    let listed: ProviderId | null = null;
+    const set = (patch: ChatSettingsPatch): void => void chat.setSettings(patch).then(render);
+    function fillModels(provider: ProviderId): void {
+        if (listed === provider) return;
+        listed = provider;
+        models.replaceChildren();
+        const chatModels = provider === "bailian" ? BAILIAN_CHAT_MODELS : CHAT_MODELS;
+        for (const m of chatModels) {
+            const label = document.createElement("label");
+            label.className = "row model";
+            label.innerHTML = `<input type="radio" name="model" value="${m.id}" /><span class="check"></span><span class="label"><span class="name"></span><span class="note"></span></span>`;
+            label.querySelector(".name")!.textContent = m.label;
+            label.querySelector(".note")!.textContent = m.note;
+            label.querySelector("input")!.addEventListener("change", () =>
+                set(provider === "bailian" ? { bailian: { model: m.id as (typeof BAILIAN_CHAT_MODELS)[number]["id"] } } : { model: m.id })
+            );
+            models.appendChild(label);
+        }
+        memoryModel.replaceChildren(...(provider === "bailian" ? BAILIAN_MEMORY_MODELS : MEMORY_MODELS).map((m) => new Option(m.label.replace("（推荐）", ""), m.id)));
+        judgeSelect.replaceChildren(
+            ...(provider === "bailian" ? BAILIAN_JUDGE_MODELS : JUDGE_MODELS).map((m) => new Option(m.id === "off" ? "不先想" : m.label.replace("Claude ", "").replace("（推荐）", ""), m.id))
+        );
     }
     memoryModel.addEventListener("change", () => {
-        const id = MEMORY_MODELS.find((m) => m.id === memoryModel.value)?.id;
-        if (id) void chat.setSettings({ memoryModel: id }).then(render);
+        if (listed === "bailian") {
+            const id = BAILIAN_MEMORY_MODELS.find((m) => m.id === memoryModel.value)?.id;
+            if (id) set({ bailian: { memoryModel: id } });
+        } else {
+            const id = MEMORY_MODELS.find((m) => m.id === memoryModel.value)?.id;
+            if (id) set({ memoryModel: id });
+        }
+    });
+    judgeSelect.addEventListener("change", () => {
+        if (listed === "bailian") {
+            const id = BAILIAN_JUDGE_MODELS.find((m) => m.id === judgeSelect.value)?.id;
+            if (id) set({ bailian: { judge: id } });
+        } else {
+            const id = JUDGE_MODELS.find((m) => m.id === judgeSelect.value)?.id;
+            if (id) set({ proactiveJudge: id });
+        }
     });
 
-    const judgeSelect = $<HTMLSelectElement>("judge-model");
-    for (const m of JUDGE_MODELS) judgeSelect.appendChild(new Option(m.id === "off" ? "不先想" : m.label.replace("Claude ", ""), m.id));
-    judgeSelect.addEventListener("change", () => {
-        const id = JUDGE_MODELS.find((m) => m.id === judgeSelect.value)?.id;
-        if (id) void chat.setSettings({ proactiveJudge: id }).then(render);
-    });
+    /** What a key's status line says */
+    function keyText(info: KeyInfo, provider: ProviderId, s: ChatStatus): string {
+        const using = s.provider === provider;
+        if (provider === "claude" && s.settings.inHongKong) return info.has ? "已保存；「我在香港」开着，现在不用" : "「我在香港」开着，现在不用";
+        if (info.source === "saved") return using ? "已保存，正在用" : "已保存";
+        if (info.source === "env") return `正在用环境变量 ${provider === "bailian" ? "DASHSCOPE_API_KEY" : "ANTHROPIC_API_KEY"} 里的密钥`;
+        return using ? "还没有填：填好之前，她只会说本地的几句台词" : "还没有填";
+    }
 
     function render(s: ChatStatus): void {
         current = s;
-        memoryModel.value = s.settings.memoryModel;
-        $("memory-model-note").textContent = MEMORY_MODELS.find((m) => m.id === s.settings.memoryModel)?.note ?? "";
+        const used = effectiveChatSettings(s.settings);
+        fillModels(s.provider);
+        // whose models
+        $<HTMLInputElement>("in-hk").checked = s.settings.inHongKong;
+        $("hk-note").textContent = s.settings.inHongKong
+            ? "开着：完全不调用 Claude（人在香港、中国大陆时 Anthropic 不让用），聊天、整理记忆、上网都用阿里云百炼；她自己点电脑（控制电脑第 3 级）也关着。回去以后关上就行。"
+            : "到了香港或中国大陆就打开：完全不调用 Claude，全部换成阿里云百炼，她自己点电脑也会关掉。";
+        for (const row of Array.from(providers.querySelectorAll<HTMLElement>(".provider"))) {
+            const id = row.dataset["provider"] as ProviderId;
+            const input = row.querySelector("input")!;
+            input.checked = id === s.provider;
+            const locked = id === "claude" && s.settings.inHongKong;
+            input.disabled = locked;
+            row.classList.toggle("locked", locked);
+        }
+        // keys
         presence($("settings-sub"), s);
         const keyStatus = $("key-status");
-        keyStatus.className = "label " + (s.hasKey ? "ok" : "warn");
-        keyStatus.textContent =
-            s.keySource === "saved"
-                ? "已保存密钥，可以聊天了。"
-                : s.keySource === "env"
-                  ? "正在使用环境变量 ANTHROPIC_API_KEY 里的密钥。"
-                  : s.keySource === "fake"
-                    ? "测试模式：用的是写好的假回复，不调用 Claude。"
-                    : "还没有填密钥：填好之前，她只会说本地的几句台词。";
-        $("clear-key").hidden = s.keySource !== "saved";
-        for (const input of Array.from(models.querySelectorAll<HTMLInputElement>("input"))) input.checked = input.value === s.settings.model;
+        const bailianStatus = $("bailian-key-status");
+        if (s.keySource === "fake") {
+            keyStatus.className = bailianStatus.className = "note ok";
+            keyStatus.textContent = bailianStatus.textContent = "测试模式：用的是写好的假回复，不调用 Claude 和百炼。";
+        } else {
+            keyStatus.className = "note " + (s.keys.claude.has ? "ok" : s.provider === "claude" ? "warn" : "dim");
+            keyStatus.textContent = keyText(s.keys.claude, "claude", s);
+            bailianStatus.className = "note " + (s.keys.bailian.has ? "ok" : s.provider === "bailian" ? "warn" : "dim");
+            bailianStatus.textContent = keyText(s.keys.bailian, "bailian", s);
+        }
+        $("clear-key").hidden = s.keys.claude.source !== "saved";
+        $("clear-bailian-key").hidden = s.keys.bailian.source !== "saved";
+        $("key-group-claude").classList.toggle("inactive", s.provider !== "claude");
+        $("key-group-bailian").classList.toggle("inactive", s.provider !== "bailian");
+        $<HTMLInputElement>("key").disabled = $<HTMLButtonElement>("save-key").disabled = s.settings.inHongKong;
+        // models
+        for (const input of Array.from(models.querySelectorAll<HTMLInputElement>("input"))) input.checked = input.value === used.model;
+        memoryModel.value = used.memoryModel;
+        $("memory-model-note").textContent = [...MEMORY_MODELS, ...BAILIAN_MEMORY_MODELS].find((m) => m.id === used.memoryModel)?.note ?? "";
         $<HTMLInputElement>("proactive").checked = s.settings.proactive;
         const hotkey = $<HTMLInputElement>("hotkey");
         if (document.activeElement !== hotkey) hotkey.value = prettyHotkey(s.settings.hotkey, isMac);
@@ -310,35 +391,40 @@ function setupSettings(): void {
         const budget = $<HTMLInputElement>("budget");
         if (document.activeElement !== budget) budget.value = String(s.settings.dailyBudgetUsd);
         $("spend").textContent = `今天 $${s.todayUsd.toFixed(2)} · 本月 $${s.monthUsd.toFixed(2)}（按官方价格估算）`;
-        judgeSelect.value = s.settings.proactiveJudge;
+        judgeSelect.value = used.proactiveJudge;
         $("judge-note").textContent = judgeNote(s);
         renderSpend($<HTMLTableElement>("spend-detail"), s);
     }
 
     $("open-rights").addEventListener("click", () => chat.openWindow("rights"));
 
-    // ---- key ----
-    const keyInput = $<HTMLInputElement>("key");
-    const keyMsg = $("key-msg");
-    $("save-key").addEventListener("click", async () => {
-        const key = keyInput.value.trim();
-        if (!key) return;
-        keyMsg.className = "msgline dim";
-        keyMsg.textContent = "正在验证……";
-        const r = await chat.setKey(key);
-        keyMsg.className = "msgline " + (r.ok ? "ok" : "warn");
-        keyMsg.textContent = r.message;
-        if (r.ok) keyInput.value = "";
-        render(await chat.status());
-    });
-    keyInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") $("save-key").click();
-    });
-    $("clear-key").addEventListener("click", async () => {
-        render(await chat.clearKey());
-        keyMsg.className = "msgline dim";
-        keyMsg.textContent = "已删除。";
-    });
+    // ---- keys ----
+    for (const [provider, ids] of [
+        ["claude", { input: "key", save: "save-key", clear: "clear-key", msg: "key-msg" }],
+        ["bailian", { input: "bailian-key", save: "save-bailian-key", clear: "clear-bailian-key", msg: "bailian-key-msg" }]
+    ] as const) {
+        const input = $<HTMLInputElement>(ids.input);
+        const msg = $(ids.msg);
+        $(ids.save).addEventListener("click", async () => {
+            const key = input.value.trim();
+            if (!key) return;
+            msg.className = "msgline dim";
+            msg.textContent = "正在验证……";
+            const r = await chat.setKey(key, provider);
+            msg.className = "msgline " + (r.ok ? "ok" : "warn");
+            msg.textContent = r.message;
+            if (r.ok) input.value = "";
+            render(await chat.status());
+        });
+        input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") $(ids.save).click();
+        });
+        $(ids.clear).addEventListener("click", async () => {
+            render(await chat.clearKey(provider));
+            msg.className = "msgline dim";
+            msg.textContent = "已删除。";
+        });
+    }
 
     // ---- speaking ----
     $<HTMLInputElement>("proactive").addEventListener("change", (e) => {
@@ -445,19 +531,26 @@ function setupSettings(): void {
 }
 
 if (location.hash !== "#snooze") setupProfile();
-/** "Opus 5.5" from "claude-opus-5-5" */
-function shortModel(id: ModelId): string {
-    const m = /^claude-(\w+)-(\d+)-(\d+)$/.exec(id);
-    return m ? `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}.${m[3]}` : id;
-}
+/** "Opus 5.5" from "claude-opus-5-5", "Qwen3.7-Plus" from "qwen3.7-plus" */
+const shortModel = (id: ModelId): string => shortModelName(id);
 
-const PRICE_RANK: Record<ModelId, number> = { "claude-haiku-5-5": 0, "claude-sonnet-5-5": 1, "claude-opus-5-5": 2, "claude-fable-5-2": 3 };
+/** Cheapest first, by price per token (to tell whether thinking it over first saves anything) */
+const PRICE_RANK: Record<ModelId, number> = {
+    "qwen3.7-flash": 0,
+    "claude-haiku-5-5": 1,
+    "qwen3.7-plus": 2,
+    "claude-sonnet-5-5": 3,
+    "kimi-k3.1-pro": 3,
+    "claude-opus-5-5": 4,
+    "claude-fable-5-2": 5
+};
 
 /** The line under 「开口前先想一想」: what the choice costs, and whether it does anything with the chat model chosen */
 function judgeNote(s: ChatStatus): string {
-    const j = s.settings.proactiveJudge;
-    const note = JUDGE_MODELS.find((m) => m.id === j)?.note ?? "";
-    if (j !== "off" && PRICE_RANK[j] >= PRICE_RANK[s.settings.model]) return `${note}聊天模型不比它贵，所以现在这一步不起作用。`;
+    const used = effectiveChatSettings(s.settings);
+    const j = used.proactiveJudge;
+    const note = [...JUDGE_MODELS, ...BAILIAN_JUDGE_MODELS].find((m) => m.id === j)?.note ?? "";
+    if (j !== "off" && PRICE_RANK[j] >= PRICE_RANK[used.model]) return `${note}聊天模型不比它贵，所以现在这一步不起作用。`;
     return note;
 }
 

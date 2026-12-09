@@ -1,23 +1,28 @@
 // Wires the chat core into the app: IPC for every window, the global shortcut, the chat history and
 // settings windows, her speaking first, and folding conversations into memory at the right moments.
-import { app, BrowserWindow, globalShortcut, ipcMain, type MenuItemConstructorOptions, powerMonitor, screen, shell } from "electron";
+import { app, BrowserWindow, globalShortcut, ipcMain, type MenuItemConstructorOptions, net, powerMonitor, screen, shell } from "electron";
 import { join } from "node:path";
 
 import {
     type ChatContext,
     type ChatEvent,
     type ChatSettings,
+    type ChatSettingsPatch,
     type ChatSource,
     type ChatStatus,
     type InterruptReason,
     type LogEntry,
     type Playback,
     type SendMeta,
+    type ProviderId,
     type TogetherKind,
+    activeProvider,
+    effectiveChatSettings,
     worthRemembering
 } from "../../shared/chat";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
 import { type LifeFeature, setupLife } from "../life";
+import { BAILIAN_HOST, BailianProvider, testBailianKey } from "./bailian";
 import { setupBubble } from "./bubble";
 import { ChatCore } from "./core";
 import { MemoryStore } from "./memory";
@@ -27,6 +32,7 @@ import { ProactiveScheduler } from "./proactive";
 import { AnthropicProvider, type ChatProvider, FakeProvider, testKey } from "./provider";
 import { KeyStore } from "./secrets";
 import { UsageLedger } from "./usage";
+import { bailianWeb } from "./web";
 
 export interface ChatHost {
     getConfig: () => AppConfig;
@@ -105,21 +111,35 @@ export function setupChat(host: ChatHost): ChatFeature {
     const memoryDir = join(userData, "弗洛洛的记忆");
     const memory = new MemoryStore(memoryDir, defaultPersona, undefined, { past: PAST, hobbies: defaultHobbies });
     const ledger = new UsageLedger(join(userData, "chat-usage.json"), () => memory.today());
-    const keys = new KeyStore(join(userData, "api-key.bin"));
+    // one key per provider, each encrypted in its own file
+    const keys: Record<ProviderId, KeyStore> = {
+        claude: new KeyStore(join(userData, "api-key.bin"), "ANTHROPIC_API_KEY"),
+        bailian: new KeyStore(join(userData, "bailian-key.bin"), "DASHSCOPE_API_KEY")
+    };
     const fake = process.env["PHROLOVA_FAKE_CHAT"] === "1";
     const fakeProvider = fake ? new FakeProvider({ delay: 40 }) : null;
 
+    /** As saved (what the settings window shows and changes) */
     const settings = (): ChatSettings => host.getConfig().chat;
+    /** As used: the active provider's models (阿里云百炼 whenever 「我在香港」 is on) */
+    const active = (): ChatSettings => effectiveChatSettings(settings());
+    const providerName = (): string => (active().provider === "bailian" ? "阿里云百炼" : "Claude");
 
-    let provider: { key: string; source: "saved" | "env"; instance: ChatProvider } | null = null;
+    let provider: { id: ProviderId; key: string; instance: ChatProvider } | null = null;
     const getProvider = (): ChatProvider | null => {
         if (fakeProvider) {
             if (fakeProvider.replies.length === 0) fakeProvider.replies.push(...FAKE_REPLIES);
             return fakeProvider;
         }
-        const found = keys.get();
+        // In Hong Kong this is always 百炼: Claude is never asked, even when its key is there
+        const id = active().provider;
+        const found = keys[id].get();
         if (!found) return (provider = null);
-        if (provider?.key !== found.key) provider = { ...found, instance: new AnthropicProvider(found.key) };
+        if (provider?.id !== id || provider.key !== found.key) {
+            const instance: ChatProvider =
+                id === "bailian" ? new BailianProvider({ apiKey: found.key, web: bailianWeb((url, init) => net.fetch(url, init), BAILIAN_HOST, found.key) }) : new AnthropicProvider(found.key);
+            provider = { id, key: found.key, instance };
+        }
         return provider.instance;
     };
 
@@ -169,7 +189,8 @@ export function setupChat(host: ChatHost): ChatFeature {
         memory,
         ledger,
         getProvider,
-        getSettings: settings,
+        getSettings: active,
+        providerName,
         emit,
         getLife: () => host.getConfig().life,
         lifeContext: (cue, viaPhone) => life?.context(cue, viaPhone) ?? [],
@@ -218,7 +239,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         memory,
         ledger,
         getProvider,
-        chatSettings: settings,
+        chatSettings: active,
         fakeWeb: fake,
         userData,
         preload: host.preload,
@@ -304,10 +325,16 @@ export function setupChat(host: ChatHost): ChatFeature {
     // ---- status ----
 
     function status(): ChatStatus {
-        const key = fake ? null : keys.get();
+        const found = { claude: keys.claude.get(), bailian: keys.bailian.get() };
+        const using = activeProvider(settings());
         return {
-            hasKey: fake || !!key,
-            keySource: fake ? "fake" : (key?.source ?? null),
+            hasKey: fake || !!found[using],
+            keySource: fake ? "fake" : (found[using]?.source ?? null),
+            provider: using,
+            keys: {
+                claude: { has: !!found.claude, source: found.claude?.source ?? null },
+                bailian: { has: !!found.bailian, source: found.bailian?.source ?? null }
+            },
             settings: settings(),
             todayUsd: ledger.todayUsd(),
             monthUsd: ledger.monthUsd(),
@@ -317,10 +344,11 @@ export function setupChat(host: ChatHost): ChatFeature {
         };
     }
 
-    function updateSettings(patch: Partial<ChatSettings>): ChatStatus {
+    function updateSettings(patch: ChatSettingsPatch): ChatStatus {
         const config = host.getConfig();
         const before = config.chat;
-        config.chat = normalizeChatSettings({ ...before, ...patch });
+        config.chat = normalizeChatSettings({ ...before, ...patch, bailian: { ...before.bailian, ...(patch.bailian ?? {}) } });
+        if (activeProvider(config.chat) !== activeProvider(before)) console.log(`[对话] 现在用${activeProvider(config.chat) === "bailian" ? "阿里云百炼" : " Claude"}${config.chat.inHongKong ? "（我在香港：不调用 Claude）" : ""}`);
         host.saveConfig();
         if (config.chat.hotkey !== before.hotkey) registerHotkey();
         broadcast("chat:status", status());
@@ -358,22 +386,32 @@ export function setupChat(host: ChatHost): ChatFeature {
         return true;
     });
     ipcMain.handle("chat:status", () => status());
-    ipcMain.handle("chat:set-settings", (_e, patch: Partial<ChatSettings>) => updateSettings(patch ?? {}));
-    ipcMain.handle("chat:set-key", async (_e, key: string) => {
+    ipcMain.handle("chat:set-settings", (_e, patch: ChatSettingsPatch) => updateSettings(patch ?? {}));
+    ipcMain.handle("chat:set-key", async (_e, key: string, which?: ProviderId) => {
+        const id: ProviderId = which === "bailian" ? "bailian" : "claude";
+        const name = id === "bailian" ? "阿里云百炼" : "Claude";
         key = String(key ?? "").trim();
         if (!key) return { ok: false, message: "密钥是空的" };
-        const check = await testKey(key);
+        // checking a Claude key is a call to Claude too
+        if (id === "claude" && settings().inHongKong) return { ok: false, message: "「我在香港」开着时不连 Claude，回去以后再保存 Claude 的密钥" };
+        const check = id === "bailian" ? await testBailianKey(key) : await testKey(key);
         if (!check.ok) {
             const message =
-                check.kind === "auth" ? "这个密钥无效（Claude 拒绝了它）" : check.kind === "network" ? "连不上 Claude，检查一下网络再试" : `检查密钥时出错：${check.message}`;
+                check.kind === "auth"
+                    ? `这个密钥无效（${name}拒绝了它）`
+                    : check.kind === "network"
+                      ? `连不上${name}，检查一下网络再试`
+                      : check.kind === "credit"
+                        ? `${name}的账户欠费或余额不足`
+                        : `检查密钥时出错：${check.message}`;
             return { ok: false, message };
         }
-        if (!keys.set(key)) return { ok: false, message: "这台电脑不能加密保存密钥（钥匙串不可用）" };
+        if (!keys[id].set(key)) return { ok: false, message: "这台电脑不能加密保存密钥（钥匙串不可用）" };
         broadcast("chat:status", status());
         return { ok: true, message: "已保存" };
     });
-    ipcMain.handle("chat:clear-key", () => {
-        keys.clear();
+    ipcMain.handle("chat:clear-key", (_e, which?: ProviderId) => {
+        keys[which === "bailian" ? "bailian" : "claude"].clear();
         broadcast("chat:status", status());
         return status();
     });
