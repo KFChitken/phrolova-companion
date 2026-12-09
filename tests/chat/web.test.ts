@@ -64,6 +64,31 @@ describe("reading a page", () => {
         expect(r.text).toBe("你好");
     });
 
+    it("follows redirects one at a time and never on to a private address", async () => {
+        const asked: string[] = [];
+        const hops: Record<string, Response | (() => Response)> = {
+            "https://short.link/a": () => new Response(null, { status: 302, headers: { location: "/b" } }),
+            "https://short.link/b": () => new Response(null, { status: 301, headers: { location: "https://www.example.com/story" } }),
+            "https://www.example.com/story": () => page("<title>故事</title><p>到了</p>"),
+            "https://short.link/evil": () => new Response(null, { status: 302, headers: { location: "http://127.0.0.1:9000/admin" } }),
+            "https://short.link/loop": () => new Response(null, { status: 302, headers: { location: "https://short.link/loop" } })
+        };
+        const fetchFn = async (u: string, init?: RequestInit): Promise<Response> => {
+            asked.push(u);
+            expect(init?.redirect).toBe("manual");
+            const h = hops[u];
+            if (!h) throw new Error(`unexpected ${u}`);
+            return typeof h === "function" ? h() : h;
+        };
+        const r = await readPage(fetchFn, "https://short.link/a", 100);
+        expect(r).toMatchObject({ url: "https://www.example.com/story", title: "故事", text: "到了" });
+        expect(asked).toEqual(["https://short.link/a", "https://short.link/b", "https://www.example.com/story"]);
+        asked.length = 0;
+        await expect(readPage(fetchFn, "https://short.link/evil", 100)).rejects.toThrow("跳到了不能读的地方");
+        expect(asked).toEqual(["https://short.link/evil"]);
+        await expect(readPage(fetchFn, "https://short.link/loop", 100)).rejects.toThrow("跳转太多次");
+    });
+
     it("won't read private addresses, redirects to them, files, or pages that say no to AI", async () => {
         const ok = async () => page("<p>x</p>");
         await expect(readPage(ok, "http://192.168.0.1/", 100)).rejects.toBeInstanceOf(PageError);

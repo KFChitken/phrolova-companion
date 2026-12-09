@@ -47,6 +47,7 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 export const PAGE_USER_AGENT = "Mozilla/5.0 (compatible; PhrolovaCompanion/0.2; personal desktop companion)";
 const PAGE_TIMEOUT_MS = 20_000;
 const MAX_PAGE_BYTES = 3 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 
 /** Hosts on this computer or its network: never fetched, whatever a search returned */
 export function privateHost(host: string): boolean {
@@ -145,18 +146,31 @@ export async function readPage(fetchFn: FetchLike, raw: string, maxChars: number
     const url = publicUrl(raw);
     if (!url) throw new PageError("这个网址不能读（不是公开的网页）");
     const timeout = AbortSignal.timeout(PAGE_TIMEOUT_MS);
-    let res: Response;
-    try {
-        res = await fetchFn(url.href, {
-            headers: { "User-Agent": PAGE_USER_AGENT, Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,ja;q=0.6" },
-            redirect: "follow",
-            signal: signal ? AbortSignal.any([signal, timeout]) : timeout
-        });
-    } catch (err) {
-        if (signal?.aborted) throw err;
-        throw new PageError(`打不开：${(err as Error).message}`);
+    const get = async (target: URL, redirect: RequestRedirect): Promise<Response> => {
+        try {
+            return await fetchFn(target.href, {
+                headers: { "User-Agent": PAGE_USER_AGENT, Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,ja;q=0.6" },
+                redirect,
+                signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+            });
+        } catch (err) {
+            if (signal?.aborted) throw err;
+            throw new PageError(`打不开：${(err as Error).message}`);
+        }
+    };
+    // redirects are followed one at a time, so a page can't send the request on to this computer or its network
+    let at = url;
+    let res = await get(at, "manual");
+    for (let hops = 0; res.status >= 300 && res.status < 400 && res.headers.get("location"); hops++) {
+        if (hops >= MAX_REDIRECTS) throw new PageError("这个网址跳转太多次");
+        const next = publicUrl(new URL(res.headers.get("location") ?? "", at).href);
+        if (!next) throw new PageError("这个网址跳到了不能读的地方");
+        at = next;
+        res = await get(at, "manual");
     }
-    const finalUrl = res.url ? publicUrl(res.url) : url;
+    // a fetch that hides where a redirect goes: let it follow, and check where it ended up
+    if (res.type === "opaqueredirect") res = await get(at, "follow");
+    const finalUrl = res.url ? publicUrl(res.url) : at;
     if (!finalUrl) throw new PageError("这个网址跳到了不能读的地方");
     if (!res.ok) throw new PageError(`打不开（HTTP ${res.status}）`);
     const type = res.headers.get("content-type") ?? "";
