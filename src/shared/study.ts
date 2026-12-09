@@ -513,15 +513,20 @@ export function cornerCrop(view: Pick<StudyView, "camera" | "width" | "height">,
 
 const inHours = (hours: [number, number], h: number): boolean => (hours[0] <= hours[1] ? h >= hours[0] && h < hours[1] : h >= hours[0] || h < hours[1]);
 
+/** Night, for the lamps: from eight in the evening to six in the morning */
+const nightHour = (hour: number): boolean => hour >= 20 || hour < 6;
+
 /**
- * The lighting for this hour: the first whose hours include it, else one for any time, else the first. Asleep: the
- * room's lamps-out lighting, when it has one, in place of a night one (a lighting whose hours run past midnight).
+ * The lighting for this hour: the first whose hours include it, else one for any time, else the first. Asleep at
+ * night: the room's lamps-out lighting, when it has one (a nap in the day keeps the daylight).
  */
 export function variantFor(variants: StudyVariant[], hour: number, asleep = false): StudyVariant | null {
+    if (asleep && nightHour(hour)) {
+        const dark = variants.find((x) => x.when === "asleep");
+        if (dark) return dark;
+    }
     const byHour = variants.filter((v) => !v.when);
-    const v = byHour.find((x) => x.hours && inHours(x.hours, hour)) ?? byHour.find((x) => !x.hours) ?? byHour[0] ?? variants[0] ?? null;
-    if (asleep && v?.hours && v.hours[0] > v.hours[1]) return variants.find((x) => x.when === "asleep") ?? v;
-    return v;
+    return byHour.find((x) => x.hours && inHours(x.hours, hour)) ?? byHour.find((x) => !x.hours) ?? byHour[0] ?? variants[0] ?? null;
 }
 
 /**

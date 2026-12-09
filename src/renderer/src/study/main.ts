@@ -52,6 +52,7 @@ import { createBedPoser } from "./bed";
 import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
 import { attachProps, findProps, makePen, prepareProp, type Prop } from "./props";
 import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
+import { isMirror, setupMirrors } from "./mirror";
 import { createSoundscape } from "./sounds";
 
 declare global {
@@ -172,7 +173,9 @@ async function boot(): Promise<void> {
             console.warn("[书房] 替身读不了：", err);
         }
     }
-    const proxies = setupProxies(stage.scene, proxyMeshes, prefs.shadow);
+    // a mirror's glass is not a stand-in: her reflection is drawn in it (once she is there)
+    const mirrorMeshes = proxyMeshes.filter(isMirror);
+    const proxies = setupProxies(stage.scene, proxyMeshes.filter((m) => !isMirror(m)), prefs.shadow);
     fitTo = (scale, offset) => proxies.setFit(scale, offset);
     fitTo(lastFit.scale, lastFit.offset);
 
@@ -223,6 +226,8 @@ async function boot(): Promise<void> {
         const mat = m.material as unknown as { ambientColor?: Color3 } | null;
         if (mat?.ambientColor) mat.ambientColor = mat.ambientColor.scale(0.45);
     }
+
+    const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => herMeshes, camera);
 
     // where she sits, and where things are from her seat
     const seatAnchor = anchorOf(scene, "seat")!;
@@ -801,6 +806,7 @@ async function boot(): Promise<void> {
         }
         behavior.setEyesClosed((spot === "bed" && bed ? bed.pose.eyes : poser.pose.eyes) > 0.6);
         sound.hear(spot === "desk" ? poser.pose.sound : QUIET, voice.speaking);
+        mirrors.update();
         stage.scene.render();
         if (physicsReset > 0 && --physicsReset === 0) stage.model?.initializePhysics();
         placeBubble();
@@ -877,6 +883,7 @@ async function boot(): Promise<void> {
             sound,
             mini,
             bed,
+            mirrors,
             spot: () => spot,
             doing: () => doing,
             moving: () => moving,

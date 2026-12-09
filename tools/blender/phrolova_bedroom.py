@@ -191,6 +191,29 @@ P("bed_mattress", (BED_HI.x - BED_LO.x - 0.12, BED_HI.y - BED_LO.y - 0.22, MATTR
 P("bed_head", (BED_HI.x - BED_LO.x, 0.10, BED_HI.z), (BED_X, BED_HI.y - 0.05, BED_HI.z / 2))
 for n, (a, b) in (("nightstand_l", (NL_LO, NL_HI)), ("nightstand_r", (NR_LO, NR_HI))):
     P(n, tuple(b - a), tuple((a + b) / 2))
+# the mirror's glass, for her reflection (drawn live in it by the app): the mirror's own glass when its material
+# says so, else an oval inside its frame, a little in front of the wall
+mirror = furn.objects.get("梳妆镜") or bpy.data.objects.get("梳妆镜")
+if mirror:
+    glassy = lambda o: any(sl.material and any(w in sl.material.name.lower() for w in ("mirror_glass", "glass", "reflect")) for sl in o.material_slots)
+    glass = [o for o in meshes_of(mirror) if glassy(o)]
+    if glass:
+        for g in glass:
+            c = g.copy()
+            c.data = g.data.copy()
+            c.parent = None
+            c.matrix_world = g.matrix_world.copy()
+            c.name = "镜面"
+            proxy.objects.link(c)
+    else:
+        mlo, mhi = world_bounds(meshes_of(mirror))
+        me = bpy.data.meshes.new("镜面")
+        cy, cz = (mlo.y + mhi.y) / 2, (mlo.z + mhi.z) / 2
+        ry, rz = (mhi.y - mlo.y) * 0.36, (mhi.z - mlo.z) * 0.36
+        ring = [(mlo.x - 0.006, cy + ry * math.cos(2 * math.pi * k / 48), cz + rz * math.sin(2 * math.pi * k / 48)) for k in range(48)]
+        me.from_pydata([(mlo.x - 0.006, cy, cz)] + ring, [], [(0, 1 + k, 1 + (k + 1) % 48) for k in range(48)])
+        proxy.objects.link(bpy.data.objects.new("镜面", me))
+    print(f"[卧室] 镜面：{'镜子自己的玻璃' if glass else '椭圆'}")
 # the dressing table: its top, front apron and legs; the stool's cushion; the wall behind
 P("desk_top", (VAN_HI.x - VAN_LO.x, VAN_HI.y - VAN_LO.y, 0.05), ((VAN_LO.x + VAN_HI.x) / 2, (VAN_LO.y + VAN_HI.y) / 2, DESK_Z - 0.025))
 P("desk_apron", (0.03, VAN_HI.y - VAN_LO.y - 0.08, 0.12), (VAN_LO.x + 0.03, (VAN_LO.y + VAN_HI.y) / 2, DESK_Z - 0.11))
@@ -284,9 +307,9 @@ PILLOW = Vector((BED_X, HEAD_Y - 0.22, MATTRESS_Z + 0.12))
 # from the door: the bed, the window and the dressing table all in the picture
 door = K.camera("门口", (0.55, -2.75, 1.50), (-0.35, 0.95, 0.85), lens=24, focus=(BED_X + 0.4, 0.3, 0.8), fstop=4.0)
 # beside the bed: her face on the pillow, close
-K.camera("床边", (0.45, HIPS.y + 0.35, 1.22), PILLOW + Vector((0.05, -0.12, 0.0)), lens=40, focus=PILLOW, fstop=2.8)
+K.camera("床头", (0.45, HIPS.y + 0.35, 1.22), PILLOW + Vector((0.05, -0.12, 0.0)), lens=40, focus=PILLOW, fstop=2.8)
 # at the dressing table: her face three-quarters from her left, the mirror beside her
-K.camera("梳妆台", (RIGHT_X - 0.45, SEAT.y + 1.45, 1.38), (SEAT.x + 0.20, SEAT.y - 0.05, SEAT_Z + 0.48), lens=35, focus=(SEAT.x, SEAT.y, SEAT_Z + 0.55), fstop=2.8)
+K.camera("梳妆台前", (RIGHT_X - 0.45, SEAT.y + 1.45, 1.38), (SEAT.x + 0.20, SEAT.y - 0.05, SEAT_Z + 0.48), lens=35, focus=(SEAT.x, SEAT.y, SEAT_Z + 0.55), fstop=2.8)
 scene.camera = door
 
 K.render_settings(QUICK, name="弗洛洛的卧室")

@@ -57,7 +57,7 @@ import { makeTestModel } from "./make-test-model.mjs";
 import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
-import { studySmoke } from "./smoke-study.mjs";
+import { bedroomSmoke, studySmoke } from "./smoke-study.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
@@ -2252,6 +2252,8 @@ try {
     // ---------- a study: a room rendered in Blender, her drawn live at her desk ----------
     console.log("study");
     await studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, shots, userData });
+    console.log("bedroom");
+    await bedroomSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
 
     // ---------- the workshop ----------
     console.log("workshop");

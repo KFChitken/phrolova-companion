@@ -826,8 +826,16 @@ def split_flames(root):
     return found
 
 
+def claim(name):
+    """The name for one of her spots or a camera: a piece of furniture that has it gets "<name>_家具" instead"""
+    o = bpy.data.objects.get(name)
+    if o is not None:
+        o.name = name + "_家具"
+
+
 def empty(name, loc, yaw=0.0, into=None):
     """One of her spots: an empty she faces down the -Y of (yaw -90 turns -Y to -X)"""
+    claim(name)
     e = bpy.data.objects.new(name, None)
     e.empty_display_type = "ARROWS"
     e.empty_display_size = 0.15
@@ -1146,6 +1154,7 @@ def camera(name, loc, target, lens=30, focus=None, fstop=2.8):
         d.dof.use_dof = True
         d.dof.focus_distance = (Vector(focus) - Vector(loc)).length
         d.dof.aperture_fstop = fstop
+    claim(name)
     ob = link(bpy.data.objects.new(name, d))
     ob.location = loc
     ob.rotation_euler = (Vector(target) - Vector(loc)).to_track_quat("-Z", "Y").to_euler()
