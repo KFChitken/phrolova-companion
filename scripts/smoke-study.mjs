@@ -4,6 +4,7 @@
 //   the props in the scene are found (cup, book); a room without a pen gets one; tea: the cup leaves the desk for
 //   her hand and goes back to where it was; writing: the pen is in her hand, and the chat knows what she is doing
 //   focus time started from the study's timer (her life engine's focus): the clock and the chat know; 结束 ends it
+//   studying, you swipe to another desktop: she stays at her desk (no pet), until the focus ends
 //   her light comes from the scene's own lamp; 出门 closes the window
 //   her memory: the visit (how long, what she did at her desk) and the focus time go into the chat log as time spent
 //   together (PHROLOVA_STUDY_VISIT_MS shortens the minute a visit needs to count)
@@ -130,6 +131,28 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     await page.locator("#timer-btn").click();
     await page.waitForFunction(() => window.__study.clock().mode === "free", null, { timeout: 10_000 }).catch(() => undefined);
     check((await page.evaluate(() => window.__study.clock().mode)) === "free", "结束 ends it");
+
+    // studying together, you go to another desktop: she stays at her desk (no pet), the time still counts; once the
+    // focus ends while you are away, she follows you out as the pet; back, the pet goes again
+    const petShown = async () => (await hooks("return h.state()")).visible;
+    await page.locator("#timer-btn").click();
+    await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
+    await hooks("h.home.away()");
+    await sleep(2000);
+    let st = await hooks("return h.home.state()");
+    const studyingAway = await page.evaluate(() => ({ doing: window.__study.poser.activity, context: window.__study.context() }));
+    check(
+        !(await petShown()) && st.visit && !st.visit.away && /write|read/.test(studyingAway.doing) && studyingAway.context.includes("专注"),
+        `studying, you swipe away: she stays at her desk working (${studyingAway.doing}; ${studyingAway.context}), no pet, the visit goes on`
+    );
+    await page.locator("#timer-btn").click();
+    await sleep(2500);
+    st = await hooks("return h.home.state()");
+    check((await petShown()) && st.visit?.away === true, "the focus ends while you are away: she comes out as the pet, the visit pauses");
+    await hooks("h.home.back()");
+    await sleep(2000);
+    st = await hooks("return h.home.state()");
+    check(st.present && !(await petShown()) && st.visit && !st.visit.away, "back in the study: the pet goes, the visit goes on");
 
     const light = await page.evaluate(() => ({ key: window.__study.lights.key, n: window.__study.lights.lights.length, shadow: !!window.__study.lights.shadow, lamp: window.__study.lights.lamp?.kind ?? null }));
     check(light.key === "台灯" && light.shadow, `her light is the scene's lamp, and it casts her shadow (${light.key}, ${light.n} light(s))`);

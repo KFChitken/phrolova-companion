@@ -240,9 +240,12 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     function openInput(): void {
         host.showPet();
-        const target = host.getInputWindow?.() ?? host.getPet();
+        const home = host.getInputWindow?.() ?? null;
+        const target = home ?? host.getPet();
         if (!target) return;
-        if (process.platform === "darwin") app.focus({ steal: true });
+        // the pet is a non-activating panel on macOS: it takes the typing without bringing the app to the front
+        // (which would switch to the desktop of the app's other windows). Her home is a normal window.
+        if (process.platform === "darwin" && home) app.focus({ steal: true });
         target.focus();
         target.webContents.send("chat:open-input");
     }

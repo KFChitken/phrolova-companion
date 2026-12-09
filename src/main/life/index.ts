@@ -92,6 +92,8 @@ export interface LifeFeature {
     settings: () => LifeSettings;
     /** Focus time: she doesn't speak first on her own */
     focusing: () => boolean;
+    /** Calls back when her rights' state changed (focus time started or ended…); returns the unsubscribe */
+    onStatus: (listener: () => void) => () => void;
     /** A meeting app was in front at the last look (every 30 s; only when meeting apps are listed) */
     meeting: () => boolean;
     menuItems: () => MenuItemConstructorOptions[];
@@ -252,9 +254,17 @@ export function setupLife(host: LifeHost): LifeFeature {
 
     // ---------- the engine ----------
 
+    const statusListeners = new Set<() => void>();
     const broadcast = (): void => {
         const st = status();
         for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:status", st);
+        for (const l of statusListeners) {
+            try {
+                l();
+            } catch (err) {
+                console.warn(`[权利] 状态回调出错：${(err as Error).message}`);
+            }
+        }
     };
     const engine: LifeEngine = new LifeEngine({
         statePath: join(host.userData, "life-state.json"),
@@ -508,6 +518,10 @@ export function setupLife(host: LifeHost): LifeFeature {
         settings,
         focusing: () => engine.focusing(new Date()),
         meeting: () => lastMeeting,
+        onStatus: (l) => {
+            statusListeners.add(l);
+            return () => statusListeners.delete(l);
+        },
         onNotice: (l) => {
             listeners.add(l);
             return () => listeners.delete(l);

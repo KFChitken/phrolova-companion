@@ -61,6 +61,8 @@ export interface HomeHost {
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
     /** A line in the chat log for her memory (a visit to the study is time you two spent together) */
     logEvent?: (text: string, together?: TogetherKind, ended?: boolean) => void;
+    /** Focus time is running: studying together, she stays at her desk in the study while you are away */
+    focusing?: () => boolean;
 }
 
 /** What the home window gets when it starts */
@@ -112,6 +114,10 @@ export interface HomeFeature {
     menuItems: () => MenuItemConstructorOptions[];
     /** Quitting: write the visit to the study down now, before her memory is folded */
     flushVisit: () => void;
+    /** She is in her home, not on the desktop: you are there, she stays home while you are away, or she studies */
+    keepsHer: () => boolean;
+    /** Focus time started or ended: studying, she stays at her desk; once it is over she follows you out */
+    focusChanged: () => void;
     /** Tests: pretend the desktop was swiped away / back */
     test: { away: () => void; back: () => void; state: () => Record<string, unknown>; layoutPath: (room: string) => string };
     dispose: () => void;
@@ -276,6 +282,8 @@ export function setupHome(host: HomeHost): HomeFeature {
     let visitStartTimer: NodeJS.Timeout | null = null;
     let visitAwayTimer: NodeJS.Timeout | null = null;
     let visitsOver = false;
+    /** You left the study (another desktop) while studying: she stayed at her desk, and the time still counts */
+    let stayedToStudy = false;
     // tests shorten the wait before a visit counts
     const visitMinMs = Number(process.env["PHROLOVA_STUDY_VISIT_MS"]) || VISIT_MIN_MS;
 
@@ -319,11 +327,13 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (visit && visit.path !== want?.path) endVisit();
         if (!want) return;
         const now = Date.now();
+        // studying together counts even from another desktop: she is at her desk, you at your work
+        const together = present || stayedToStudy;
         if (!visit) {
-            if (!present) return;
+            if (!together) return;
             visit = startVisit(want.path, want.name, now);
         }
-        if (present) {
+        if (together) {
             if (visitAwayTimer) clearTimeout(visitAwayTimer);
             visitAwayTimer = null;
             resumeVisit(visit, now);
@@ -389,6 +399,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         w.on("closed", () => {
             if (win === w) win = null;
             present = false;
+            stayedToStudy = false;
             if (leaving) clearTimeout(leaving);
             leaving = null;
             syncVisit();
@@ -440,17 +451,32 @@ export function setupHome(host: HomeHost): HomeFeature {
 
     // ---------- swiping to another desktop and back ----------
 
+    /** Focus time in the study: she stays at her desk instead of following you out */
+    const studying = (): boolean => isStudy(currentRoom()) && !!host.focusing?.();
+
     function away(): void {
         if (!win || !present) return;
         present = false;
-        win.webContents.send("home:pause");
+        stayedToStudy = studying();
+        win.webContents.send("home:pause", { staying: stayedToStudy });
         syncVisit();
-        if (home().followOut) host.showPet();
+        if (home().followOut && !stayedToStudy) host.showPet();
+    }
+
+    function focusChanged(): void {
+        if (stayedToStudy && !studying() && win && !win.isDestroyed() && !present && !leaving) {
+            // the studying is over while you are away: now she follows you out, as she does otherwise
+            stayedToStudy = false;
+            win.webContents.send("home:pause", { staying: false });
+            if (home().followOut) host.showPet();
+        }
+        syncVisit();
     }
 
     function back(): void {
         if (!win || present) return;
         present = true;
+        stayedToStudy = false;
         host.hidePet();
         win.webContents.send("home:resume");
         syncVisit();
@@ -668,6 +694,8 @@ export function setupHome(host: HomeHost): HomeFeature {
             visitsOver = true;
             endVisit();
         },
+        keepsHer: () => !!win && !win.isDestroyed() && (present || !home().followOut || stayedToStudy),
+        focusChanged,
         test: {
             away,
             back,

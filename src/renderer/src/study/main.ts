@@ -255,6 +255,8 @@ async function boot(): Promise<void> {
 
     // ---------- what she does ----------
     let present = true;
+    /** You are on another desktop while you study together: she stays at her desk (the chat still knows she is here) */
+    let staying = false;
     let leaving = false;
     let clock: StudyClock = IDLE_CLOCK;
     const recent: DeskActivity[] = [];
@@ -263,7 +265,7 @@ async function boot(): Promise<void> {
         const place = studyPlaceText(scene.name, poser.activity, clock.mode);
         if (!force && place === lastContext) return;
         lastContext = place;
-        if (present) api.chat.setContext({ place, furniture: null });
+        if (present || staying) api.chat.setContext({ place, furniture: null });
     };
     const startActivity = (a: DeskActivity, seconds = activitySeconds(a)): void => {
         poser.start(a, seconds);
@@ -315,7 +317,8 @@ async function boot(): Promise<void> {
         attentionUntil = Math.max(attentionUntil, performance.now() + ms);
     };
     function speak(text: string): void {
-        if (chatUi.talking()) return;
+        // no talking in a room you are not looking at (the end of focus time while you are on another desktop)
+        if (!present || chatUi.talking()) return;
         lookAtYou(2500 + text.length * 180);
         const ok = voice.speak(text, {
             onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
@@ -517,13 +520,20 @@ async function boot(): Promise<void> {
         else goOut();
     });
     api.home.onLeave(goOut);
-    api.home.onPause(() => {
+    api.home.onPause((info) => {
         present = false;
+        staying = info.staying;
         backdrop.setPlaying(false);
-        api.chat.setContext(null);
+        if (staying) {
+            // studying together while you are away: she gets on with her own work at her desk
+            const work = (["write", "read"] as const).filter((a) => poser.can(a));
+            if (work.length && !(work as readonly DeskActivity[]).includes(poser.activity)) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 300);
+            updateContext(true);
+        } else api.chat.setContext(null);
     });
     api.home.onResume(() => {
         present = true;
+        staying = false;
         leaving = false;
         fade.classList.remove("on");
         backdrop.setPlaying(true);

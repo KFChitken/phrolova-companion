@@ -352,6 +352,11 @@ function createPetWindow(): void {
         // this, the next press on her only brings the app to the front and never reaches the page, so
         // press-and-drag (and a poke) does nothing the first time.
         acceptFirstMouse: true,
+        // macOS: a non-activating panel. Clicking her must not bring the whole app to the front: when the app comes
+        // to the front, macOS switches to the desktop (Space) of its other windows, such as her home open full
+        // screen on a desktop of its own, and takes you away from your work. A panel also floats over full-screen
+        // apps and is on every desktop, like she is.
+        ...(process.platform === "darwin" ? { type: "panel" } : {}),
         webPreferences: {
             preload: join(here, "../preload/index.cjs"),
             contextIsolation: true,
@@ -823,8 +828,8 @@ function hidePet(quiet = false): void {
 }
 
 function showPet(): void {
-    // she is at home (or stays home while you are on another desktop): go to her there
-    if (home?.isOpen() && (home.isPresent() || !config.home.followOut)) {
+    // she is at home (or stays home while you are on another desktop, or studies at her desk): go to her there
+    if (home?.keepsHer()) {
         home.focus();
         return;
     }
@@ -1714,8 +1719,11 @@ app.whenReady().then(() => {
         wardrobeMenu,
         preload: join(here, "../preload/index.cjs"),
         loadPage,
-        logEvent: (text, together, ended) => chat?.logEvent(text, together, ended)
+        logEvent: (text, together, ended) => chat?.logEvent(text, together, ended),
+        focusing: () => !!chat?.life.focusing()
     });
+    // studying in her study: she stays at her desk while you are away, and follows you out once it is over
+    chat?.life.onStatus(() => home?.focusChanged());
     phone = setupPhone({
         getConfig: () => config,
         saveConfig,
