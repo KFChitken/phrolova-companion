@@ -900,6 +900,17 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     );
     await click(card);
     await sleep(2500);
+    // the camera, face file and music load one after another: wait for all three (a slow run took over 2.5 s)
+    await ws
+        .waitForFunction(
+            () => {
+                const w = window.__workshop;
+                return !!(w.media.camera && w.media.music && w.timeline.fileMotion?.faces?.length && w.timeline.playing && w.media.following);
+            },
+            null,
+            { timeout: 15_000 }
+        )
+        .catch(() => {});
     let m = await media();
     check(m.file === "dance" && m.camera === "camera" && m.music === "music" && m.faces.join() === "face", `clicking it opens the dance with its camera, lip-sync file and music (${m.camera}, ${m.faces.join()}, ${m.music})`);
     check(m.toast.includes("一起打开了") && m.toast.includes("音乐「music」"), "…and says what came along");
