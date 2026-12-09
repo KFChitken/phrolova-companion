@@ -20,7 +20,7 @@ import {
 } from "../../shared/life";
 import type { ProactiveCue } from "../chat/prompt";
 import { BedtimePlanner, MAX_SNOOZES, type NightState, type NightSummary, nightPlan } from "./bedtime";
-import { BreakPlanner, type Focus } from "./breaks";
+import { BreakPlanner, type Focus, type FocusAction } from "./breaks";
 import { applyMood, describeMood, type Mood, moodView, strengthNow, temperLimits } from "./mood";
 import { addNight, describePreviousNight, previousNight } from "./nights";
 import { ReminderBook } from "./reminders";
@@ -431,11 +431,20 @@ export class LifeEngine {
         this.deps.out.changed();
     }
 
+    /** Pause, go on, start the round again, or add minutes to the focus time that is running */
+    controlFocus(action: FocusAction, now: Date, minutes?: number): void {
+        if (!this.breaks.controlFocus(action, now, minutes)) return;
+        this.save();
+        this.deps.out.changed();
+    }
+
     endFocus(now = new Date()): void {
         const f = this.breaks.state.focus;
+        const left = this.breaks.focusLeft(now);
         if (!this.breaks.endFocus()) return;
-        if (f && now.getTime() < f.until) {
-            const done = Math.floor((now.getTime() - f.startedAt) / MIN);
+        if (f && left > 0) {
+            // the time it ran (a pause does not count)
+            const done = Math.floor((f.minutes * MIN - left) / MIN);
             this.deps.out.logEvent(`对方提前结束了专注：原定 ${f.minutes} 分钟，专注了${done < 1 ? "不到 1" : ` ${done}`} 分钟。`, "focus", true);
         }
         this.save();
@@ -485,7 +494,9 @@ export class LifeEngine {
         const last = previousNight(now, s.bedtime, this.nights, this.bedtime.current(now, s.bedtime));
         if (last) lines.push(describePreviousNight(last, this.nights));
         const focus = this.breaks.focusing(now);
-        if (focus) lines.push(`对方正在专注做事，还剩约 ${Math.max(1, Math.round((focus.until - now.getTime()) / MIN))} 分钟（一共 ${focus.minutes} 分钟）。对方不找你时，不要打扰。`);
+        const left = Math.max(1, Math.round(this.breaks.focusLeft(now) / MIN));
+        if (focus?.pausedAt != null) lines.push(`对方的专注暂停了一下，还剩约 ${left} 分钟（一共 ${focus.minutes} 分钟）。`);
+        else if (focus) lines.push(`对方正在专注做事，还剩约 ${left} 分钟（一共 ${focus.minutes} 分钟）。对方不找你时，不要打扰。`);
         if (s.bedtime.enabled && this.bedtime.inWindow(now, s.bedtime)) {
             const plan = nightPlan(now, s.bedtime);
             const t = Math.round((now.getTime() - plan.bedAt) / MIN);
@@ -508,7 +519,9 @@ export class LifeEngine {
             settings: s,
             reminders: this.reminders.pending(),
             proposal: this.proposal,
-            focusUntil: focus ? new Date(focus.until).toISOString() : null,
+            // paused, it ends as long from now as was left
+            focusUntil: focus ? new Date(now.getTime() + this.breaks.focusLeft(now)).toISOString() : null,
+            focusPausedLeft: focus?.pausedAt != null ? this.breaks.focusLeft(now) : null,
             skipTonight: this.bedtime.skipped(now, s.bedtime),
             tonight: s.bedtime.enabled ? nightPlan(now, s.bedtime).time : null,
             snoozesLeft: this.bedtime.snoozesLeft(now, s.bedtime),

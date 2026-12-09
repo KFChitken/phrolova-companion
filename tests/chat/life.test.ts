@@ -144,6 +144,32 @@ describe("focus and getting up", () => {
         expect(tick(away, "2026-12-07T10:30:00").focusEnded).toBeNull();
     });
 
+    it("focus can be paused (the time left stays), go on, start again from its full length, or get more minutes", () => {
+        const b = new BreakPlanner();
+        b.startFocus(25, new Date("2026-12-07T10:00:00"));
+        expect(b.controlFocus("pause", new Date("2026-12-07T10:10:00"))).toBe(true);
+        expect(b.controlFocus("pause", new Date("2026-12-07T10:11:00"))).toBe(false);
+        // paused long past its end: still focus time, still 15 minutes left, and nothing is announced
+        expect(b.focusing(new Date("2026-12-07T11:00:00"))).not.toBeNull();
+        expect(b.focusLeft(new Date("2026-12-07T11:00:00"))).toBe(15 * 60_000);
+        expect(tick(b, "2026-12-07T11:00:00").focusEnded).toBeNull();
+        expect(b.controlFocus("resume", new Date("2026-12-07T11:00:00"))).toBe(true);
+        expect(b.focusLeft(new Date("2026-12-07T11:05:00"))).toBe(10 * 60_000);
+        expect(b.controlFocus("extend", new Date("2026-12-07T11:05:00"), 5)).toBe(true);
+        expect(b.focusing(new Date("2026-12-07T11:05:00"))).toMatchObject({ minutes: 30 });
+        expect(b.focusLeft(new Date("2026-12-07T11:05:00"))).toBe(15 * 60_000);
+        expect(tick(b, "2026-12-07T11:19:30").focusEnded).toBeNull();
+        expect(tick(b, "2026-12-07T11:20:00").focusEnded).toMatchObject({ minutes: 30 });
+
+        const again = new BreakPlanner();
+        again.startFocus(50, new Date("2026-12-07T10:00:00"));
+        again.controlFocus("pause", new Date("2026-12-07T10:20:00"));
+        expect(again.controlFocus("restart", new Date("2026-12-07T10:30:00"))).toBe(true);
+        expect(again.focusLeft(new Date("2026-12-07T10:30:00"))).toBe(50 * 60_000);
+        // nothing running: nothing to do
+        expect(new BreakPlanner().controlFocus("pause", new Date("2026-12-07T10:00:00"))).toBe(false);
+    });
+
     it("ending focus by hand says nothing", () => {
         const b = new BreakPlanner();
         b.startFocus(50, new Date("2026-12-07T10:00:00"));

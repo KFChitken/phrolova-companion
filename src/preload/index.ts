@@ -108,6 +108,9 @@ const life = {
     skipTonight: (skip: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:skip-tonight", skip),
     /** Start focus time for this many minutes; 0 ends it */
     focus: (minutes: number): Promise<LifeStatus> => ipcRenderer.invoke("life:focus", minutes),
+    /** The focus time that runs: pause, go on, start the round again, or add minutes (extend) */
+    focusControl: (action: "pause" | "resume" | "restart" | "extend", minutes?: number): Promise<LifeStatus> =>
+        ipcRenderer.invoke("life:focus-control", action, minutes),
     removeReminder: (id: string): Promise<LifeStatus> => ipcRenderer.invoke("life:remove-reminder", id),
     /** Confirm (or turn down) the bedtime she suggested */
     answerProposal: (accept: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:answer-proposal", accept),
@@ -278,6 +281,10 @@ const home = {
     /** The corner window: back to the study (its desktop) / not this time (until you are back in the study) */
     miniBack: (): void => ipcRenderer.send("home:mini-back"),
     miniClose: (): void => ipcRenderer.send("home:mini-close"),
+    /** The corner window: you pressed the shortcut to talk to her (type to her there) */
+    onMiniTalk: (cb: () => void): void => {
+        ipcRenderer.on("home:mini-talk", () => cb());
+    },
     /** 出门 (from a menu): walk her to the door */
     onLeave: (cb: () => void): void => {
         ipcRenderer.on("home:leave", () => cb());

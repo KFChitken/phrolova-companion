@@ -435,6 +435,12 @@ export function setupLife(host: LifeHost): LifeFeature {
         else engine.endFocus();
         return status();
     });
+    ipcMain.handle("life:focus-control", (_e, action: string, minutes?: number) => {
+        if (action === "pause" || action === "resume" || action === "restart" || action === "extend") {
+            engine.controlFocus(action, new Date(), Number.isFinite(Number(minutes)) ? Number(minutes) : undefined);
+        }
+        return status();
+    });
     ipcMain.handle("life:remove-reminder", (_e, id: string) => {
         engine.removeReminder(String(id ?? ""), new Date());
         return status();
@@ -597,9 +603,15 @@ export function setupLife(host: LifeHost): LifeFeature {
             const focusLeft = st.focusUntil ? Math.max(1, Math.round((Date.parse(st.focusUntil) - now.getTime()) / 60_000)) : 0;
             const items: MenuItemConstructorOptions[] = [
                 {
-                    label: st.focusUntil ? `专注中（还剩 ${focusLeft} 分钟）` : "专注陪伴",
+                    label: st.focusPausedLeft !== null ? `专注暂停中（还剩 ${focusLeft} 分钟）` : st.focusUntil ? `专注中（还剩 ${focusLeft} 分钟）` : "专注陪伴",
                     submenu: st.focusUntil
-                        ? [{ label: "结束专注", click: () => engine.endFocus() }]
+                        ? [
+                              st.focusPausedLeft !== null
+                                  ? { label: "继续", click: () => engine.controlFocus("resume", new Date()) }
+                                  : { label: "暂停", click: () => engine.controlFocus("pause", new Date()) },
+                              { label: "加 5 分钟", click: () => engine.controlFocus("extend", new Date(), 5) },
+                              { label: "结束专注", click: () => engine.endFocus() }
+                          ]
                         : [25, 50, 90].map((m) => ({ label: `专注 ${m} 分钟`, click: () => engine.startFocus(m, new Date()) }))
                 }
             ];

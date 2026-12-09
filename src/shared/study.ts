@@ -700,25 +700,33 @@ export interface StudyClock {
     focusUntil: number | null;
     /** When the break ends (ms) */
     breakUntil: number | null;
+    /** Focus time paused: how much is left (ms) */
+    pausedLeft: number | null;
 }
 
-export const IDLE_CLOCK: StudyClock = { mode: "free", focusUntil: null, breakUntil: null };
+export const IDLE_CLOCK: StudyClock = { mode: "free", focusUntil: null, breakUntil: null, pausedLeft: null };
 
 export type ClockEvent = "focus-start" | "focus-end" | "focus-stopped" | "break-end" | null;
 
 /**
  * Follows focus time (it belongs to her life engine: started here, from the menu or by asking her) and adds a
- * break after it: a focus that ran its full time is followed by a break; one you ended early is not.
+ * break after it: a focus that ran its full time is followed by a break; one you ended early is not. Paused
+ * (`pausedLeft`, ms), it stays focus time with that much left; going on, or adding minutes, starts nothing new.
  */
-export function stepClock(s: StudyClock, focusUntil: number | null, now: number, breakMinutes: number): { clock: StudyClock; event: ClockEvent } {
-    if (focusUntil !== null && focusUntil > now) {
-        const event: ClockEvent = s.mode === "focus" && s.focusUntil === focusUntil ? null : "focus-start";
-        return { clock: { mode: "focus", focusUntil, breakUntil: null }, event };
-    }
+export function stepClock(
+    s: StudyClock,
+    focusUntil: number | null,
+    now: number,
+    breakMinutes: number,
+    pausedLeft: number | null = null
+): { clock: StudyClock; event: ClockEvent } {
+    const event: ClockEvent = s.mode === "focus" ? null : "focus-start";
+    if (pausedLeft !== null && pausedLeft > 0) return { clock: { mode: "focus", focusUntil: now + pausedLeft, breakUntil: null, pausedLeft }, event };
+    if (focusUntil !== null && focusUntil > now) return { clock: { mode: "focus", focusUntil, breakUntil: null, pausedLeft: null }, event };
     if (s.mode === "focus") {
         // over: on time (it ran out, give or take the life engine's 30-second tick) or ended early
         const ranOut = s.focusUntil !== null && now >= s.focusUntil - 45_000;
-        if (ranOut && breakMinutes > 0) return { clock: { mode: "break", focusUntil: null, breakUntil: now + breakMinutes * 60_000 }, event: "focus-end" };
+        if (ranOut && breakMinutes > 0) return { clock: { mode: "break", focusUntil: null, breakUntil: now + breakMinutes * 60_000, pausedLeft: null }, event: "focus-end" };
         return { clock: IDLE_CLOCK, event: ranOut ? "focus-end" : "focus-stopped" };
     }
     if (s.mode === "break" && s.breakUntil !== null && now >= s.breakUntil) return { clock: IDLE_CLOCK, event: "break-end" };
