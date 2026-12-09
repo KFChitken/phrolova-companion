@@ -106,8 +106,8 @@ const life = {
     /** "再给我 15 分钟": false when no snoozes are left */
     snooze: (): Promise<boolean> => ipcRenderer.invoke("life:snooze"),
     skipTonight: (skip: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:skip-tonight", skip),
-    /** Start focus time for this many minutes; 0 ends it */
-    focus: (minutes: number): Promise<LifeStatus> => ipcRenderer.invoke("life:focus", minutes),
+    /** Start focus time for this many minutes (a fraction = seconds), or counting up (`open`); 0 ends it */
+    focus: (minutes: number, open?: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:focus", minutes, open === true),
     /** The focus time that runs: pause, go on, start the round again, or add minutes (extend) */
     focusControl: (action: "pause" | "resume" | "restart" | "extend", minutes?: number): Promise<LifeStatus> =>
         ipcRenderer.invoke("life:focus-control", action, minutes),

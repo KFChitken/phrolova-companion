@@ -5,7 +5,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 import type { ChatEvent, TogetherKind } from "../../shared/chat";
 import {
+    addStudied,
     type BedtimeProposal,
+    durationText,
     type LifeCommand,
     type LifeNotice,
     type LifeSettings,
@@ -16,11 +18,14 @@ import {
     type MoodView,
     prettyAt,
     readMoodValue,
-    type Reminder
+    type Reminder,
+    type StudyDays,
+    studiedText,
+    studyRecord
 } from "../../shared/life";
 import type { ProactiveCue } from "../chat/prompt";
 import { BedtimePlanner, MAX_SNOOZES, type NightState, type NightSummary, nightPlan } from "./bedtime";
-import { BreakPlanner, type Focus, type FocusAction } from "./breaks";
+import { BreakPlanner, type Focus, type FocusAction, focusedMs } from "./breaks";
 import { applyMood, describeMood, type Mood, moodView, strengthNow, temperLimits } from "./mood";
 import { addNight, describePreviousNight, previousNight } from "./nights";
 import { ReminderBook } from "./reminders";
@@ -75,6 +80,8 @@ interface SavedState {
     mood?: Mood | null;
     /** The nights behind you (for her to know how last night went, and the week) */
     nights?: NightSummary[];
+    /** Seconds of focus time each day */
+    studied?: StudyDays;
 }
 
 /** A turn she was asked to speak, and what to do once it is over */
@@ -135,6 +142,7 @@ export class LifeEngine {
     private savedJson = "";
     private mood: Mood | null;
     private nights: NightSummary[];
+    private studied: StudyDays;
 
     constructor(private readonly deps: LifeDeps) {
         let saved: SavedState = {};
@@ -151,6 +159,7 @@ export class LifeEngine {
         this.proposal = saved.proposal ?? null;
         this.mood = saved.mood ?? null;
         this.nights = Array.isArray(saved.nights) ? saved.nights : [];
+        this.studied = saved.studied && typeof saved.studied === "object" ? saved.studied : {};
         this.savedJson = JSON.stringify(this.snapshot());
     }
 
@@ -199,13 +208,14 @@ export class LifeEngine {
         const br = this.breaks.tick({ now, idleSec: i.idleSec, sitMinutes: s.sitMinutes, meeting: i.meeting, busy: i.busy || spoke, night: this.bedtime.inWindow(now, s.bedtime) });
         // a focus that ran its full time (not one that ran out long ago while the app was closed)
         if (focusBefore && !this.breaks.state.focus && now.getTime() - focusBefore.until < FOCUS_LOG_LATE_MS) {
-            this.deps.out.logEvent(`对方专注满了 ${focusBefore.minutes} 分钟。`, "focus", true);
+            this.deps.out.logEvent(`对方专注满了 ${durationText(focusBefore.minutes)}。`, "focus", true);
+            this.noteStudied(focusBefore.minutes * 60, new Date(focusBefore.until));
         }
         if (br.focusEnded) {
-            this.say({ reason: "break", kind: "focus_end", minutes: br.focusEnded.minutes }, false, {
+            this.say({ reason: "break", kind: "focus_end", minutes: Math.max(1, Math.round(br.focusEnded.minutes)) }, false, {
                 kind: "break",
                 level: "say",
-                fallback: `专注的 ${br.focusEnded.minutes} 分钟到了，起来歇一下吧。`,
+                fallback: `专注的 ${durationText(br.focusEnded.minutes)}到了，起来歇一下吧。`,
                 text: "",
                 screenOff: false
             });
@@ -425,8 +435,9 @@ export class LifeEngine {
         this.deps.out.changed();
     }
 
-    startFocus(minutes: number, now: Date): void {
-        this.logFocusStart(this.breaks.startFocus(minutes, now));
+    /** For this many minutes (to the second), or counting up (`open`) */
+    startFocus(minutes: number, now: Date, open = false): void {
+        this.logFocusStart(this.breaks.startFocus(minutes, now, open));
         this.save();
         this.deps.out.changed();
     }
@@ -439,20 +450,31 @@ export class LifeEngine {
     }
 
     endFocus(now = new Date()): void {
-        const f = this.breaks.state.focus;
+        const f = this.breaks.focusing(now);
         const left = this.breaks.focusLeft(now);
         if (!this.breaks.endFocus()) return;
         if (f && left > 0) {
             // the time it ran (a pause does not count)
-            const done = Math.floor((f.minutes * MIN - left) / MIN);
-            this.deps.out.logEvent(`对方提前结束了专注：原定 ${f.minutes} 分钟，专注了${done < 1 ? "不到 1" : ` ${done}`} 分钟。`, "focus", true);
+            const done = focusedMs(f, now.getTime()) / 1000;
+            const spent = `${done < 60 ? "" : " "}${studiedText(done)}`;
+            this.deps.out.logEvent(
+                f.open ? `对方结束了专注，一共专注了${spent}。` : `对方提前结束了专注：原定 ${durationText(f.minutes)}，专注了${spent}。`,
+                "focus",
+                true
+            );
+            this.noteStudied(done, now);
         }
         this.save();
         this.deps.out.changed();
     }
 
     private logFocusStart(f: Focus): void {
-        this.deps.out.logEvent(`对方开始专注 ${f.minutes} 分钟，你陪着，不打扰。`, "focus");
+        this.deps.out.logEvent(f.open ? "对方开始专注（不定时，学完自己结束），你陪着，不打扰。" : `对方开始专注 ${durationText(f.minutes)}，你陪着，不打扰。`, "focus");
+    }
+
+    /** Focus time goes into the record of what you studied */
+    private noteStudied(seconds: number, at: Date): void {
+        this.studied = addStudied(this.studied, at, seconds);
     }
 
     removeReminder(id: string, now: Date): void {
@@ -495,8 +517,10 @@ export class LifeEngine {
         if (last) lines.push(describePreviousNight(last, this.nights));
         const focus = this.breaks.focusing(now);
         const left = Math.max(1, Math.round(this.breaks.focusLeft(now) / MIN));
-        if (focus?.pausedAt != null) lines.push(`对方的专注暂停了一下，还剩约 ${left} 分钟（一共 ${focus.minutes} 分钟）。`);
-        else if (focus) lines.push(`对方正在专注做事，还剩约 ${left} 分钟（一共 ${focus.minutes} 分钟）。对方不找你时，不要打扰。`);
+        const done = focus ? studiedText(focusedMs(focus, now.getTime()) / 1000) : "";
+        if (focus?.open) lines.push(`对方正在专注做事（不定时，已经 ${done}${focus.pausedAt != null ? "，暂停了一下" : ""}）。对方不找你时，不要打扰。`);
+        else if (focus?.pausedAt != null) lines.push(`对方的专注暂停了一下，还剩约 ${left} 分钟（一共 ${durationText(focus.minutes)}）。`);
+        else if (focus) lines.push(`对方正在专注做事，还剩约 ${left} 分钟（一共 ${durationText(focus.minutes)}）。对方不找你时，不要打扰。`);
         if (s.bedtime.enabled && this.bedtime.inWindow(now, s.bedtime)) {
             const plan = nightPlan(now, s.bedtime);
             const t = Math.round((now.getTime() - plan.bedAt) / MIN);
@@ -522,6 +546,9 @@ export class LifeEngine {
             // paused, it ends as long from now as was left
             focusUntil: focus ? new Date(now.getTime() + this.breaks.focusLeft(now)).toISOString() : null,
             focusPausedLeft: focus?.pausedAt != null ? this.breaks.focusLeft(now) : null,
+            focusTotal: focus ? focus.minutes * MIN : null,
+            focusOpen: !!focus?.open,
+            studied: studyRecord(this.studied, now),
             skipTonight: this.bedtime.skipped(now, s.bedtime),
             tonight: s.bedtime.enabled ? nightPlan(now, s.bedtime).time : null,
             snoozesLeft: this.bedtime.snoozesLeft(now, s.bedtime),
@@ -543,7 +570,8 @@ export class LifeEngine {
             focusEnded: this.breaks.state.focusEnded,
             proposal: this.proposal,
             mood: this.mood,
-            nights: this.nights
+            nights: this.nights,
+            studied: this.studied
         };
     }
 

@@ -429,9 +429,10 @@ export function setupLife(host: LifeHost): LifeFeature {
         engine.setSkipTonight(skip !== false, new Date());
         return status();
     });
-    ipcMain.handle("life:focus", (_e, minutes: number) => {
+    ipcMain.handle("life:focus", (_e, minutes: number, open?: boolean) => {
         const m = Number(minutes);
-        if (Number.isFinite(m) && m > 0) engine.startFocus(m, new Date());
+        if (open === true) engine.startFocus(0, new Date(), true);
+        else if (Number.isFinite(m) && m > 0) engine.startFocus(m, new Date());
         else engine.endFocus();
         return status();
     });
@@ -600,16 +601,20 @@ export function setupLife(host: LifeHost): LifeFeature {
         menuItems: () => {
             const now = new Date();
             const st = engine.status(now);
-            const focusLeft = st.focusUntil ? Math.max(1, Math.round((Date.parse(st.focusUntil) - now.getTime()) / 60_000)) : 0;
+            const leftMs = st.focusUntil ? Date.parse(st.focusUntil) - now.getTime() : 0;
+            const focusLeft = Math.max(1, Math.round(leftMs / 60_000));
+            // counting up: how long so far
+            const focusDone = st.focusTotal !== null ? Math.floor((st.focusTotal - leftMs) / 60_000) : 0;
+            const when = st.focusOpen ? `已经 ${focusDone} 分钟` : `还剩 ${focusLeft} 分钟`;
             const items: MenuItemConstructorOptions[] = [
                 {
-                    label: st.focusPausedLeft !== null ? `专注暂停中（还剩 ${focusLeft} 分钟）` : st.focusUntil ? `专注中（还剩 ${focusLeft} 分钟）` : "专注陪伴",
+                    label: st.focusPausedLeft !== null ? `专注暂停中（${when}）` : st.focusUntil ? `专注中（${when}）` : "专注陪伴",
                     submenu: st.focusUntil
                         ? [
                               st.focusPausedLeft !== null
                                   ? { label: "继续", click: () => engine.controlFocus("resume", new Date()) }
                                   : { label: "暂停", click: () => engine.controlFocus("pause", new Date()) },
-                              { label: "加 5 分钟", click: () => engine.controlFocus("extend", new Date(), 5) },
+                              ...(st.focusOpen ? [] : [{ label: "加 5 分钟", click: () => engine.controlFocus("extend", new Date(), 5) }]),
                               { label: "结束专注", click: () => engine.endFocus() }
                           ]
                         : [25, 50, 90].map((m) => ({ label: `专注 ${m} 分钟`, click: () => engine.startFocus(m, new Date()) }))

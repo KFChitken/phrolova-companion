@@ -158,7 +158,7 @@ export interface StudySounds {
      * The room's own sounds, looped (rain on the window, the clock ticking, the sea…): files relative to the
      * .study.json and how loud each is at most (0..1). Each lighting says how much of each it has.
      */
-    room: Record<string, { file: string; gain: number }>;
+    room: Record<string, { file: string; gain: number; label: string }>;
     /** Hers: one or more recordings of each (one is picked at random); none of one = it makes no sound */
     her: Partial<Record<HerSound, string[]>>;
 }
@@ -322,6 +322,26 @@ export function parseStudy(raw: unknown): StudyParse {
     };
 }
 
+/** What the room's sounds are called in the mixer, when the room file does not say */
+const ROOM_SOUND_NAMES: Record<string, string> = {
+    rain: "雨",
+    clock: "钟",
+    sea: "海浪",
+    waves: "海浪",
+    gulls: "海鸥",
+    birds: "清晨的鸟",
+    evening: "傍晚的鸟和虫",
+    insects: "虫鸣",
+    crickets: "蟋蟀",
+    wind: "风",
+    fire: "壁炉",
+    fireplace: "壁炉",
+    thunder: "雷",
+    cafe: "咖啡馆",
+    city: "街上",
+    night: "夜里"
+};
+
 function parseSounds(raw: unknown, warnings: string[]): StudySounds | null {
     if (!isObj(raw)) return null;
     const room: StudySounds["room"] = {};
@@ -332,7 +352,8 @@ function parseSounds(raw: unknown, warnings: string[]): StudySounds | null {
                 warnings.push(`房间的声音「${id}」没有文件，跳过了。`);
                 continue;
             }
-            room[id] = { file, gain: isObj(v) ? num(v["gain"], 1, 0, 1) : 1 };
+            const label = isObj(v) ? str(v["label"]) : null;
+            room[id] = { file, gain: isObj(v) ? num(v["gain"], 1, 0, 1) : 1, label: label ?? ROOM_SOUND_NAMES[id.toLowerCase()] ?? id };
         }
     }
     const her: StudySounds["her"] = {};
@@ -733,11 +754,18 @@ export function stepClock(
     return { clock: s, event: null };
 }
 
-/** "49:05" */
-export function clockText(ms: number): string {
-    const s = Math.max(0, Math.ceil(ms / 1000));
-    const m = Math.floor(s / 60);
-    return `${m}:${String(s % 60).padStart(2, "0")}`;
+/** "49:05", "1:25:30"; counting up (`up`), the seconds are not rounded up */
+export function clockText(ms: number, up = false): string {
+    const s = Math.max(0, up ? Math.floor(ms / 1000) : Math.ceil(ms / 1000));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const ss = String(s % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+/** How long a focus or a break is, as the study's timer shows it before it starts: "50 分钟", "1:25:30" */
+export function lengthText(seconds: number): string {
+    return seconds % 60 === 0 && seconds < 3600 ? `${seconds / 60} 分钟` : clockText(seconds * 1000);
 }
 
 // ---------- your settings for a study scene ----------
@@ -753,11 +781,27 @@ export interface StudyPrefs {
     shadow: number;
     /** Film grain and vignette over the whole picture */
     film: boolean;
-    focusMinutes: number;
-    breakMinutes: number;
+    /** How long a focus is, in seconds (1 minute to 4 hours) */
+    focusSeconds: number;
+    /** The break after it, in seconds (0 = none, up to an hour) */
+    breakSeconds: number;
+    /** Count up instead: no set length, you end it when you are done */
+    countUp: boolean;
+    /** A bell when a focus starts and when it or the break ends */
+    bells: boolean;
 }
 
-export const DEFAULT_STUDY_PREFS: StudyPrefs = { view: null, brightness: 1, warmth: 0, shadow: 0.7, film: true, focusMinutes: 50, breakMinutes: 10 };
+export const DEFAULT_STUDY_PREFS: StudyPrefs = {
+    view: null,
+    brightness: 1,
+    warmth: 0,
+    shadow: 0.7,
+    film: true,
+    focusSeconds: 50 * 60,
+    breakSeconds: 10 * 60,
+    countUp: false,
+    bells: true
+};
 
 export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
     const r = isObj(raw) ? raw : {};
@@ -768,7 +812,10 @@ export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
         warmth: num(r["warmth"], d.warmth, -1, 1),
         shadow: num(r["shadow"], d.shadow, 0, 1),
         film: r["film"] !== false,
-        focusMinutes: Math.round(num(r["focusMinutes"], d.focusMinutes, 5, 180)),
-        breakMinutes: Math.round(num(r["breakMinutes"], d.breakMinutes, 0, 60))
+        // older settings were in whole minutes
+        focusSeconds: Math.round(num(r["focusSeconds"] ?? (typeof r["focusMinutes"] === "number" ? r["focusMinutes"] * 60 : undefined), d.focusSeconds, 60, 4 * 3600)),
+        breakSeconds: Math.round(num(r["breakSeconds"] ?? (typeof r["breakMinutes"] === "number" ? r["breakMinutes"] * 60 : undefined), d.breakSeconds, 0, 3600)),
+        countUp: r["countUp"] === true,
+        bells: r["bells"] !== false
     };
 }

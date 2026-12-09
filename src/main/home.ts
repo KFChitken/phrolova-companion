@@ -9,7 +9,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, type MenuItemConstructorOptions, screen, systemPreferences } from "electron";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { TogetherKind } from "../shared/chat";
@@ -24,6 +24,7 @@ import {
     findClips,
     type HomeSettings,
     MUSIC_FILE,
+    pickAudio,
     normalizeHome,
     normalizeLayout,
     ROOM_FILE,
@@ -99,9 +100,11 @@ export interface StudyState {
     mini: boolean;
     /** Music to play quietly in the study (your study music folder) */
     music: string[];
+    /** Your own sounds for the study (your study sound folder) */
+    mine: string[];
 }
 
-export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "vmd";
+export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "study-sound-folder" | "vmd";
 
 export interface HomeFeature {
     /** 回家: open the home (asks for a room first when there is none) */
@@ -240,6 +243,25 @@ const listDir = (dir: string | null): string[] => {
     }
 };
 
+/** Audio files in a folder and the folders in it (a few levels down: a soundtrack keeps its mp3 and flac apart) */
+const listAudio = (dir: string | null, depth = 3): string[] => {
+    if (!dir) return [];
+    const out: string[] = [];
+    let entries: Dirent[] = [];
+    try {
+        entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return out;
+    }
+    for (const e of entries) {
+        if (e.name.startsWith(".")) continue;
+        if (e.isDirectory() && depth > 0) out.push(...listAudio(join(dir, e.name), depth - 1));
+        else if (MUSIC_FILE.test(e.name)) out.push(join(dir, e.name));
+        if (out.length > 2000) break;
+    }
+    return out;
+};
+
 export function setupHome(host: HomeHost): HomeFeature {
     let win: BrowserWindow | null = null;
     let present = false;
@@ -276,11 +298,9 @@ export function setupHome(host: HomeHost): HomeFeature {
         const room = currentRoom();
         if (!room || !isStudy(room)) return null;
         const study = readStudy(room.path);
-        const folder = home().studyMusicFolder;
-        const music = listDir(folder)
-            .filter((f) => MUSIC_FILE.test(f))
-            .map((f) => join(folder!, f));
-        return { config: config(), room, dir: dirname(room.path), ...study, prefs: readStudyPrefs(room.path), platform: process.platform, mini: isMini, music };
+        const music = pickAudio(listAudio(home().studyMusicFolder));
+        const mine = pickAudio(listAudio(home().studySoundFolder));
+        return { config: config(), room, dir: dirname(room.path), ...study, prefs: readStudyPrefs(room.path), platform: process.platform, mini: isMini, music, mine };
     }
 
     /** The page for the current room: a study, or a room she walks around in */
@@ -366,6 +386,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (home().motionFolder) dirs.add(home().motionFolder!);
         if (home().musicFolder) dirs.add(home().musicFolder!);
         if (home().studyMusicFolder) dirs.add(home().studyMusicFolder!);
+        if (home().studySoundFolder) dirs.add(home().studySoundFolder!);
         for (const f of layoutCache?.furniture ?? []) dirs.add(dirname(f.path));
         for (const p of layoutCache?.points ?? []) if (p.motion) dirs.add(dirname(p.motion));
         return [...dirs].map((d) => resolve(d));
@@ -753,7 +774,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             if (room) reloadPage();
             return room?.path ?? null;
         }
-        const folder = kind === "motion-folder" || kind === "music-folder" || kind === "study-music-folder";
+        const folder = kind === "motion-folder" || kind === "music-folder" || kind === "study-music-folder" || kind === "study-sound-folder";
         const res = await dialog.showOpenDialog(win, {
             title:
                 kind === "furniture"
@@ -764,7 +785,9 @@ export function setupHome(host: HomeHost): HomeFeature {
                         ? "选择放她动作文件的文件夹（走路.vmd、坐下.vmd……）"
                         : kind === "study-music-folder"
                           ? "选择书房里放的音乐的文件夹"
-                          : "选择放钢琴曲的文件夹",
+                          : kind === "study-sound-folder"
+                            ? "选择放你自己的声音的文件夹（壁炉、风声、咖啡馆……）"
+                            : "选择放钢琴曲的文件夹",
             properties: folder ? ["openDirectory"] : ["openFile"],
             filters: folder ? [] : kind === "vmd" ? [{ name: "VMD", extensions: ["vmd"] }] : [{ name: "家具", extensions: ["pmx", "glb", "gltf"] }]
         });
@@ -773,6 +796,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (folder) {
             if (kind === "motion-folder") home().motionFolder = path;
             else if (kind === "study-music-folder") home().studyMusicFolder = path;
+            else if (kind === "study-sound-folder") home().studySoundFolder = path;
             else home().musicFolder = path;
             host.saveConfig();
             return path;

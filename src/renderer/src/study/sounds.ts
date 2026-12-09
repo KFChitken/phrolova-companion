@@ -3,7 +3,7 @@
 // turned, the cup lifted off its saucer and put back, a sip, a fingertip on the desk); and your music, quietly.
 // The room's recordings and hers are short files decoded once (each looped room sound is made seamless here, so
 // any recording loops without a click); your music streams. Everything is quieter while she talks.
-import type { StudySoundLevels } from "../../../shared/home";
+import { audioName, type StudySoundLevels } from "../../../shared/home";
 import { type HerSound, roomSoundLevels, type StudySounds, type StudyVariant } from "../../../shared/study";
 import { toLocalUrl } from "../stage";
 import type { DeskSound } from "./desk";
@@ -27,10 +27,24 @@ export interface Soundscape {
     play(kind: HerSound, times?: number): void;
     /** Your music: the files to pick from (none = no music) */
     setMusic(files: string[]): void;
+    /** Your own sounds (whole paths): each loops as loud as its "mine:<name>" level in the mix */
+    setMine(files: string[]): void;
+    /** How loud the time of day has each of the room's sounds (0..1, before your own mix) */
+    autoLevel(id: string): number;
+    /** A bell: a focus starts, it ends (twice), the break ends */
+    bell(kind: BellKind): void;
+    /** The piece of your music playing (its file name), or null */
+    readonly piece: string | null;
+    /** On to another piece */
+    skip(): void;
+    /** Told whenever another piece starts */
+    onPiece(cb: (name: string | null) => void): void;
     /** What has played (seconds on the page's clock): for recordings, so a video can be given the same sounds */
     readonly log: SoundLogEntry[] | null;
     dispose(): void;
 }
+
+export type BellKind = "start" | "end" | "break-end";
 
 export type SoundLogEntry =
     | { t: number; kind: "room"; levels: Record<string, number> }
@@ -43,6 +57,8 @@ const DUCK = 0.45;
 const SEAM = 1.5;
 /** Seconds between the clock's strokes when it strikes the hour */
 const STRIKE = 0.97;
+/** How loud a bell is (it rings over everything, while the study's sounds are on at all) */
+const BELL = 0.55;
 
 /** A recording made to loop without a click: its end blended into its start, codec silence trimmed. Unlike sound
  * (rain, the sea) is blended at constant power; sound that repeats itself in step (a clock's ticks, a loop whose end
@@ -106,7 +122,8 @@ export function createSoundscape(
     opts: { record?: boolean; herGain?: number; clock?: () => number } = {}
 ): Soundscape {
     const ctx = new AudioContext();
-    const join = (file: string): string => toLocalUrl(dir.replace(/[\\/]+$/, "") + "/" + file);
+    // the room's files are relative to it; yours (your own sounds) are whole paths
+    const join = (file: string): string => toLocalUrl(/^([\\/]|[A-Za-z]:[\\/])/.test(file) ? file : dir.replace(/[\\/]+$/, "") + "/" + file);
     const master = ctx.createGain();
     master.connect(ctx.destination);
     const roomBus = ctx.createGain();
@@ -195,10 +212,22 @@ export function createSoundscape(
         }
     };
 
+    // each of the room's sounds as loud as the time of day has it, or as you set it in the mixer; and your own
     const applyVariant = (ms: number): void => {
         const want = roomSoundLevels(sounds, variant);
+        for (const [id, s] of Object.entries(sounds?.room ?? {})) {
+            const mine = lv.mix[`room:${id}`];
+            if (mine !== undefined) {
+                if (mine > 0) want[id] = mine * s.gain;
+                else delete want[id];
+            }
+        }
         log?.push({ t: now(), kind: "room", levels: want });
         for (const [id, s] of Object.entries(sounds?.room ?? {})) bedTo(id, s.file, want[id] ?? 0, ms);
+    };
+    let mine: string[] = [];
+    const applyMine = (ms: number): void => {
+        for (const file of mine) bedTo(`mine:${file}`, file, lv.mix[`mine:${audioName(file)}`] ?? 0, ms);
     };
 
     // ---------- the levels ----------
@@ -217,8 +246,72 @@ export function createSoundscape(
         musicTo(musicLevel(), ms);
         const anything = roomLevel() > 0 || herLevel() > 0 || musicLevel() > 0;
         if (anything && ctx.state === "suspended") void ctx.resume();
-        // nothing to hear: let the audio hardware rest once everything has faded
-        if (!anything) window.setTimeout(() => roomLevel() + herLevel() + musicLevel() === 0 && !disposed && void ctx.suspend(), ms + 300);
+        // nothing to hear: let the audio hardware rest once everything has faded (and no bell is ringing)
+        if (!anything) {
+            window.setTimeout(() => {
+                if (roomLevel() + herLevel() + musicLevel() === 0 && !disposed && performance.now() > ringingUntil) void ctx.suspend();
+            }, Math.max(ms + 300, ringingUntil - performance.now() + 300));
+        }
+    };
+
+    // ---------- bells: a focus starts, it ends, the break ends ----------
+    const bellBus = ctx.createGain();
+    bellBus.gain.value = BELL;
+    bellBus.connect(master);
+    let ringingUntil = 0;
+    // a small bell of its own, for a room whose clock has no recording of its strike
+    const synthBell = (at: number, pitch: number): void => {
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0, at);
+        g.gain.linearRampToValueAtTime(0.3, at + 0.006);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + 3.2);
+        g.connect(bellBus);
+        // a bell's partials: not quite harmonic
+        for (const [ratio, amp] of [
+            [1, 1],
+            [2.76, 0.42],
+            [5.4, 0.2],
+            [8.93, 0.08]
+        ] as const) {
+            const o = ctx.createOscillator();
+            o.frequency.value = pitch * ratio;
+            const og = ctx.createGain();
+            og.gain.value = amp;
+            o.connect(og);
+            og.connect(g);
+            o.start(at);
+            o.stop(at + 3.3);
+            o.onended = () => og.disconnect();
+        }
+        window.setTimeout(() => g.disconnect(), (at - ctx.currentTime + 3.5) * 1000);
+    };
+    const ring = (kind: BellKind): void => {
+        if (!lv.on || disposed) return;
+        const strokes = kind === "end" ? 2 : 1;
+        // the start and the end of the break a little higher and lighter than the end of the focus
+        const rate = kind === "end" ? 1 : 1.12;
+        ringingUntil = performance.now() + 1000 * (strokes * STRIKE + 4);
+        if (ctx.state === "suspended") void ctx.resume();
+        const file = sounds?.her.chime?.[0];
+        const t = now();
+        if (!file) {
+            for (let i = 0; i < strokes; i++) synthBell(ctx.currentTime + 0.05 + i * STRIKE, 880 * rate);
+            log?.push({ t, kind: "her", sound: "chime", file: "(bell)", gain: BELL, rate });
+            return;
+        }
+        void load(file, false).then((buf) => {
+            if (!buf || disposed) return;
+            const at = ctx.currentTime + 0.05;
+            for (let i = 0; i < strokes; i++) {
+                const src = ctx.createBufferSource();
+                src.buffer = buf;
+                src.playbackRate.value = rate;
+                src.connect(bellBus);
+                src.start(at + i * STRIKE);
+                src.onended = () => src.disconnect();
+                log?.push({ t: t + i * STRIKE, kind: "her", sound: "chime", file, gain: BELL, rate });
+            }
+        });
     };
 
     // ---------- hers ----------
@@ -299,12 +392,17 @@ export function createSoundscape(
     let lastPiece = "";
     let musicTarget = 0;
     let musicTimer: number | undefined;
+    const pieceListeners: ((name: string | null) => void)[] = [];
+    const announce = (): void => {
+        for (const cb of pieceListeners) cb(lastPiece ? audioName(lastPiece) : null);
+    };
     const nextPiece = (): void => {
         if (!music.length) return;
         const choices = music.length > 1 ? music.filter((f) => f !== lastPiece) : music;
         lastPiece = choices[Math.floor(Math.random() * choices.length)]!;
         audio.src = toLocalUrl(lastPiece);
         void audio.play().catch(() => undefined);
+        announce();
     };
     audio.addEventListener("ended", () => window.setTimeout(nextPiece, 2500));
     audio.addEventListener("error", () => window.setTimeout(nextPiece, 4000));
@@ -336,8 +434,13 @@ export function createSoundscape(
             applyVariant(ms);
         },
         setLevels(next) {
+            const mixed = JSON.stringify(next.mix) !== JSON.stringify(lv.mix);
             lv = next;
             applyLevels(250);
+            if (mixed) {
+                applyVariant(400);
+                applyMine(400);
+            }
         },
         setParts(next, ms = 1500) {
             parts = next;
@@ -368,8 +471,32 @@ export function createSoundscape(
                 audio.pause();
                 audio.removeAttribute("src");
                 lastPiece = "";
+                announce();
             }
             musicTo(musicLevel(), 600);
+        },
+        setMine(files) {
+            // the ones gone from the folder stop
+            for (const old of mine) if (!files.includes(old)) bedTo(`mine:${old}`, old, 0, 600);
+            mine = files;
+            applyMine(600);
+        },
+        autoLevel(id) {
+            return variant?.sounds[id] ?? 0;
+        },
+        bell(kind) {
+            ring(kind);
+        },
+        get piece() {
+            return lastPiece ? audioName(lastPiece) : null;
+        },
+        skip() {
+            if (!music.length) return;
+            nextPiece();
+            if (musicTarget <= 0) audio.pause();
+        },
+        onPiece(cb) {
+            pieceListeners.push(cb);
         },
         log,
         dispose() {

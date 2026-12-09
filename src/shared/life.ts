@@ -188,6 +188,12 @@ export interface LifeStatus {
     focusUntil: string | null;
     /** Focus time paused: how much is left (ms); null when it runs or there is none */
     focusPausedLeft: number | null;
+    /** How long the focus time is (ms; counting up: the most it can run), or null */
+    focusTotal: number | null;
+    /** The focus time counts up: no set length, you end it when you are done */
+    focusOpen: boolean;
+    /** The time you have studied (focus time, pauses left out) */
+    studied: StudyRecord;
     /** "今晚别管我" is on for tonight */
     skipTonight: boolean;
     /** Tonight's bedtime ("HH:MM") when bedtime is on */
@@ -374,4 +380,66 @@ export interface LifeNotice {
     turnId?: number;
     /** What clicking it opens: her rights page (to confirm a bedtime she suggested), or the snooze bar */
     action?: "rights" | "snooze";
+}
+
+// ---------- the time you study ----------
+
+/** Seconds of focus time each day ("YYYY-MM-DD", your own time zone) */
+export type StudyDays = Record<string, number>;
+
+export interface StudyRecord {
+    /** Seconds today */
+    today: number;
+    /** Seconds in the last seven days, today included */
+    week: number;
+    /** Days in a row with some focus time, up to today (or up to yesterday, when today has none yet) */
+    streak: number;
+    /** Seconds each of the last seven days, the oldest first, today last */
+    days: number[];
+}
+
+/** "2026-12-09" for a date, in your own time zone */
+export function dayKey(d: Date): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The days kept: about a year and a month */
+const KEEP_DAYS = 400;
+
+/** Add focus time to a day (the record keeps the last KEEP_DAYS days) */
+export function addStudied(days: StudyDays, at: Date, seconds: number): StudyDays {
+    if (!(seconds > 0)) return days;
+    const key = dayKey(at);
+    const out: StudyDays = { ...days, [key]: Math.round((days[key] ?? 0) + seconds) };
+    const keys = Object.keys(out).sort();
+    for (const k of keys.slice(0, Math.max(0, keys.length - KEEP_DAYS))) delete out[k];
+    return out;
+}
+
+export function studyRecord(days: StudyDays, now: Date): StudyRecord {
+    const back = (n: number): Date => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n, 12);
+    const week = Array.from({ length: 7 }, (_, i) => days[dayKey(back(6 - i))] ?? 0);
+    let streak = 0;
+    // today not studied yet does not break the streak
+    for (let i = (days[dayKey(now)] ?? 0) > 0 ? 0 : 1; i < KEEP_DAYS && (days[dayKey(back(i))] ?? 0) > 0; i++) streak++;
+    return { today: week[6]!, week: week.reduce((a, b) => a + b, 0), streak, days: week };
+}
+
+export const EMPTY_STUDY_RECORD: StudyRecord = { today: 0, week: 0, streak: 0, days: [0, 0, 0, 0, 0, 0, 0] };
+
+/** "25 分钟", "1 小时 5 分钟", "25 分 30 秒", "1 小时 5 分 30 秒" (from minutes with a fraction) */
+export function durationText(minutes: number): string {
+    const total = Math.max(0, Math.round(minutes * 60));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (s) return h ? `${h} 小时 ${m} 分 ${s} 秒` : m ? `${m} 分 ${s} 秒` : `${s} 秒`;
+    if (h) return m ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
+    return `${m} 分钟`;
+}
+
+/** "1 小时 20 分钟", "45 分钟", "不到 1 分钟" (from seconds, to the minute: for what you studied) */
+export function studiedText(seconds: number): string {
+    const m = Math.floor(seconds / 60);
+    return m < 1 ? "不到 1 分钟" : durationText(m);
 }

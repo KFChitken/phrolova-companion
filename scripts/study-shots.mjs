@@ -62,6 +62,41 @@ const work = mkdtempSync(join(tmpdir(), "phrolova-study-"));
 const userData = join(work, "userData");
 mkdirSync(userData, { recursive: true });
 const name = basename(study).replace(/\.study\.json$/i, "");
+// --ui: something to show in the mixer and the record (a second of silence for each sound and piece; a week of study)
+const demo = {};
+if (uiShots) {
+    const silence = (file) => {
+        const rate = 8000;
+        const b = Buffer.alloc(44 + rate * 2);
+        b.write("RIFF", 0);
+        b.writeUInt32LE(36 + rate * 2, 4);
+        b.write("WAVEfmt ", 8);
+        b.writeUInt32LE(16, 16);
+        b.writeUInt16LE(1, 20);
+        b.writeUInt16LE(1, 22);
+        b.writeUInt32LE(rate, 24);
+        b.writeUInt32LE(rate * 2, 28);
+        b.writeUInt16LE(2, 32);
+        b.writeUInt16LE(16, 34);
+        b.write("data", 36);
+        b.writeUInt32LE(rate * 2, 40);
+        writeFileSync(file, b);
+    };
+    const sounds = join(work, "我的声音");
+    const music = join(work, "音乐");
+    mkdirSync(sounds, { recursive: true });
+    mkdirSync(music, { recursive: true });
+    for (const n of ["壁炉", "风声", "咖啡馆"]) silence(join(sounds, `${n}.wav`));
+    for (const n of ["01 示例曲目", "02 示例曲目", "03 示例曲目"]) silence(join(music, `${n}.wav`));
+    Object.assign(demo, { studySoundFolder: sounds, studyMusicFolder: music, studySounds: { mix: { "mine:壁炉": 0.5, "room:sea": 0.3 } } });
+    const day = (n) => {
+        const d = new Date();
+        d.setDate(d.getDate() - n);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    };
+    const studied = { [day(6)]: 3000, [day(4)]: 5400, [day(3)]: 2700, [day(2)]: 7800, [day(1)]: 4500, [day(0)]: 4810 };
+    writeFileSync(join(userData, "life-state.json"), JSON.stringify({ studied }));
+}
 writeFileSync(
     join(userData, "config.json"),
     JSON.stringify(
@@ -69,7 +104,7 @@ writeFileSync(
             models: [{ name: "她", path: model }],
             currentModel: model,
             modelSettings: hide.length ? { [model]: { hiddenParts: hide } } : {},
-            home: { rooms: [{ name, path: study }], currentRoom: study, quality: "standard", fps: 60 }
+            home: { rooms: [{ name, path: study }], currentRoom: study, quality: "standard", fps: 60, ...demo }
         },
         null,
         2
@@ -310,6 +345,10 @@ try {
         await sleep(300);
         await full("界面-设置.png");
         await page.locator("#settings-close").click();
+        await page.locator("#btn-mixer").click();
+        await sleep(600);
+        await full("界面-声音.png");
+        await page.locator("#mixer-close").click();
         await page.evaluate(() => window.__study.freeze(false));
         await page.locator("#timer-btn").click();
         await page.waitForFunction(() => window.__study.clock().mode !== "focus", null, { timeout: 20_000 });
@@ -328,16 +367,31 @@ try {
         // picking how long to study: one click on the time
         await page.locator("#timer-time").click();
         await sleep(400);
-        const pickBox = await page.locator("#timer-pick").boundingBox();
-        const timerBox = await page.locator("#timer").boundingBox();
-        if (pickBox && timerBox) {
+        const pickShot = async (file) => {
+            const pickBox = await page.locator("#timer-pick").boundingBox();
+            const timerBox = await page.locator("#timer").boundingBox();
+            if (!pickBox || !timerBox) return;
             const x0 = Math.max(0, Math.min(pickBox.x, timerBox.x) - 24);
             const y0 = Math.max(0, Math.min(pickBox.y, timerBox.y) - 24);
             const x1 = Math.max(pickBox.x + pickBox.width, timerBox.x + timerBox.width) + 24;
             const y1 = Math.max(pickBox.y + pickBox.height, timerBox.y + timerBox.height) + 24;
-            await page.screenshot({ path: join(outDir, "计时器-改时长.png"), clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, timeout: 180_000 });
-            console.log("  计时器-改时长.png");
-        }
+            await page.screenshot({ path: join(outDir, file), clip: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, timeout: 180_000 });
+            console.log(`  ${file}`);
+        };
+        // 1 hour 25 minutes 30 seconds, on the wheels
+        await page.evaluate(() => {
+            const pick = (n, v) => document.querySelectorAll("#pick-focus-wheels .wheel")[n].querySelectorAll(".item")[v].click();
+            pick(0, 1);
+            pick(1, 25);
+            pick(2, 30);
+        });
+        await sleep(1200);
+        await pickShot("计时器-改时长.png");
+        await page.locator('#pick-mode button[data-mode="up"]').click();
+        await sleep(300);
+        await pickShot("计时器-正计时.png");
+        await page.locator('#pick-mode button[data-mode="down"]').click();
+        await page.locator("#pick-focus-presets button", { hasText: "50" }).click();
         await page.keyboard.press("Escape");
         await sleep(300);
         await page.locator("#timer-btn").click();

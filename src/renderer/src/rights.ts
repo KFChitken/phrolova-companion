@@ -11,6 +11,7 @@ import {
     prettyAt,
     type ProfileView,
     SIT_CHOICES,
+    studiedText,
     type TeasingMode,
     TEMPERS,
     type TemperMode
@@ -374,7 +375,10 @@ export function setupRights(): void {
         const paused = st?.focusPausedLeft ?? null;
         const left = Math.ceil((paused ?? until - Date.now()) / 60_000);
         if (until && left > 0) {
-            state.textContent = paused !== null ? `专注暂停了，还剩 ${left} 分钟` : `专注中，还剩 ${left} 分钟`;
+            // counting up: how long so far
+            const done = st?.focusTotal != null ? Math.floor((st.focusTotal - (paused ?? until - Date.now())) / 60_000) : 0;
+            const when = st?.focusOpen ? `正计时，已经 ${done} 分钟` : `还剩 ${left} 分钟`;
+            state.textContent = paused !== null ? `专注暂停了，${when}` : `专注中，${when}`;
             const toggle = document.createElement("button");
             toggle.className = "btn";
             toggle.textContent = paused !== null ? "继续" : "暂停";
@@ -388,7 +392,8 @@ export function setupRights(): void {
             focusTimer = window.setTimeout(renderFocus, 20_000);
             return;
         }
-        state.textContent = "没有在专注";
+        const today = st?.studied.today ?? 0;
+        state.textContent = today >= 60 ? `没有在专注 · 今天专注了 ${studiedText(today)}` : "没有在专注";
         for (const m of [25, 50, 90]) {
             const b = document.createElement("button");
             b.className = "btn";
