@@ -1144,8 +1144,16 @@ try {
     await settingsWin.locator("#memory-model").selectOption("kimi-k3.1-pro");
     await sleep(300);
     if (shots) {
-        await settingsWin.evaluate(() => window.scrollTo(0, 0));
+        // the whole window, so the models offered in Hong Kong show too; then back to its size
+        const size = await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === "对话设置 · 弗洛洛")?.getContentSize());
+        const tall = await settingsWin.evaluate(() => document.body.scrollHeight);
+        const resize = (w, h) =>
+            run.app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find((x) => x.getTitle() === "对话设置 · 弗洛洛")?.setContentSize(w, h), [w, h]);
+        await resize(400, tall);
+        await sleep(300);
         await settingsWin.screenshot({ path: join(shots, "chat-settings-hk.png") });
+        if (size) await resize(size[0], size[1]);
+        await sleep(200);
     }
     await settingsWin.locator("label:has(#in-hk)").click();
     await sleep(400);

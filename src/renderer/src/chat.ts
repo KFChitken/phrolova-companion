@@ -350,8 +350,8 @@ function setupSettings(): void {
         // whose models
         $<HTMLInputElement>("in-hk").checked = s.settings.inHongKong;
         $("hk-note").textContent = s.settings.inHongKong
-            ? "开着：完全不调用 Claude（人在香港、中国大陆时 Anthropic 不让用），聊天、整理记忆、上网都用阿里云百炼；她自己点电脑（控制电脑第 3 级）也关着。回去以后关上就行。"
-            : "到了香港或中国大陆就打开：完全不调用 Claude，全部换成阿里云百炼，她自己点电脑也会关掉。";
+            ? "开着：完全不调用 Claude（人在香港、中国大陆时 Anthropic 不让用），聊天、整理记忆、上网都用阿里云百炼；以后加上的「她自己点电脑」也不会用。回去以后关上就行。"
+            : "到了香港或中国大陆就打开：完全不调用 Claude，全部换成阿里云百炼。";
         for (const row of Array.from(providers.querySelectorAll<HTMLElement>(".provider"))) {
             const id = row.dataset["provider"] as ProviderId;
             const input = row.querySelector("input")!;
