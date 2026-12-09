@@ -342,6 +342,7 @@ async function ask(client: Anthropic, model: string, c: Case): Promise<Reply> {
 /** The first model of each "a|b" list that the account can use */
 async function resolveModels(client: Anthropic): Promise<string[]> {
     const out: string[] = [];
+    let denied = false;
     for (const options of MODELS) {
         let chosen: string | null = null;
         for (const model of options) {
@@ -357,10 +358,15 @@ async function resolveModels(client: Anthropic): Promise<string[]> {
                 // 401: the key itself; a 403 can be one model only (no free quota left while "free quota only" is on)
                 if ((err as { status?: number }).status === 401) throw new Error(`钥匙不对，或者这个账号还没开通百炼（${errorText(err)}）`);
                 const why = /FreeTierOnly/i.test(errorText(err)) ? "（这个模型的免费额度用完或没有，而你开了「只用免费额度」）" : "";
+                if (/access.{0,20}denied/i.test(errorText(err))) denied = true;
                 console.log(`  ${model} 用不了${why}：${errorText(err)}`);
             }
         }
         if (chosen) out.push(chosen);
+    }
+    if (!out.length && denied) {
+        console.log("\n所有模型都被拒（Access denied）。多半是百炼还没开通，或者账号信息（绑卡）没补全，或者这把 Key 不是「默认业务空间」的。");
+        console.log("在控制台确认：能在网页里和 qwen3.7-plus 正常聊一句，再建一把默认业务空间、权限「全部」的 Key 重跑。");
     }
     return out;
 }
@@ -513,20 +519,48 @@ function shuffled<T>(items: T[], seed: number): T[] {
     return a;
 }
 
+/**
+ * The key, typed or pasted with nothing shown (raw mode: the terminal echoes nothing, and neither do we). From a pipe
+ * it is read as is.
+ */
 function askKey(): Promise<string> {
     const fromEnv = process.env["DASHSCOPE_API_KEY"]?.trim();
     if (fromEnv) return Promise.resolve(fromEnv);
+    const stdin = process.stdin;
+    process.stdout.write("粘贴百炼的 API Key（屏幕上不会出现，也不会保存），然后按回车：");
     return new Promise((resolve) => {
-        const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-        const q = "粘贴百炼的 API Key（不会显示，也不会保存），然后按回车：";
-        (rl as unknown as { _writeToOutput: (s: string) => void })._writeToOutput = (s: string) => {
-            if (s.includes(q) || s === "\r\n" || s === "\n") process.stdout.write(s);
+        if (!stdin.isTTY) {
+            let buf = "";
+            stdin.setEncoding("utf8");
+            stdin.on("data", (d: string) => (buf += d));
+            stdin.on("end", () => resolve(buf.trim().split(/\s+/).pop() ?? ""));
+            return;
+        }
+        let key = "";
+        const finish = (): void => {
+            stdin.off("data", onData);
+            stdin.setRawMode(false);
+            stdin.pause();
+            const clean = key.replace(/\x1b\[[0-9;]*[~A-Za-z]/g, "").trim();
+            process.stdout.write(`\n（收到 ${clean.length} 个字符）\n`);
+            resolve(clean);
         };
-        rl.question(q, (answer) => {
-            rl.close();
-            process.stdout.write("\n");
-            resolve(answer.trim());
-        });
+        const onData = (chunk: string): void => {
+            for (const ch of chunk) {
+                if (ch === "\r" || ch === "\n" || ch === "\u0004") return finish();
+                if (ch === "\u0003") {
+                    stdin.setRawMode(false);
+                    process.stdout.write("\n");
+                    process.exit(130);
+                }
+                if (ch === "\u007f" || ch === "\b") key = key.slice(0, -1);
+                else key += ch;
+            }
+        };
+        stdin.setEncoding("utf8");
+        stdin.setRawMode(true);
+        stdin.resume();
+        stdin.on("data", onData);
     });
 }
 
@@ -575,7 +609,7 @@ async function main(): Promise<void> {
 
     const key = FAKE ? "fake" : await askKey();
     if (!key) throw new Error("没有 API Key");
-    const client = new Anthropic({ apiKey: key, baseURL: BASE_URL, maxRetries: 2, timeout: 120_000 });
+    const client = new Anthropic({ apiKey: key, baseURL: BASE_URL, defaultHeaders: { "x-api-key": key }, maxRetries: 2, timeout: 120_000 });
     console.log("先确认哪些模型这个账号能用…");
     const models = await resolveModels(client);
     if (!models.length) throw new Error("一个模型都用不了，看上面的报错");
