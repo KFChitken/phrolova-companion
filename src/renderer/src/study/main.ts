@@ -377,6 +377,8 @@ async function boot(): Promise<void> {
     // moving between her desk and her bed: the room goes dark, the view cuts to where she is now, her hair and
     // clothes start again from there (no walking across the room)
     let moving = false;
+    /** In the dark between two spots: a change of light is a cut, not a fade */
+    let cutting = false;
     /** Frames to wait before her hair and clothes start again from where she is (her new pose has to be on first) */
     let physicsReset = 0;
     const moveTo = (to: Spot, then: () => void): void => {
@@ -386,12 +388,15 @@ async function boot(): Promise<void> {
         window.setTimeout(
             () => {
                 placeAt(to);
+                // the view that shows her there, then what she does there (the light may change with it: at once)
+                view = (scene.kind === "bedroom" ? viewFor(scene.views, spotPoint(spot), view) : null) ?? view;
+                cutting = true;
                 then();
+                cutting = false;
                 if (spot === "bed") bed!.update(0);
                 else poser.update(0);
                 physicsReset = 2;
-                const v = scene.kind === "bedroom" ? viewFor(scene.views, spotPoint(spot), view) : null;
-                void showView(v ?? view, 0);
+                void showView(view, 0);
                 window.setTimeout(
                     () => {
                         if (!leaving) fade.classList.remove("on");
@@ -601,7 +606,8 @@ async function boot(): Promise<void> {
         relight();
     };
     /** The lighting for the hour, or the lamps out while she sleeps (a bedroom that has that lighting) */
-    function updateVariant(ms = 6000): void {
+    function updateVariant(fadeMs = 6000): void {
+        const ms = cutting ? 0 : fadeMs;
         const next = variantFor(scene.variants, new Date().getHours(), doing === "sleep");
         if (next?.id === variant?.id) return;
         variant = next;
