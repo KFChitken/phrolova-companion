@@ -649,7 +649,17 @@ async function boot(): Promise<void> {
     });
     if (!scene.sounds) $("set-sound").parentElement!.append(" （这个书房没有带声音，只有音乐）");
     $("settings-note").textContent = [`${scene.name} · ${scene.views.length} 个机位 · ${scene.variants.length} 种灯光`, lights.key ? `她的主光：${lights.key}` : "", ...state.warnings].filter(Boolean).join("\n");
+    // the sliders' brass fill up to the knob (the track is drawn by the page's style, from --fill)
+    const paintRange = (el: HTMLInputElement): void => {
+        const min = Number(el.min || 0);
+        const max = Number(el.max || 100);
+        el.style.setProperty("--fill", `${(((Number(el.value) - min) / (max - min || 1)) * 100).toFixed(1)}%`);
+    };
+    panel.addEventListener("input", (e) => {
+        if (e.target instanceof HTMLInputElement && e.target.type === "range") paintRange(e.target);
+    });
     const toggleSettings = (on = !panel.classList.contains("show")): void => {
+        if (on) panel.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach(paintRange);
         panel.classList.toggle("show", on);
         $("btn-settings").classList.toggle("on", on);
     };
