@@ -1419,10 +1419,10 @@
    "mood": "any",
    "feel": "暧昧",
    "emotion": "微笑",
-   "text": "有些曲子，要两个人才弹得完。",
-   "audio": "df655dce7675",
+   "text": "有些曲子，要两个人合奏才完整。",
+   "audio": "c2c3ca141722",
    "place": "pet",
-   "mouth": "oeui-aaeeaaea-"
+   "mouth": "oeui-aaeeeoaae-"
   },
   {
    "id": "poke.headpiece.001",
@@ -1705,10 +1705,10 @@
    "mood": "any",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "别拽。衣服会皱。",
-   "audio": "621028ad0b4a",
+   "text": "别扯。衣服会皱。",
+   "audio": "be6a78c86fa6",
    "place": "pet",
-   "mouth": "Ea-iueo-"
+   "mouth": "Ee-iueo-"
   },
   {
    "id": "poke.hem.002",
@@ -2183,11 +2183,11 @@
    "mood": "any",
    "feel": "害羞",
    "emotion": "害羞",
-   "text": "……我当没看见。下不为例。",
+   "text": "……我就装作没看见。下不为例。",
    "action": "别过脸",
-   "audio": "fe6d77658003",
+   "audio": "60b7778e5812",
    "place": "pet",
-   "mouth": "--oaEae-aUei-"
+   "mouth": "--ooaoEae-aUei-"
   },
   {
    "id": "sensitive.sensitive.023",
@@ -2371,10 +2371,10 @@
    "mood": "any",
    "feel": "调侃",
    "emotion": "轻笑",
-   "text": "再这样，下一首曲子就不弹给你听了。",
-   "audio": "73003b4bf68f",
+   "text": "再这样，下一首曲子就不演奏给你听了。",
+   "audio": "333be307a802",
    "place": "pet",
-   "mouth": "aea-aiouioUaeiie-"
+   "mouth": "aea-aiouioUaoeiie-"
   },
   {
    "id": "sensitive.sensitive.037",
@@ -2616,11 +2616,11 @@
    "mood": "any",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "……让我一个人待会儿。",
+   "text": "……让我一个人静一会儿。",
    "turnAway": true,
-   "audio": "646958219b6a",
+   "audio": "b8f98ce867aa",
    "place": "pet",
-   "mouth": "--aoieeaee-"
+   "mouth": "--aoieeiiee-"
   },
   {
    "id": "sensitive_third.sensitive.004",
@@ -2840,10 +2840,10 @@
    "mood": "低落",
    "feel": "哀伤",
    "emotion": "哀伤",
-   "text": "……陪我待一会儿，不用说话。",
-   "audio": "97c7bc1ff39d",
+   "text": "……陪我坐一会儿，不用说话。",
+   "audio": "7e9453f9b630",
    "place": "pet",
-   "mouth": "--Eoaiee-Uuoa-"
+   "mouth": "--Eooiee-Uuoa-"
   },
   {
    "id": "poke.any.076",
@@ -3502,10 +3502,10 @@
    "mood": "any",
    "feel": "惊讶",
    "emotion": "惊讶",
-   "text": "……脚离地了。",
-   "audio": "c38378f5d169",
+   "text": "……脚离开地面了。",
+   "audio": "c69d38b7a8db",
    "place": "pet",
-   "mouth": "--aiie-"
+   "mouth": "--aiaiEe-"
   },
   {
    "id": "drag.lift.003",
@@ -3658,10 +3658,10 @@
    "mood": "any",
    "feel": "惊讶",
    "emotion": "惊讶",
-   "text": "……世界在转。",
-   "audio": "9e0d5c2730aa",
+   "text": "……眼前天旋地转。",
+   "audio": "deaf30a80297",
    "place": "pet",
-   "mouth": "--ieaa-"
+   "mouth": "--aeeaia-"
   },
   {
    "id": "drag.shake.003",
@@ -3710,8 +3710,8 @@
    "mood": "any",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "……再晃，我就真的生气了。",
-   "audio": "704b6b2efd11",
+   "text": "……再摇，我就真的生气了。",
+   "audio": "533316289277",
    "place": "pet",
    "mouth": "--aa-ooeeeie-"
   },
@@ -3749,10 +3749,10 @@
    "mood": "any",
    "feel": "平静",
    "emotion": "平静",
-   "text": "……落地了。",
-   "audio": "8a7a8654d01f",
+   "text": "……落到地上了。",
+   "audio": "3b1d6b62a33f",
    "place": "pet",
-   "mouth": "--oie-"
+   "mouth": "--oaiae-"
   },
   {
    "id": "drag.drop.002",
@@ -3983,10 +3983,10 @@
    "mood": "any",
    "feel": "惊讶",
    "emotion": "惊讶",
-   "text": "……转得太快了。",
-   "audio": "192652cabc9e",
+   "text": "……太快了，头都晕了。",
+   "audio": "80ddcd8d3c57",
    "place": "pet",
-   "mouth": "--aeaae-"
+   "mouth": "--aae-ooue-"
   },
   {
    "id": "drag.spin.002",
@@ -3996,8 +3996,8 @@
    "mood": "any",
    "feel": "惊讶",
    "emotion": "惊讶",
-   "text": "……刚才转了几圈？",
-   "audio": "2da2bd833d7e",
+   "text": "……刚才绕了几圈？",
+   "audio": "d6a1e8238659",
    "place": "pet",
    "mouth": "--aaaeia-"
   },
@@ -4009,10 +4009,10 @@
    "mood": "any",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "别转了，我又不是陀螺。",
-   "audio": "9dbf33032898",
+   "text": "别转圈了，我又不是陀螺。",
+   "audio": "5448a742a17d",
    "place": "pet",
-   "mouth": "Eae-ooUioo-"
+   "mouth": "Eaae-ooUioo-"
   },
   {
    "id": "drag.spin.004",
@@ -4048,10 +4048,10 @@
    "mood": "any",
    "feel": "轻笑",
    "emotion": "轻笑",
-   "text": "转这么多圈，曲子都换了一首。",
-   "audio": "46283c4971cc",
+   "text": "绕了这么多圈，曲子都换了一首。",
+   "audio": "d6ea4c5bd25f",
    "place": "pet",
-   "mouth": "aeEoa-uioaeio-"
+   "mouth": "aeeEoa-uioaeio-"
   },
   {
    "id": "hide.any.001",
@@ -4386,10 +4386,10 @@
    "mood": "any",
    "feel": "思考",
    "emotion": "思考",
-   "text": "嗯……这个颜色，我得想想。",
-   "audio": "be3c3784035b",
+   "text": "嗯……这个颜色，让我想想。",
+   "audio": "634ce1d0129f",
    "place": "pet",
-   "mouth": "n--eeae-oeaa-"
+   "mouth": "n--eeae-aoaa-"
   },
   {
    "id": "outfit.any.003",
@@ -4666,11 +4666,11 @@
    "mood": "any",
    "feel": "平静",
    "emotion": "平静",
-   "text": "慢一点，曲谱会掉的。",
+   "text": "慢一点，乐谱会掉的。",
    "place": "pet",
    "legacy": true,
-   "audio": "dd2a13145a72",
-   "mouth": "Aie-uUeae-"
+   "audio": "9da00ebf426d",
+   "mouth": "Aie-eUeae-"
   },
   {
    "id": "drag.lift.015",
@@ -4750,11 +4750,11 @@
    "mood": "any",
    "feel": "平静",
    "emotion": "平静",
-   "text": "我去后台调一下音。",
+   "text": "我去后台调音。",
    "place": "pet",
    "legacy": true,
-   "audio": "7e2c16c75118",
-   "mouth": "ouoaaiai-"
+   "audio": "d3d1c26a8b7a",
+   "mouth": "ouoaai-"
   },
   {
    "id": "poke.any.091",
