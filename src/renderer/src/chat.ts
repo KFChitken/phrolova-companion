@@ -22,6 +22,7 @@ import {
 } from "../../shared/chat";
 import { fileKind } from "../../shared/sense";
 import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
+import type { PresetGenerate, PresetStatus } from "../../shared/presets";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
 import { setupEyes } from "./eyes";
@@ -670,7 +671,72 @@ function setupSettings(): void {
     });
     voice.onStatus(renderListen);
     void voice.getStatus().then(renderListen);
+
     setupHearing();
+    setupPresetSettings();
+}
+
+/** 「预设语音」: her pre-made lines on or off, a word of her own after some, the recordings and making the missing ones */
+function setupPresetSettings(): void {
+    const presets = window.companion.presets;
+    const on = $<HTMLInputElement>("presets-on");
+    const follow = $<HTMLInputElement>("presets-follow");
+    const perDay = $<HTMLInputElement>("presets-per-day");
+    const generate = $<HTMLSelectElement>("presets-generate");
+    const start = $<HTMLButtonElement>("presets-start");
+    let last: PresetStatus | null = null;
+    const mb = (bytes: number): string => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(0, bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`);
+    function render(s: PresetStatus): void {
+        last = s;
+        on.checked = s.settings.enabled;
+        follow.checked = s.settings.followUps;
+        follow.disabled = !s.settings.enabled;
+        // (not while you are typing in it)
+        if (document.activeElement !== perDay) perDay.value = String(s.settings.followUpsPerDay);
+        perDay.disabled = !s.settings.enabled || !s.settings.followUps;
+        generate.value = s.settings.generate;
+        const missing = s.clips - s.ready - s.failed;
+        $("presets-count").textContent =
+            `${s.lines} 句台词，${s.ready}/${s.clips} 段录音，${mb(s.bytes)}` +
+            (missing > 0 ? `；还缺 ${missing} 段（先用她的实时语音说，语音没开就只出字）` : "") +
+            (s.failed > 0 ? `；${s.failed} 段你标了没念好，等着重做` : "");
+        const table = $<HTMLTableElement>("presets-groups");
+        table.replaceChildren();
+        for (const g of s.groups) {
+            const tr = table.insertRow();
+            if (g.ready < g.lines) tr.className = "short";
+            const a = tr.insertCell();
+            a.textContent = g.label;
+            const b = tr.insertCell();
+            b.className = "num";
+            b.textContent = g.ready < g.lines ? `${g.ready}/${g.lines} 句有录音` : `${g.lines} 句`;
+        }
+        const m = s.making;
+        const making = $("presets-making");
+        if (m.state === "running") making.textContent = `正在补：「${m.current ?? ""}」，还剩 ${m.left} 段${m.done ? `，这次补了 ${m.done} 段` : ""}`;
+        else if (m.left === 0) making.textContent = "都录好了";
+        else making.textContent = `还剩 ${m.left} 段 · ${m.why}`;
+        const busy = m.state === "running" || (m.state === "waiting" && m.why === "马上开始");
+        start.textContent = busy ? "暂停" : "开始补";
+        start.disabled = m.left === 0 && !busy;
+    }
+    on.addEventListener("change", () => void presets.set({ enabled: on.checked }).then(render));
+    follow.addEventListener("change", () => void presets.set({ followUps: follow.checked }).then(render));
+    perDay.addEventListener("change", () => {
+        const n = Number(perDay.value);
+        if (Number.isFinite(n) && perDay.value.trim() !== "") void presets.set({ followUpsPerDay: n }).then(render);
+        else if (last) perDay.value = String(last.settings.followUpsPerDay);
+    });
+    generate.addEventListener("change", () => void presets.set({ generate: generate.value as PresetGenerate }).then(render));
+    start.addEventListener("click", () => {
+        const running = last?.making.state === "running" || (last?.making.state === "waiting" && last.making.why === "马上开始");
+        void presets.make(running ? "pause" : "start").then(render);
+    });
+    $("presets-folder").addEventListener("click", () => presets.openFolder());
+    presets.onStatus(render);
+    void presets.status().then(render);
+    // what is being made changes on its own: look again now and then while the window is open
+    window.setInterval(() => void presets.status().then(render), 5000);
 }
 
 if (location.hash !== "#snooze") setupProfile();

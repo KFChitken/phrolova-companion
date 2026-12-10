@@ -414,6 +414,19 @@ export class LifeEngine {
         return moodView(this.mood, now.getTime(), this.settings.temper);
     }
 
+    /**
+     * Touched where she said not to, a third time within minutes (Breeze's rule for the pre-made lines): she is put
+     * out. The one place the program sets her mood; she can keep it, change it or let it go like any other.
+     * Already angry at least as much: left as it is.
+     */
+    offended(now: Date): void {
+        const cur = this.moodView(now);
+        if (cur && cur.tone === "cold" && cur.strength >= 2) return;
+        if (!this.setMood({ kind: "mood", word: "被冒犯", strength: 2, reason: "说了别碰那里，还接连碰", face: "不悦" }, now)) return;
+        this.save();
+        this.deps.out.changed();
+    }
+
     // ---------- buttons on the rights page, the menu and the snooze bar ----------
 
     snooze(now: Date): boolean {

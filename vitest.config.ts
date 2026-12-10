@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 // instead of handing it to Node as-is.
 export default defineConfig({
     test: {
-        include: ["tests/chat/**/*.test.ts", "tests/workshop/**/*.test.ts", "tests/phone/**/*.test.ts", "tests/study/**/*.test.ts"],
+        include: ["tests/chat/**/*.test.ts", "tests/presets/**/*.test.ts", "tests/workshop/**/*.test.ts", "tests/phone/**/*.test.ts", "tests/study/**/*.test.ts"],
         environment: "node",
         server: { deps: { inline: [/babylon-mmd/, /@babylonjs/] } }
     }

@@ -6,7 +6,7 @@
 //   5. the Snowbreak render style loads and classifies the face / hair / clothes materials
 //   6. a saved position on a screen that is gone is brought back; she drops onto the bottom of the screen
 //   7. turning: trackpad swipe and the "转身" presets, saved to the config
-//   7b. the mouse, for real: hovering is found from the cursor position main reports; a click makes her talk;
+//   7b. the mouse, for real: hovering is found from the cursor position main reports; a click makes her react;
 //       press-and-drag moves her window, lifts her, and she falls back down when let go
 //   8. carried: arms lift; hiding fades out, hides the window and stops rendering; showing brings her back
 //   9. falling onto a window below, following it when it moves, falling again when it closes; chest spring and squat
@@ -28,6 +28,9 @@
 //      a new line interrupts the old one, switching the voice off falls back to text; listening (a fake
 //      microphone playing a WAV file, fake recognition): the mic button, the shortcut starts listening and
 //      stops her, the sentence is heard, sent as a voice message and answered
+//  14b. her pre-made lines (scripts/smoke-presets.mjs): the recordings made as FLAC through the voice service, real
+//      clicks on her head and face found by her bones, a recorded line playing, held down and carried, poked eight
+//      times she turns away, the chat told where she was touched, the 「预设语音」 settings
 //  15. her home (a synthetic room and a glTF piano, no motion files: built-in poses): opens full screen and hides
 //      the pet, the layout mode places the piano / points / door and saves them with the room, she walks to the
 //      sofa when it is clicked, goes to the piano when her reply says so, lies on the bed, looks out of the window,
@@ -57,6 +60,7 @@ import { makeTestModel } from "./make-test-model.mjs";
 import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
+import { presetsSmoke } from "./smoke-presets.mjs";
 import { studySmoke } from "./smoke-study.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
@@ -687,19 +691,32 @@ try {
     await hooks("h.setFakeCursor(a)", overHer);
     await sleep(300);
 
-    // a click on her: she reacts with one of her poke lines
-    const POKE = ["你在找我吗", "这一乐章还没有结束", "指挥棒可不是用来戳的", "旋律还在继续", "节拍，有点乱"];
+    // a click on her: she reacts by where she was touched, with a pre-made line (shown as text: no recordings, no
+    // voice yet) or now and then only a look
+    const reactedBefore = (await hooks("return h.presets.reactions()")).at(-1)?.n ?? 0;
     await run.pet.mouse.click(overHer.x - st.bounds.x, overHer.y - st.bounds.y);
-    const poked = await run.pet
-        .waitForFunction((lines) => lines.some((l) => document.getElementById("bubble")?.textContent?.includes(l)), POKE, { timeout: 5_000 })
-        .then(() => true, () => false);
-    check(poked, "clicking her makes her say a line");
+    let reacted = null;
+    for (let i = 0; i < 30 && !reacted; i++) {
+        await sleep(100);
+        reacted = (await hooks("return h.presets.reactions()")).find((r) => r.n > reactedBefore) ?? null;
+    }
+    const poked =
+        reacted?.reaction.kind === "line"
+            ? await run.pet.waitForFunction((t) => document.getElementById("bubble")?.textContent?.includes(t), reacted.reaction.text, { timeout: 5_000 }).then(() => true, () => false)
+            : reacted?.reaction.kind === "silent";
+    check(
+        reacted?.what.what.kind === "poke" && reacted.what.what.zone !== "any" && poked,
+        `clicking her makes her react (${reacted?.what.what.zone}: ${reacted?.reaction.kind}${reacted?.reaction.text ? " 「" + reacted.reaction.text + "」" : ""})`
+    );
     await sleep(1500); // let the fall a click starts settle
 
     // press on her and drag: the window follows the cursor, she is lifted, and she falls back down when let go
     const start = (await state()).bounds;
     const local = { x: overHer.x - start.x, y: overHer.y - start.y };
+    // (a little off and back, like a hand on a mouse: the page sees the mouse over her again after the click)
+    await run.pet.mouse.move(local.x + 2, local.y);
     await run.pet.mouse.move(local.x, local.y);
+    await sleep(100);
     await run.pet.mouse.down();
     // up and a little to the right: on xvfb the real X cursor rests mid-screen with no button down, and a window
     // sliding under it gets real button-less mouse moves (on a real computer the button is down during a drag)
@@ -2237,6 +2254,9 @@ try {
     await hearWin.locator("#vp-clear").click();
     await hearWin.waitForFunction(() => document.getElementById("vp-status")?.textContent === "还没录", null, { timeout: 5000 }).catch(() => undefined);
     check(!existsSync(vpFile) && (await voiceHooks("return h.voiceStatus()"))?.voiceprint === null, "deleting the voiceprint removes it");
+
+    // her pre-made lines: recordings made through the (fake) voice service, real clicks on her
+    await presetsSmoke({ run, check, sleep, userData, configPath, shots });
 
     // switching her voice off: the service stops, lines show as text straight away, and it is saved
     await voiceHooks("h.updateVoice({ enabled: false })");

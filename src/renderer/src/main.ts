@@ -2,6 +2,7 @@ import type { CompanionApi } from "../../preload/index";
 import type { Emotion } from "../../shared/chat";
 import { armPoseFor, chestFor, partChoiceFor } from "../../shared/config";
 import type { MoodView } from "../../shared/life";
+import type { Happening } from "../../shared/presets";
 import { fileKind } from "../../shared/sense";
 import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
@@ -18,6 +19,8 @@ import { attachChatVoice } from "./voice/chatVoice";
 import { setupEars } from "./voice/ears";
 import { attachMouth } from "./voice/mouth";
 import { VoicePlayer } from "./voice/player";
+import { attachPresets } from "./voice/presets";
+import { TouchBody, zoneAt } from "./touch";
 
 declare global {
     interface Window {
@@ -61,28 +64,6 @@ function setMood(next: MoodView | null): void {
 void api.life.status().then((s) => setMood(s.mood ?? null), () => undefined);
 api.life.onStatus((s) => setMood(s.mood ?? null));
 
-// 点她时随机说一句（本地台词，不调用 Claude；她正在说话时不插嘴）
-const POKE_LINES = [
-    "……嗯？你在找我吗。",
-    "别急，这一乐章还没有结束。",
-    "指挥棒可不是用来戳的。",
-    "安静一点，听——旋律还在继续。",
-    "你今天的节拍，有点乱呢。"
-];
-
-// Carried, dropped, hidden and called back
-const DRAG_LINES = ["……要带我去哪？", "慢一点，曲谱会掉的。", "这样被提着，可不太优雅。"];
-const LAND_LINES = ["嗯，这里也不错。", "落拍了……下次轻一点。", "这个位置，视野还行。"];
-const HIDE_LINES = ["这一段先到这里。", "我去后台调一下音。"];
-// Poked while she is put out, or down
-const COLD_POKE_LINES = ["……干嘛。", "现在没心情。", "戳也没用。", "……别闹。"];
-const LOW_POKE_LINES = ["……嗯。", "让我安静一会儿。", "……我在。"];
-const SHOW_LINES = ["……又想听下一乐章了吗。", "我在。"];
-const GREETING = "……你来了。";
-const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
-/** Fixed lines are synthesised in the background once her voice is ready, so they play without delay */
-const FIXED_LINES = [GREETING, ...POKE_LINES, ...COLD_POKE_LINES, ...LOW_POKE_LINES, ...DRAG_LINES, ...LAND_LINES, ...HIDE_LINES, ...SHOW_LINES];
-
 /** A local line in the bubble, text only (skipped while she is answering) */
 const say = (text: string): void => chatUi.say(text);
 
@@ -95,7 +76,6 @@ function applyVoiceStatus(status: VoiceStatus): void {
     voiceOn = status.settings.enabled;
     voice.setVolume(status.settings.volume);
     voice.setEndpoint(status.state === "ready" && status.settings.enabled ? (status.endpoint ?? null) : null);
-    if (voice.ready) voice.prewarm(FIXED_LINES);
 }
 
 /** A local line, out loud when her voice is ready, otherwise as text (skipped while she is answering) */
@@ -112,8 +92,40 @@ function speak(text: string): void {
     if (!ok) say(text);
 }
 
-/** She is already saying something */
-const busy = (): boolean => voice.speaking || bubble.classList.contains("show");
+// ---------- 预设台词：点她、拎她、藏起叫回……她的反应由主进程按心情和关系挑，录好的声音直接播 ----------
+
+/** Her shapes for telling where a click landed (built when her model loads) */
+let touchBody: TouchBody | null = null;
+let petMotion: MotionT | null = null;
+/** Her back is turned (poked too often, touched where she said not to): her turn is not saved meanwhile */
+let turnedAway = false;
+
+function turnAway(ms: number): void {
+    const m = petMotion;
+    if (!m || turnedAway) return;
+    turnedAway = true;
+    const before = (-m.yaw * 180) / Math.PI;
+    m.rotateTo(before + 160);
+    window.setTimeout(() => {
+        m.rotateTo(before);
+        window.setTimeout(() => (turnedAway = false), 1500);
+    }, ms);
+}
+
+const presetVoice = attachPresets({
+    api,
+    voice,
+    place: "pet",
+    say,
+    sayPart: (text, hold) => chatUi.sayPart(text, hold),
+    talking: () => chatUi.talking(),
+    face: (e) => currentBehavior?.setEmotion(e),
+    rest: () => currentBehavior?.setEmotion(restingFace()),
+    action: (a) => currentBehavior?.doAction(a),
+    tilt: () => currentBehavior?.poke(),
+    turnAway
+});
+const react = (what: Happening): void => void presetVoice.react(what);
 
 // While she is at home, the home window speaks her replies and listens; the pet steps aside
 let atHome = false;
@@ -166,6 +178,16 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     // Moves seen with no button down during a drag, and since when
     let upMoves = 0;
     let upSince = 0;
+    // Held down on her without moving: 「按住你不放」 (then the release is not a poke)
+    let holdTimer: number | undefined;
+    let held = false;
+    // Carried and shaken left and right: the times the direction turned, and whether she said so this time
+    let lastDx = 0;
+    let turns: number[] = [];
+    let shook = false;
+    // The cursor resting on her face or head for a while (moving a little: you are there, looking at her)
+    let hover: { since: number; moves: number; x: number; y: number } | null = null;
+    let lastStare = -Infinity;
 
     const setIgnore = (v: boolean): void => {
         if (v === ignoring) return;
@@ -196,15 +218,56 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             upMoves = 0;
             if (!moved && downAt && Math.hypot(e.screenX - downAt.x, e.screenY - downAt.y) > 4) {
                 moved = true;
+                window.clearTimeout(holdTimer);
                 currentIdle?.interrupt();
                 motion?.lift();
-                if (!busy() && Math.random() < 0.6) speak(pick(DRAG_LINES));
+                react({ kind: "drag", zone: "lift" });
+            }
+            if (moved && !shook) {
+                // three quick changes of direction within a second and a bit: she is being shaken
+                const dx = e.movementX;
+                if (Math.abs(dx) >= 6) {
+                    if (lastDx && Math.sign(dx) !== Math.sign(lastDx)) {
+                        const now = performance.now();
+                        turns = [...turns.filter((t) => now - t < 1200), now];
+                        if (turns.length >= 3) {
+                            shook = true;
+                            react({ kind: "drag", zone: "shake" });
+                        }
+                    }
+                    lastDx = dx;
+                }
             }
             api.dragMove();
             return;
         }
         setIgnore(!(isUi(e.target) || (stage && isOverModel(stage, e.clientX, e.clientY))));
+        noteHover(e.clientX, e.clientY);
     });
+    /** The cursor is at x, y over the window (or off her): counts toward 「盯着你看」 */
+    function noteHover(x: number, y: number): void {
+        if (!stage || ignoring || dragging || rotating) {
+            hover = null;
+            return;
+        }
+        const zone = zoneAt(stage, touchBody, x, y);
+        if (zone !== "head" && zone !== "face") {
+            hover = null;
+            return;
+        }
+        const now = performance.now();
+        if (!hover) hover = { since: now, moves: 0, x, y };
+        else if (x !== hover.x || y !== hover.y) {
+            hover.moves++;
+            hover.x = x;
+            hover.y = y;
+        }
+        if (now - hover.since > 6000 && hover.moves >= 3 && now - lastStare > 180_000) {
+            lastStare = now;
+            hover = null;
+            react({ kind: "stare" });
+        }
+    }
     window.addEventListener("mouseleave", () => {
         if (!dragging && !rotating) setIgnore(true);
     });
@@ -212,16 +275,23 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     // it lets the mouse through and another app is in front, so hovering over her is detected from these reports;
     // otherwise the window would stay click-through and a press on her would go to the window behind.
     let lastCursor = "";
+    let lastLook = 0;
     api.onCursor((p) => {
         if (dragging || rotating) return;
         const key = `${p.x},${p.y}`;
-        if (key === lastCursor && ignoring) return;
+        // a cursor that stays put: she still sways, tilts her head when poked and turns under it, so look again
+        // now and then (or clicking the same spot again could go through to the window behind)
+        const now = performance.now();
+        if (key === lastCursor && ignoring && now - lastLook < 250) return;
         lastCursor = key;
+        lastLook = now;
         if (p.x < 0 || p.y < 0 || p.x >= window.innerWidth || p.y >= window.innerHeight) {
             setIgnore(true);
+            hover = null;
             return;
         }
         setIgnore(!(isUi(document.elementFromPoint(p.x, p.y)) || (stage && isOverModel(stage, p.x, p.y))));
+        noteHover(p.x, p.y);
     });
     window.addEventListener("mousedown", (e) => {
         if (e.button !== 0 || ignoring || isUi(e.target)) return;
@@ -235,17 +305,32 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         dragging = true;
         moved = false;
         upMoves = 0;
+        held = false;
+        shook = false;
+        turns = [];
+        lastDx = 0;
+        hover = null;
         downAt = { x: e.screenX, y: e.screenY };
         motion?.grab(e.clientX, e.clientY);
         api.dragStart();
+        window.clearTimeout(holdTimer);
+        holdTimer = window.setTimeout(() => {
+            if (!dragging || moved || !behavior) return;
+            held = true;
+            currentIdle?.interrupt();
+            react({ kind: "press" });
+        }, 1200);
     });
     /** The press on her ended: a drag is over (she falls), or it was a click (poke / double-click opens the input) */
     function endPress(clientX: number, clientY: number, target: EventTarget | null, how: string): void {
         if (!dragging) return;
         dragging = false;
+        window.clearTimeout(holdTimer);
         motion?.release();
         api.dragEnd(moved, how);
-        if (!moved && behavior) {
+        if (!moved && behavior && !held) {
+            // where on her, as she stands at the moment of the click
+            const zone = stage && clientX >= 0 ? zoneAt(stage, touchBody, clientX, clientY) : "any";
             if (clickTimer !== undefined) {
                 window.clearTimeout(clickTimer);
                 clickTimer = undefined;
@@ -254,18 +339,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
                 clickTimer = window.setTimeout(() => {
                     clickTimer = undefined;
                     currentIdle?.interrupt(); // a click stops a gesture or a dance
-                    api.chat.notePoke();
-                    const tone = moodTone();
-                    if (tone === "cold") {
-                        // put out: she looks away instead of tilting her head with a smile
-                        behavior.doAction("别过脸");
-                        speak(pick(COLD_POKE_LINES));
-                    } else if (tone === "low") {
-                        speak(pick(LOW_POKE_LINES));
-                    } else {
-                        behavior.poke();
-                        speak(pick(POKE_LINES));
-                    }
+                    react({ kind: "poke", zone });
                 }, 250);
             }
         }
@@ -284,7 +358,11 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         if (rotating) {
             rotating = false;
             // a flick keeps her turning for a moment; a slow release just stops
-            if (performance.now() - lastT < 80 && Math.abs(spin) > 60) motion?.spin(spin);
+            if (performance.now() - lastT < 80 && Math.abs(spin) > 60) {
+                motion?.spin(spin);
+                // spun hard: 「把你转晕」
+                if (Math.abs(spin) > 900) react({ kind: "drag", zone: "spin" });
+            }
             setIgnore(!(stage && isOverModel(stage, e.clientX, e.clientY)));
             return;
         }
@@ -352,7 +430,7 @@ async function giveToHer(file: File): Promise<void> {
 function setupHideShow(stage: Stage | null): void {
     api.onHide(({ quiet }) => {
         currentIdle?.pause();
-        if (!quiet) speak(pick(HIDE_LINES));
+        if (!quiet) react({ kind: "hide" });
         window.setTimeout(() => {
             document.body.classList.add("faded");
             window.setTimeout(() => {
@@ -362,7 +440,7 @@ function setupHideShow(stage: Stage | null): void {
             }, 450);
         }, quiet ? 0 : 900);
     });
-    api.onShow(() => {
+    api.onShow(({ awayMs }) => {
         if (stage) {
             stage.engine.stopRenderLoop();
             stage.engine.runRenderLoop(() => stage.scene.render());
@@ -370,7 +448,7 @@ function setupHideShow(stage: Stage | null): void {
             stage.model?.initializePhysics();
         }
         document.body.classList.remove("faded");
-        window.setTimeout(() => speak(pick(SHOW_LINES)), 300);
+        window.setTimeout(() => react({ kind: "show", awayMs }), 300);
     });
 }
 
@@ -447,17 +525,25 @@ async function boot(): Promise<void> {
     const mouth = attachMouth(stage, behavior, voice);
     setupPointer(stage, behavior, motion);
     setupHideShow(stage);
-    // She greets on her own when talking is set up; otherwise the local line
+    touchBody = TouchBody.of(stage.model);
+    petMotion = motion;
+    // She greets on her own when talking is set up; otherwise a pre-made line (about her new clothes, if you just
+    // dressed her in another outfit)
+    const wore = await api.outfitChanged().catch(() => false);
     const greeted = await api.chat.petReady().catch(() => false);
-    if (!greeted) speak(GREETING);
+    if (!greeted) react(wore ? { kind: "outfit" } : { kind: "greet" });
 
-    // Turning, falling and landing (driven by the main process)
-    motion.onRotationSettled((degrees) => api.reportRotation(degrees));
+    // Turning, falling and landing (driven by the main process). Turned away from you, her turn isn't saved.
+    motion.onRotationSettled((degrees) => {
+        if (!turnedAway) api.reportRotation(degrees);
+    });
     api.onRotateTo((degrees) => motion.rotateTo(degrees));
     api.onAir((on) => motion.setAir(on));
-    api.onLand((speed) => {
+    api.onLand((speed, where) => {
         motion.land(speed);
-        if (speed > 900 && !busy()) speak(pick(LAND_LINES));
+        // the window she stood on went away under her; or you put her down somewhere (on a window, or hard)
+        if (where.cause === "gone") react({ kind: "drag", zone: "window_gone" });
+        else if (where.cause === "drop" && (where.on === "window" || speed > 600)) react({ kind: "drag", zone: where.on === "window" ? "on_window" : "drop" });
     });
     const sendMetrics = (): void => api.reportMetrics(motion.metrics());
     sendMetrics();
@@ -482,7 +568,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway };
 }
 
 void boot();
