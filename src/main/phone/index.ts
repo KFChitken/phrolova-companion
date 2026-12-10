@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import type { AppConfig } from "../../shared/config";
 import type { LifeNotice, ProfileView } from "../../shared/life";
+import type { CallHome } from "../../shared/callHome";
 import { normalizePhone, type PhoneLinkStatus, type PhoneSettings, type PushState } from "../../shared/phone";
 import type { ChatBridge } from "../chat";
 import { DeviceStore, Pairing } from "./devices";
@@ -33,6 +34,8 @@ export interface PhoneHost {
     onProfile?: (cb: () => void) => () => void;
     /** A model is chosen: a video call has someone to draw */
     hasModel: () => boolean;
+    /** Her home behind her in a call (「她的家」): the room she is in, as a picture to show; null: none */
+    callHome?: () => CallHome | null;
     /** The pet steps away during a video call */
     pet: { visible: () => boolean; hide: () => void; show: () => void };
     /** What she tells you outside the chat (bedtime, reminders, links); returns the unsubscribe */
@@ -125,7 +128,7 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
     let pairTimer: ReturnType<typeof setTimeout> | null = null;
 
     const avatar = avatarPictures(() => host.profile?.() ?? null);
-    const call = new CallService({ chat: host.chat, preload: host.preload, loadPage: host.loadPage, hasModel: host.hasModel, pet: host.pet, log });
+    const call = new CallService({ chat: host.chat, preload: host.preload, loadPage: host.loadPage, hasModel: host.hasModel, home: host.callHome, pet: host.pet, log });
     host.onProfile?.(() => {
         avatar.refresh();
         server.pushStatus();
@@ -189,6 +192,13 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
         staticDir: () => host.staticDir,
         call,
         canCall: host.hasModel,
+        callHome: () => {
+            try {
+                return host.callHome?.()?.label ?? null;
+            } catch {
+                return null;
+            }
+        },
         onDevicesChanged: () => {
             // a phone just paired: the code is used up
             if (!pairing.active() && pairTimer) {

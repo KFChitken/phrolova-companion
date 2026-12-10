@@ -2,6 +2,7 @@
 // and the phone settings kept in config.json. Plain data only (it crosses HTTP and IPC).
 import type { ChatEvent, LogEntry } from "./chat.ts";
 import type { LifeNotice } from "./life.ts";
+import type { CallHome } from "./callHome.ts";
 
 /** Port the phone service listens on, on this Mac only (127.0.0.1); Tailscale Serve passes the phone's requests to it */
 export const DEFAULT_PHONE_PORT = 47615;
@@ -54,6 +55,8 @@ export interface PhoneStatus {
     canPush?: boolean;
     /** 「再给我 15 分钟」 works from the phone (POST /api/life/snooze) */
     canSnooze?: boolean;
+    /** The room a call shows behind her for 「她的家」 (书房, 卧室, 观景台); null or absent: none */
+    callHome?: string | null;
 }
 
 /** What /api/send and /api/video answer when a picture or a video couldn't be given to her */
@@ -124,6 +127,8 @@ export interface CallSetup {
     height: number;
     /** How near the camera is (CALL_DISTANCES) */
     distance: number;
+    /** Her home, for the 「她的家」 background: the room she is in (null: none to show) */
+    home?: CallHome | null;
 }
 
 /** The pictures the Mac makes from her avatar: the in-app avatar, and the home-screen icons (/icons/icon-SIZE.png) */

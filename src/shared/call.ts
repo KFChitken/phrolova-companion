@@ -85,16 +85,29 @@ export interface CallBackground {
     bottom: string;
 }
 
+/** Her home behind her: a picture of the room she is in (see callHome.ts); the colours are while it loads */
+export const HOME_BACKGROUND = "home";
+
 export const CALL_BACKGROUNDS: readonly CallBackground[] = [
+    { id: HOME_BACKGROUND, name: "她的家", top: "#2a2335", bottom: "#0d0b12" },
     { id: "night", name: "夜色", top: "#2a2335", bottom: "#0d0b12" },
     { id: "wine", name: "暗红", top: "#3b1a24", bottom: "#120709" },
     { id: "dawn", name: "晨雾", top: "#d9dde6", bottom: "#a7afbf" },
     { id: "sea", name: "深海", top: "#16324a", bottom: "#060d16" }
 ];
-export const DEFAULT_BACKGROUND = "night";
+export const DEFAULT_BACKGROUND = HOME_BACKGROUND;
+/** What stands in for her home when the Mac has no room to show */
+export const PLAIN_BACKGROUND = "night";
 
 export const backgroundFor = (id: string | null | undefined): CallBackground =>
-    CALL_BACKGROUNDS.find((b) => b.id === id) ?? CALL_BACKGROUNDS[0]!;
+    CALL_BACKGROUNDS.find((b) => b.id === id) ?? CALL_BACKGROUNDS.find((b) => b.id === PLAIN_BACKGROUND)!;
+
+/** The next background on the phone's button: her home only when the Mac has a room to show */
+export function nextBackground(id: string, hasHome: boolean): CallBackground {
+    const list = CALL_BACKGROUNDS.filter((b) => hasHome || b.id !== HOME_BACKGROUND);
+    const i = list.findIndex((b) => b.id === id);
+    return list[(i + 1) % list.length]!;
+}
 
 /** How long a pause ends what you said in a call (seconds); the phone page lets you change it */
 export const CALL_PAUSES = [1, 1.5, 2, 3] as const;

@@ -158,7 +158,10 @@ export function setupNotify(toast: (m: string, ms?: number) => void): NotifySett
     };
     document.addEventListener("visibilitychange", () => {
         presence(!document.hidden);
-        if (!document.hidden) clearShown();
+        if (document.hidden) return;
+        clearShown();
+        // back from the Settings app, perhaps with notifications allowed
+        if (!group.hidden) render();
     });
     window.addEventListener("pagehide", () => presence(false));
 

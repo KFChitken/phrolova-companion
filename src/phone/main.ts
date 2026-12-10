@@ -317,12 +317,22 @@ function setupChat(): { start: () => void; stop: () => void } {
      * turn); what she couldn't say comes as the app's words. At bedtime: 「再给我 15 分钟」.
      */
     function showNotice(n: LifeNotice): void {
-        if (viewing || n.kind === "share") return; // a shared link is a card under her words
+        // a shared link is a card under her words; a bedtime she suggested is confirmed on the Mac
+        if (viewing || n.kind === "share" || n.action === "rights") return;
         const snooze = n.action === "snooze" && !!status?.canSnooze;
         if (n.turnId !== undefined && !snooze) return;
         const follow = atBottom();
-        const el = n.turnId === undefined ? addEvent(n.text) : addEvent("");
+        const el = addEvent("");
         el.classList.add("notice");
+        if (n.turnId === undefined) {
+            const text = document.createElement("div");
+            text.className = "notice-text";
+            text.textContent = n.text;
+            const when = document.createElement("div");
+            when.className = "notice-time";
+            when.textContent = clock(new Date().toISOString());
+            el.append(text, when);
+        }
         if (snooze) {
             const btn = document.createElement("button");
             btn.type = "button";
@@ -856,7 +866,8 @@ function setupChat(): { start: () => void; stop: () => void } {
             closed: (message) => {
                 if (message) toast(message, 4500);
             },
-            unpaired: () => unpaired()
+            unpaired: () => unpaired(),
+            home: () => status?.callHome ?? null
         }
     );
     // for the smoke test (and a look into a bad call from Safari's inspector)
@@ -969,6 +980,8 @@ function setupChat(): { start: () => void; stop: () => void } {
 
     // ---- the sheet: past days, read aloud, unpair ----
     $("more").addEventListener("click", () => {
+        // notifications may have been allowed in Settings since, or the Mac's side changed
+        notify.refresh();
         const list = $("days");
         list.textContent = "";
         if (!days.length) {

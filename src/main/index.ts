@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 import { type ChatFeature, setupChat } from "./chat";
-import { type HomeFeature, setupHome } from "./home";
+import { callHomeFor, type HomeFeature, setupHome } from "./home";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
 import { type PhoneFeature, setupPhone } from "./phone";
@@ -2065,6 +2065,7 @@ app.whenReady().then(() => {
         loadPage,
         profile: () => chat?.life.profile() ?? null,
         hasModel: () => !!config.currentModel,
+        callHome: () => callHomeFor(config.home),
         pet: { visible: () => !!pet && !pet.isDestroyed() && !hidden, hide: () => hidePet(true), show: showPet },
         onProfile: (cb) => chat?.life.onProfile(cb) ?? (() => undefined),
         onNotice: (cb) => chat?.life.onNotice(cb) ?? (() => undefined),

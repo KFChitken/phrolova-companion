@@ -214,6 +214,9 @@ body:not(.voice) .speak { display: none; }
 .link-card .lc-source { font: 11.5px/1.4 var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---- something she tells you outside the chat (a reminder when she couldn't say it, bedtime's snooze) ---- */
-.event.notice { display: flex; flex-direction: column; align-items: center; gap: 8px; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: var(--text); }
+.event.notice { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.event.notice .notice-text { max-width: 86%; padding: 7px 14px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line);
+  font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: var(--text); }
+.event.notice .notice-time { margin-top: -4px; }
 .event.notice .btn { font-size: 13px; }
 #push-kinds .row { border-top: 1px solid var(--line); }

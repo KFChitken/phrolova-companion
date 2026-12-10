@@ -200,7 +200,8 @@ describe("the phone service", () => {
             inCall: false,
             canGive: false,
             canPush: false,
-            canSnooze: false
+            canSnooze: false,
+            callHome: null
         });
         // the token itself is never written down, only its hash
         const saved = readFileSync(join(t.dir, "phone-devices.json"), "utf8");

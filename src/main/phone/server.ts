@@ -93,6 +93,8 @@ export interface PhoneServerOptions {
     call?: CallBackend;
     /** A video call can start: the Mac has a model to draw */
     canCall?: () => boolean;
+    /** The room a call shows behind her for 「她的家」 (书房, 卧室, 观景台), or null */
+    callHome?: () => string | null;
     /** Notifications on the phone (none: the page hides that part of its settings) */
     push?: PushBackend;
     /** A phone paired or unpaired, or its page opened or closed */
@@ -245,7 +247,8 @@ export class PhoneServer {
             inCall: !!this.o.call?.active(),
             canGive: !!this.o.backend.givePicture,
             canPush: !!this.o.push,
-            canSnooze: !!this.o.backend.snooze
+            canSnooze: !!this.o.backend.snooze,
+            callHome: this.o.call ? (this.o.callHome?.() ?? null) : null
         };
     }
 

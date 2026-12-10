@@ -3,7 +3,6 @@
 // ends what you said (2 seconds by default), the Mac hears it, and she answers. Starting to talk while she speaks
 // stops her. Nothing of the camera is used.
 import {
-    CALL_BACKGROUNDS,
     CALL_CODECS,
     CALL_DISTANCES,
     CallClock,
@@ -18,6 +17,8 @@ import {
     DEFAULT_CALL_PAUSE,
     DEFAULT_DISTANCE,
     DEFAULT_SHARPNESS,
+    HOME_BACKGROUND,
+    nextBackground,
     pcm16ToFloat,
     validDistance
 } from "../shared/call";
@@ -26,7 +27,8 @@ import { api, ApiError, auth } from "./api";
 import { microphoneOn } from "./session";
 
 const PAUSE_KEY = "phrolova.phone.callPause";
-const BG_KEY = "phrolova.phone.callBackground";
+// (a new name: a background picked before her home could be shown starts at her home once)
+const BG_KEY = "phrolova.phone.callBg";
 const CAPTIONS_KEY = "phrolova.phone.captions";
 const SHARP_KEY = "phrolova.phone.callSharpness";
 const DISTANCE_KEY = "phrolova.phone.callDistance";
@@ -100,6 +102,8 @@ export interface CallHooks {
     closed: (message?: string) => void;
     /** The phone was unpaired on the Mac */
     unpaired: () => void;
+    /** The room the Mac shows behind her for 「她的家」 (null: none) */
+    home: () => string | null;
 }
 
 export class PhoneCall {
@@ -173,11 +177,11 @@ export class PhoneCall {
         });
         this.showDistance();
         ui.background.addEventListener("click", () => {
-            const i = CALL_BACKGROUNDS.findIndex((b) => b.id === this.bg);
-            const next = CALL_BACKGROUNDS[(i + 1) % CALL_BACKGROUNDS.length]!;
+            const room = this.hooks.home();
+            const next = nextBackground(this.bg, !!room);
             this.bg = next.id;
             localStorage.setItem(BG_KEY, next.id);
-            ui.toast(`背景：${next.name}`);
+            ui.toast(`背景：${next.id === HOME_BACKGROUND ? `${next.name}（${room}）` : next.name}`);
             void api("/api/call/background", { id: next.id }).catch(() => undefined);
         });
         const off = localStorage.getItem(CAPTIONS_KEY) === "off";

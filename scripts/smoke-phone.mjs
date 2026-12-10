@@ -16,6 +16,8 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
+import { makeTestStudy } from "./make-test-study.mjs";
+
 const require = createRequire(import.meta.url);
 
 const IPHONE_UA =
@@ -38,7 +40,9 @@ function readPush(body, d, auth) {
 }
 
 export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, shots, speechWav, port }) {
-    writeConfig({ phone: { enabled: true, port } });
+    // her study (a synthetic room, rendered as one warm picture): a call shows it behind her
+    const studyPath = makeTestStudy(join(userData, "..", "phone-room"));
+    writeConfig({ phone: { enabled: true, port }, home: { rooms: [{ name: "测试书房", path: studyPath }], currentRoom: studyPath } });
     const run = await launch({
         PHROLOVA_FAKE_CHAT: "1",
         PHROLOVA_FAKE_TAILSCALE: "1",
@@ -104,6 +108,14 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         // added to the Home Screen or not (the test switches it); and a push service of its own: Chromium here has
         // none, so subscribing gives a stand-in address and keys the test can read the Mac's messages with
         Object.defineProperty(navigator, "standalone", { configurable: true, get: () => window.__standalone === true });
+        // headless Chromium reports Notification.permission as "denied" even once it is granted: report the answer
+        // the page was given instead
+        if (window.Notification) {
+            const ask = Notification.requestPermission.bind(Notification);
+            let answer = null;
+            Notification.requestPermission = async () => (answer = await ask());
+            Object.defineProperty(Notification, "permission", { configurable: true, get: () => answer ?? "default" });
+        }
         if (window.PushManager) {
             let current = null;
             const b64 = (u) => btoa(String.fromCharCode(...u)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -275,7 +287,7 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         "from the Home Screen, 「打开」 turns notifications on, with all four kinds"
     );
     await shot(phone, "push-on");
-    await phone.locator("#push-chat").uncheck();
+    await phone.locator("label:has(#push-chat)").click();
     await phone.waitForFunction(async () => (await (await fetch("/api/push", { headers: { Authorization: `Bearer ${localStorage.getItem("phrolova.phone.token")}` } })).json()).kinds.chat === false, null, {
         timeout: 5000
     });
@@ -330,23 +342,26 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         pushed.length === 2 && shareMsg?.kind === "share" && shareMsg.body === "今天看到一首很安静的曲子。\nexample.org",
         `a link she shares is pushed with its site; a bedtime to confirm on the Mac is not (${pushed.length}: ${JSON.stringify(shareMsg)})`
     );
-    // the phone shows it: the service worker puts it on the lock screen
+    // the phone shows it: the service worker puts it on the lock screen (headless Chromium may not show
+    // notifications at all, so what the worker asks to show is recorded instead)
     const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker", { timeout: 10_000 }));
     await worker.evaluate((data) => {
+        self.__shown = [];
+        self.registration.showNotification = async (title, options) => void self.__shown.push({ title, ...options });
         try {
             self.dispatchEvent(new PushEvent("push", { data }));
         } catch {
-            // waitUntil on a made-up event may throw; the notification is shown all the same
+            // waitUntil on a made-up event may throw; the notification is asked for all the same
         }
     }, JSON.stringify({ kind: "reminder", title: "弗洛洛 · 提醒", body: "该给妈妈打电话了。", tag: "reminder-1" }));
     let shown = [];
     for (let i = 0; i < 30 && !shown.length; i++) {
         await sleep(100);
-        shown = await phone.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => ({ title: n.title, body: n.body, tag: n.tag })));
+        shown = await worker.evaluate(() => self.__shown.map((n) => ({ title: n.title, body: n.body, tag: n.tag, icon: n.icon })));
     }
     check(
-        shown.length === 1 && shown[0].title === "弗洛洛 · 提醒" && shown[0].body === "该给妈妈打电话了。" && shown[0].tag === "reminder-1",
-        `the phone shows a pushed message as a notification (${JSON.stringify(shown)})`
+        shown.length === 1 && shown[0].title === "弗洛洛 · 提醒" && shown[0].body === "该给妈妈打电话了。" && shown[0].tag === "reminder-1" && /icon-192\.png$/.test(shown[0].icon ?? ""),
+        `the phone shows a pushed message as a notification, with her picture (${JSON.stringify(shown)})`
     );
     // back in front: no more notifications; bedtime's 「再给我 15 分钟」 is on the page
     await phone.evaluate(() =>
@@ -360,10 +375,15 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await phone.waitForFunction(() => [...document.querySelectorAll("#log .event.notice")].some((e) => e.textContent.includes("十二点半") && e.querySelector("button")), null, { timeout: 5000 });
     await sleep(800);
     check(pushed.length === 2, `with the page in front again, bedtime shows there and is not pushed (${pushed.length})`);
+    check(
+        !(await phone.evaluate(() => [...document.querySelectorAll("#log .event.notice")].some((e) => e.textContent.includes("点这里确认")))),
+        "a bedtime she suggested, to confirm on the Mac, isn't shown on the phone"
+    );
+    await phone.waitForSelector("#toast", { state: "hidden", timeout: 6000 });
+    await shot(phone, "notice");
     await phone.locator("#log .event.notice button").last().click();
     await phone.waitForFunction(() => /再给你 15 分钟|不能再推迟/.test(document.getElementById("toast").textContent), null, { timeout: 5000 });
     check(true, `「再给我 15 分钟」 on the phone asks the Mac (${await phone.locator("#toast").textContent()})`);
-    await shot(phone, "notice");
     await hooks("h.phone.setAway(null)");
     pushServer.close();
 
@@ -510,6 +530,21 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     // ---- a video call: the Mac draws her in a window nobody sees and streams it; the phone shows it and talks ----
     await phone.waitForSelector("#call-btn:not([hidden])", { timeout: 10_000 });
     check(true, "the chat's header has a video call button (the Mac has a model to draw)");
+    const phoneStatus = await phone.evaluate(async () => (await fetch("/api/status", { headers: { Authorization: `Bearer ${localStorage.getItem("phrolova.phone.token")}` } })).json());
+    check(phoneStatus.callHome === "书房", `the phone knows which room of her home a call shows behind her (${phoneStatus.callHome})`);
+    // the top-left corner of the picture the Mac sends (her head is in the middle): the room's warm picture, or the
+    // night's blue-violet gradient
+    const macCorner = () =>
+        run.app.evaluate(async ({ BrowserWindow }) => {
+            const w = BrowserWindow.getAllWindows().find((x) => x.getTitle() === "视频通话 · 弗洛洛");
+            return w
+                ? await w.webContents.executeJavaScript(
+                      `(() => { const o = window.__phrolovaCall?.out; if (!o) return null; const d = o.getContext("2d").getImageData(4, 4, 24, 24).data; let r = 0, g = 0, b = 0; for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; } const n = d.length / 4; return [r / n, g / n, b / n].map(Math.round); })()`
+                  )
+                : null;
+        });
+    const warm = (c) => !!c && c[0] > c[2] + 4;
+    const cool = (c) => !!c && c[2] > c[0] + 4;
     const petBefore = await hooks("return h.state()");
     await hooks("h.chat.script(a)", ["〔微笑〕嗯，看得到你那边很安静。〔平静〕我在。"]);
     await phone.locator("#call-btn").click();
@@ -523,6 +558,11 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     }
     check(cs.drawn >= 3, `her picture arrives and is drawn on the phone (${cs.codec}, ${cs.video} pictures in, ${cs.drawn} drawn)`);
     check(cs.offered.includes(cs.codec), `the Mac picked a format this phone can show (${cs.codec} of ${cs.offered.join(", ")})`);
+    const homeCorner = await macCorner();
+    check(
+        warm(homeCorner) && (await phone.evaluate(() => window.__phoneCall.bg)) === "home",
+        `she calls from her home: the room's picture is behind her, blurred (corner rgb ${homeCorner}; the phone has ${await phone.evaluate(() => window.__phoneCall.bg)})`
+    );
     // the picture is the phone's screen shape at its own sharpness (390×844 points, 2 pixels a point), drawn 1:1
     const canvasSize = await phone.evaluate(() => `${document.getElementById("call-video").width}×${document.getElementById("call-video").height}`);
     check(cs.size === "768×1680" && canvasSize === cs.size, `the picture is as sharp as the phone's screen, and its shape (${cs.size}, canvas ${canvasSize})`);
@@ -601,8 +641,27 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await phone.locator("#call-near").click();
     check((await phone.evaluate(() => localStorage.getItem("phrolova.phone.callDistance"))) === "0", "and round again to 近, kept for the next call");
     await phone.locator("#call-bg").click();
-    await sleep(1500);
+    const bgToast = await phone.locator("#call-toast").textContent();
+    let nightCorner = await macCorner();
+    for (let i = 0; i < 20 && !cool(nightCorner); i++) {
+        await sleep(250);
+        nightCorner = await macCorner();
+    }
+    check(cool(nightCorner) && bgToast === "背景：夜色", `背景 switches from her home to the night (${bgToast}; corner rgb ${nightCorner})`);
+    await sleep(1000);
     await shot(phone, "call-background");
+    // round through the others and back to her home
+    for (let i = 0; i < 4; i++) await phone.locator("#call-bg").click();
+    const homeToast = await phone.locator("#call-toast").textContent();
+    let backCorner = await macCorner();
+    for (let i = 0; i < 20 && !warm(backCorner); i++) {
+        await sleep(250);
+        backCorner = await macCorner();
+    }
+    check(
+        warm(backCorner) && homeToast === "背景：她的家（书房）" && (await phone.evaluate(() => localStorage.getItem("phrolova.phone.callBg"))) === "home",
+        `and round again to her home, named by its room, kept for the next call (${homeToast}; corner rgb ${backCorner})`
+    );
     await phone.locator("#call-cc").click();
     check(await phone.locator("#call").evaluate((el) => el.classList.contains("no-captions")), "字幕 turns the captions off");
     await phone.locator("#call-cc").click();

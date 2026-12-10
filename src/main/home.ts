@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import { type CallHome, callHomeOf } from "../shared/callHome";
 import type { TogetherKind } from "../shared/chat";
 import type { AppConfig } from "../shared/config";
 import {
@@ -235,6 +236,23 @@ export function readStudy(room: string): { scene: StudyScene | null; error: stri
 }
 
 const isStudy = (room: RoomEntry | null): boolean => !!room && STUDY_FILE.test(room.path);
+
+/**
+ * Her home behind her in a video call (「她的家」): the room she is in when it is one to call from (her study,
+ * bedroom or roof terrace, rendered), else the first such room; through the camera you last used there
+ */
+export function callHomeFor(h: HomeSettings): CallHome | null {
+    const current = h.rooms.find((r) => r.path === h.currentRoom) ?? null;
+    for (const room of [...(current ? [current] : []), ...h.rooms.filter((r) => r !== current)]) {
+        if (!isStudy(room)) continue;
+        const { scene } = readStudy(room.path);
+        if (!scene) continue;
+        const prefs = readStudyPrefs(room.path);
+        const found = callHomeOf(scene, dirname(room.path), prefs.view, prefs.place);
+        if (found) return found;
+    }
+    return null;
+}
 
 function writeLayout(layout: RoomLayout): void {
     const file = layoutFile(layout.room);
