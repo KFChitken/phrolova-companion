@@ -1,0 +1,690 @@
+// Her pre-made lines: short reactions (a poke on her head, being carried, hidden, called back…) written ahead of
+// time and voiced once on the Mac, so they play at once, cost nothing and never repeat too soon.
+//
+// Choosing a line is two steps (the design doc's table 「每种情况会有什么情感」):
+//   1. What is going on decides which row of the table applies, and that is fixed: she is angry or down, you have
+//      been poking her again and again, how close you two are, what she is busy with. Angry, she never teases.
+//   2. Within that row a feeling is drawn by its share (so the same thing gets a different answer each time), and
+//      then a line with that feeling: lines not said yet in this round first, never one of the last 20 said.
+// Plain data and pure functions, shared by the main process (which chooses) and the tests.
+import type { Action, Emotion } from "./chat.ts";
+import type { SpokenUnit, Viseme } from "./voice.ts";
+
+/** What she shows: one of the 8 voices, or teasing / a little flirting (voiced with the smile or shy clip) */
+export type Feel = Emotion | "调侃" | "暧昧";
+/** Only a face and a small movement, no words */
+export const SILENT = "不出声";
+export type Choice = Feel | typeof SILENT;
+export type Weights = Partial<Record<Choice, number>>;
+
+/** How close you two are, as she judges it herself when she reorganises her memory */
+export type RelStage = "初识" | "熟悉" | "亲近" | "很亲近";
+export const REL_STAGES: RelStage[] = ["初识", "熟悉", "亲近", "很亲近"];
+export const isRelStage = (v: unknown): v is RelStage => typeof v === "string" && (REL_STAGES as string[]).includes(v);
+
+export type PresetPlace = "pet" | "home" | "study";
+
+/** Where on her a click landed (see shared/touchZone.ts) */
+export type TouchZone = "head" | "face" | "headpiece" | "shoulder" | "hand" | "waist" | "leg" | "hem" | "held" | "sensitive" | "any";
+export type HeldItem = "baton" | "book" | "cup";
+export type DragZone = "lift" | "shake" | "drop" | "on_window" | "window_gone" | "spin";
+export type FocusEvent = "focus_start" | "focus_end" | "focus_stop" | "focus_done_open" | "break_end";
+
+/** One written line, as in src/main/presets/lines-*.json */
+export interface PresetLine {
+    id: string;
+    cat: string;
+    zone: string;
+    /** The earliest stage she says it at ("初识" lines only while you are still strangers); any = always */
+    stage: RelStage | "any";
+    /** The mood row it belongs to; any = the ordinary rows */
+    mood: "any" | "生气" | "低落" | "忙";
+    feel: Feel;
+    /** Which reference clip voices it (and her face while she says it) */
+    emotion: Emotion;
+    text: string;
+    /** The audio file's name under userData/voice/presets (without .flac); same emotion and text share one */
+    audio: string;
+    place: PresetPlace;
+    /** One mouth-shape code per character (tools/presets/build_catalog.py) */
+    mouth: string;
+    action?: Action;
+    /** Poking again and again: the step it belongs to (2, 5, 8) */
+    level?: number;
+    /** She turns away and ignores you for a while after it */
+    turnAway?: boolean;
+    item?: HeldItem;
+    /** Being held down (not just looked at) */
+    press?: boolean;
+    /** One of the lines the app had before the library */
+    legacy?: boolean;
+}
+
+/** What just happened (sent by the window she is in) */
+export type Happening =
+    | { kind: "poke"; zone: TouchZone; item?: HeldItem }
+    | { kind: "press" }
+    | { kind: "stare" }
+    | { kind: "drag"; zone: DragZone }
+    | { kind: "hide" }
+    | { kind: "show"; awayMs: number }
+    | { kind: "outfit" }
+    | { kind: "greet" }
+    | { kind: "arrive" }
+    | { kind: "leave" }
+    | { kind: "unreachable" }
+    | { kind: "focus"; event: FocusEvent };
+
+export interface ReactRequest {
+    place: PresetPlace;
+    what: Happening;
+    /** She is busy (writing a score, reading, focus time): pokes get the 「她正忙」 row */
+    busy?: boolean;
+}
+
+/** What she does about it */
+export type Reaction =
+    /** She has turned away from you: nothing at all */
+    | { kind: "ignored" }
+    /** A face and a small movement only (maybe a soft "……" in the bubble) */
+    | { kind: "silent"; face: Emotion; action: Action | null; dots: boolean; smile: boolean; turnAwayMs?: number }
+    | {
+          kind: "line";
+          id: string;
+          text: string;
+          emotion: Emotion;
+          feel: Feel;
+          action: Action | null;
+          mouth: string;
+          /** The recorded file to play (null: not made yet, or it came out wrong: say it live, or show it) */
+          audio: string | null;
+          /** false: the bubble only (her voice is off, a meeting is on) */
+          sound: boolean;
+          /** The little smile and head tilt of being poked */
+          smile: boolean;
+          turnAwayMs?: number;
+          /** Tell the app when the line is over: she may add a word of her own (a live reply) */
+          followUp: boolean;
+      };
+
+// ---------- the table: which feelings, how often ----------
+
+/**
+ * The design doc's table 「每种情况会有什么情感（大约比例）」, as she feels in an ordinary mood. Rows marked
+ * "(app)" are not in the doc: they cover the few situations the doc's table folds into another row.
+ * Shares need not add up to 100: they are relative. Overridable from userData/voice/presets/feelings.json.
+ */
+export const FEEL_TABLE: Record<string, Weights> = {
+    "poke.初识": { 不悦: 25, 平静: 20, 惊讶: 15, 思考: 10, 微笑: 5, 不出声: 25 },
+    "poke.熟悉": { 微笑: 20, 平静: 15, 调侃: 15, 害羞: 10, 不悦: 10, 轻笑: 5, 思考: 5, 不出声: 20 },
+    "poke.亲近": { 微笑: 20, 害羞: 15, 调侃: 15, 暧昧: 10, 轻笑: 10, 平静: 10, 不悦: 5, 不出声: 15 },
+    "sensitive.初识": { 不悦: 55, 惊讶: 35, 不出声: 10 },
+    "sensitive.熟悉": { 不悦: 35, 害羞: 30, 惊讶: 15, 调侃: 15, 不出声: 5 },
+    "sensitive.亲近": { 害羞: 30, 调侃: 25, 暧昧: 20, 不悦: 20, 轻笑: 5 },
+    /** Again within a few minutes: no teasing, no flirting */
+    sensitive_again: { 不悦: 90, 惊讶: 10 },
+    /** The third time: she turns away */
+    sensitive_third: { 不悦: 100 },
+    /** Angry or down, a touch there is simply unwelcome */
+    "sensitive.mood": { 不悦: 70, 不出声: 30 },
+    "poke_repeat.2": { 不悦: 40, 平静: 30, 调侃: 20, 思考: 10 },
+    "poke_repeat.5": { 不悦: 80, 调侃: 20 },
+    "poke_repeat.8": { 不悦: 100 },
+    "mood.生气": { 不悦: 70, 不出声: 30 },
+    "mood.低落": { 哀伤: 40, 平静: 30, 不出声: 30 },
+    "mood.忙": { 平静: 40, 不悦: 25, 思考: 15, 不出声: 20 },
+    hold: { 思考: 30, 害羞: 25, 不悦: 20, 调侃: 15, 暧昧: 10 },
+    "drag.lift": { 惊讶: 35, 不悦: 25, 平静: 20, 调侃: 10, 不出声: 10 },
+    "drag.shake": { 惊讶: 50, 不悦: 50 },
+    "drag.drop": { 平静: 30, 思考: 25, 不悦: 15, 调侃: 15, 不出声: 15 },
+    "drag.on_window": { 平静: 30, 思考: 25, 不悦: 15, 调侃: 15, 不出声: 15 },
+    /** (app) the window she stood on went away */
+    "drag.window_gone": { 惊讶: 50, 不悦: 40, 不出声: 10 },
+    "drag.spin": { 惊讶: 40, 不悦: 40, 轻笑: 20 },
+    hide: { 平静: 60, 思考: 20, 调侃: 10, 哀伤: 10 },
+    show: { 平静: 40, 微笑: 25, 调侃: 15, 哀伤: 10, 惊讶: 10 },
+    outfit: { 思考: 30, 微笑: 25, 害羞: 20, 调侃: 15, 惊讶: 10 },
+    greet: { 平静: 45, 微笑: 30, 调侃: 15, 不出声: 10 },
+    focus_start: { 平静: 70, 微笑: 30 },
+    focus_end: { 微笑: 50, 平静: 50 },
+    /** (app) you ended focus time that counted up: done, not given up */
+    focus_done_open: { 微笑: 50, 平静: 50 },
+    focus_stop: { 平静: 50, 思考: 30, 不悦: 20 },
+    break_end: { 平静: 60, 调侃: 20, 不悦: 20 },
+    arrive: { 平静: 50, 微笑: 40, 惊讶: 10 },
+    leave: { 平静: 60, 哀伤: 25, 微笑: 15 },
+    /** (app) she can't walk there */
+    unreachable: { 平静: 100 }
+};
+
+/** 部位微调: a pat on the head and holding hands are more often shy or smiling; a poke on the cheek more often not welcome */
+const ZONE_TILT: Partial<Record<TouchZone, Partial<Record<Choice, number>>>> = {
+    head: { 害羞: 1.6, 微笑: 1.4 },
+    hand: { 害羞: 1.6, 微笑: 1.4 },
+    face: { 不悦: 1.8 },
+    held: { 思考: 1.8, 不悦: 1.5 }
+};
+
+const TOUCH_KINDS = new Set(["poke", "press", "stare"]);
+const WARM_FEELS: Choice[] = ["微笑", "调侃", "轻笑"];
+const CLOSE_FEELS: Choice[] = ["调侃", "暧昧", "微笑", "轻笑", "害羞"];
+
+// ---------- poking again and again, and the places not to touch ----------
+
+/** Pokes this close together are one run */
+export const REPEAT_GAP_MS = 10_000;
+/** A second touch where she said not to within this long counts as again */
+export const SENSITIVE_WINDOW_MS = 3 * 60_000;
+/** How long she keeps her back turned */
+export const TURN_AWAY_REPEAT_MS: [number, number] = [30_000, 45_000];
+export const TURN_AWAY_SENSITIVE_MS: [number, number] = [60_000, 120_000];
+
+/** What a touch amounts to, once the ones just before it are counted */
+export interface TouchStep {
+    cat: "poke" | "poke_repeat" | "sensitive" | "sensitive_again" | "sensitive_third";
+    /** poke_repeat: 2 (the 2nd to 4th), 5 (5th to 7th), 8 */
+    level?: 2 | 5 | 8;
+    /** Say something (in a run she only speaks on the 2nd, 3rd, 5th and 8th poke; in between just a face) */
+    speak: boolean;
+    /** She turns away for this long */
+    turnAwayMs?: number;
+}
+
+/** Counts pokes in a run and touches where she said not to, and keeps her back turned when it comes to that */
+export class TouchTracker {
+    private streak = 0;
+    private lastPoke = -Infinity;
+    private sensitive = 0;
+    private lastSensitive = -Infinity;
+    private awayUntil = -Infinity;
+
+    /** `mild`: her temper is 温和: a long run of pokes doesn't make her turn away (the places not to touch still do) */
+    touch(zone: TouchZone, now: number, rand: () => number = Math.random, mild = false): TouchStep | "ignored" {
+        if (now < this.awayUntil) return "ignored";
+        const between = (r: [number, number]): number => Math.round(r[0] + (r[1] - r[0]) * rand());
+        if (zone === "sensitive") {
+            if (now - this.lastSensitive > SENSITIVE_WINDOW_MS) this.sensitive = 0;
+            this.lastSensitive = now;
+            this.sensitive++;
+            if (this.sensitive === 1) return { cat: "sensitive", speak: true };
+            if (this.sensitive === 2) return { cat: "sensitive_again", speak: true };
+            const ms = between(TURN_AWAY_SENSITIVE_MS);
+            this.awayUntil = now + ms;
+            this.streak = 0;
+            return { cat: "sensitive_third", speak: true, turnAwayMs: ms };
+        }
+        this.streak = now - this.lastPoke <= REPEAT_GAP_MS ? this.streak + 1 : 1;
+        this.lastPoke = now;
+        const n = this.streak;
+        if (n === 1) return { cat: "poke", speak: true };
+        if (n < 5) return { cat: "poke_repeat", level: 2, speak: n <= 3 };
+        if (n < 8) return { cat: "poke_repeat", level: 5, speak: n === 5 };
+        this.streak = 0;
+        if (mild) return { cat: "poke_repeat", level: 5, speak: true };
+        const ms = between(TURN_AWAY_REPEAT_MS);
+        this.awayUntil = now + ms;
+        return { cat: "poke_repeat", level: 8, speak: true, turnAwayMs: ms };
+    }
+
+    /** She has her back turned until then (epoch ms), or null */
+    turnedAwayUntil(now: number): number | null {
+        return now < this.awayUntil ? this.awayUntil : null;
+    }
+
+    /** Within the last few minutes she said not to touch there: no teasing for now */
+    warned(now: number): boolean {
+        return this.sensitive >= 2 && now - this.lastSensitive <= SENSITIVE_WINDOW_MS;
+    }
+}
+
+// ---------- choosing ----------
+
+export interface MoodNow {
+    tone: "cold" | "low" | "warm" | "calm";
+    strength: number;
+}
+
+export interface PickContext {
+    place: PresetPlace;
+    stage: RelStage;
+    mood: MoodNow | null;
+    /** 「她的脾气」 吐槽: gradual = teasing opens up as you get closer; open = from the start */
+    teasing: "gradual" | "open";
+    busy: boolean;
+}
+
+/** What to choose a line for: the situation after counting (a poke may have become the 5th in a run) */
+export interface Need {
+    cat: string;
+    zone: string;
+    level?: number;
+    item?: HeldItem;
+    press?: boolean;
+    /** Poking, holding, staring: her mood rows apply in full */
+    touch: boolean;
+}
+
+const stageRank = (s: RelStage): number => REL_STAGES.indexOf(s);
+
+/** The table's row for a need, with her mood and how close you are applied; also which mood's lines to use */
+export function rowFor(need: Need, ctx: PickContext, table: Record<string, Weights> = FEEL_TABLE, warned = false): { key: string; weights: Weights; lines: PresetLine["mood"] } {
+    const strong = ctx.mood && ctx.mood.strength >= 2 ? ctx.mood.tone : null;
+    const stage = ctx.stage === "很亲近" ? "亲近" : ctx.stage;
+    let key: string;
+    let lines: PresetLine["mood"] = "any";
+    if (need.cat === "poke" || need.cat === "press" || need.cat === "stare") {
+        if (strong === "cold") (key = "mood.生气"), (lines = "生气");
+        else if (strong === "low") (key = "mood.低落"), (lines = "低落");
+        else if (ctx.busy && need.cat === "poke") (key = "mood.忙"), (lines = "忙");
+        else key = need.cat === "poke" ? `poke.${stage}` : "hold";
+    } else if (need.cat === "sensitive") {
+        key = strong === "cold" || strong === "low" ? "sensitive.mood" : warned ? "sensitive_again" : `sensitive.${stage}`;
+    } else if (need.cat === "poke_repeat") {
+        key = `poke_repeat.${need.level ?? 2}`;
+    } else if (need.cat === "drag") {
+        key = `drag.${need.zone}`;
+    } else key = need.cat;
+    const base = table[key] ?? FEEL_TABLE[key] ?? { 平静: 1 };
+    const w: Weights = { ...base };
+    const scale = (c: Choice, k: number): void => {
+        if (w[c] !== undefined) w[c] = w[c]! * k;
+    };
+    // the mood rows already are what she feels; the ordinary rows lean with a lighter mood, or a non-touch situation
+    if (!key.startsWith("mood.") && key !== "sensitive.mood") {
+        const tone = ctx.mood && ctx.mood.strength >= 1 ? ctx.mood.tone : null;
+        if (tone === "warm") for (const c of WARM_FEELS) scale(c, 1.5);
+        if (tone === "cold") {
+            // put out, she never teases or flirts (and angry, she isn't sweet either)
+            for (const c of strong ? CLOSE_FEELS : (["调侃", "暧昧"] as Choice[])) w[c] = 0;
+            scale("不悦", strong ? 2 : 1.5);
+        }
+        if (tone === "low") {
+            for (const c of ["调侃", "暧昧"] as Choice[]) w[c] = 0;
+            scale("哀伤", 2);
+            scale("微笑", 0.5);
+        }
+    }
+    if (need.cat === "poke") {
+        const tilt = ZONE_TILT[need.zone as TouchZone];
+        if (tilt) for (const [c, k] of Object.entries(tilt) as [Choice, number][]) scale(c, k);
+    }
+    // teasing from the start: strangers may get a teasing word too
+    if (ctx.teasing === "open" && stage === "初识" && (key === "poke.初识" || key === "drag.lift" || key === "hide" || key === "show") && !(ctx.mood?.tone === "cold" || ctx.mood?.tone === "low")) {
+        w["调侃"] = Math.max(w["调侃"] ?? 0, 10);
+    }
+    return { key, weights: w, lines };
+}
+
+/** Whether she says a line at this stage ("初识" lines only while strangers; later ones from their stage on) */
+export function stageAllows(line: PresetLine, stage: RelStage, teasing: "gradual" | "open"): boolean {
+    if (line.stage === "any") return true;
+    if (line.stage === "初识") return stage === "初识";
+    // teasing from the start: the teasing lines are there from the start
+    if (teasing === "open" && line.feel === "调侃") return true;
+    return stageRank(stage) >= stageRank(line.stage);
+}
+
+/** Lines that fit the need (any feeling); the place's and the zone's own lines are weighted up */
+export function candidates(all: readonly PresetLine[], need: Need, ctx: PickContext, moodLines: PresetLine["mood"]): { line: PresetLine; weight: number }[] {
+    const out: { line: PresetLine; weight: number }[] = [];
+    const pokeLike = need.cat === "poke" || need.cat === "sensitive" || need.cat === "sensitive_again" || need.cat === "sensitive_third" || need.cat === "poke_repeat" || need.cat === "hold";
+    for (const line of all) {
+        // the touch lines are her own wherever she is; the rest belong to where they were written for
+        if (line.place !== ctx.place && !(pokeLike && line.place === "pet")) continue;
+        if (!stageAllows(line, ctx.stage, ctx.teasing)) continue;
+        let weight = 1;
+        if (line.place !== "pet" && line.place === ctx.place) weight *= 3;
+        switch (need.cat) {
+            case "poke":
+                if (line.cat !== "poke") continue;
+                if (need.zone === "held") {
+                    if (line.zone !== "held" || (line.item && line.item !== need.item)) continue;
+                    if (line.item) weight *= 3;
+                } else if (line.zone === need.zone && need.zone !== "any") weight *= 3;
+                else if (line.zone !== "any") continue;
+                break;
+            case "poke_repeat":
+                if (line.cat !== "poke_repeat" || (line.level ?? 2) !== (need.level ?? 2)) continue;
+                break;
+            case "hold":
+                if (line.cat !== "hold" || !!line.press !== !!need.press) continue;
+                break;
+            case "drag":
+                if (line.cat !== "drag") continue;
+                if (line.zone === need.zone) weight *= need.zone === "on_window" ? 3 : 1;
+                else if (!(need.zone === "on_window" && line.zone === "drop")) continue;
+                break;
+            case "show":
+                if (line.cat !== "show") continue;
+                if (line.zone === need.zone) weight *= 2;
+                else if (line.zone !== "any") continue;
+                break;
+            default:
+                if (line.cat !== need.cat) continue;
+        }
+        // the mood rows have their own lines; the ordinary rows only the ordinary ones
+        if (moodLines === "any" ? line.mood !== "any" : line.mood !== moodLines) continue;
+        out.push({ line, weight });
+    }
+    // a mood with no lines of its own for this (dragged while angry): the ordinary lines, with the mood's leaning
+    if (!out.length && moodLines !== "any") return candidates(all, need, ctx, "any");
+    return out;
+}
+
+/** How often each line has been said, and the last 20 said (by their audio, so a shared clip counts once) */
+export interface PlayMemory {
+    plays: Record<string, number>;
+    recent: string[];
+}
+export const RECENT = 20;
+
+/**
+ * Picks a feeling by the row's shares (feelings with no line here drop out; the share of saying nothing stays as it
+ * is), then a line with it: not one of the last 20, the least said in this round first.
+ */
+export function pick(
+    all: readonly PresetLine[],
+    need: Need,
+    ctx: PickContext,
+    memory: PlayMemory,
+    rand: () => number = Math.random,
+    table: Record<string, Weights> = FEEL_TABLE,
+    warned = false
+): { line: PresetLine; row: string } | { silent: Emotion; row: string } | null {
+    const row = rowFor(need, ctx, table, warned);
+    const pool = candidates(all, need, ctx, row.lines);
+    const byFeel = new Map<Choice, { line: PresetLine; weight: number }[]>();
+    for (const c of pool) {
+        const list = byFeel.get(c.line.feel) ?? [];
+        list.push(c);
+        byFeel.set(c.line.feel, list);
+    }
+    const total = Object.values(row.weights).reduce((a, b) => a + (b ?? 0), 0);
+    const silentShare = total > 0 ? (row.weights[SILENT] ?? 0) / total : 0;
+    let feels = (Object.entries(row.weights) as [Choice, number][]).filter(([c, w]) => c !== SILENT && w > 0 && byFeel.has(c));
+    // a feeling whose every line was said lately sits this one out, so the last 20 never come round again
+    const recent = new Set(memory.recent);
+    const unsaid = feels.filter(([c]) => byFeel.get(c)!.some((x) => !recent.has(x.line.audio)));
+    if (unsaid.length) feels = unsaid;
+    const face = (): Emotion => {
+        // a face for saying nothing: the row's strongest feeling, as a face
+        const top = (Object.entries(row.weights) as [Choice, number][]).filter(([c, w]) => c !== SILENT && w > 0).sort((a, b) => b[1] - a[1])[0]?.[0];
+        return faceOf(top ?? "平静");
+    };
+    if (!feels.length) {
+        // none of the row's feelings has a line here: say nothing if the row allows it, else whatever fits
+        if (silentShare > 0) return { silent: face(), row: row.key };
+        return pool.length ? { line: chooseLine(pool, memory, rand), row: row.key } : null;
+    }
+    if (rand() < silentShare) return { silent: face(), row: row.key };
+    const sum = feels.reduce((a, [, w]) => a + w, 0);
+    let r = rand() * sum;
+    let feel = feels[feels.length - 1]![0];
+    for (const [c, w] of feels) {
+        if ((r -= w) < 0) {
+            feel = c;
+            break;
+        }
+    }
+    return { line: chooseLine(byFeel.get(feel)!, memory, rand), row: row.key };
+}
+
+/** Not one of the last 20 said (unless every one is), then the least said, then by weight */
+export function chooseLine(list: readonly { line: PresetLine; weight: number }[], memory: PlayMemory, rand: () => number = Math.random): PresetLine {
+    const recent = new Map(memory.recent.map((a, i) => [a, i]));
+    let fresh = list.filter((c) => !recent.has(c.line.audio));
+    if (!fresh.length) {
+        // all said lately: the one said longest ago
+        const oldest = Math.min(...list.map((c) => recent.get(c.line.audio) ?? -1));
+        fresh = list.filter((c) => (recent.get(c.line.audio) ?? -1) === oldest);
+    }
+    const least = Math.min(...fresh.map((c) => memory.plays[c.line.id] ?? 0));
+    const round = fresh.filter((c) => (memory.plays[c.line.id] ?? 0) === least);
+    const sum = round.reduce((a, c) => a + c.weight, 0);
+    let r = rand() * sum;
+    for (const c of round) if ((r -= c.weight) < 0) return c.line;
+    return round[round.length - 1]!.line;
+}
+
+/** Remember that a line was said */
+export function notePlayed(memory: PlayMemory, line: PresetLine): void {
+    memory.plays[line.id] = (memory.plays[line.id] ?? 0) + 1;
+    memory.recent = [...memory.recent.filter((a) => a !== line.audio), line.audio].slice(-RECENT);
+}
+
+/** Her face for a feeling (teasing is a smile, a little flirting is shy) */
+export function faceOf(c: Choice): Emotion {
+    if (c === "调侃") return "微笑";
+    if (c === "暧昧") return "害羞";
+    if (c === SILENT) return "平静";
+    return c;
+}
+
+/** Feelings that come with the little smile and head tilt of being poked */
+export const SMILING: Choice[] = ["微笑", "轻笑", "害羞", "调侃", "暧昧", "平静"];
+
+/** The need for a happening that is not a touch on her */
+export function needFor(what: Exclude<Happening, { kind: "poke" }>): Need {
+    switch (what.kind) {
+        case "press":
+            return { cat: "hold", zone: "any", press: true, touch: true };
+        case "stare":
+            return { cat: "hold", zone: "any", press: false, touch: true };
+        case "drag":
+            return { cat: "drag", zone: what.zone, touch: false };
+        case "show":
+            return { cat: "show", zone: showZone(what.awayMs), touch: false };
+        case "focus":
+            return { cat: what.event, zone: "any", touch: false };
+        default:
+            return { cat: what.kind, zone: "any", touch: false };
+    }
+}
+
+/** Hidden for a few minutes, a few hours, or a day and more */
+export function showZone(awayMs: number): "minutes" | "hours" | "days" {
+    if (awayMs < 60 * 60_000) return "minutes";
+    if (awayMs < 18 * 3600_000) return "hours";
+    return "days";
+}
+
+// ---------- touches today, in words ----------
+
+/** What each kind of touch is called when she is told about it */
+export const TOUCH_WORDS: Record<string, string> = {
+    head: "摸你的头",
+    face: "戳你的脸",
+    headpiece: "碰你的头饰",
+    shoulder: "拍你的肩",
+    hand: "牵你的手",
+    waist: "碰你的腰",
+    leg: "碰你的腿",
+    hem: "拽你的衣摆",
+    held: "碰你手里的东西",
+    sensitive: "碰你不该碰的地方",
+    any: "戳你",
+    press: "按住你不放",
+    stare: "盯着你看",
+    lift: "把你拎起来",
+    shake: "拎着你甩",
+    spin: "把你转得太快",
+    outfit: "给你换衣服",
+    hide: "把你藏起来"
+};
+
+/** Short names for the day's tally (「今天：摸头 12 次、牵手 3 次」) */
+const TALLY_WORDS: Record<string, string> = {
+    head: "摸头",
+    face: "戳脸",
+    headpiece: "碰头饰",
+    shoulder: "拍肩",
+    hand: "牵手",
+    waist: "碰腰",
+    leg: "碰腿",
+    hem: "拽衣摆",
+    held: "碰你手里的东西",
+    sensitive: "碰到不该碰的地方",
+    any: "戳你",
+    press: "按住你",
+    stare: "盯着你看",
+    lift: "把你拎起来",
+    shake: "甩你",
+    spin: "把你转晕",
+    outfit: "给你换衣服",
+    hide: "把你藏起来"
+};
+
+/** 「摸头 12 次、牵手 3 次、碰到不该碰的地方 1 次」, the most first; "" when nothing happened */
+export function tallyText(tally: Record<string, number>): string {
+    return Object.entries(tally)
+        .filter(([k, n]) => n > 0 && TALLY_WORDS[k])
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, n]) => `${TALLY_WORDS[k]} ${n} 次`)
+        .join("、");
+}
+
+// ---------- settings ----------
+
+/** ask = asks once before making lines on its own; idle = when the Mac is plugged in and left alone; manual = only on 「开始」 */
+export type PresetGenerate = "ask" | "idle" | "manual";
+
+export interface PresetSettings {
+    /** She reacts with her pre-made lines; off: only a face and a small movement */
+    enabled: boolean;
+    generate: PresetGenerate;
+    /** Now and then, after a pre-made line, she adds a word of her own (a live reply, a few cents) */
+    followUps: boolean;
+    /** At most this many of those a day (1–20) */
+    followUpsPerDay: number;
+}
+
+export const DEFAULT_PRESETS: PresetSettings = { enabled: true, generate: "ask", followUps: true, followUpsPerDay: 3 };
+
+export function normalizePresets(raw: unknown): PresetSettings {
+    const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    return {
+        enabled: r["enabled"] !== false,
+        generate: r["generate"] === "idle" || r["generate"] === "manual" ? r["generate"] : "ask",
+        followUps: r["followUps"] !== false,
+        followUpsPerDay:
+            typeof r["followUpsPerDay"] === "number" && Number.isFinite(r["followUpsPerDay"]) ? Math.min(20, Math.max(1, Math.round(r["followUpsPerDay"]))) : DEFAULT_PRESETS.followUpsPerDay
+    };
+}
+
+/** Situations the settings list by name, with the categories they cover */
+export const PRESET_GROUPS: { label: string; cats: string[] }[] = [
+    { label: "点她（按部位）", cats: ["poke"] },
+    { label: "不该碰的地方", cats: ["sensitive", "sensitive_again", "sensitive_third"] },
+    { label: "连着点", cats: ["poke_repeat"] },
+    { label: "按住、盯着", cats: ["hold"] },
+    { label: "拖、甩、放下", cats: ["drag"] },
+    { label: "藏起和叫回", cats: ["hide", "show"] },
+    { label: "换衣服", cats: ["outfit"] },
+    { label: "见面、家和书房", cats: ["greet", "arrive", "leave", "unreachable", "focus_start", "focus_end", "focus_stop", "focus_done_open", "break_end"] }
+];
+
+/** The library as the settings window shows it */
+export interface PresetStatus {
+    settings: PresetSettings;
+    /** Lines written */
+    lines: number;
+    /** Distinct recordings they need, how many are on disk and fine, and their size */
+    clips: number;
+    ready: number;
+    /** You said these came out wrong (「刚才那句没念好」): not said until made again */
+    failed: number;
+    bytes: number;
+    groups: { label: string; lines: number; ready: number }[];
+    /** How close she thinks you are (null: she hasn't said yet) */
+    stage: RelStage | null;
+    making: {
+        /** running = making one now; waiting = would, once the Mac is plugged in and left alone; off = not now */
+        state: "running" | "waiting" | "off";
+        /** Why it waits or doesn't run, in words */
+        why: string;
+        /** Recordings still to make in this go, and done in it */
+        left: number;
+        done: number;
+        current: string | null;
+    };
+    folder: string;
+}
+
+// ---------- lips and the bubble for a recording ----------
+
+const VISEMES: Record<string, Viseme> = { a: "a", i: "i", u: "u", e: "e", o: "o", n: "n" };
+
+/**
+ * Timing for each character of a recorded line, from the recording itself: the characters are spread evenly over
+ * the parts of it that have sound (pauses at commas and 「……」 stay closed), each with the mouth shape it was written
+ * with. Good enough for a short line, and it needs no voice model running.
+ */
+export function presetUnits(text: string, mouth: string, samples: Float32Array, sampleRate: number): SpokenUnit[] {
+    const chars = Array.from(text);
+    const codes = Array.from(mouth);
+    const sayable = (i: number): boolean => (codes.length === chars.length ? codes[i] !== "-" : /[\p{L}\p{N}]/u.test(chars[i]!));
+    const idx: number[] = [];
+    chars.forEach((_c, i) => {
+        if (sayable(i)) idx.push(i);
+    });
+    const frame = Math.max(1, Math.round(sampleRate * 0.02));
+    const n = Math.floor(samples.length / frame);
+    const rms = new Float32Array(n);
+    let peak = 0;
+    for (let f = 0; f < n; f++) {
+        let s = 0;
+        for (let k = f * frame; k < (f + 1) * frame; k++) s += samples[k]! * samples[k]!;
+        rms[f] = Math.sqrt(s / frame);
+        peak = Math.max(peak, rms[f]!);
+    }
+    const seconds = samples.length / sampleRate;
+    // the parts with sound: louder than a tenth of the peak, gaps under 0.12 s bridged
+    const threshold = Math.max(0.008, peak * 0.1);
+    let spans: [number, number][] = [];
+    for (let f = 0; f < n; f++) {
+        if (rms[f]! < threshold) continue;
+        const last = spans[spans.length - 1];
+        if (last && f - last[1] <= 6) last[1] = f + 1;
+        else spans.push([f, f + 1]);
+    }
+    spans = spans.filter((s) => s[1] - s[0] >= 3);
+    const toSec = (f: number): number => f * frame / sampleRate;
+    let voiced = spans.map(([a, b]) => [toSec(a), toSec(b)] as [number, number]);
+    if (!voiced.length) voiced = [[0, seconds]];
+    const total = voiced.reduce((a, [s, e]) => a + (e - s), 0);
+    // stream time at a point `x` (0..total) along the sounding parts
+    const at = (x: number): number => {
+        for (const [s, e] of voiced) {
+            if (x < e - s - 1e-9) return s + x;
+            x -= e - s;
+        }
+        return voiced[voiced.length - 1]![1];
+    };
+    // string offsets (a character can be two UTF-16 units)
+    const offsets: number[] = [];
+    let o = 0;
+    for (const c of chars) {
+        offsets.push(o);
+        o += c.length;
+    }
+    const units: SpokenUnit[] = [];
+    const step = idx.length ? total / idx.length : 0;
+    idx.forEach((ci, k) => {
+        const code = codes.length === chars.length ? codes[ci]! : "a";
+        const start = at(k * step);
+        let end = at((k + 1) * step);
+        // a character never spans a pause: it ends where its sounding part ends
+        for (const [s, e] of voiced) if (start >= s && start < e) end = Math.min(end, e);
+        units.push({
+            seq: k,
+            index: offsets[ci]!,
+            endIndex: offsets[ci]! + chars[ci]!.length,
+            text: chars[ci]!,
+            start,
+            end: Math.max(end, start + 0.01),
+            viseme: VISEMES[code.toLowerCase()] ?? null,
+            closeFirst: code !== code.toLowerCase()
+        });
+    });
+    return units;
+}

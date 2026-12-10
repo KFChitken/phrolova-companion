@@ -16,7 +16,8 @@ import type { Her } from "./her";
 export interface PointerHandlers {
     clickPoint(p: ResolvedPoint): void;
     clickFloor(pos: Vec3): void;
-    clickHer(): void;
+    /** A click on her, at x, y (CSS pixels on the canvas) */
+    clickHer(x: number, y: number): void;
     doubleClickHer(): void;
     /** Any input: resets the "no input for a while" timer */
     activity(): void;
@@ -176,7 +177,7 @@ export function setupPointer(
             } else {
                 clickTimer = window.setTimeout(() => {
                     clickTimer = undefined;
-                    opts.handlers.clickHer();
+                    opts.handlers.clickHer(p.x, p.y);
                 }, 250);
             }
             return;

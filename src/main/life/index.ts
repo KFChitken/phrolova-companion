@@ -11,7 +11,7 @@ import { BrowserWindow, globalShortcut, ipcMain, type MenuItemConstructorOptions
 import type { ComputerStatus } from "../../shared/actions";
 import { type ChatEvent, type ChatSettings, claudeAllowed, noteModel, type TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
-import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
+import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, type MoodView, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
 import type { MemoryStore } from "../chat/memory";
 import type { ProactiveCue } from "../chat/prompt";
 import { type ActReply, type ChatProvider, FakeProvider } from "../chat/provider";
@@ -106,6 +106,10 @@ export interface LifeFeature {
     signature: () => string | null;
     /** Her mood in a line, for reorganising her memory */
     moodText: () => string;
+    /** Her mood now (null: an ordinary mood), for choosing her pre-made lines */
+    mood: () => MoodView | null;
+    /** Touched where she said not to, a third time: she is put out (see LifeEngine.offended) */
+    offended: () => void;
     /** Her avatar and signature (the phone shows them too) */
     profile: () => ProfileView;
     /** Calls back when her avatar or signature changed; returns the unsubscribe */
@@ -736,6 +740,8 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         signature: () => avatar.signature(),
         moodText: () => engine.moodText(new Date()),
+        mood: () => engine.moodView(new Date()),
+        offended: () => engine.offended(new Date()),
         profile: () => avatar.view(),
         onProfile: (l) => {
             profileListeners.add(l);
