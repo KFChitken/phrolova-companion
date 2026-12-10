@@ -32,6 +32,6 @@ mac:
   category: public.app-category.entertainment
   icon: build/icon.png
   extendInfo:
-    NSMicrophoneUsageDescription: 弗洛洛用麦克风听你说话；声音只在这台 Mac 上转成文字，不上传。
+    NSMicrophoneUsageDescription: 弗洛洛用麦克风听你说话（打开「常开耳朵」时一直听你有没有叫她）；声音只在这台 Mac 上处理，不上传。
     NSAudioCaptureUsageDescription: 弗洛洛听你在浏览器、剪映里放的视频声音，陪你一起看；声音只在这台 Mac 上转成文字。
     NSAppleEventsUsageDescription: 弗洛洛看你在听什么、帮你放歌和调音量、暂停网页视频，用的是这些 App 自带的自动化接口。
