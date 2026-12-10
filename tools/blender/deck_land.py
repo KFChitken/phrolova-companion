@@ -126,8 +126,36 @@ def ground(x, y):
         + 40 * smooth(150, 900, d) * (0.6 + 0.4 * n1)
     h = np.where(north & ~sea, hn, h)
     h = np.where(south & ~sea, hs, h)
-    town_paving = town * smooth(-2, 4, d) * (1 - smooth(300, 380, d)) * north
+    # paved streets in the lower town; higher up the houses stand apart in gardens
+    town_paving = town * smooth(-2, 4, d) * (1 - smooth(70, 190, d)) * north
     return h, d, town_paving
+
+
+TERRACE = 3.0        # metres up from one terrace wall to the next
+
+
+def cover(x, y, h, d):
+    """What grows on the far shore there, each 0..1: (dry-stone terraces: olive groves, vines; woods). Neither in
+    the town's built-up part, nor on our own shore; no terraces on the headland's cliffs; no woods on the high
+    tops. The slopes just above and beside the town are mostly terraced, the crest above them wooded."""
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    north = inside(x, y, NORTH_LAND)
+    town = smooth(TOWN_Y[0] - 40, TOWN_Y[0] + 20, y) * (1 - smooth(TOWN_Y[1] - 20, TOWN_Y[1] + 60, y))
+    built = town * (1 - smooth(110, 300, d))
+    about = smooth(TOWN_Y[0] - 150, TOWN_Y[0] - 20, y) * (1 - smooth(TOWN_Y[1] + 80, TOWN_Y[1] + 420, y))     # the town and its flanks
+    above = about * smooth(140, 250, d) * (1 - smooth(430, 520, d))
+    t = smooth(-0.30, 0.02, fbm(x / 240 + 7.7, y / 240 - 3.1, 3, 71) + 0.50 * above - 0.17)
+    t = t * smooth(40, 95, d) * (1 - smooth(440, 600, d)) * (1 - smooth(0.4, 0.8, built))
+    t = t * smooth(-330, -250, y) * (1 - smooth(800, 1300, y)) * north
+    w = smooth(-0.3, 0.2, fbm(x / 300 - 2.2, y / 300 + 5.1, 4, 83) + 0.9 * smooth(220, 800, d) - 0.25)
+    w = w * (1 - t) * smooth(45, 120, d) * (1 - smooth(0.15, 0.45, built)) * (1 - smooth(420, 600, h)) * north
+    return t, w
+
+
+def groves(x, y):
+    """Which terraces are olive groves (0..1); the others grow vines and vegetables, or lie fallow"""
+    return smooth(-0.12, 0.12, fbm(np.asarray(x, float) / 90 + 1.3, np.asarray(y, float) / 90 - 8.2, 3, 97))
 
 
 def axis(lo, hi, s0=0.6, k=0.014, smax=24.0):
@@ -290,7 +318,7 @@ def terrain_mat():
     # Mediterranean scrub: dark olive maquis in clumps, dry summer grass between, the texture only for its grain
     nm2 = g.node("ShaderNodeTexNoise", Scale=0.018, Detail=7.0, Roughness=0.6)
     g.set(nm2.inputs["Vector"], pos)
-    scrub = g.mix(g.smooth(0.44, 0.60, nm2.outputs["Fac"]), (0.028, 0.042, 0.016), (0.10, 0.092, 0.048))
+    scrub = g.mix(g.smooth(0.44, 0.60, nm2.outputs["Fac"]), (0.028, 0.042, 0.016), g.mix(far, (0.10, 0.092, 0.048), (0.19, 0.165, 0.085)))
     green = g.mix(1.0, scrub, g.vmath("MULTIPLY", g.xyz(lum.outputs[0], lum.outputs[0], lum.outputs[0]), (3.2, 3.2, 3.2)), "MULTIPLY")
     nz = g.sep(g.node("ShaderNodeNewGeometry").outputs["Normal"])[2]
     coast = g.attr("coast")[2]
@@ -298,7 +326,46 @@ def terrain_mat():
     g.set(nn.inputs["Vector"], pos)
     steep = g.smooth(0.84, 0.64, g.math("ADD", nz, g.math("MULTIPLY", g.math("SUBTRACT", nn.outputs["Fac"], 0.5), 0.25)))
     rocky = g.math("MAXIMUM", steep, g.smooth(7, 2, coast), clamp=True)
-    col = g.mix(rocky, green, rock)
+    # woods on the hills: crowns side by side (cells), each its own green, dark between them. The same greens as
+    # the trees deck_green.py plants on the nearer slopes, so the two run into each other
+    xy = g.vmath("MULTIPLY", pos, (1.0, 1.0, 0.0))
+    vor = g.node("ShaderNodeTexVoronoi", Scale=1 / 7.5)
+    vor.feature = "F1"
+    g.set(vor.inputs["Vector"], xy)
+    cell = g.sep(vor.outputs["Color"])
+    crown = g.smooth(0.62, 0.22, vor.outputs["Distance"])
+    leaves = g.mix(cell[0], (0.022, 0.042, 0.015), (0.050, 0.082, 0.026))
+    leaves = g.mix(g.math("MULTIPLY", g.math("GREATER_THAN", cell[1], 0.6), 0.8), leaves, (0.060, 0.098, 0.028))      # pines among the oaks
+    forest = g.mix(crown, (0.010, 0.016, 0.008), leaves)
+    wooded = g.smooth(0.42, 0.58, g.math("ADD", g.attr("wood")[2], g.math("MULTIPLY", g.math("SUBTRACT", nm2.outputs["Fac"], 0.5), 0.5)))
+    veg = g.mix(wooded, green, forest)
+    # terraces: dry-stone walls one above the other along the hill's contours, a strip of vines, vegetables or dry
+    # grass on top of each (from below, as we see them, a terraced hill is mostly its walls). The hill is cut into
+    # plots (cells): each has its walls at its own heights and its own crop; brambles and ivy hide a wall here
+    # and there
+    hgt = g.math("SUBTRACT", g.sep(pos)[2], SEA_Z)
+    plot = g.node("ShaderNodeTexVoronoi", Scale=1 / 42.0)
+    plot.feature = "F1"
+    g.set(plot.inputs["Vector"], xy)
+    pc = g.sep(plot.outputs["Color"])
+    nw = g.node("ShaderNodeTexNoise", Scale=0.03, Detail=2.0)
+    g.set(nw.inputs["Vector"], xy)
+    lift = g.math("ADD", g.math("MULTIPLY", nw.outputs["Fac"], 1.5), g.math("MULTIPLY", pc[0], TERRACE))
+    band = g.math("FRACT", g.math("DIVIDE", g.math("ADD", hgt, lift), TERRACE))
+    ns = g.node("ShaderNodeTexNoise", Scale=0.9, Detail=4.0, Roughness=0.7)
+    g.set(ns.inputs["Vector"], pos)
+    stones = g.mix(ns.outputs["Fac"], (0.11, 0.098, 0.082), (0.31, 0.275, 0.225))
+    ivy = g.node("ShaderNodeTexNoise", Scale=0.11, Detail=3.0)
+    g.set(ivy.inputs["Vector"], pos)
+    stones = g.mix(g.smooth(0.52, 0.66, ivy.outputs["Fac"]), stones, (0.040, 0.066, 0.028))
+    stones = g.mix(g.smooth(0.40, 0.50, band), stones, (0.045, 0.058, 0.030))           # the grass hanging over its top
+    crop = g.mix(g.math("GREATER_THAN", pc[1], 0.45), (0.058, 0.105, 0.034), (0.19, 0.165, 0.085))      # vines, or fallow
+    crop = g.mix(g.math("GREATER_THAN", pc[1], 0.8), crop, (0.075, 0.115, 0.045))                     # or kitchen gardens
+    crop = g.mix(g.math("MULTIPLY", g.smooth(0.3, 0.7, nm2.outputs["Fac"]), 0.5), crop, (0.12, 0.11, 0.06))
+    terrace = g.mix(g.math("LESS_THAN", band, 0.50), crop, stones)
+    terraced = g.smooth(0.42, 0.58, g.math("ADD", g.attr("terr")[2], g.math("MULTIPLY", g.math("SUBTRACT", nn.outputs["Fac"], 0.5), 0.3)))
+    veg = g.mix(terraced, veg, terrace)
+    col = g.mix(rocky, veg, rock)
     town = g.attr("town")[2]
     col = g.mix(g.math("MULTIPLY", town, 0.85), col, g.mix(0.4, pave, (0.45, 0.40, 0.33)))
     # dark and wet where the sea reaches
@@ -307,12 +374,16 @@ def terrain_mat():
     b = g.node("ShaderNodeBsdfPrincipled", Roughness=0.9)
     g.set(b.inputs["Base Color"], col)
     g.set(b.inputs["Roughness"], g.mixf(wet, 0.92, 0.25))
+    bump = g.node("ShaderNodeBump", Distance=3.0)
+    g.set(bump.inputs["Strength"], g.math("MULTIPLY", g.math("MULTIPLY", wooded, g.math("SUBTRACT", 1.0, rocky)), g.smooth(6000, 2500, L)))
+    g.set(bump.inputs["Height"], crown)
     nrm = K.tex_file("coast_land_rocks_01", "nor_gl")
     if nrm:
         nm = g.node("ShaderNodeNormalMap", Strength=1.0)
         g.set(nm.inputs["Strength"], g.math("MULTIPLY", g.math("SUBTRACT", 1.0, far), rocky))
         g.set(nm.inputs["Color"], g.tex("coast_land_rocks_01", "nor_gl", g.scaled(pos, 4.0), colour=False))
-        g.set(b.inputs["Normal"], nm.outputs["Normal"])
+        g.set(bump.inputs["Normal"], nm.outputs["Normal"])
+    g.set(b.inputs["Normal"], bump.outputs["Normal"])
     g.out(haze(g, b.outputs[0]))
     return m
 
@@ -362,12 +433,6 @@ def foam_mat():
     return m
 
 
-# sRGB colours of the town's plaster: ochre, salmon, cream, butter, terracotta, white, rose, sand
-PLASTER = [(214, 160, 84), (218, 132, 98), (232, 214, 172), (236, 196, 110), (176, 92, 58), (236, 232, 220),
-           (226, 160, 150), (205, 172, 122)]
-SHUTTERS = [(46, 84, 56), (74, 50, 32), (40, 84, 92), (60, 70, 52)]
-
-
 def srgb(c):
     return tuple(((v / 255 + 0.055) / 1.055) ** 2.4 if v / 255 > 0.04045 else v / 255 / 12.92 for v in c)
 
@@ -385,50 +450,6 @@ def ramp(g, fac, colours):
         e.color = (*srgb(c), 1.0)
     g.set(r.inputs["Fac"], fac)
     return r.outputs["Color"]
-
-
-def facade_mat():
-    """Plastered house fronts with a grid of windows and shutters, from the faces' UVs (u counts windows across,
-    v counts storeys up); each window may glow at night in group 2 or 3"""
-    m, g = new_mat("房子")
-    pos = g.node("ShaderNodeTexCoord").outputs["Object"]
-    uv = g.sep(g.node("ShaderNodeUVMap").outputs["UV"])
-    u, v = uv[0], uv[1]
-    hr = g.attr("hr")[2]
-    plaster = ramp(g, hr, PLASTER)
-    det = g.tex("plastered_wall", "diff", g.scaled(pos, 3.0)) or (0.7, 0.7, 0.7)
-    wall = g.mix(1.0, plaster, g.mix(0.55, (0.62, 0.62, 0.62), det), "MULTIPLY")
-    wall = g.mix(1.0, wall, (1.6, 1.6, 1.6), "MULTIPLY")
-    fu = g.math("ABSOLUTE", g.math("SUBTRACT", g.math("FRACT", u), 0.5))
-    fv = g.math("FRACT", v)
-    band = g.math("MULTIPLY", g.math("GREATER_THAN", fv, 0.30), g.math("LESS_THAN", fv, 0.80))
-    band = g.math("MULTIPLY", band, g.math("GREATER_THAN", v, 0.3))
-    win = g.math("MULTIPLY", band, g.math("LESS_THAN", fu, 0.15))
-    shut = g.math("MULTIPLY", band, g.math("MULTIPLY", g.math("GREATER_THAN", fu, 0.15), g.math("LESS_THAN", fu, 0.29)))
-    # each window's own dice: lit at night?, which group, shutters closed?
-    cell = g.xyz(g.math("FLOOR", u), g.math("FLOOR", v), g.math("MULTIPLY", hr, 977.0))
-    wn = g.node("ShaderNodeTexWhiteNoise")
-    wn.noise_dimensions = "3D"
-    g.set(wn.inputs["Vector"], cell)
-    dice = g.sep(wn.outputs["Color"])
-    closed = g.math("LESS_THAN", dice[2], 0.28)
-    shutter_col = ramp(g, g.math("FRACT", g.math("MULTIPLY", hr, 7.31)), SHUTTERS)
-    glass = (0.012, 0.014, 0.018)
-    col = g.mix(shut, wall, shutter_col)
-    col = g.mix(win, col, g.mix(closed, glass, shutter_col))
-    # a stone plinth at the foot and a shadowed eave line at the top
-    col = g.mix(g.math("LESS_THAN", v, 0.18), col, g.mix(0.5, col, (0.35, 0.32, 0.28), "MULTIPLY"))
-    is_glass = g.math("MULTIPLY", win, g.math("SUBTRACT", 1.0, closed))
-    b = g.node("ShaderNodeBsdfPrincipled")
-    g.set(b.inputs["Base Color"], col)
-    g.set(b.inputs["Roughness"], g.mixf(is_glass, 0.85, 0.08))
-    group = g.math("ADD", 2.0, g.math("GREATER_THAN", dice[1], 0.5))
-    lit = g.math("MULTIPLY", g.math("MULTIPLY", is_glass, g.math("LESS_THAN", dice[0], 0.42)), lights_on(g, group))
-    warm = g.mix(g.math("FRACT", g.math("MULTIPLY", dice[0], 19.0)), (1.0, 0.56, 0.24), (1.0, 0.78, 0.52))
-    g.set(b.inputs["Emission Color"], warm)
-    g.set(b.inputs["Emission Strength"], g.math("MULTIPLY", lit, 6.0))
-    g.out(haze(g, b.outputs[0]))
-    return m
 
 
 def plain_mat(name, tid, tile, tint, amount=0.6, rough=0.8, mult=None):
@@ -457,76 +478,94 @@ def glow_mat(name, colour, strength, group):
 
 # ---------------------------------------------------------------- building pieces into one mesh
 class Mesh:
-    """Collects quads/triangles with per-face UVs and a per-face value, then makes one object"""
-    def __init__(self):
-        self.verts, self.faces, self.uvs, self.vals, self.mats = [], [], [], [], []
+    """Collects quads/triangles with per-face UVs and per-face numbers (one mesh attribute each, for the
+    materials), then makes one object"""
+    def __init__(self, attrs=("hr",)):
+        self.attrs = tuple(attrs)
+        self.verts, self.faces, self.uvs, self.mats = [], [], [], []
+        self.vals = {a: [] for a in self.attrs}
 
-    def face(self, pts, uvs=None, val=0.0, mat=0):
+    def face(self, pts, uvs=None, val=0.0, mat=0, **attrs):
+        """`val` is the first attribute's value; name the others (or all of them) as keywords"""
         base = len(self.verts)
         self.verts += [tuple(p) for p in pts]
         self.faces.append(tuple(range(base, base + len(pts))))
         self.uvs.append(uvs or [(0, 0)] * len(pts))
-        self.vals.append(val)
+        for i, a in enumerate(self.attrs):
+            self.vals[a].append(float(attrs.get(a, val if i == 0 else 0.0)))
         self.mats.append(mat)
 
-    def make(self, name, mats, coll, attr="hr", smooth=False):
+    def box(self, c, size, mat=0, **attrs):
+        """A box: its centre, its sizes along x, y, z"""
+        (cx, cy, cz), (sx, sy, sz) = c, size
+        x0, x1, y0, y1, z0, z1 = cx - sx / 2, cx + sx / 2, cy - sy / 2, cy + sy / 2, cz - sz / 2, cz + sz / 2
+        for q in (((x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)), ((x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)),
+                  ((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)), ((x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)),
+                  ((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)), ((x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0))):
+            self.face(q, mat=mat, **attrs)
+
+    def prism(self, outline, a0, a1, mat=0, axis="x", **attrs):
+        """A flat shape pushed along an axis from a0 to a1: drawn in (y, z) for axis "x", in (x, z) for axis "y" """
+        at = (lambda a, u, z: (a, u, z)) if axis == "x" else (lambda a, u, z: (u, a, z))
+        n = len(outline)
+        self.face([at(a1, u, z) for u, z in outline], mat=mat, **attrs)
+        self.face([at(a0, u, z) for u, z in reversed(outline)], mat=mat, **attrs)
+        for i in range(n):
+            (ua, za), (ub, zb) = outline[i], outline[(i + 1) % n]
+            self.face([at(a1, ua, za), at(a0, ua, za), at(a0, ub, zb), at(a1, ub, zb)], mat=mat, **attrs)
+
+    def make(self, name, mats, coll, smooth=False):
         me = bpy.data.meshes.new(name)
         me.from_pydata(self.verts, [], self.faces)
         uvl = me.uv_layers.new(name="UVMap")
         flat = [c for f in self.uvs for uv in f for c in uv]
         uvl.data.foreach_set("uv", flat)
-        a = me.attributes.new(attr, "FLOAT", "FACE")
-        a.data.foreach_set("value", self.vals)
+        for a in self.attrs:
+            me.attributes.new(a, "FLOAT", "FACE").data.foreach_set("value", self.vals[a])
         for mt in mats:
             me.materials.append(mt)
         me.polygons.foreach_set("material_index", self.mats)
         if smooth:
-            me.shade_smooth()
+            me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
         me.validate()
         ob = bpy.data.objects.new(name, me)
         coll.objects.link(ob)
         return ob
 
 
-def house(M, cx, cy, yaw, w, d, z0, storeys, roof, hr, flat_roof):
-    """A plastered house: footprint w (along its local x) × d, from z0 up `storeys` storeys of 3.1 m; windows on all
-    four sides; a hipped terracotta roof (or a flat one behind a parapet)"""
-    c, s = math.cos(yaw), math.sin(yaw)
-    def P(x, y, z):
-        return (cx + c * x - s * y, cy + s * x + c * y, z)
-    H = storeys * 3.1 + 0.35
-    top = z0 + H
-    hx, hy = w / 2, d / 2
-    corners = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
-    for i in range(4):
-        (x1, y1), (x2, y2) = corners[i], corners[(i + 1) % 4]
-        L = math.hypot(x2 - x1, y2 - y1)
-        n = max(1, round(L / 2.9))
-        M.face([P(x1, y1, z0), P(x2, y2, z0), P(x2, y2, top), P(x1, y1, top)],
-               [(0, 0), (n, 0), (n, H / 3.1), (0, H / 3.1)], hr, 0)
-    if flat_roof:
-        M.face([P(-hx, -hy, top), P(hx, -hy, top), P(hx, hy, top), P(-hx, hy, top)], None, hr, 2)
-        return
-    o = 0.35
-    ax, ay = hx + o, hy + o
-    rise = min(ax, ay) * math.tan(math.radians(21))
-    zt = top - 0.12
-    if ax >= ay:
-        r1, r2 = P(-(ax - ay), 0, zt + rise), P(ax - ay, 0, zt + rise)
-        q = [P(-ax, -ay, zt), P(ax, -ay, zt), P(ax, ay, zt), P(-ax, ay, zt)]
-        roof.face([q[0], q[1], r2, r1], None, hr, 1)
-        roof.face([q[2], q[3], r1, r2], None, hr, 1)
-        roof.face([q[1], q[2], r2], None, hr, 1)
-        roof.face([q[3], q[0], r1], None, hr, 1)
-    else:
-        r1, r2 = P(0, -(ay - ax), zt + rise), P(0, ay - ax, zt + rise)
-        q = [P(-ax, -ay, zt), P(ax, -ay, zt), P(ax, ay, zt), P(-ax, ay, zt)]
-        roof.face([q[0], q[1], r1], None, hr, 1)
-        roof.face([q[1], q[2], r2, r1], None, hr, 1)
-        roof.face([q[2], q[3], r2], None, hr, 1)
-        roof.face([q[3], q[0], r1, r2], None, hr, 1)
-    # the eave's underside, so the overhang is not see-through from below
-    roof.face([q[3], q[2], q[1], q[0]], None, hr, 1)
+class Occ:
+    """What stands where on the far shore, on a grid of 1 m: houses, streets and the bigger trees mark it, whatever
+    comes later asks it for a free place"""
+    def __init__(self, x0, x1, y0, y1, cell=1.0):
+        self.x0, self.y0, self.c = x0, y0, cell
+        self.nx, self.ny = int((x1 - x0) / cell) + 1, int((y1 - y0) / cell) + 1
+        self.g = np.zeros((self.nx, self.ny), bool)
+
+    def _span(self, x, y, r):
+        i0, i1 = int(math.floor((x - r - self.x0) / self.c)), int(math.ceil((x + r - self.x0) / self.c)) + 1
+        j0, j1 = int(math.floor((y - r - self.y0) / self.c)), int(math.ceil((y + r - self.y0) / self.c)) + 1
+        return max(0, i0), min(self.nx, i1), max(0, j0), min(self.ny, j1)
+
+    def rect(self, cx, cy, yaw, w, d, pad=0.0):
+        """Marks a rectangle: d deep along its local x (turned by yaw), w wide along its local y"""
+        i0, i1, j0, j1 = self._span(cx, cy, math.hypot(w, d) / 2 + pad)
+        if i0 >= i1 or j0 >= j1:
+            return
+        X, Y = np.meshgrid(self.x0 + np.arange(i0, i1) * self.c - cx, self.y0 + np.arange(j0, j1) * self.c - cy, indexing="ij")
+        c, s = math.cos(yaw), math.sin(yaw)
+        self.g[i0:i1, j0:j1] |= (np.abs(c * X + s * Y) <= d / 2 + pad) & (np.abs(-s * X + c * Y) <= w / 2 + pad)
+
+    def disc(self, x, y, r):
+        i0, i1, j0, j1 = self._span(x, y, r)
+        if i0 >= i1 or j0 >= j1:
+            return
+        X, Y = np.meshgrid(self.x0 + np.arange(i0, i1) * self.c - x, self.y0 + np.arange(j0, j1) * self.c - y, indexing="ij")
+        self.g[i0:i1, j0:j1] |= X * X + Y * Y <= r * r
+
+    def free(self, x, y, r=0.0):
+        """Nothing marked within r (a square about the point); beyond the grid everything is free"""
+        i0, i1, j0, j1 = self._span(x, y, r)
+        return i0 >= i1 or j0 >= j1 or not self.g[i0:i1, j0:j1].any()
 
 
 def shore_x(y):
@@ -536,72 +575,6 @@ def shore_x(y):
 def height_at(x, y):
     h, d, t = ground(np.array([x]), np.array([y]))
     return float(h[0]), float(d[0])
-
-
-def build_town(coll_, rng):
-    M, R = Mesh(), Mesh()
-    placed = []
-    gaps = []
-    # keep clear: the bell tower, the church and its square, the harbour's slipway
-    def clear(x, y, r):
-        return (x - CAMPANILE[0]) ** 2 + (y - CAMPANILE[1]) ** 2 > (r + 9) ** 2 and \
-               not (CHURCH[0] - 30 - r < x < CHURCH[0] + 34 + r and CHURCH[1] - 20 - r < y < CHURCH[1] + 20 + r)
-    lamps = []
-    # rows parallel to the shore (along y), stepping up the hill (towards -x); a street every few rows
-    xs = np.linspace(TOWN_Y[0], TOWN_Y[1], 200)
-    rows = []
-    off = 15.0
-    k = 0
-    while off < 340:
-        depth = rng.uniform(9, 13)
-        rows.append((off + depth / 2, depth))
-        off += depth + (rng.uniform(5, 7) if k % 3 == 2 else rng.uniform(1.5, 2.5))
-        k += 1
-    for ri, (dist, depth) in enumerate(rows):
-        y = TOWN_Y[0] + rng.uniform(0, 8)
-        while y < TOWN_Y[1]:
-            w = rng.uniform(6.0, 11.0)
-            yc = y + w / 2
-            y += w + (rng.uniform(4, 9) if rng.random() < 0.08 else 0.0)
-            # the shore is at about x = -472 … -500 here: find it along this y and go inland by `dist`
-            sx0 = shore_x(yc)
-            xc = sx0 - dist + rng.uniform(-1.4, 1.4)
-            inland = dist / 340
-            if rng.random() < 0.05 + 0.30 * inland:
-                gaps.append((xc, yc, w, depth))
-                continue
-            if not clear(xc, yc, max(w, depth) / 2):
-                continue
-            hf, df = height_at(xc + depth / 2, yc)       # its seaward foot
-            hb, _ = height_at(xc - depth / 2, yc)
-            if df < 6:
-                continue
-            storeys = int(rng.choice([2, 3, 3, 4, 4, 5] if dist < 100 else [2, 2, 3, 3, 4]))
-            z0 = SEA_Z + min(hf, hb) - 0.5
-            yaw = math.radians(rng.uniform(-5, 5))
-            hr = rng.random()
-            house(M, xc, yc, yaw, depth, w, z0, storeys + int(max(0, hb - hf) / 3.1 + 0.5), R, hr, rng.random() < 0.18)
-            placed.append((xc, yc))
-        # a street lamp now and then along the street in front of this row
-        if ri % 3 == 0:
-            for yl in np.arange(TOWN_Y[0] + 10, TOWN_Y[1], 34 + ri):
-                sx0 = shore_x(yl)
-                xl = sx0 - dist + depth / 2 + 1.0
-                hl, dl = height_at(xl, yl)
-                if dl > 3 and clear(xl, yl, 1):
-                    lamps.append((xl, yl, SEA_Z + hl))
-    mats = [facade_mat(), K.surface("roof", "clay_roof_tiles_02", 2.2, tint=(0.42, 0.13, 0.06), tint_amount=0.35),
-            plain_mat("flat_roof", "white_stucco", 3.0, (0.75, 0.72, 0.66))]
-    _haze_existing(mats[1])
-    houses = M.make("小城_房子", mats, coll_)
-    # roofs: same object list but roof material at slot 1
-    roofs = R.make("小城_屋顶", mats, coll_)
-    # the waterfront: lamps every 22 m along the quay
-    for yl in np.arange(TOWN_Y[0] + 6, TOWN_Y[1] - 6, 22.0):
-        sx0 = shore_x(yl)
-        xl = sx0 - 3.0
-        lamps.append((xl, yl, SEA_Z + 2.0))
-    return placed, lamps, gaps
 
 
 def _haze_existing(mat):
@@ -643,59 +616,157 @@ def prism(name, tri, x0, x1, z, y, mat, coll_):
     return ob
 
 
+def dome_mat():
+    """The church's dome: clay tiles between eight ribs of pale stone (by the angle round the dome's own axis)"""
+    m, g = new_mat("穹顶")
+    pos = g.node("ShaderNodeTexCoord").outputs["Object"]
+    p = g.sep(pos)
+    turn = g.math("FRACT", g.math("ADD", g.math("MULTIPLY", g.math("ARCTAN2", p[1], p[0]), 8 / (2 * math.pi)), 0.5))
+    rib = g.math("LESS_THAN", g.math("ABSOLUTE", g.math("SUBTRACT", turn, 0.5)), 0.055)
+    tile = g.tex("clay_roof_tiles_02", "diff", g.scaled(pos, 1.6)) or (0.45, 0.2, 0.12)
+    n = g.node("ShaderNodeTexNoise", Scale=0.5, Detail=3.0)
+    g.set(n.inputs["Vector"], pos)
+    tile = g.mix(g.math("MULTIPLY", n.outputs["Fac"], 0.5), g.mix(0.5, tile, (0.42, 0.15, 0.08)), (0.20, 0.10, 0.07))
+    b = g.node("ShaderNodeBsdfPrincipled", Roughness=0.8)
+    g.set(b.inputs["Base Color"], g.mix(rib, tile, (0.72, 0.68, 0.58)))
+    g.out(haze(g, b.outputs[0]))
+    return m
+
+
 def landmarks(coll_, rng):
+    """The bell tower and the church. Returns the floodlights that pick them out at night (group 1)"""
     stone = plain_mat("砂岩", "large_sandstone_blocks_01", 3.0, (0.78, 0.68, 0.52), amount=0.25)
-    white = plain_mat("白墙", "white_stucco", 3.0, (0.85, 0.82, 0.74), amount=0.4)
-    dark = plain_mat("铜顶", None, 1, (0.08, 0.16, 0.14), rough=0.45)
+    trim = plain_mat("白石", "white_stucco", 3.0, (0.80, 0.76, 0.66), amount=0.5)
+    front = plain_mat("教堂_立面", "plastered_wall", 3.0, (0.66, 0.42, 0.15), amount=0.78)
+    wall = plain_mat("教堂_墙", "plastered_wall", 3.0, (0.72, 0.60, 0.44), amount=0.5)
+    shade = plain_mat("教堂_门洞", None, 1, (0.035, 0.03, 0.028), rough=0.9)
+    copper = plain_mat("铜顶", None, 1, (0.08, 0.16, 0.14), rough=0.45)
+    gilt = plain_mat("镀金", None, 1, (0.55, 0.38, 0.10), rough=0.35)
+    face = plain_mat("钟面", None, 1, (0.78, 0.76, 0.70), rough=0.5)
     tiles = K.surface("dome_tiles", "clay_roof_tiles_02", 1.6, tint=(0.40, 0.14, 0.07), tint_amount=0.4)
     _haze_existing(tiles)
-    # the bell tower: 7 m square, 44 m to the top of its spire
+    parts = []
+    quarter = math.radians(90)
+
+    # ---- the bell tower: 7 m square, 34 m to its belfry, a spire of tiles
     cx, cy = CAMPANILE
     h0, _ = height_at(cx, cy)
     z0 = SEA_Z + h0 - 1
-    parts = [K.box("钟楼_身", (7, 7, 34), (cx, cy, z0 + 17), stone, coll=coll_)]
-    parts.append(K.box("钟楼_檐", (8, 8, 0.8), (cx, cy, z0 + 34.4), stone, coll=coll_))
-    # the belfry: four corner piers and arches open to the sky
+    ST, TR, TILE, DARK = range(4)
+    M = Mesh()
+    M.box((cx, cy, z0 + 17), (7, 7, 34), ST)
+    for zz in (9.5, 18.5, 27.5):
+        M.box((cx, cy, z0 + zz), (7.5, 7.5, 0.45), TR)
+    M.box((cx, cy, z0 + 34.4), (8.2, 8.2, 0.9), TR)
+    for zz in (13.5, 22.5):
+        for dx, dy, sx, sy in ((3.52, 0, 0.1, 0.9), (-3.52, 0, 0.1, 0.9), (0, 3.52, 0.9, 0.1), (0, -3.52, 0.9, 0.1)):
+            M.box((cx + dx, cy + dy, z0 + zz), (sx, sy, 2.6), DARK)
     for sx in (-1, 1):
         for sy in (-1, 1):
-            parts.append(K.box("钟楼_柱", (1.6, 1.6, 6.0), (cx + sx * 2.7, cy + sy * 2.7, z0 + 37.8), stone, coll=coll_))
-    parts.append(K.box("钟楼_顶座", (7.6, 7.6, 1.0), (cx, cy, z0 + 41.3), stone, coll=coll_))
-    spire = K.cyl("钟楼_尖", 4.6, 7.0, (cx, cy, z0 + 45.3), tiles, verts=4, r2=0.15, coll=coll_)
-    spire.rotation_euler = (0, 0, math.radians(45))
+            M.box((cx + sx * 2.75, cy + sy * 2.75, z0 + 37.85), (1.5, 1.5, 6.0), ST)
+            M.box((cx + sx * 3.3, cy + sy * 3.3, z0 + 42.8), (0.8, 0.8, 1.9), TR)
+    for dx, dy in ((3.0, 0), (-3.0, 0), (0, 3.0), (0, -3.0)):
+        M.box((cx + dx, cy + dy, z0 + 37.6), (0.5, 0.5, 5.5), TR)
+    M.box((cx, cy, z0 + 41.2), (7.6, 7.6, 0.9), ST)
+    M.box((cx, cy, z0 + 41.8), (8.2, 8.2, 0.4), TR)
+    M.box((cx, cy, z0 + 37.3), (2.0, 2.0, 2.4), DARK)
+    parts.append(M.make("钟楼", [stone, trim, tiles, shade], coll_))
+    spire = K.cyl("钟楼_尖", 4.3, 7.6, (cx, cy, z0 + 45.8), tiles, verts=8, r2=0.12, coll=coll_)
+    spire.rotation_euler = (0, 0, math.radians(22.5))
     parts.append(spire)
-    parts.append(K.box("钟楼_钟", (2.2, 2.2, 2.4), (cx, cy, z0 + 37.4), dark, coll=coll_))
-    # the church: a nave facing the sea, a drum and dome over the crossing, a lantern on top
+    parts.append(K.sphere("钟楼_球", 0.45, (cx, cy, z0 + 49.9), gilt, seg=12, coll=coll_))
+    parts.append(K.box("钟楼_十字", (0.16, 0.16, 2.0), (cx, cy, z0 + 51.2), gilt, coll=coll_))
+    parts.append(K.box("钟楼_十字横", (0.16, 1.1, 0.16), (cx, cy, z0 + 51.5), gilt, coll=coll_))
+    # its clock, to the sea and to the harbour
+    for dx, dy, rot in ((3.52, 0, (0, quarter, 0)), (0, -3.52, (quarter, 0, 0))):
+        parts.append(K.cyl("钟楼_钟框", 1.85, 0.16, (cx + dx, cy + dy, z0 + 30.9), shade, verts=24, rot=rot, coll=coll_))
+        parts.append(K.cyl("钟楼_钟面", 1.6, 0.24, (cx + dx * 1.005, cy + dy * 1.005, z0 + 30.9), face, verts=24, rot=rot, coll=coll_))
+
+    # ---- the church: a baroque front to the sea (two storeys of pilasters under a pediment), a nave between
+    # lower aisles, a dome on its drum over the crossing
     x, y = CHURCH
     h1, _ = height_at(x, y)
-    zc = SEA_Z + h1 - 1
-    parts.append(K.box("教堂_中殿", (40, 15, 19), (x - 8, y, zc + 9.5), white, coll=coll_))
-    parts.append(K.box("教堂_立面", (1.5, 18, 24), (x + 12.5, y, zc + 12), stone, coll=coll_))
-    parts.append(prism("教堂_山墙", [(-9, 0), (9, 0), (0, 5)], x + 11.75, x + 13.25, zc + 24, y, stone, coll_))
-    shade = plain_mat("教堂_门洞", None, 1, (0.04, 0.035, 0.03), rough=0.9)
-    parts.append(K.box("教堂_门", (0.3, 3.6, 6.5), (x + 13.3, y, zc + 3.25), shade, coll=coll_))
-    rose = K.cyl("教堂_玫瑰窗", 2.2, 0.3, (x + 13.3, y, zc + 15.5), shade, verts=24, rot=(0, math.radians(90), 0), coll=coll_)
-    parts.append(rose)
+    z = SEA_Z + h1 - 1
+    xf = x + 13.25                                     # the plane of its front
+    PL, TR, WALL, TILE, DARK = range(5)
+    M = Mesh()
+    M.box((x - 8, y, z + 9.5), (40, 15, 19), WALL)
+    M.prism([(y - 8, z + 19), (y + 8, z + 19), (y, z + 23.2)], x - 28, xf - 1.5, TILE)
+    M.box((x - 14, y, z + 8.5), (15, 32, 17), WALL)
+    M.prism([(x - 22, z + 17), (x - 6, z + 17), (x - 14, z + 20.6)], y - 16.3, y + 16.3, TILE, axis="y")
     for k in (-1, 1):
-        parts.append(K.box("教堂_壁柱", (0.6, 1.2, 23), (x + 13.4, y + k * 8.2, zc + 11.5), white, coll=coll_))
-        parts.append(K.box("教堂_侧窗", (0.3, 1.4, 3.2), (x + 13.3, y + k * 4.8, zc + 9.0), shade, coll=coll_))
-    parts.append(prism("教堂_屋脊", [(-8, 0), (8, 0), (0, 4.2)], x - 28, x + 11.75, zc + 19, y, tiles, coll_))
-    parts.append(K.box("教堂_耳堂", (15, 32, 17), (x - 14, y, zc + 8.5), white, coll=coll_))
-    parts.append(K.cyl("教堂_鼓座", 8.5, 8, (x - 14, y, zc + 21), white, verts=24, coll=coll_))
-    dome = K.sphere("教堂_穹顶", 8.6, (x - 14, y, zc + 25), tiles, seg=32, coll=coll_)
-    dome.scale = (1, 1, 1.15)
+        M.box((x - 5, y + k * 9.9, z + 5.25), (34, 4.8, 10.5), WALL)
+        M.prism([(y + k * 12.6, z + 10.3), (y + k * 7.5, z + 13.2), (y + k * 7.5, z + 10.3)], x - 22.2, xf - 1.5, TILE)
+        M.box((x - 14, y + k * 16.02, z + 10.0), (2.4, 0.12, 4.5), DARK)
+        for i in range(6):
+            xi = x - 19 + i * 5.4
+            M.box((xi, y + k * 7.52, z + 16.0), (1.3, 0.12, 2.4), DARK)
+            M.box((xi, y + k * 12.32, z + 6.0), (1.3, 0.12, 2.8), DARK)
+    # the front: plaster …
+    M.box((xf - 0.75, y, z + 6.25), (1.5, 25.2, 12.5), PL)
+    M.box((xf - 0.75, y, z + 17.0), (1.5, 15.6, 9.0), PL)
+    M.prism([(y - 8.3, z + 21.5), (y + 8.3, z + 21.5), (y, z + 25.6)], xf - 1.5, xf, PL)
+    for k in (-1, 1):
+        M.prism([(y + k * 7.8, z + 12.5), (y + k * 12.6, z + 12.5), (y + k * 7.8, z + 17.6)], xf - 1.5, xf, PL)
+        M.prism([(y + k * 8.9, z + 21.5), (y, z + 26.0), (y, z + 25.3), (y + k * 7.6, z + 21.5)], xf - 0.1, xf + 0.5, TR)
+    # … and pale stone: plinth, two cornices, six pilasters below and four above
+    M.box((xf + 0.15, y, z + 0.6), (0.3, 25.6, 1.2), TR)
+    M.box((xf + 0.25, y, z + 12.5), (0.5, 26.0, 0.7), TR)
+    M.box((xf + 0.25, y, z + 21.5), (0.5, 16.6, 0.7), TR)
+    for yy in (-11.7, -8.4, -3.3, 3.3, 8.4, 11.7):
+        M.box((xf + 0.17, y + yy, z + 6.7), (0.34, 0.95, 11.0), TR)
+    for yy in (-7.0, -3.3, 3.3, 7.0):
+        M.box((xf + 0.17, y + yy, z + 17.0), (0.34, 0.9, 8.3), TR)
+    # doors and windows
+    M.box((xf + 0.06, y, z + 3.4), (0.12, 3.4, 5.8), DARK)
+    M.box((xf + 0.2, y, z + 6.6), (0.4, 4.8, 0.5), TR)
+    M.prism([(y - 2.6, z + 6.85), (y + 2.6, z + 6.85), (y, z + 8.1)], xf, xf + 0.4, TR)
+    for k in (-1, 1):
+        M.box((xf + 0.06, y + k * 5.85, z + 2.6), (0.12, 2.0, 3.8), DARK)
+        M.box((xf + 0.2, y + k * 5.85, z + 4.75), (0.4, 2.8, 0.4), TR)
+        M.box((xf + 0.06, y + k * 5.85, z + 8.6), (0.12, 1.5, 2.6), DARK)
+        M.box((xf + 0.06, y + k * 10.05, z + 7.0), (0.12, 1.3, 3.0), DARK)
+    for i in range(4):
+        top = z + 1.0 - i * 0.28
+        M.box((xf + 0.5 + i, y, (top + z - 1.5) / 2), (1.0, 18.0, top - (z - 1.5)), TR)
+    parts.append(M.make("教堂", [front, trim, wall, tiles, shade], coll_))
+    for r, zz in ((1.9, 17.0), (0.75, 23.2)):
+        parts.append(K.cyl("教堂_圆窗框", r + 0.45, 0.2, (xf + 0.05, y, z + zz), trim, verts=24, rot=(0, quarter, 0), coll=coll_))
+        parts.append(K.cyl("教堂_圆窗", r, 0.3, (xf + 0.1, y, z + zz), shade, verts=24, rot=(0, quarter, 0), coll=coll_))
+    parts.append(K.box("教堂_十字", (0.18, 0.18, 2.4), (xf - 0.75, y, z + 27.0), gilt, coll=coll_))
+    parts.append(K.box("教堂_十字横", (0.18, 1.2, 0.18), (xf - 0.75, y, z + 27.4), gilt, coll=coll_))
+    # the dome
+    dx = x - 14
+    parts.append(K.cyl("教堂_鼓座", 8.3, 8.6, (dx, y, z + 21.2), wall, verts=32, coll=coll_))
+    parts.append(K.cyl("教堂_鼓座檐", 8.8, 0.5, (dx, y, z + 25.4), trim, verts=32, coll=coll_))
+    for i in range(8):
+        a = math.radians(22.5 + i * 45)
+        parts.append(K.box("教堂_鼓座窗", (0.2, 1.7, 3.4), (dx + 8.3 * math.cos(a), y + 8.3 * math.sin(a), z + 21.4), shade, rot=(0, 0, a), coll=coll_))
+    dome = K.sphere("教堂_穹顶", 8.6, (dx, y, z + 25.4), dome_mat(), seg=32, coll=coll_)
+    dome.scale = (1, 1, 1.12)
     parts.append(dome)
-    parts.append(K.cyl("教堂_灯亭", 1.6, 4.5, (x - 14, y, zc + 36.5), white, verts=8, coll=coll_))
-    parts.append(K.cyl("教堂_灯亭顶", 1.9, 1.6, (x - 14, y, zc + 39.4), dark, verts=8, r2=0.1, coll=coll_))
+    parts.append(K.cyl("教堂_灯亭", 1.5, 4.2, (dx, y, z + 36.6), trim, verts=8, coll=coll_))
+    for i in range(4):
+        a = math.radians(i * 90)
+        parts.append(K.box("教堂_灯亭窗", (0.2, 0.7, 2.6), (dx + 1.45 * math.cos(a), y + 1.45 * math.sin(a), z + 36.7), shade, rot=(0, 0, a), coll=coll_))
+    parts.append(K.cyl("教堂_灯亭顶", 1.9, 1.8, (dx, y, z + 39.6), copper, verts=8, r2=0.1, coll=coll_))
+    parts.append(K.sphere("教堂_球", 0.45, (dx, y, z + 40.8), gilt, seg=12, coll=coll_))
+    parts.append(K.box("教堂_顶十字", (0.16, 0.16, 2.0), (dx, y, z + 42.0), gilt, coll=coll_))
+    parts.append(K.box("教堂_顶十字横", (0.16, 1.1, 0.16), (dx, y, z + 42.3), gilt, coll=coll_))
     for o in parts:
         o["far"] = 1
-    # the floodlights on the bell tower at night (group 1)
+
+    # ---- at night (group 1): floodlights on the bell tower, on the church's front, on its dome
     flood = []
-    for sx, sy in ((1, -1), (1, 1)):
-        at = Vector((cx + 22 * sx, cy + 18 * sy, z0 + 2))
-        aim = Vector((cx, cy, z0 + 26)) - at
-        l = K.light(f"钟楼_泛光_{sy}", "SPOT", coll_, at, 1.2e4, (1.0, 0.72, 0.42), size=0.3, aim=aim, spot=(math.radians(32), 0.4))
+    def spot(name, at, aim, energy, cone):
+        l = K.light(name, "SPOT", coll_, at, energy, (1.0, 0.72, 0.42), size=0.3, aim=Vector(aim) - Vector(at), spot=(math.radians(cone), 0.4))
         l["lights_group"] = 1
         flood.append(l)
+    for sx, sy in ((1, -1), (1, 1)):
+        spot(f"钟楼_泛光_{sy}", (cx + 22 * sx, cy + 18 * sy, z0 + 2), (cx, cy, z0 + 26), 1.2e4, 32)
+    for k in (-1, 1):
+        spot(f"教堂_泛光_{k}", (xf + 20, y + k * 9, z + 1.5), (xf, y + k * 2, z + 14), 9.0e3, 52)
+        spot(f"穹顶_泛光_{k}", (dx + 13, y + k * 11, z + 19.5), (dx, y, z + 31), 5.0e3, 60)
     return flood
 
 
@@ -725,36 +796,145 @@ def lighthouse(coll_):
     return Vector((x, y, z0 + T + 2.1))
 
 
-def harbour(coll_, rng):
+# hulls (sRGB): mostly white, some blue, red, green, yellow
+HULLS = [(236, 232, 222), (236, 232, 222), (236, 232, 222), (228, 222, 206), (40, 80, 130), (150, 40, 36), (44, 110, 80),
+         (230, 190, 70), (70, 140, 170), (24, 34, 56)]
+STRIPES = [(30, 60, 110), (150, 36, 30), (30, 90, 60), (236, 232, 222), (220, 170, 40)]
+
+
+def hull_mat():
+    """Boats' hulls: each its own paint (hr), a stripe of another colour under the gunwale (UV v: 0 keel … 1 gunwale)"""
+    m, g = new_mat("船身")
+    v = g.sep(g.node("ShaderNodeUVMap").outputs["UV"])[1]
+    hr = g.attr("hr")[2]
+    col = ramp(g, hr, HULLS)
+    stripe = g.math("MULTIPLY", g.math("GREATER_THAN", v, 0.74), g.math("LESS_THAN", v, 0.90))
+    col = g.mix(stripe, col, ramp(g, g.math("FRACT", g.math("MULTIPLY", hr, 7.3)), STRIPES))
+    b = g.node("ShaderNodeBsdfPrincipled", Roughness=0.35)
+    g.set(b.inputs["Base Color"], g.mix(1.0, col, (0.8, 0.8, 0.8), "MULTIPLY"))
+    g.out(haze(g, b.outputs[0]))
+    return m
+
+
+def boat(M, rng, x, y, yaw, length, kind):
+    """A boat afloat, its bow toward yaw. kind 0: an open fishing boat (a gozzo, pointed at both ends), 1: a motor
+    boat with a cabin, 2: a sailing yacht (its mast is what shows over the breakwater)"""
+    HULL, WOOD, WHITE, GLASS, SPAR, CANVAS = range(6)
+    c, s = math.cos(yaw), math.sin(yaw)
+    def P(u, v, z):
+        return (x + c * u - s * v, y + s * u + c * v, SEA_Z + z)
+    hr = rng.random()
+    beam = length * (0.36 if kind == 0 else 0.33 if kind == 1 else 0.30)
+    free = 0.45 + 0.05 * length
+    st = [(-0.5, 0.10 if kind == 0 else 0.72), (-0.36, 0.80), (-0.12, 1.0), (0.14, 0.96), (0.36, 0.58), (0.5, 0.03)]
+    ring = []
+    for t, k in st:
+        zg = free * (1 + 0.45 * (2 * t) ** 2) + (0.22 if t > 0.3 else 0.0)
+        ring.append((t * length, k * beam / 2, zg))
+    for i in range(len(ring) - 1):
+        (ua, ba, za), (ub, bb, zb) = ring[i], ring[i + 1]
+        for sg in (1, -1):
+            M.face([P(ua, sg * ba, za), P(ua, 0, -0.35), P(ub, 0, -0.35), P(ub, sg * bb, zb)], [(i, 1), (i, 0), (i + 1, 0), (i + 1, 1)], mat=HULL, hr=hr)
+        M.face([P(ua, 0.9 * ba, za - 0.16), P(ua, -0.9 * ba, za - 0.16), P(ub, -0.9 * bb, zb - 0.16), P(ub, 0.9 * bb, zb - 0.16)],
+               mat=WOOD if kind == 0 else WHITE, hr=hr)
+    ua, ba, za = ring[0]
+    M.face([P(ua, ba, za), P(ua, -ba, za), P(ua, 0, -0.35)], [(0, 1), (0, 1), (0, 0)], mat=HULL, hr=hr)
+
+    def block(u0, u1, half, z0, z1, mat):
+        q = [P(u0, -half, 0), P(u1, -half, 0), P(u1, half, 0), P(u0, half, 0)]
+        lo = [(px, py, SEA_Z + z0) for px, py, _ in q]
+        hi = [(px, py, SEA_Z + z1) for px, py, _ in q]
+        for i in range(4):
+            M.face([lo[i], lo[(i + 1) % 4], hi[(i + 1) % 4], hi[i]], mat=mat, hr=hr)
+        M.face(hi, mat=mat, hr=hr)
+
+    if kind == 1:
+        block(-0.10 * length, 0.20 * length, 0.30 * beam, free - 0.1, free + 1.15, WHITE)
+        block(-0.11 * length, 0.21 * length, 0.31 * beam, free + 0.55, free + 0.95, GLASS)
+    elif kind == 2:
+        block(-0.20 * length, 0.16 * length, 0.26 * beam, free - 0.1, free + 0.45, WHITE)
+        mast = 1.1 * length + 1.5
+        block(0.08 * length - 0.12, 0.08 * length + 0.12, 0.12, free, free + mast, SPAR if hr < 0.55 else WOOD)
+        block(-0.34 * length, 0.08 * length, 0.14, free + 1.35, free + 1.68, CANVAS)       # the sail furled on its boom
+    elif rng.random() < 0.4:
+        block(0.10 * length - 0.05, 0.10 * length + 0.05, 0.05, free - 0.1, free + rng.uniform(2.4, 3.4), SPAR)
+    elif rng.random() < 0.5:
+        block(-0.12 * length, 0.02 * length, 0.2 * beam, free - 0.2, free + 0.25, WOOD)       # the engine's box
+
+
+def harbour(coll_, rng, boulder):
+    """The breakwater and its beacon, the boats in its basin, along the town's quay and at their buoys off it.
+    `boulder(x, y, z, r)` piles a rock on the breakwater's seaward side. Returns (the beacon, lamps along the pier)"""
     rock = plain_mat("防波堤", "coast_land_rocks_01", 3.0, (0.55, 0.52, 0.48), amount=0.3)
     quay = plain_mat("码头", "large_sandstone_blocks_01", 2.5, (0.7, 0.64, 0.55), amount=0.3)
     parts = []
     # the breakwater: out from the shore, then along it, a beacon at its end
     a, b, c = Vector((-336, -196, 0)), Vector((-262, -196, 0)), Vector((-252, -56, 0))
-    for p, q in ((a, b), (b, c)):
+    for (p, q), out in (((a, b), Vector((0, -1, 0))), ((b, c), Vector((1, 0, 0)))):
         mid = (p + q) / 2
         L = (q - p).length
-        yaw = math.atan2(q.y - p.y, q.x - p.x)
+        along = (q - p) / L
+        yaw = math.atan2(along.y, along.x)
         base = K.box("防波堤_石", (L + 6, 14, 6), (mid.x, mid.y, SEA_Z - 1.5), rock, rot=(0, 0, yaw), coll=coll_)
         top = K.box("防波堤_顶", (L + 2, 6.5, 2.6), (mid.x, mid.y, SEA_Z + 2.4), quay, rot=(0, 0, yaw), coll=coll_)
-        parts += [base, top]
+        wall = K.box("防波堤_胸墙", (L + 2, 0.7, 1.1), (mid.x + out.x * 2.9, mid.y + out.y * 2.9, SEA_Z + 4.25), quay, rot=(0, 0, yaw), coll=coll_)
+        parts += [base, top, wall]
+        # rocks piled against its seaward side
+        n = int(L / 1.5)
+        for i in range(n * 2):
+            t = (i // 2 + rng.random()) / n
+            off = rng.uniform(4.2, 8.2)
+            at = p + along * (t * L) + out * off
+            boulder(at.x, at.y, SEA_Z + 2.6 - 0.55 * (off - 4.2) + rng.uniform(-0.3, 0.3), rng.uniform(0.9, 1.7))
     tower = K.cyl("防波堤_灯桩", 1.1, 6, (c.x, c.y + 3, SEA_Z + 6.7), plain_mat("灯桩_白", None, 1, (0.8, 0.8, 0.78)), verts=12, coll=coll_)
+    band = K.cyl("防波堤_灯桩带", 1.14, 1.4, (c.x, c.y + 3, SEA_Z + 7.2), plain_mat("灯桩_红", None, 1, (0.5, 0.06, 0.05)), verts=12, coll=coll_)
     beacon = K.sphere("防波堤_灯", 0.5, (c.x, c.y + 3, SEA_Z + 10.1), glow_mat("灯桩_灯", (1.0, 0.12, 0.08), 400.0, 1.0), seg=8, coll=coll_)
-    parts += [tower, beacon]
-    # boats in the basin
-    hulls = [plain_mat(f"船_{i}", None, 1, c, rough=0.4) for i, c in enumerate(((0.8, 0.8, 0.78), (0.1, 0.22, 0.45), (0.6, 0.12, 0.08), (0.75, 0.7, 0.55)))]
+    parts += [tower, band, beacon]
+    lamps = [(b.x + (c.x - b.x) * t - 1.5, b.y + (c.y - b.y) * t, SEA_Z + 3.7) for t in (0.08, 0.22, 0.36, 0.50, 0.64, 0.78, 0.92)]
+
+    M = Mesh()
+    quarter = math.pi / 2
+    # yachts and motor boats stern-to along the inside of the breakwater, their bows to the basin
+    y = b.y + 9
+    while y < c.y - 8:
+        kind = 2 if rng.random() < 0.62 else 1
+        length = rng.uniform(8.5, 12.5) if kind == 2 else rng.uniform(6.5, 9.5)
+        xw = b.x + (c.x - b.x) * (y - b.y) / (c.y - b.y) - 3.25
+        boat(M, rng, xw - 0.9 - length / 2, y, math.pi + math.radians(rng.uniform(-4, 4)), length, kind)
+        y += length * 0.33 + rng.uniform(1.0, 2.2)
+    # small boats along the town's quay: in the basin, then all along the waterfront (but not at the church's steps)
+    y = -188.0
+    while y < TOWN_Y[1] - 6:
+        inside_basin = y < -62
+        if abs(y - CHURCH[1]) < 9 or rng.random() < (0.25 if inside_basin else 0.42):
+            y += rng.uniform(2.5, 6.0)
+            continue
+        k = rng.random()
+        kind = 0 if k < 0.66 else 1 if k < 0.88 else 2
+        length = rng.uniform(4.4, 6.6) if kind == 0 else rng.uniform(5.5, 7.5) if kind == 1 else rng.uniform(7.0, 9.0)
+        yaw = -math.atan((shore_x(y + 6) - shore_x(y - 6)) / 12.0)
+        boat(M, rng, shore_x(y) + 1.6 + length / 2, y, yaw + math.radians(rng.uniform(-6, 6)), length, kind)
+        y += length * 0.36 + rng.uniform(0.9, 2.6)
+    # boats at their buoys off the waterfront, all swung the same way by the breeze
+    wind = math.radians(-115)
     for i in range(16):
-        x = rng.uniform(-300, -272)
-        y = rng.uniform(-185, -70)
-        L = rng.uniform(5, 9)
-        yaw = math.radians(rng.uniform(-20, 20) + (90 if rng.random() < 0.5 else 0))
-        h = K.cyl(f"船_{i}", 1.0, L, (x, y, SEA_Z + 0.35), hulls[i % 4], verts=8, r2=0.35, rot=(math.radians(90), 0, yaw), coll=coll_)
-        h.scale = (L / 6.0 * 0.45, 0.6, 1)
-        cab = K.box(f"船舱_{i}", (1.2, L * 0.25, 1.0), (x, y, SEA_Z + 1.1), hulls[0], rot=(0, 0, yaw + math.radians(90)), coll=coll_)
-        parts += [h, cab]
+        yb = rng.uniform(-40, TOWN_Y[1] - 20)
+        xb = shore_x(yb) + rng.uniform(16, 52)
+        k = rng.random()
+        kind = 0 if k < 0.45 else 1 if k < 0.7 else 2
+        length = rng.uniform(4.6, 6.6) if kind == 0 else rng.uniform(6, 9) if kind == 1 else rng.uniform(8, 12)
+        boat(M, rng, xb, yb, wind + math.radians(rng.uniform(-14, 14)), length, kind)
+    wood = plain_mat("船板", None, 1, (0.30, 0.19, 0.10), rough=0.7)
+    white = plain_mat("船舱", None, 1, (0.80, 0.79, 0.76), rough=0.4)
+    glass = plain_mat("船窗", None, 1, (0.03, 0.04, 0.05), rough=0.1)
+    spar = plain_mat("桅杆", None, 1, (0.62, 0.62, 0.60), rough=0.4)
+    canvas = plain_mat("帆罩", None, 1, (0.10, 0.20, 0.42), rough=0.8)
+    boats = M.make("船", [hull_mat(), wood, white, glass, spar, canvas], coll_)
+    parts.append(boats)
+    print(f"[观景台] 港口和海边 {len(M.faces)} 面的船")
     for o in parts:
         o["far"] = 1
-    return Vector((c.x, c.y + 3, SEA_Z + 10.1))
+    return Vector((c.x, c.y + 3, SEA_Z + 10.1)), lamps
 
 
 def foam(coll_):
@@ -789,70 +969,32 @@ def foam(coll_):
     return ob
 
 
-def trees(coll_, rng, placed, gaps=()):
-    """Umbrella pines and olives (Poly Haven island trees) on the headland and among the upper houses, and dark
-    cypresses by the church and up the hill"""
+def near_trees(coll_, rng):
+    """Our own shore, below and beside the house: Poly Haven's island trees (seen close, so real models)"""
+    obs = []
     roots = []
     for pid in ("island_tree_01", "island_tree_02"):
         r = K.model(pid, f"_{pid}", (0, 0, -500), 0, coll_=coll_, only=["LOD0"])
         if r:
             roots.append(r)
-    cyp_m = plain_mat("柏树", None, 1, (0.03, 0.06, 0.025), rough=0.9)
-    cyp = K.sphere("_柏树", 1.0, (0, 0, 0), cyp_m, seg=10, coll=coll_)
-    obs = []
-    def put(root, x, y, s, yaw):
+    if not roots:
+        return obs
+    bpy.context.view_layer.update()
+    for x, y in ((-26, 40), (-28, 90), (-34, 150), (12, 14), (24, 20), (-30, 240)):
+        root, s, yaw = roots[0], rng.uniform(1.1, 1.5), rng.uniform(0, 6.28)
         h, d = height_at(x, y)
         if d < 4:
-            return
+            continue
         for o in K.meshes_of(root):
             inst = bpy.data.objects.new(o.name + "_i", o.data)
             inst.matrix_world = Matrix.Translation((x, y, SEA_Z + h - 0.3)) @ Matrix.Rotation(yaw, 4, "Z") @ Matrix.Scale(s, 4) @ Matrix.Translation(-root.location) @ o.matrix_world
             coll_.objects.link(inst)
             inst["far"] = 1
             obs.append(inst)
-    if roots:
-        bpy.context.view_layer.update()
-        # the headland
-        for i in range(70):
-            x = rng.uniform(-790, -470)
-            y = rng.uniform(-540, -330)
-            put(roots[i % len(roots)], x, y, rng.uniform(1.4, 2.4), rng.uniform(0, 6.28))
-        # the upper town and the hill above it
-        for i in range(150):
-            x = rng.uniform(-760, -560)
-            y = rng.uniform(-262, 330)
-            if any((x - px) ** 2 + (y - py) ** 2 < 64 for px, py in placed):
-                continue
-            put(roots[i % len(roots)], x, y, rng.uniform(1.3, 2.2), rng.uniform(0, 6.28))
-        # gardens in the gaps between the houses
-        for x, y, w, dd in gaps:
-            for k in range(1 + int(w * dd / 60)):
-                put(roots[k % len(roots)], x + rng.uniform(-dd / 3, dd / 3), y + rng.uniform(-w / 3, w / 3), rng.uniform(0.9, 1.5), rng.uniform(0, 6.28))
-        # our own shore, below and beside the house
-        for x, y in ((-26, 40), (-28, 90), (-34, 150), (12, 14), (24, 20), (-30, 240)):
-            put(roots[0], x, y, rng.uniform(1.1, 1.5), rng.uniform(0, 6.28))
-        for r in roots:
-            for o in K.meshes_of(r):
-                o.hide_render = True
-                o.hide_viewport = True
-    for i in range(60):
-        if i < 14:
-            x = CHURCH[0] - rng.uniform(30, 70)
-            y = CHURCH[1] + rng.uniform(-40, 40)
-        else:
-            x = rng.uniform(-800, -600)
-            y = rng.uniform(-250, 300)
-        h, d = height_at(x, y)
-        if d < 8 or any((x - px) ** 2 + (y - py) ** 2 < 40 for px, py in placed):
-            continue
-        s = rng.uniform(0.9, 1.3)
-        o = bpy.data.objects.new("柏树", cyp.data)
-        o.location = (x, y, SEA_Z + h + 6 * s)
-        o.scale = (1.3 * s, 1.3 * s, 7.5 * s)
-        coll_.objects.link(o)
-        o["far"] = 1
-        obs.append(o)
-    bpy.data.objects.remove(cyp)
+    for r in roots:
+        for o in K.meshes_of(r):
+            o.hide_render = True
+            o.hide_viewport = True
     return obs
 
 
@@ -876,7 +1018,10 @@ def terrain(coll_):
     me.from_pydata(verts[used].tolist(), [], remap[quads].tolist())
     me.attributes.new("coast", "FLOAT", "POINT").data.foreach_set("value", np.clip(d[used], -60, 400).astype(np.float32))
     me.attributes.new("town", "FLOAT", "POINT").data.foreach_set("value", town[used].astype(np.float32))
-    me.shade_smooth()
+    terr, wood = cover(X.ravel()[used], Y.ravel()[used], h[used], d[used])
+    me.attributes.new("terr", "FLOAT", "POINT").data.foreach_set("value", terr.astype(np.float32))
+    me.attributes.new("wood", "FLOAT", "POINT").data.foreach_set("value", wood.astype(np.float32))
+    me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
     me.materials.append(terrain_mat())
     ob = bpy.data.objects.new("地形", me)
     coll_.objects.link(ob)
@@ -901,20 +1046,26 @@ def build(kit, seed=7):
     """Everything beyond the terrace; returns where the sights are (for her and for the chat)"""
     global K
     K = kit
+    import deck_town as T          # (here, not at the top: they import this module)
+    import deck_green as GR
     rng = random.Random(seed)
     c = K.coll("远景")
     terrain(c)
     sea(c)
     foam(c)
-    placed, lamps, gaps = build_town(c, rng)
-    night = K.coll("夜灯", c)
-    street_lamps(lamps, night)
+    occ = Occ(-1000, -280, -640, 1340)
+    town = T.build_town(c, rng, occ)
     flood = landmarks(c, rng)
+    lamp = lighthouse(c)
+    grove = GR.Grove(seed + 12)
+    beacon, pier_lamps = harbour(c, rng, lambda x, y, z, r: grove.lump(x, y, z, r, GR.ROCK, squash=0.75, amp=0.32))
+    GR.plant(grove, town, occ)
+    grove.make(c)
+    near_trees(c, rng)
+    night = K.coll("夜灯", c)
+    street_lamps(town.lamps + pier_lamps, night)
     for l in flood:
         K.move_to(l, night)
-    lamp = lighthouse(c)
-    beacon = harbour(c, rng)
-    trees(c, rng, placed, gaps)
     hc, _ = height_at(*CAMPANILE)
     hh, _ = height_at(*CHURCH)
     return {
