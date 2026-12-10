@@ -9,7 +9,7 @@
 // an app not on the list) comes to you as a notification.
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { type ActionLogEntry, type ActionSettings, type ActionsStatus, APP_BUNDLES, appKey, NEVER_OPEN, spotifyUri } from "../../shared/actions";
+import { type ActionLogEntry, type ActionSettings, type ActionsStatus, APP_BUNDLES, appKey, NEVER_OPEN, OWN_COMPUTER_PER_DAY, spotifyUri } from "../../shared/actions";
 import type { ChatEvent, ChatSource } from "../../shared/chat";
 import { type LifeCommand, type LifeNotice, localDate, type PlayerOp, type Reminder } from "../../shared/life";
 import type { SenseSettings } from "../../shared/sense";
@@ -17,7 +17,7 @@ import { dayKey } from "../chat/memory";
 import { hostOf, matchesApp, matchesSite } from "../sense/watcher";
 import type { FoundSong } from "./find";
 import { BROWSERS, type BrowserInfo } from "../sense/probes";
-import type { ComputerDesk } from "./desk";
+import { type ComputerDesk, describeTask } from "./desk";
 import { type BrowserTab, type Done, type MacHands, PAUSE_JS, PLAY_JS, RESUME_JS } from "./hands";
 import { type MusicLibrary, norm, type SeenTrack } from "./library";
 
@@ -112,6 +112,8 @@ interface TurnInfo {
 interface Saved {
     day?: string;
     ownPlays?: number;
+    /** Times she asked to borrow the computer for herself today (「借电脑」) */
+    ownComputer?: number;
     log?: ActionLogEntry[];
 }
 
@@ -121,6 +123,7 @@ export class ActionKeeper {
     private waiting = 0;
     private day: string;
     private ownPlays = 0;
+    private ownComputer = 0;
     private log: ActionLogEntry[] = [];
     /** What came of her actions, for her next message */
     private notes: { at: number; text: string }[] = [];
@@ -141,6 +144,7 @@ export class ActionKeeper {
                 const s = JSON.parse(readFileSync(deps.statePath, "utf8")) as Saved;
                 if (s.day === this.day) {
                     this.ownPlays = Math.max(0, Number(s.ownPlays) || 0);
+                    this.ownComputer = Math.max(0, Number(s.ownComputer) || 0);
                     this.log = Array.isArray(s.log) ? s.log.filter((e) => e && typeof e.what === "string" && typeof e.at === "string").slice(-MAX_LOG) : [];
                 }
             } catch {
@@ -162,6 +166,7 @@ export class ActionKeeper {
         if (d === this.day) return;
         this.day = d;
         this.ownPlays = 0;
+        this.ownComputer = 0;
         this.log = [];
         this.save();
     }
@@ -169,7 +174,7 @@ export class ActionKeeper {
     private save(): void {
         if (!this.deps.statePath) return;
         try {
-            writeFileSync(this.deps.statePath, JSON.stringify({ day: this.day, ownPlays: this.ownPlays, log: this.log } satisfies Saved, null, 2), "utf8");
+            writeFileSync(this.deps.statePath, JSON.stringify({ day: this.day, ownPlays: this.ownPlays, ownComputer: this.ownComputer, log: this.log } satisfies Saved, null, 2), "utf8");
         } catch (err) {
             this.deps.log?.(`[动手] 保存失败：${(err as Error).message}`);
         }
@@ -233,7 +238,12 @@ export class ActionKeeper {
             }
             if (c.kind === "computer") {
                 // a task takes a while: it runs beside the small actions, not in their queue
-                void this.deps.computer?.()?.request({ task: c.task, heAsked: !t.proactive && !c.ask, userText: t.proactive ? "" : this.lastUserText });
+                if (c.own) {
+                    // asking counts, whatever he answers: she can't keep asking
+                    this.ownComputer++;
+                    this.save();
+                }
+                void this.deps.computer?.()?.request({ task: c.task, heAsked: !t.proactive && !c.ask, userText: t.proactive ? "" : this.lastUserText, ...(c.own ? { own: true } : {}) });
                 continue;
             }
             if (startsMusic(c) && !t.ended) t.queue.push(c);
@@ -259,6 +269,11 @@ export class ActionKeeper {
             // when it is her idea, the desk asks him first (允许 / 不要)
             if (!this.deps.computer?.()) return "这里不能用鼠标键盘";
             if (t.source === "phone" || t.source === "call") return "对方在用手机和你聊，不在电脑前，不动电脑";
+            if (c.own) {
+                if (!s.computerOwn) return "对方没让你为自己借电脑（「她能动手的」里关着）";
+                if (this.ownComputer >= OWN_COMPUTER_PER_DAY) return `今天已经借过 ${OWN_COMPUTER_PER_DAY} 次电脑了，明天再借`;
+                if (this.deps.meeting()) return "对方在开会，先别借";
+            }
             return null;
         }
         if (isMusic(c) && !s.music) return "对方没让你动 Spotify（「她能动手的」里关着）";
@@ -307,7 +322,7 @@ export class ActionKeeper {
             case "close_tab":
                 return c.match ? `关掉「${c.match}」的标签` : "关掉前面那个标签";
             case "computer":
-                return `用鼠标键盘做「${c.task}」`;
+                return describeTask(c.task, c.own);
         }
     }
 
@@ -658,6 +673,10 @@ export class ActionKeeper {
         this.notes = [];
         if (fresh.length) lines.push(`你刚才动手的结果：${fresh.join("；")}。`);
         const s = this.settings;
+        if (s.computer && s.computerOwn && this.deps.computer?.()) {
+            this.rollDay();
+            if (this.ownComputer > 0) lines.push(`今天你已经借过 ${this.ownComputer} 次电脑（每天最多 ${OWN_COMPUTER_PER_DAY} 次）。`);
+        }
         if (!s.music || !this.deps.supported || !talk || !aboutMusic(`${talk.text}\n${talk.lastReply}`)) return lines;
         const songs = this.deps.library.pick(8, 4);
         if (songs.length) {

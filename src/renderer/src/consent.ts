@@ -28,6 +28,7 @@ api.onState((s: ConsentState) => {
     $("ask").hidden = s.mode !== "ask";
     $("work").hidden = s.mode !== "work";
     if (s.mode === "ask") {
+        $("ask-title").textContent = s.own ? "弗洛洛想借你的电脑，做她自己的事" : "弗洛洛想帮你动一下电脑";
         $("ask-task").textContent = s.task;
         $("ask-hotkey").textContent = keys(s.hotkey);
         let left = s.seconds;
@@ -38,6 +39,7 @@ api.onState((s: ConsentState) => {
         tick();
         countdown = setInterval(tick, 1000);
     } else {
+        $("work-title").textContent = s.own ? "弗洛洛在用你的电脑：" : "弗洛洛在帮你：";
         $("work-task").textContent = s.task;
         $("work-step").textContent = `第 ${s.step} 步（最多 ${s.maxSteps}）· 花了 $${s.usd.toFixed(2)} · ${s.last}`;
         $("work-hotkey").textContent = `或按 ${keys(s.hotkey)}`;

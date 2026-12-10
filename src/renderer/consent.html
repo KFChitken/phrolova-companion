@@ -29,7 +29,7 @@
   </head>
   <body>
     <div class="card" id="ask" hidden>
-      <div class="title">弗洛洛想帮你动一下电脑</div>
+      <div class="title" id="ask-title">弗洛洛想帮你动一下电脑</div>
       <div class="task" id="ask-task"></div>
       <div class="note">只做这一件事，用鼠标和键盘；做的时候随时可以让她停（<span id="ask-hotkey"></span>）。</div>
       <div class="row">
@@ -40,7 +40,7 @@
       </div>
     </div>
     <div class="card" id="work" hidden>
-      <div class="title">弗洛洛在帮你：<span class="task" id="work-task"></span></div>
+      <div class="title"><span id="work-title">弗洛洛在帮你：</span><span class="task" id="work-task"></span></div>
       <div class="note" id="work-step"></div>
       <div class="row">
         <button class="stop" id="stop">停手</button>
