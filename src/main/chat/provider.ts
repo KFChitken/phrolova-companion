@@ -113,6 +113,21 @@ export interface BrowseResult extends BrowseSpend {
     stop: BrowseStop;
 }
 
+/** One request of a level 3 task (she uses the mouse and keyboard through Claude's computer use toolset) */
+export interface ActRequest {
+    model: ModelId;
+    system: string;
+    messages: { role: "user" | "assistant"; content: unknown }[];
+    signal?: AbortSignal;
+}
+
+/** The parts of a reply the task reads (so tests can feed it plain objects) */
+export interface ActReply {
+    content: { type: string; [key: string]: unknown }[];
+    stop_reason: string | null;
+    usage?: RawUsage | null;
+}
+
 export interface StreamResult {
     /** "end_turn", "max_tokens", "refusal", ... */
     stopReason: string | null;
@@ -144,6 +159,8 @@ export interface ChatProvider {
     decide<T>(req: DecideRequest): Promise<{ value: T; usage: TokenUsage }>;
     /** An outing on the web: search and read pages (run by Anthropic's servers on Claude, by the app on 百炼) */
     browse(req: BrowseRequest): Promise<BrowseResult>;
+    /** One request of a level 3 task: Claude looks at the screen and says what to click and type (Claude only) */
+    act?(req: ActRequest): Promise<ActReply>;
 }
 
 export const EMPTY_USAGE: TokenUsage = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
@@ -414,7 +431,37 @@ export class AnthropicProvider implements ChatProvider {
             throw classifyError(err);
         }
     }
+
+    async act(req: ActRequest): Promise<ActReply> {
+        assertClaude(req.model);
+        const options = ACT_OPTIONS[req.model];
+        if (!options) throw new ChatError("bad_request", `${req.model} is not offered for using the computer`);
+        try {
+            const stream = this.client.beta.messages.stream(
+                {
+                    model: req.model,
+                    system: [{ type: "text", text: req.system }],
+                    messages: req.messages,
+                    tools: [{ type: "computer_toolset_20260801" }],
+                    output_config: { effort: "medium" },
+                    // each request sends the whole task so far again: the screenshots before are read from the cache
+                    cache_control: { type: "ephemeral" },
+                    ...options
+                } as unknown as Parameters<Anthropic["beta"]["messages"]["stream"]>[0],
+                { signal: req.signal, timeout: 120_000 }
+            );
+            return (await stream.finalMessage()) as unknown as ActReply;
+        } catch (err) {
+            throw classifyError(err);
+        }
+    }
 }
+
+/** Level 3 tasks: Sonnet thinks between its clicks; Opus 5.5 always thinks. No fallback to another model mid-task. */
+const ACT_OPTIONS: Partial<Record<ModelId, Record<string, unknown>>> = {
+    "claude-sonnet-5-5": { max_tokens: 4096, thinking: { type: "between_tools" } },
+    "claude-opus-5-5": { max_tokens: 8000 }
+};
 
 /**
  * A provider that answers from a script, for tests and for screenshots without a key or any cost.
@@ -489,6 +536,19 @@ export class FakeProvider implements ChatProvider {
         const spent = { usage: { input: 60_000, cacheWrite: 0, cacheRead: 0, output: 3000 }, searches: 4, fetches: 2 };
         if (!next) return { ...spent, notes: null, sources: [], stop: "no_notes" };
         return { ...spent, notes: next.notes, sources: next.sources, stop: "submitted" };
+    }
+
+    /** Level 3 tasks answer from `actReplies`; with none left the model says it is done */
+    actReplies: ActReply[] = [];
+    readonly actRequests: Omit<ActRequest, "signal">[] = [];
+
+    async act(req: ActRequest): Promise<ActReply> {
+        this.actRequests.push(structuredClone({ model: req.model, system: req.system, messages: req.messages }));
+        if (this.failWith) throw this.failWith;
+        if (this.delay) await new Promise((r) => setTimeout(r, this.delay * 10));
+        if (req.signal?.aborted) throw new ChatError("aborted", "aborted");
+        const usage = { input_tokens: 4000, output_tokens: 200 };
+        return this.actReplies.shift() ?? { content: [{ type: "text", text: "做完了。" }], stop_reason: "end_turn", usage };
     }
 }
 

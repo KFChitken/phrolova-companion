@@ -36,7 +36,8 @@ export default defineConfig({
                     phonelink: page("phonelink"),
                     call: page("call"),
                     watch: page("watch"),
-                    wake: page("wake")
+                    wake: page("wake"),
+                    consent: page("consent")
                 }
             }
         }
