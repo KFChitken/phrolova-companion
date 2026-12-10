@@ -1553,7 +1553,7 @@ async function boot(): Promise<void> {
         steamLayer?.keepOnTop();
         // the mirror mists over with the room; a wiped patch mists again while it is steamy
         mirrors.setFog(level, backdrop.texture, steam > 0.3 ? 0.02 : 0.004);
-        frosted?.update({ her: spot === "shower", steam: level, wet });
+        frosted?.update({ her: spot === "shower", steam: level, wet, time: herClock / 1000 });
         // her hand wiping the misted mirror, her fingertip drawing on it
         if (spot === "sink" && stand && sinkSpot) {
             const mk = stand.pose.marks;

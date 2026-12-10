@@ -3,7 +3,8 @@
 // the mirror and the shadows; here she is drawn alone into a small picture of her own, and the glass's stand-ins
 // (磨砂…) lay that picture over the room's, blurred a long way (never less than a set minimum, whatever the window
 // size), its colours muted toward the glass's own milky light. On the glass too: the mist that comes up on it as the
-// room steams up, and a few still drops (no water drawn falling or running: her shower is heard, not seen).
+// room steams up, and drops on it, a few sliding slowly down and leaving wet trails (the water itself is not
+// drawn falling: her shower is heard, not seen).
 // The room's steamed-up pictures (a lighting's steam twin, see study.ts) are laid over the plain ones by how steamy
 // the room is, on a layer of their own: the steam comes up over a couple of minutes and clears slowly.
 import { Color4 } from "@babylonjs/core/Maths/math.color";
@@ -59,6 +60,7 @@ uniform float blur;
 uniform float show;
 uniform float steam;
 uniform float wet;
+uniform float time;
 uniform vec2 size;
 uniform vec3 tint;
 
@@ -100,13 +102,51 @@ void main(void) {
         over(P, A, c, shape * show * mix(0.72, 0.56, steam));
     }
 
-    // mist on the glass as the room steams up
     vec2 q = vPane * size;
-    float film = steam * (0.22 + 0.06 * noise(q * 0.9));
-    over(P, A, vec3(0.93, 0.94, 0.94), film);
 
-    // a few drops on the glass: little still beads (a cell of ~3 cm, a bead in some), more as the glass gets wet;
-    // none run down it
+    // a few drops sliding slowly down the glass, stopping and going, each leaving a wet trail (a water mark) that
+    // fades away over its next trip; the rest of the drops sit still
+    float trail = 0.0;
+    float slide = 0.0;
+    float slideGlint = 0.0;
+    if (wet > 0.001) {
+        float W = 0.9;
+        float col = floor(q.x / W);
+        float hc = hash(vec2(col, 17.0));
+        if (hc > 0.6 && hash(vec2(col, 23.0)) < wet) {
+            // a trip down takes a minute or two; slowing almost to a halt a few times on the way
+            float t = time / (70.0 + 50.0 * hash(vec2(col, 5.0))) + hash(vec2(col, 9.0));
+            float trip = floor(t);
+            float f = fract(t);
+            float g = f - 0.9 * sin(f * 25.1327) / 25.1327;
+            float top = size.y * (0.7 + 0.28 * hash(vec2(col, trip)));
+            float y = top * (1.0 - g);
+            float x = (col + 0.3 + 0.4 * hash(vec2(col, trip + 0.5))) * W + 0.05 * sin(q.y * 1.7 + hc * 20.0) + 0.03 * sin(q.y * 4.1 + hc * 7.0);
+            float dx = q.x - x;
+            // its trail: clearest just behind it, a faint mark all the way up to where it started
+            if (q.y > y && q.y < top) trail = mix(0.35, 0.9, exp(-(q.y - y) / 5.0)) * smoothstep(0.07, 0.02, abs(dx));
+            // the last trip's mark, fading
+            float topWas = size.y * (0.7 + 0.28 * hash(vec2(col, trip - 1.0)));
+            float xWas = (col + 0.3 + 0.4 * hash(vec2(col, trip - 0.5))) * W + 0.05 * sin(q.y * 1.7 + hc * 20.0) + 0.03 * sin(q.y * 4.1 + hc * 7.0);
+            if (q.y < topWas) trail = max(trail, 0.4 * (1.0 - f) * smoothstep(0.06, 0.02, abs(q.x - xWas)));
+            // the drop itself, a little bigger than the still ones, heavier at its foot; it comes and goes at the ends
+            vec2 d = vec2(dx, (q.y - y) * 0.8);
+            float r = 0.12;
+            float fade = smoothstep(0.0, 0.02, g) * smoothstep(0.0, 0.4, y);
+            slide = smoothstep(r, r * 0.55, length(d)) * fade;
+            slideGlint = smoothstep(r * 0.4, 0.0, length(d - vec2(-0.3, 0.3) * r)) * fade;
+        }
+        trail *= wet;
+    }
+
+    // mist on the glass as the room steams up (wiped clear along the drops' trails)
+    float film = steam * (0.22 + 0.06 * noise(q * 0.9)) * (1.0 - 0.8 * trail);
+    over(P, A, vec3(0.93, 0.94, 0.94), film);
+    // wet glass is a little clearer: a trail darkens it faintly
+    over(P, A, vec3(0.55, 0.57, 0.58), trail * 0.14);
+
+    // a few still drops: little beads (a cell of ~3 cm, a bead in some), more as the glass gets wet; a sliding drop
+    // has gathered those on its trail
     if (wet > 0.001) {
         vec2 cell = q / 0.4;
         vec2 id = floor(cell);
@@ -114,11 +154,14 @@ void main(void) {
             vec2 c = vec2(0.5 + 0.35 * (hash(id + 3.1) - 0.5), 0.5 + 0.35 * (hash(id + 7.7) - 0.5));
             vec2 d = fract(cell) - c;
             float r = 0.1 + 0.1 * hash(id + 1.3);
-            float bead = smoothstep(r, r * 0.5, length(d * vec2(1.0, 0.8)));
-            float glint = smoothstep(r * 0.45, 0.0, length(d - vec2(-0.25, 0.25) * r));
+            float keep = 1.0 - smoothstep(0.1, 0.3, trail);
+            float bead = smoothstep(r, r * 0.5, length(d * vec2(1.0, 0.8))) * keep;
+            float glint = smoothstep(r * 0.45, 0.0, length(d - vec2(-0.25, 0.25) * r)) * keep;
             over(P, A, vec3(0.45, 0.47, 0.48), bead * 0.3);
             over(P, A, vec3(1.0), glint * 0.7);
         }
+        over(P, A, vec3(0.42, 0.44, 0.45), slide * 0.38);
+        over(P, A, vec3(1.0), slideGlint * 0.8);
     }
     gl_FragColor = A > 0.0001 ? vec4(P / A, A) : vec4(0.0);
 }`;
@@ -127,9 +170,9 @@ export interface Frosted {
     readonly count: number;
     /**
      * Each frame: whether she is behind the glass (her picture drawn and laid over it), how steamy it is (0..1), how
-     * wet the glass is (0..1: how many drops are on it)
+     * wet the glass is (0..1: how many drops are on it), her clock (s: the drops sliding down)
      */
-    update(state: { her: boolean; steam: number; wet: number }): void;
+    update(state: { her: boolean; steam: number; wet: number; time: number }): void;
     /** The window's size changed: her small picture follows it */
     resize(): void;
 }
@@ -169,7 +212,7 @@ export function setupFrosted(scene: Scene, panes: AbstractMesh[], her: () => Abs
             { vertex: "studyFrosted", fragment: "studyFrosted" },
             {
                 attributes: ["position"],
-                uniforms: ["world", "viewProjection", "origin", "axisU", "axisV", "size", "aspect", "lod", "blur", "show", "steam", "wet", "tint"],
+                uniforms: ["world", "viewProjection", "origin", "axisU", "axisV", "size", "aspect", "lod", "blur", "show", "steam", "wet", "time", "tint"],
                 samplers: ["her"],
                 needAlphaBlending: true
             }
@@ -220,6 +263,7 @@ export function setupFrosted(scene: Scene, panes: AbstractMesh[], her: () => Abs
                 m.setFloat("show", rendering ? 1 : 0);
                 m.setFloat("steam", st.steam);
                 m.setFloat("wet", st.wet);
+                m.setFloat("time", st.time);
                 it.mesh.setEnabled(rendering || st.steam > 0.001 || st.wet > 0.001);
             }
         },
