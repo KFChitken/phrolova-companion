@@ -83,6 +83,14 @@ class SpeakerModel:
         t.start()
         return t
 
+    def retry(self) -> bool:
+        """After an error (a failed download, a damaged file): try again. False if it wasn't in error."""
+        if self.state != "error":
+            return False
+        self.error = None
+        self.start_loading()
+        return True
+
     def _prepare(self) -> None:
         try:
             if not (self.model.is_file() and self.model.stat().st_size > 0):
@@ -91,9 +99,18 @@ class SpeakerModel:
                     return
                 self.state = "downloading"
                 self.fetch()
+            self.state = "loading"
+            with self._lock:
+                try:
+                    self._extractor()
+                except Exception:
+                    # A file that does not load (cut short, say) would fail the same way every
+                    # time: drop it, so that trying again downloads it afresh.
+                    self.model.unlink(missing_ok=True)
+                    raise
             self.state = "ready"
         except Exception as err:
-            log.exception("voiceprint model could not be fetched")
+            log.exception("the voiceprint model is not usable")
             self.error = f"{type(err).__name__}: {err}"
             self.state = "error"
 

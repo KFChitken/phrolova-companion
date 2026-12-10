@@ -1687,6 +1687,10 @@ function registerIpc(): void {
         sendVoiceStatus();
         return voiceStatus();
     });
+    ipcMain.handle("voice:voiceprint-retry", async () => {
+        await voice?.retrySpeaker();
+        return voiceStatus();
+    });
     ipcMain.handle("voice:hearing-forget", () => {
         chat?.hearing.forget();
         sendVoiceStatus();

@@ -276,14 +276,34 @@ def stt_installed(layout: Layout) -> bool:
 
 
 # Voiceprints: 3D-Speaker's CAM++ (Chinese, 16 kHz; Apache-2.0), as converted to ONNX by sherpa-onnx.
-SPEAKER_MODEL_REPO = "csukuangfj/speaker-embedding-models"
+# sherpa-onnx publishes it in two places, as two slightly different files, so each has its own
+# checksum. Its GitHub release comes first: speech recognition downloads from GitHub too, so if
+# listening works, this download will. (The GitHub file was checked to load and give 192 numbers.)
+# ("recongition" is how the release tag is spelled.)
 SPEAKER_MODEL_FILE = "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
-SPEAKER_MODEL_SHA256 = "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11"
+SPEAKER_MODEL_SOURCES: tuple[tuple[str, str], ...] = (
+    (
+        f"https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/{SPEAKER_MODEL_FILE}",
+        "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
+    ),
+    *(
+        (
+            f"{endpoint or 'https://huggingface.co'}/csukuangfj/speaker-embedding-models/resolve/main/{SPEAKER_MODEL_FILE}",
+            "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11",
+        )
+        for endpoint in HF_ENDPOINTS
+    ),
+)
+
+
+def _host(url: str) -> str:
+    return url.split("/")[2]
 
 
 def fetch_speaker_model(layout: Layout, get: Callable[..., object] | None = None,
-                        sha256: str = SPEAKER_MODEL_SHA256) -> Path:
-    """Download the voiceprint model (about 28 MB) unless it is already there."""
+                        sources: tuple[tuple[str, str], ...] = SPEAKER_MODEL_SOURCES) -> Path:
+    """Download the voiceprint model (about 28 MB) unless it is already there, trying each
+    (url, sha256) in turn."""
     import hashlib
 
     dest = layout.speaker_model
@@ -294,9 +314,8 @@ def fetch_speaker_model(layout: Layout, get: Callable[..., object] | None = None
 
         get = requests.get
     dest.parent.mkdir(parents=True, exist_ok=True)
-    last: Exception | None = None
-    for endpoint in HF_ENDPOINTS:
-        url = f"{endpoint or 'https://huggingface.co'}/{SPEAKER_MODEL_REPO}/resolve/main/{SPEAKER_MODEL_FILE}"
+    failures: list[str] = []
+    for url, sha256 in sources:
         fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=".model.", suffix=".onnx")
         try:
             digest = hashlib.sha256()
@@ -308,15 +327,15 @@ def fetch_speaker_model(layout: Layout, get: Callable[..., object] | None = None
                     digest.update(block)
                     f.write(block)
             if digest.hexdigest() != sha256:
-                raise ValueError("the voiceprint model download is damaged (checksum mismatch)")
+                raise ValueError("the download is damaged (checksum mismatch)")
             os.replace(tmp, dest)
             return dest
         except Exception as err:
-            log.warning("voiceprint model download from %s failed: %s", endpoint or "huggingface.co", err)
-            last = err
+            log.warning("voiceprint model download from %s failed: %s: %s", _host(url), type(err).__name__, err)
+            failures.append(f"{_host(url)}: {type(err).__name__}: {err}")
         finally:
             Path(tmp).unlink(missing_ok=True)
-    raise RuntimeError(f"could not download the voiceprint model: {last}")
+    raise RuntimeError("could not download the voiceprint model (" + "; ".join(failures) + ")")
 
 
 def fetch_stt_model(layout: Layout, get: Callable[..., object] | None = None, url: str = STT_PACKAGE_URL,

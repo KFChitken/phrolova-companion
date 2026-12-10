@@ -3,6 +3,7 @@
 
 import hashlib
 import io
+import time
 from pathlib import Path
 
 import numpy as np
@@ -134,13 +135,55 @@ def test_speaker_model_download_is_checked(tmp_path):
         return Resp()
 
     layout = Layout.at(tmp_path)
-    with pytest.raises(RuntimeError):
-        assets.fetch_speaker_model(layout, get=get, sha256="0" * 64)
-    assert len(urls) == 2 and "hf-mirror.com" in urls[1]  # tried the mirror too
+    bad = (("https://a.example/m.onnx", "0" * 64), ("https://b.example/m.onnx", "1" * 64))
+    with pytest.raises(RuntimeError, match=r"a\.example: .*checksum.*; b\.example: "):
+        assets.fetch_speaker_model(layout, get=get, sources=bad)
+    assert urls == [u for u, _ in bad]  # tried every source
     assert not layout.speaker_model.exists() and not list(layout.speaker_model.parent.glob(".model.*"))
-    path = assets.fetch_speaker_model(layout, get=get, sha256=hashlib.sha256(data).hexdigest())
-    assert path.read_bytes() == data
+    # each source is checked against its own checksum: the second one is right here
+    urls.clear()
+    good = (bad[0], ("https://b.example/m.onnx", hashlib.sha256(data).hexdigest()))
+    path = assets.fetch_speaker_model(layout, get=get, sources=good)
+    assert path.read_bytes() == data and len(urls) == 2
     assert assets.fetch_speaker_model(layout, get=None) == path  # already there: no download
+
+
+def test_speaker_model_comes_from_github_first():
+    hosts = [u.split("/")[2] for u, _ in assets.SPEAKER_MODEL_SOURCES]
+    assert hosts == ["github.com", "huggingface.co", "hf-mirror.com"]  # GitHub: where speech recognition comes from
+    assert all(u.endswith("/" + assets.SPEAKER_MODEL_FILE) for u, _ in assets.SPEAKER_MODEL_SOURCES)
+    assert all(len(h) == 64 for _, h in assets.SPEAKER_MODEL_SOURCES)
+
+
+def test_a_damaged_speaker_model_is_dropped_and_can_be_fetched_again(tmp_path):
+    model = tmp_path / "voiceprint" / "m.onnx"
+    fetched = []
+
+    def fetch():
+        fetched.append(1)
+        model.parent.mkdir(parents=True, exist_ok=True)
+        model.write_bytes(b"not a model")
+
+    m = SpeakerModel(model, fetch=fetch)
+    m.start_loading().join()
+    assert m.state == "error" and m.error and not model.exists()  # gone, so the next try downloads afresh
+    assert m.retry() is True
+    for _ in range(500):  # the retry runs on its own thread
+        if len(fetched) == 2 and m.state == "error":
+            break
+        time.sleep(0.01)
+    assert len(fetched) == 2 and m.state == "error"
+    m.state = "ready"
+    assert m.retry() is False  # nothing to retry
+
+
+def test_a_failed_download_says_why():
+    def fetch():
+        raise RuntimeError("could not download the voiceprint model (github.com: ConnectionError: refused)")
+
+    m = SpeakerModel(Path("/nonexistent/voiceprint/m.onnx"), fetch=fetch)
+    m.start_loading().join()
+    assert m.state == "error" and "github.com" in m.error
 
 
 def test_real_speaker_model_if_present():
@@ -230,6 +273,31 @@ def test_without_voiceprints():
     assert c.post("/speaker/embed", content=to_pcm(voice(120, 2.0)), headers=AUTH).status_code == 503
     assert c.post("/speaker/profile", json={"embedding": None}, headers=AUTH).status_code == 503
     assert c.get("/health", headers=AUTH).json()["speaker"] == "off"
+    assert c.post("/speaker/retry", headers=AUTH).status_code == 204  # nothing to retry, no harm
+
+
+def test_health_says_why_the_voiceprint_model_failed_and_it_can_be_retried():
+    class Broken:
+        state = "error"
+        error = "RuntimeError: could not download the voiceprint model (github.com: timed out)"
+        retried = 0
+
+        def retry(self):
+            self.retried += 1
+            self.state = "downloading"
+            return True
+
+        def embed(self, audio, sample_rate=16000):
+            raise AssertionError("not ready")
+
+    model = Broken()
+    c = TestClient(create_app(FakeEngine(), TOKEN, FakeStt("x"), speaker=SpeakerJudge(model)))
+    health = c.get("/health", headers=AUTH).json()
+    assert health["speaker"] == "error" and "github.com" in health["speakerError"]
+    assert c.post("/speaker/retry").status_code == 401
+    assert c.post("/speaker/retry", headers=AUTH).status_code == 204 and model.retried == 1
+    assert c.get("/health", headers=AUTH).json()["speaker"] == "downloading"
+    assert app().get("/health", headers=AUTH).json()["speakerError"] is None
 
 
 def test_second_opinion_on_emotion():
