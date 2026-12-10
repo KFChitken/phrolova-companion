@@ -195,6 +195,14 @@ export function createBackdrop(scene: Scene, dir: string): Backdrop {
                 await img.decode().catch(() => undefined);
                 if (img.naturalWidth) average = averageOf(img);
             }
+            // a newer picture was asked for while this one loaded (a cut right after a change of light): that one wins
+            if (current !== file) {
+                const t = layer.texture;
+                if (t instanceof VideoTexture) t.video.pause();
+                t?.dispose();
+                layer.dispose();
+                return;
+            }
             applyFit(layer);
             layers.push(layer);
             if (layers.length === 1) return;
@@ -203,7 +211,7 @@ export function createBackdrop(scene: Scene, dir: string): Backdrop {
             const start = performance.now();
             await new Promise<void>((resolve) => {
                 const step = (): void => {
-                    const k = Math.min(1, (performance.now() - start) / ms);
+                    const k = ms <= 0 ? 1 : Math.min(1, (performance.now() - start) / ms);
                     layer.color.a = k;
                     if (k < 1) requestAnimationFrame(step);
                     else resolve();

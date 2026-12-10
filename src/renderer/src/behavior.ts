@@ -279,6 +279,23 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         bone.linkedBone.position = out;
         movedTo.set(bone, { base, out: out.clone(), frame: frameNo });
     }
+    /**
+     * A bone nothing changed this frame goes back to what it was under our changes (unless something else, an
+     * animation, has set it since): a pose that ends leaves nothing behind (her hips lowered onto her seat stay
+     * lowered when she lies down in bed otherwise)
+     */
+    function releaseUntouched(): void {
+        for (const [bone, w] of written) {
+            if (w.frame === frameNo) continue;
+            if (bone.linkedBone.rotationQuaternion.equalsWithEpsilon(w.out, 1e-6)) bone.linkedBone.rotationQuaternion = w.base.clone();
+            written.delete(bone);
+        }
+        for (const [bone, m] of movedTo) {
+            if (m.frame === frameNo) continue;
+            if (bone.linkedBone.position.equalsWithEpsilon(m.out, 1e-6)) bone.linkedBone.position = m.base.clone();
+            movedTo.delete(bone);
+        }
+    }
     const poseContext: PoseContext = {
         dt: 0,
         rotate: (bone, extra) => apply(bone, extra),
@@ -429,6 +446,7 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         // ---- 胸部：跟着身体的加速度晃，然后回到原来的形状 ----
         // (the real time since the last frame: after being hidden the spring starts again from rest)
         if (chest) for (const c of chest.update(elapsed > 0 ? elapsed : 1 / 60)) apply(c.bone, c.turn);
+        releaseUntouched();
 
         // ---- 眨眼 ----
         if (blinkT < 0 && now > nextBlink) blinkT = now;

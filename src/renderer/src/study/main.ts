@@ -3,7 +3,7 @@
 // timer, quiet while you work, a break after it. Talking, her voice and listening work as in the walk-around home.
 // The same page is the corner window (mini): while you study on another desktop, just her at her desk, quietly.
 import { Color3 } from "@babylonjs/core/Maths/math.color";
-import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 
@@ -13,17 +13,22 @@ import type { Action, Emotion } from "../../../shared/chat";
 import { EMPTY_STUDY_RECORD, type LifeStatus, type StudyRecord, studiedText } from "../../../shared/life";
 import { actionAllowed, audioName, METERS_TO_MMD, type HomeSettings, type StudySoundLevels } from "../../../shared/home";
 import {
+    activityInfo,
     activitySeconds,
     anchorOf,
     anchorPose,
     clockText,
     type ClockEvent,
     cornerCrop,
-    DESK_ACTIVITIES,
     type DeskActivity,
     IDLE_CLOCK,
+    isBedActivity,
     lengthText,
     pickActivity,
+    type RoomActivity,
+    roomModel,
+    type Spot,
+    spotOf,
     stepClock,
     type StudyClock,
     studyPlaceText,
@@ -32,9 +37,10 @@ import {
     toHerSpace,
     type V3,
     variantFor,
+    viewFor,
     herLevel
 } from "../../../shared/study";
-import type { VoiceStatus } from "../../../shared/voice";
+import { revealedLength, type VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
 import { attachParts } from "../modelParts";
@@ -48,9 +54,13 @@ import { attachPresets } from "../voice/presets";
 import { TouchBody, zoneAt } from "../touch";
 import type { Happening, HeldItem } from "../../../shared/presets";
 import { loadObject } from "../home/room";
-import { createDeskPoser, type DeskPlaces, type DeskPoser } from "./desk";
-import { attachProps, findProps, makePen, prepareProp, type Prop } from "./props";
+import { createBedPoser } from "./bed";
+import { attachShoes } from "./shoes";
+import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
+import { attachProps, centreOf, findProps, makePen, prepareProp, type Prop, showFlowers, vaseLip } from "./props";
 import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
+import { addRestingFurniture } from "./furniture";
+import { isMirror, setupMirrors } from "./mirror";
 import { createSoundscape } from "./sounds";
 import { makeWheel } from "./wheel";
 
@@ -74,7 +84,12 @@ const fade = $("fade");
 const U = METERS_TO_MMD;
 
 // What she says when you arrive, poke her, start or end focus time and leave: her pre-made lines, chosen by the main
-// process (by her mood, how close you are, whether she is busy) and played from their recordings
+// process (by her mood, how close you are, whether she is busy) and played from their recordings. In bed she has
+// lines of her own (spoken by her voice as she says them): waiting up for you, poked, woken.
+const BED_ARRIVE = ["……你来了。今天也辛苦了。", "嗯……还没睡，在等你。", "灯留着呢。过来吧。"];
+const BED_POKE = ["……嗯？", "别闹……要睡了。", "怎么了？"];
+const WOKEN = ["……唔……你来了啊。", "嗯……？我睡着了吗……", "……几点了？"];
+const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
 
 let toastTimer: number | undefined;
 function toast(text: string, ms = 2200): void {
@@ -118,8 +133,32 @@ async function boot(): Promise<void> {
     const engine = stage.engine;
 
     // ---------- the room: picture, camera, stand-ins ----------
-    let view: StudyView = scene.views.find((v) => v.id === prefs.view) ?? scene.views[0]!;
-    let variant = variantFor(scene.variants, new Date().getHours());
+    // a bedroom late at night: she is in bed already (awake, waiting up for you), else at her desk
+    const hour0 = new Date().getHours();
+    const startInBed = scene.kind === "bedroom" && !mini && !!anchorOf(scene, "bed") && (hour0 >= 22 || hour0 < 6);
+    /** A point of her at a spot, for choosing the view: her chest at her desk, her head on the pillow */
+    const spotPoint = (at: Spot): V3 => {
+        const a = at === "bed" ? (anchorOf(scene, "pillow") ?? anchorOf(scene, "bed")) : null;
+        if (a) return anchorPose(a).pos;
+        const seatAt = anchorPose(anchorOf(scene, "seat")!).pos;
+        return [seatAt[0], seatAt[1] + 0.4 * U, seatAt[2]];
+    };
+    /** Where she is and a few points round her body there, for choosing a view that shows all of her */
+    const spotBody = (at: Spot): V3[] => {
+        const p = spotPoint(at);
+        if (at === "bed") {
+            const hips = anchorOf(scene, "bed");
+            return hips ? [p, anchorPose(hips).pos] : [p];
+        }
+        // sitting: her head (a close view over her shoulder shows her from there up), her sides at its height
+        const h: V3 = [p[0], p[1] + 0.25 * U, p[2]];
+        const r = 0.3 * U;
+        return [h, [h[0] + r, h[1], h[2]], [h[0] - r, h[1], h[2]], [h[0], h[1], h[2] + r], [h[0], h[1], h[2] - r]];
+    };
+    const preferred = scene.views.find((v) => v.id === prefs.view) ?? scene.views[0]!;
+    // a bedroom's views each show one part of it: the one that shows where she is
+    let view: StudyView = scene.kind === "bedroom" ? (viewFor(scene.views, spotBody(startInBed ? "bed" : "desk"), preferred) ?? preferred) : preferred;
+    let variant = variantFor(scene.variants, hour0);
     const plateFor = (v: StudyView): string | null => (v.plates.find((p) => p.variant === variant?.id) ?? v.plates[0])?.file ?? null;
     const backdrop = createBackdrop(stage.scene, state.dir);
     // the stand-ins read the room's share map at the picture's place, so they follow its fit too (once they exist)
@@ -154,32 +193,44 @@ async function boot(): Promise<void> {
             console.warn("[书房] 替身读不了：", err);
         }
     }
-    const proxies = setupProxies(stage.scene, proxyMeshes, prefs.shadow);
+    // a mirror's glass is not a stand-in: her reflection is drawn in it (once she is there)
+    const mirrorMeshes = proxyMeshes.filter(isMirror);
+    const proxies = setupProxies(stage.scene, proxyMeshes.filter((m) => !isMirror(m)), prefs.shadow);
     fitTo = (scale, offset) => proxies.setFit(scale, offset);
     fitTo(lastFit.scale, lastFit.offset);
 
     let propList: Prop[] = [];
+    // flowers on her dressing table (花…, each in its own vase, all in one place): one at a time, a new one every few days
+    let flowers: TransformNode | null = null;
     if (scene.props) {
         try {
             const obj = await loadObject(stage.scene, join(scene.props), "study-props");
             const found = findProps(obj.root);
             for (const [name, meshes] of found) propList.push(prepareProp(name, meshes));
             for (const m of obj.meshes) m.renderingGroupId = 1;
+            flowers = showFlowers(obj.root, new Date());
         } catch (err) {
             console.warn("[书房] 道具读不了：", err);
         }
     }
 
     // ---------- her ----------
-    if (!config.currentModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
+    // what she wears here: this room's own choice (settings), or what she wears as your pet
+    const herModel = roomModel(prefs, config.models, config.currentModel);
+    if (!herModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
     try {
         // her forearms rest on the desk and her hand holds her chin: keeping her arms out of her body would push them off
-        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel), false);
+        await loadModel(stage, herModel, config.physics, chestFor(config, herModel), false);
     } catch (err) {
         console.error(err);
         return message(`她的模型读不了：<br />${String(err)}`);
     }
-    attachParts(stage, partChoiceFor(config, config.currentModel));
+    attachParts(stage, partChoiceFor(config, herModel));
+    // her hair and clothes rest on her bed instead of hanging through it
+    if (scene.kind === "bedroom") {
+        const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes);
+        if (api.debug) console.info(`[书房] 床上 ${n} 块碰撞体（第 ${stage.looseGroup} 组）`);
+    }
     if (config.renderStyle === "snowbreak") {
         try {
             applySnowbreakStyle(stage);
@@ -191,8 +242,16 @@ async function boot(): Promise<void> {
     fitView();
     const mesh = stage.mesh!;
     const body = new TransformNode("her-body", stage.scene);
-    mesh.parent = body;
+    // lying in bed turns her round her hips: body (where, which way) → lie (the turn, at hip height) → offset → her
+    const lieNode = new TransformNode("her-lie", stage.scene);
+    const offset = new TransformNode("her-offset", stage.scene);
+    lieNode.parent = body;
+    offset.parent = lieNode;
+    mesh.parent = offset;
     const herMeshes = [mesh, ...mesh.getChildMeshes()];
+    // in bed her shoes are off
+    const shoes = scene.kind === "bedroom" ? attachShoes(herMeshes) : null;
+    if (shoes && api.debug) console.info(`[书房] 鞋 ${shoes.count} 块`);
     for (const m of herMeshes) {
         m.renderingGroupId = 1;
         m.receiveShadows = true;
@@ -200,6 +259,11 @@ async function boot(): Promise<void> {
         const mat = m.material as unknown as { ambientColor?: Color3 } | null;
         if (mat?.ambientColor) mat.ambientColor = mat.ambientColor.scale(0.45);
     }
+
+    // in the mirror: her and what she holds (the cup at her lips, the book, the pen)
+    const flowerMeshes = flowers ? flowers.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0) : [];
+    if (flowers && "getTotalVertices" in flowers && (flowers as AbstractMesh).getTotalVertices() > 0) flowerMeshes.push(flowers as AbstractMesh);
+    const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => [...herMeshes, ...propList.flatMap((p) => p.meshes), ...flowerMeshes], camera);
 
     // where she sits, and where things are from her seat
     const seatAnchor = anchorOf(scene, "seat")!;
@@ -221,7 +285,8 @@ async function boot(): Promise<void> {
         pen.renderingGroupId = 1;
         propList.push(prepareProp("pen", [pen], true));
     }
-    const props = attachProps(stage, () => poser, propList);
+    // in bed her desk's things stay on the desk (a cup in her hand when she went to bed goes back)
+    const props = attachProps(stage, () => (spot === "bed" ? null : poser), propList);
     const propAt = props.herSpace(seatOrigin, seat.yaw);
     const shapes = props.shapes(seat.yaw);
     const places: DeskPlaces = {
@@ -233,15 +298,63 @@ async function boot(): Promise<void> {
         seatY,
         cupShape: shapes.cup,
         bookShape: shapes.book,
-        penShape: shapes.pen
+        penShape: shapes.pen,
+        // a dressing table: its mirror, her comb, the lip of the vase her flowers are in
+        mirror: mirrorMeshes.length ? fromSeat(centreOf(mirrorMeshes[0]!)) : null,
+        comb: propAt.comb ?? null,
+        vase: flowers ? fromSeat(vaseLip(flowers, U)) : null
     };
     const poser: DeskPoser = createDeskPoser(stage, places);
-    {
-        const t = seat.yaw * (Math.PI / 180);
-        const sh = poser.shift;
-        body.position.set(seat.pos[0] - (sh.x * Math.cos(t) + sh.z * Math.sin(t)), floorY, seat.pos[2] - (-sh.x * Math.sin(t) + sh.z * Math.cos(t)));
-        body.rotation.y = t;
-    }
+    // her bed (a bedroom): where her hips lie on it and which way her head is, moved so her head is on the pillow
+    const bedAnchor = scene.kind === "bedroom" ? anchorOf(scene, "bed") : null;
+    const bed = bedAnchor ? createBedPoser(stage) : null;
+    const bedPlace = ((): { pos: Vector3; yaw: number } | null => {
+        if (!bedAnchor || !bed) return null;
+        const a = anchorPose(bedAnchor);
+        const t = a.yaw * (Math.PI / 180);
+        // on her back her head is toward her own +Z (behind her when she stands)
+        const dir = new Vector3(Math.sin(t), 0, Math.cos(t));
+        let along = 0;
+        const pillowAnchor = anchorOf(scene, "pillow");
+        if (pillowAnchor) {
+            const p = anchorPose(pillowAnchor).pos;
+            along = Math.max(-0.4 * U, Math.min(0.4 * U, (p[0] - a.pos[0]) * dir.x + (p[2] - a.pos[2]) * dir.z - bed.headFromHip));
+            bed.pillow = Math.max(0, Math.min(0.25 * U, p[1] - a.pos[1]));
+        }
+        return { pos: new Vector3(a.pos[0], a.pos[1], a.pos[2]).add(dir.scale(along)), yaw: t };
+    })();
+    let spot: Spot = "desk";
+    const onBack = Quaternion.RotationAxis(Vector3.Right(), Math.PI / 2);
+    /** In bed: on her back, turned onto her side as far as her pose says (round the length of her body) */
+    const layDown = (): void => {
+        if (!bed) return;
+        const roll = bed.pose.roll;
+        lieNode.position.set(0, bed.above(roll), 0);
+        lieNode.rotationQuaternion = onBack.multiply(Quaternion.RotationAxis(Vector3.Up(), roll));
+    };
+    /** Puts her at her desk (sitting) or on her bed (on her back or a side, turned round her hips) */
+    const placeAt = (to: Spot): void => {
+        if (to === "bed" && bedPlace && bed) {
+            spot = "bed";
+            body.position.copyFrom(bedPlace.pos);
+            body.rotation.y = bedPlace.yaw;
+            layDown();
+            shoes?.off(true);
+            offset.position.set(0, -bed.hipY, 0);
+        } else {
+            spot = "desk";
+            const t = seat.yaw * (Math.PI / 180);
+            const sh = poser.shift;
+            body.position.set(seat.pos[0] - (sh.x * Math.cos(t) + sh.z * Math.sin(t)), floorY, seat.pos[2] - (-sh.x * Math.sin(t) + sh.z * Math.cos(t)));
+            body.rotation.y = t;
+            lieNode.position.set(0, 0, 0);
+            lieNode.rotationQuaternion = Quaternion.Identity();
+            offset.position.set(0, 0, 0);
+            shoes?.off(false);
+        }
+        body.computeWorldMatrix(true);
+    };
+    placeAt(startInBed ? "bed" : "desk");
     propList = [...props.props.values()];
 
     // ---------- talking and looking at you ----------
@@ -251,9 +364,10 @@ async function boot(): Promise<void> {
     let herClock = performance.now();
     const behavior = attachBehavior(stage, {
         clock: () => herClock,
-        armPose: armPoseFor(config, config.currentModel),
-        lookAt: () => (attention > 0.35 ? camera.position : null),
-        poseLayer: (ctx) => poser.apply(ctx)
+        armPose: armPoseFor(config, herModel),
+        // in bed her head turns to you in her own pose (bed.ts), not by looking at the camera
+        lookAt: () => (attention > 0.35 && spot === "desk" ? camera.position : null),
+        poseLayer: (ctx) => (spot === "bed" && bed ? bed.apply(ctx) : poser.apply(ctx))
     });
 
     // ---------- light ----------
@@ -285,27 +399,82 @@ async function boot(): Promise<void> {
     let staying = mini;
     let leaving = false;
     let clock: StudyClock = IDLE_CLOCK;
-    const recent: DeskActivity[] = [];
+    const recent: RoomActivity[] = [];
+    /** What she is doing (at her desk: the desk's; in bed: the bed's) */
+    let doing: RoomActivity = "write";
+    /** Set up: the light and the sounds can follow what she does */
+    let ready = false;
     let lastContext = "";
     const updateContext = (force = false): void => {
-        const place = studyPlaceText(scene.name, poser.activity, clock.mode);
+        const place = studyPlaceText(scene.name, doing, clock.mode, scene.kind);
         if (!force && place === lastContext) return;
         lastContext = place;
         if (present || staying) api.chat.setContext({ place, furniture: null });
     };
-    const startActivity = (a: DeskActivity, seconds = activitySeconds(a)): void => {
-        poser.start(a, seconds);
+    /** In the corner window and while you study elsewhere she stays at her desk */
+    const canDo = (a: RoomActivity): boolean => (isBedActivity(a) ? !!bedPlace && !mini && !staying : poser.can(a as DeskActivity));
+    const begin = (a: RoomActivity, seconds: number): void => {
+        doing = a;
+        if (isBedActivity(a)) bed!.start(a, seconds);
+        else poser.start(a, seconds);
         api.home.studyActivity(a);
         recent.push(a);
         if (recent.length > 6) recent.shift();
         updateContext();
-        if (api.debug) console.info(`[书房] ${DESK_ACTIVITIES[a].label}，${Math.round(poser.length)} 秒`);
+        if (ready) updateVariant(a === "sleep" ? 5000 : 2500);
+        if (api.debug) console.info(`[书房] ${activityInfo(a, scene.kind).label}，${Math.round(isBedActivity(a) ? bed!.length : poser.length)} 秒`);
+    };
+    // moving between her desk and her bed: the room goes dark, the view cuts to where she is now, her hair and
+    // clothes start again from there (no walking across the room)
+    let moving = false;
+    /** In the dark between two spots: a change of light is a cut, not a fade */
+    let cutting = false;
+    /** Frames to wait before her hair and clothes start again from where she is (her new pose has to be on first) */
+    let physicsReset = 0;
+    const moveTo = (to: Spot, then: () => void): void => {
+        moving = true;
+        const dark = present && !mini;
+        if (dark) fade.classList.add("on");
+        window.setTimeout(
+            () => {
+                placeAt(to);
+                // the view that shows her there, then what she does there (the light may change with it: at once)
+                view = (scene.kind === "bedroom" ? viewFor(scene.views, spotBody(spot), view) : null) ?? view;
+                cutting = true;
+                then();
+                cutting = false;
+                if (spot === "bed") {
+                    bed!.update(0);
+                    layDown();
+                } else poser.update(0);
+                physicsReset = 2;
+                void showView(view, 0);
+                // stay dark while her hair and clothes settle from where they start (lying down they fall a
+                // long way: her sash flies up for a second or two)
+                window.setTimeout(
+                    () => {
+                        if (!leaving) fade.classList.remove("on");
+                        moving = false;
+                    },
+                    dark ? (spot === "bed" ? 1500 : 600) : 0
+                );
+            },
+            dark ? 700 : 0
+        );
+    };
+    const startActivity = (a: RoomActivity, seconds = activitySeconds(a)): void => {
+        if (moving) return;
+        const to = spotOf(a);
+        if (to === spot || (to === "bed" && !bedPlace)) begin(isBedActivity(a) && !bedPlace ? "write" : a, seconds);
+        else moveTo(to, () => begin(a, seconds));
     };
     const nextActivity = (): void => {
-        startActivity(pickActivity(new Date().getHours(), clock.mode, recent, (a) => poser.can(a)));
+        startActivity(pickActivity<RoomActivity>(new Date().getHours(), clock.mode, recent, canDo, Math.random, scene.kind));
     };
-    startActivity("write", 40 + Math.random() * 60);
+    if (startInBed && bedPlace) begin("lie", 60 + Math.random() * 60);
+    else begin("write", 40 + Math.random() * 60);
     poser.update(0);
+    bed?.update(0);
 
     // ---------- talking ----------
     const voice = new VoicePlayer();
@@ -353,21 +522,49 @@ async function boot(): Promise<void> {
         sayPart: (text, hold) => chatUi.sayPart(text, hold),
         talking: () => !present || mini || chatUi.talking(),
         // writing a score, reading, or your focus time: 「她正忙」
-        busy: () => clock.mode === "focus" || poser.activity === "write" || poser.activity === "read",
+        busy: () => clock.mode === "focus" || (spot === "desk" && (poser.activity === "write" || poser.activity === "read")),
         face: (e) => behavior.setEmotion(e),
         rest: () => behavior.setEmotion("平静"),
         action: (a) => actor.doAction(a),
         tilt: () => behavior.poke(),
         turnAway: () => actor.doAction("别过脸")
     });
+    /** Her own lines in bed (no recordings for these yet): said in her voice as she says them */
+    function speak(text: string): void {
+        if (!present || mini || chatUi.talking()) return;
+        lookAtYou(2500 + text.length * 180);
+        const ok = voice.speak(text, {
+            onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
+            onEnd: (reason) => {
+                if (reason === "done") chatUi.sayPart(text, 1600);
+                else if (reason === "error") chatUi.say(text);
+            }
+        });
+        if (!ok) chatUi.say(text);
+    }
     function react(what: Happening): void {
         if (!present || mini) return;
         lookAtYou(3500);
         void presets.react(what);
     }
+    /** Asleep, she wakes when you talk to her or touch her: still lying there, her eyes opening */
+    const wake = (say: boolean): void => {
+        if (doing !== "sleep") return;
+        startActivity("lie", 60 + Math.random() * 60);
+        if (say) window.setTimeout(() => speak(pick(WOKEN)), 1400);
+    };
+    /** You come in: asleep she sleeps on; in bed she says so herself; at her desk, her pre-made lines */
+    const arrive = (): void => {
+        if (doing === "sleep") return;
+        if (spot === "bed") speak(pick(BED_ARRIVE));
+        else react({ kind: "arrive" });
+    };
     api.chat.onEvent((e) => {
         if (e.type === "start") voice.stop();
-        if (e.type === "user") noteInput();
+        if (e.type === "user") {
+            noteInput();
+            wake(false);
+        }
         if (e.type === "start" || e.type === "sentence" || e.type === "user") lookAtYou(4000);
     });
 
@@ -411,13 +608,20 @@ async function boot(): Promise<void> {
         const inHand = heldProp();
         const hit = stage.scene.pick((e.clientX - r.left) * k, (e.clientY - r.top) * k, (m) => herSet.has(m) || (!!inHand && inHand.meshes.includes(m)));
         if (!hit?.hit) return;
+        if (doing === "sleep") return wake(true);
+        if (spot === "bed") {
+            behavior.poke();
+            api.chat.notePoke();
+            return speak(pick(BED_POKE));
+        }
         if (inHand && hit.pickedMesh && inHand.meshes.includes(hit.pickedMesh)) return react({ kind: "poke", zone: "held", item: inHand.item });
         // the same point and camera the pick above used
         react({ kind: "poke", zone: zoneAt(stage, touchBody, (e.clientX - r.left) * k, (e.clientY - r.top) * k, stage.scene.activeCamera ?? stage.camera) });
     });
     /** The cup (having tea) or the book (reading) she is holding now */
     function heldProp(): { item: HeldItem; meshes: AbstractMesh[] } | null {
-        const name = poser.activity === "tea" ? "cup" : poser.activity === "read" ? "book" : null;
+        // in bed her things are back on the table
+        const name = spot === "bed" ? null : poser.activity === "tea" ? "cup" : poser.activity === "read" ? "book" : null;
         const prop = name ? propList.find((p) => p.name === name) : undefined;
         return prop && name ? { item: name, meshes: prop.meshes } : null;
     }
@@ -446,12 +650,14 @@ async function boot(): Promise<void> {
         if (event === "focus-start") {
             react({ kind: "focus", event: "focus_start" });
             if (ring) sound.bell("start");
-            // she gets on with her own work
-            if (poser.activity !== "write" && poser.activity !== "read") poser.wrapUp();
+            // she gets on with her own work (asleep she sleeps on)
+            if (spot === "bed") {
+                if (doing !== "sleep") bed!.wrapUp();
+            } else if (poser.activity !== "write" && poser.activity !== "read") poser.wrapUp();
         } else if (event === "focus-end") {
             react({ kind: "focus", event: "focus_end" });
             if (ring) sound.bell("end");
-            poser.wrapUp();
+            if (spot === "desk") poser.wrapUp();
         } else if (event === "focus-stopped") react({ kind: "focus", event: runningOpen ? "focus_done_open" : "focus_stop" });
         else if (event === "break-end") {
             react({ kind: "focus", event: "break_end" });
@@ -548,18 +754,20 @@ async function boot(): Promise<void> {
         fitView();
         relight();
     };
-    window.setInterval(() => {
-        const next = variantFor(scene.variants, new Date().getHours());
-        if (next?.id !== variant?.id) {
-            variant = next;
-            sound.setVariant(next, 6000);
-            // the mixer shows the new time of day's levels
-            if ($("mixer-panel").classList.contains("show")) $("mixer-panel").dispatchEvent(new Event("study:variant"));
-            // her light turns over halfway through the room's fade, not with a jump after it
-            window.setTimeout(relight, 3000);
-            void showView(view, 6000);
-        }
-    }, 60_000);
+    /** The lighting for the hour, or the lamps out while she sleeps (a bedroom that has that lighting) */
+    function updateVariant(fadeMs = 6000): void {
+        const ms = cutting ? 0 : fadeMs;
+        const next = variantFor(scene.variants, new Date().getHours(), doing === "sleep");
+        if (next?.id === variant?.id) return;
+        variant = next;
+        sound.setVariant(next, ms);
+        // the mixer shows the new time of day's levels
+        if ($("mixer-panel").classList.contains("show")) $("mixer-panel").dispatchEvent(new Event("study:variant"));
+        // her light turns over halfway through the room's fade, not with a jump after it
+        window.setTimeout(relight, ms / 2);
+        void showView(view, ms);
+    }
+    window.setInterval(() => updateVariant(6000), 60_000);
 
     // ---------- settings ----------
     const panel = $("settings-panel");
@@ -578,6 +786,19 @@ async function boot(): Promise<void> {
     slider("set-brightness", "brightness", (v) => `${Math.round(v * 100)}%`);
     slider("set-warmth", "warmth", (v) => (Math.abs(v) < 0.05 ? "原样" : v > 0 ? "暖" : "冷"));
     slider("set-shadow", "shadow", (v) => `${Math.round(v * 100)}%`);
+    // what she wears in this room (the page starts again with her in it)
+    const modelPick = $<HTMLSelectElement>("set-model");
+    const petName = config.models.find((m) => m.path === config.currentModel)?.name;
+    modelPick.replaceChildren(
+        new Option(petName ? `跟桌宠一样（${petName}）` : "跟桌宠一样", ""),
+        ...config.models.map((m) => new Option(m.name, m.path))
+    );
+    modelPick.value = prefs.model && config.models.some((m) => m.path === prefs.model) ? prefs.model : "";
+    modelPick.addEventListener("change", () => {
+        savePrefs({ model: modelPick.value || null });
+        toast("换好就回来……");
+        window.setTimeout(() => location.reload(), 400);
+    });
     const filmBox = $<HTMLInputElement>("set-film");
     filmBox.checked = prefs.film;
     filmBox.addEventListener("change", () => {
@@ -976,7 +1197,7 @@ async function boot(): Promise<void> {
         if (staying) {
             // studying together while you are away: she gets on with her own work at her desk
             const work = (["write", "read"] as const).filter((a) => poser.can(a));
-            if (work.length && !(work as readonly DeskActivity[]).includes(poser.activity)) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 300);
+            if (work.length && !(work as readonly RoomActivity[]).includes(doing)) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 300);
             updateContext(true);
         } else api.chat.setContext(null);
     });
@@ -988,8 +1209,8 @@ async function boot(): Promise<void> {
         fade.classList.remove("on");
         backdrop.setPlaying(true);
         updateContext(true);
-        api.home.studyActivity(poser.activity);
-        window.setTimeout(() => react({ kind: "arrive" }), 900);
+        api.home.studyActivity(doing);
+        window.setTimeout(arrive, 900);
     });
     api.home.onReloadModel(() => location.reload());
 
@@ -1014,10 +1235,22 @@ async function boot(): Promise<void> {
         poser.attention = attention;
         frameDt = dt;
         herClock += dt * 1000;
-        poser.update(dt);
-        if (poser.done) nextActivity();
-        sound.hear(poser.pose.sound, voice.speaking);
+        if (spot === "bed" && bed) {
+            // asleep she does not turn to you; awake her head turns your way (the camera, in her own space)
+            bed.attention = doing === "sleep" ? 0 : attention;
+            bed.viewer = Vector3.TransformCoordinates(camera.position, Matrix.Invert(mesh.getWorldMatrix()));
+            bed.update(dt);
+            layDown();
+            if (bed.done && !moving) nextActivity();
+        } else {
+            poser.update(dt);
+            if (poser.done && !moving) nextActivity();
+        }
+        behavior.setEyesClosed((spot === "bed" && bed ? bed.pose.eyes : poser.pose.eyes) > 0.6);
+        sound.hear(spot === "desk" ? poser.pose.sound : QUIET, voice.speaking);
+        mirrors.update();
         stage.scene.render();
+        if (physicsReset > 0 && --physicsReset === 0) stage.model?.initializePhysics();
         placeBubble();
     };
     engine.runRenderLoop(() => {
@@ -1091,10 +1324,11 @@ async function boot(): Promise<void> {
     }
 
     // ---------- start ----------
+    ready = true;
     tickClock();
     updateContext(true);
     window.setTimeout(() => loading.classList.add("done"), 300);
-    window.setTimeout(() => react({ kind: "arrive" }), 1200);
+    window.setTimeout(arrive, 1200);
 
     if (api.debug) {
         (window as unknown as { __study: unknown }).__study = {
@@ -1116,8 +1350,15 @@ async function boot(): Promise<void> {
             context: () => lastContext,
             sound,
             mini,
-            /** Tests: do this now, for this long */
-            start: (a: DeskActivity, seconds: number) => startActivity(a, seconds),
+            bed,
+            mirrors,
+            spot: () => spot,
+            doing: () => doing,
+            moving: () => moving,
+            variant: () => variant?.id ?? null,
+            view: () => view.id,
+            /** Tests: do this now, for this long (in bed or at her desk: the view cuts there) */
+            start: (a: RoomActivity, seconds: number) => startActivity(a, seconds),
             /** Tests: run her time faster (software rendering draws a few frames a second) */
             setTimeScale: (k: number) => {
                 timeScale = k;
