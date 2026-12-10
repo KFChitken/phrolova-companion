@@ -145,12 +145,12 @@ void main(void) {
     // wet glass is a little clearer: a trail darkens it faintly
     over(P, A, vec3(0.55, 0.57, 0.58), trail * 0.14);
 
-    // a few still drops: little beads (a cell of ~3 cm, a bead in some), more as the glass gets wet; a sliding drop
-    // has gathered those on its trail
+    // a few still drops: little beads (a cell of ~3 cm, a bead in one of about seven), more as the glass gets wet;
+    // a sliding drop has gathered those on its trail
     if (wet > 0.001) {
         vec2 cell = q / 0.4;
         vec2 id = floor(cell);
-        if (hash(id) > 0.7 && hash(id + 5.5) < wet) {
+        if (hash(id) > 0.85 && hash(id + 5.5) < wet) {
             vec2 c = vec2(0.5 + 0.35 * (hash(id + 3.1) - 0.5), 0.5 + 0.35 * (hash(id + 7.7) - 0.5));
             vec2 d = fract(cell) - c;
             float r = 0.1 + 0.1 * hash(id + 1.3);
