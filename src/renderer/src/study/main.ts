@@ -145,9 +145,21 @@ async function boot(): Promise<void> {
         const seatAt = anchorPose(anchorOf(scene, "seat")!).pos;
         return [seatAt[0], seatAt[1] + 0.4 * U, seatAt[2]];
     };
+    /** Where she is and a few points round her body there, for choosing a view that shows all of her */
+    const spotBody = (at: Spot): V3[] => {
+        const p = spotPoint(at);
+        if (at === "bed") {
+            const hips = anchorOf(scene, "bed");
+            return hips ? [p, anchorPose(hips).pos] : [p];
+        }
+        // sitting: her head (a close view over her shoulder shows her from there up), her sides at its height
+        const h: V3 = [p[0], p[1] + 0.25 * U, p[2]];
+        const r = 0.3 * U;
+        return [h, [h[0] + r, h[1], h[2]], [h[0] - r, h[1], h[2]], [h[0], h[1], h[2] + r], [h[0], h[1], h[2] - r]];
+    };
     const preferred = scene.views.find((v) => v.id === prefs.view) ?? scene.views[0]!;
     // a bedroom's views each show one part of it: the one that shows where she is
-    let view: StudyView = scene.kind === "bedroom" ? (viewFor(scene.views, spotPoint(startInBed ? "bed" : "desk"), preferred) ?? preferred) : preferred;
+    let view: StudyView = scene.kind === "bedroom" ? (viewFor(scene.views, spotBody(startInBed ? "bed" : "desk"), preferred) ?? preferred) : preferred;
     let variant = variantFor(scene.variants, hour0);
     const plateFor = (v: StudyView): string | null => (v.plates.find((p) => p.variant === variant?.id) ?? v.plates[0])?.file ?? null;
     const backdrop = createBackdrop(stage.scene, state.dir);
@@ -237,7 +249,8 @@ async function boot(): Promise<void> {
         if (mat?.ambientColor) mat.ambientColor = mat.ambientColor.scale(0.45);
     }
 
-    const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => herMeshes, camera);
+    // in the mirror: her and what she holds (the cup at her lips, the book, the pen)
+    const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => [...herMeshes, ...propList.flatMap((p) => p.meshes)], camera);
 
     // where she sits, and where things are from her seat
     const seatAnchor = anchorOf(scene, "seat")!;
@@ -399,7 +412,7 @@ async function boot(): Promise<void> {
             () => {
                 placeAt(to);
                 // the view that shows her there, then what she does there (the light may change with it: at once)
-                view = (scene.kind === "bedroom" ? viewFor(scene.views, spotPoint(spot), view) : null) ?? view;
+                view = (scene.kind === "bedroom" ? viewFor(scene.views, spotBody(spot), view) : null) ?? view;
                 cutting = true;
                 then();
                 cutting = false;

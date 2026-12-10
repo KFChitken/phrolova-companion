@@ -1,7 +1,7 @@
 // Her reflection in a mirror of the room (the dressing table's): the room's own picture already shows what the
 // mirror reflects of the room; she is drawn live, so her reflection is too. Each mirror is a stand-in named 镜面
 // (or mirror…), the shape of its glass: she is drawn a second time, seen from behind the glass (a mirror texture,
-// only her), and laid over the picture there where she is in it. Only while the mirror is in view.
+// only her and her things), and laid over the picture there where she is in it. Only while the mirror is in view.
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { Frustum } from "@babylonjs/core/Maths/math.frustum";
 import { Plane } from "@babylonjs/core/Maths/math.plane";
@@ -87,7 +87,7 @@ export function setupMirrors(scene: Scene, meshes: AbstractMesh[], her: () => Ab
     for (const mesh of meshes) {
         const at = planeOf(mesh, camera.position);
         if (!at) continue;
-        const texture = new MirrorTexture(`study-mirror-${items.length}`, { ratio: 0.5 }, scene, true);
+        const texture = new MirrorTexture(`study-mirror-${items.length}`, { ratio: 1 }, scene, true);
         texture.mirrorPlane = at.plane;
         texture.clearColor = new Color4(0, 0, 0, 0);
         texture.renderList = her();

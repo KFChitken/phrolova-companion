@@ -469,17 +469,25 @@ export function plateUv(view: Pick<StudyView, "camera" | "width" | "height">, p:
 }
 
 /**
- * The view to show her in at a spot (`at`: her chest or her head there): the one you are on when it frames her and
- * is not much farther away than the nearest that does, else the nearest that frames her (a cut to the bed when she
- * lies down, back to the desk when she gets up). None frames her: the one you are on.
+ * The view to show her in at a spot (`at`: her chest or her head there, or that and a few points round her body
+ * there): the one you are on when it frames her and is not much farther away than the nearest that does, else the
+ * nearest that frames her (a cut to the bed when she lies down, back to the desk when she gets up). None frames her:
+ * the one you are on. The first point has to be well inside the picture; the others (her sides) inside it from left
+ * to right, so a view with half of her past its edge does not count (above or below it is a close view's framing).
  */
-export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">>(views: V[], at: V3, current: V | null): V | null {
+export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">>(views: V[], at: V3 | V3[], current: V | null): V | null {
+    const [first, ...rest] = isPoint(at) ? [at] : at;
+    if (!first) return current ?? views[0] ?? null;
     const frames = (v: V): boolean => {
-        const uv = plateUv(v, at);
-        return !!uv && uv[0] > 0.1 && uv[0] < 0.9 && uv[1] > 0.08 && uv[1] < 0.92;
+        const uv = plateUv(v, first);
+        if (!uv || uv[0] <= 0.1 || uv[0] >= 0.9 || uv[1] <= 0.08 || uv[1] >= 0.92) return false;
+        return rest.every((p) => {
+            const q = plateUv(v, p);
+            return !!q && q[0] > 0.02 && q[0] < 0.98;
+        });
     };
     const dist = (v: V): number => {
-        const d = sub(at, cameraPose(v.camera).pos);
+        const d = sub(first, cameraPose(v.camera).pos);
         return Math.sqrt(dot(d, d));
     };
     const framing = views.filter(frames);
@@ -488,6 +496,8 @@ export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">
     if (current && framing.includes(current) && dist(current) <= dist(nearest) * 1.6) return current;
     return nearest;
 }
+
+const isPoint = (a: V3 | V3[]): a is V3 => typeof a[0] === "number";
 
 export interface CropFit extends CoverFit {
     /** The view of the whole picture squeezed onto the part shown: clip x' = sx·x + tx·w, y' = sy·y + ty·w */

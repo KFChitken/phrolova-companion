@@ -623,6 +623,16 @@ test("the view follows her to where she is: kept when it shows her well, else th
     assert.equal(viewFor(views, deskAt, desk)!.id, "desk");
     // nothing shows her: stay
     assert.equal(viewFor(views, blenderPoint([0, -20, 1]), bedside)!.id, "bedside");
+    // at the edge of a near view: her chest is in it, half of her is not
+    const near = view("near", 0, -2, 1.3);
+    const side = view("side", 0.9, -1.5, 1.2);
+    const chest = blenderPoint([0.9, 0, 1]);
+    const body = [chest, blenderPoint([1.2, 0, 1]), blenderPoint([0.6, 0, 1]), blenderPoint([0.9, 0, 1.2])];
+    assert.equal(viewFor([near, side], chest, near)!.id, "near", "one point: in the picture");
+    assert.equal(viewFor([near, side], body, near)!.id, "side", "her whole body: the near view would cut her in half");
+    assert.equal(viewFor([near, side], body, side)!.id, "side");
+    // a close view: her side nearest the camera is below its picture, which is fine (left to right she is in it)
+    assert.equal(viewFor([side], [chest, blenderPoint([0.9, -1.2, 0.2])], side)!.id, "side");
 });
 
 test("the mixer: the room's sounds have names, your own levels are kept, a soundtrack's mp3 and flac are one piece each", async () => {
