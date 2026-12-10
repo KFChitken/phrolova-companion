@@ -278,7 +278,14 @@ protocol.registerSchemesAsPrivileged([
 
 function allowedRoots(): string[] {
     const paths = [...config.models.map((m) => m.path), config.idleMotion].filter((p): p is string => !!p);
-    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? []), ...(idle?.roots() ?? [])];
+    // a video file she is watching by herself: that one file, only while she watches it
+    const watching = chat?.life.watchingFile() ?? null;
+    return [
+        ...paths.map((p) => resolve(dirname(p))),
+        ...(home?.roots() ?? []),
+        ...(idle?.roots() ?? []),
+        ...(watching ? [resolve(watching)] : [])
+    ];
 }
 
 function registerLocalProtocol(): void {
@@ -291,13 +298,15 @@ function registerLocalProtocol(): void {
         if (!ok || !existsSync(filePath)) {
             return new Response("not found", { status: 404 });
         }
-        // videos (the study's moving backgrounds) are read in parts, so they can loop and seek
+        // videos (the study's moving backgrounds, a video she watches) are read in parts, so they can loop and seek;
+        // the page that watches a video reads its pictures and sound, which a browser allows only with this header
         const range = request.headers.get("range");
         const type = mediaType(filePath);
-        if (range && type?.startsWith("video/")) {
+        if (type?.startsWith("video/")) {
             const size = statSync(filePath).size;
-            const part = parseRange(range, size);
-            if (part === "bad") return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+            const cors = { "Access-Control-Allow-Origin": "*" };
+            const part = range ? parseRange(range, size) : null;
+            if (part === "bad") return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}`, ...cors } });
             if (part) {
                 const stream = Readable.toWeb(createReadStream(filePath, { start: part.start, end: part.end })) as ReadableStream;
                 return new Response(stream, {
@@ -306,10 +315,13 @@ function registerLocalProtocol(): void {
                         "Content-Type": type,
                         "Accept-Ranges": "bytes",
                         "Content-Length": String(part.end - part.start + 1),
-                        "Content-Range": `bytes ${part.start}-${part.end}/${size}`
+                        "Content-Range": `bytes ${part.start}-${part.end}/${size}`,
+                        ...cors
                     }
                 });
             }
+            const whole = Readable.toWeb(createReadStream(filePath)) as ReadableStream;
+            return new Response(whole, { status: 200, headers: { "Content-Type": type, "Accept-Ranges": "bytes", "Content-Length": String(size), ...cors } });
         }
         return net.fetch(pathToFileURL(filePath).toString());
     });

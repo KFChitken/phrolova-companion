@@ -232,8 +232,11 @@ export interface LogEntry {
     together?: TogetherKind;
 }
 
-/** Time spent together: a visit to her study, a stretch of focus time she kept you company through */
-export type TogetherKind = "study" | "focus";
+/**
+ * Time spent together: a visit to her study, a stretch of focus time she kept you company through, a video you
+ * watched together (陪你看) or one you gave her to watch
+ */
+export type TogetherKind = "study" | "focus" | "watch";
 
 /**
  * Whether entries not yet in her memory are worth a call to fold them in: something you said, or time you spent
@@ -249,13 +252,14 @@ export interface HistoryDay {
 }
 
 /** What a call was for, in the spending ledger (chat-usage.json) */
-export type SpendPurpose = "reply" | "proactive" | "judge" | "memory" | "outing" | "lookup" | "vision" | "avatar";
+export type SpendPurpose = "reply" | "proactive" | "judge" | "memory" | "outing" | "lookup" | "vision" | "video" | "avatar";
 
 export const SPEND_PURPOSES: { id: SpendPurpose; label: string }[] = [
     { id: "reply", label: "回你的话" },
     { id: "proactive", label: "她主动开口" },
     { id: "judge", label: "想要不要开口" },
     { id: "vision", label: "看画面" },
+    { id: "video", label: "看视频记笔记" },
     { id: "memory", label: "整理记忆" },
     { id: "outing", label: "出门上网" },
     { id: "lookup", label: "去查东西" },

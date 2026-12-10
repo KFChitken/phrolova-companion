@@ -27,6 +27,8 @@ const TYPES: Record<string, string> = {
     m4v: "video/mp4",
     mov: "video/quicktime",
     webm: "video/webm",
+    mkv: "video/x-matroska",
+    ogv: "video/ogg",
     png: "image/png",
     jpg: "image/jpeg",
     jpeg: "image/jpeg",

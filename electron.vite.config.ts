@@ -34,7 +34,8 @@ export default defineConfig({
                     study: page("study"),
                     workshop: page("workshop"),
                     phonelink: page("phonelink"),
-                    call: page("call")
+                    call: page("call"),
+                    watch: page("watch")
                 }
             }
         }

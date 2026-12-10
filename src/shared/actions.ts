@@ -1,5 +1,6 @@
-// 「她能动手的」: the small things she may do on your Mac (level 1 of the plan): play music on Spotify, set a volume,
-// open a web page or one of the apps you listed, run your Do Not Disturb shortcut, add to Reminders and Calendar.
+// 「她能动手的」: the small things she may do on your Mac (levels 1 and 2 of the plan): play music on Spotify, set a
+// volume, open a web page or one of the apps you listed, run your Do Not Disturb shortcut, add to Reminders and
+// Calendar; pause or play a video in your browser and close tabs (only when you ask).
 // Each is a named action with its own switch; she never runs anything else.
 
 /** When she wants to play something on her own (not because you asked) */
@@ -34,6 +35,10 @@ export interface ActionSettings {
     maxSystemVolume: number;
     /** Web pages, in your browser */
     openLinks: boolean;
+    /** Pause and play again the videos in your browser's pages (needs 「允许 Apple 事件中的 JavaScript」 there) */
+    webMedia: boolean;
+    /** Close browser tabs */
+    closeTabs: boolean;
     /** The apps in `apps`; for any other she asks you */
     openApps: boolean;
     apps: string[];
@@ -60,6 +65,8 @@ export const DEFAULT_ACTIONS: ActionSettings = {
     systemVolume: true,
     maxSystemVolume: 50,
     openLinks: true,
+    webMedia: true,
+    closeTabs: true,
     openApps: true,
     apps: [...DEFAULT_APPS],
     dndOn: "",
@@ -174,6 +181,8 @@ export function normalizeActions(raw: unknown): ActionSettings {
         systemVolume: r["systemVolume"] !== false,
         maxSystemVolume: clamp(r["maxSystemVolume"], 0, 100, DEFAULT_ACTIONS.maxSystemVolume),
         openLinks: r["openLinks"] !== false,
+        webMedia: r["webMedia"] !== false,
+        closeTabs: r["closeTabs"] !== false,
         openApps: r["openApps"] !== false,
         apps,
         dndOn: cleanName(r["dndOn"], 80),

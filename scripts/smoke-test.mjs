@@ -1661,31 +1661,124 @@ try {
         await sleep(100);
     }
     check(mark?.visible === true && mark.size[0] <= 40, `陪你看 shows a small eye above her head (${JSON.stringify(mark)})`);
+    // pictures and what is heard go to a cheap model, which writes notes; she reads the notes, never the pictures
+    const NOTE_MODEL = "claude-haiku-5-5";
+    await eyes.evaluate((script) => window.companion.life.testOuting(script), { json: [{ note: "CapCut 里在剪一段雨天的转场，两个镜头切得很快。", moment: "转场太急" }] });
     await mainHooks(`h.chat.script(["〔静默〕"])`);
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await eyes.evaluate(() => window.companion.sense.testWatchNow());
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
-    const watchReq = (await mainHooks("return h.chat.requests()")).at(-1);
-    const watchMsg = watchReq.messages.at(-1);
-    check(watchMsg.image?.mediaType === "image/jpeg" && watchMsg.content.includes("陪你看") && watchMsg.content.includes("〔静默〕"), "陪你看 sends a picture now and then, and she may stay quiet");
+    await eyes.evaluate(() => window.companion.sense.testHear("这里要不要慢一点"));
+    await eyes.evaluate(() => window.companion.sense.testWatchNow({ close: true }));
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length < reqBefore + 2; i++) await sleep(100);
+    let watchReqs = (await mainHooks("return h.chat.requests()")).slice(reqBefore);
+    const noteReq = watchReqs.find((r) => r.model === NOTE_MODEL);
+    const noteParts = noteReq?.messages?.[0]?.content ?? [];
+    check(
+        Array.isArray(noteParts) && noteParts.some((p) => p.type === "image") && JSON.stringify(noteParts).includes("这里要不要慢一点"),
+        `陪你看: the pictures and the words go to ${NOTE_MODEL}, which writes the notes (${watchReqs.map((r) => r.model).join(", ")})`
+    );
+    const watchMsg = watchReqs.find((r) => r.model !== NOTE_MODEL)?.messages.at(-1);
+    check(
+        !!watchMsg && !watchMsg.image && watchMsg.content.includes("陪你看") && watchMsg.content.includes("两个镜头切得很快") && watchMsg.content.includes("〔静默〕"),
+        `she reads the notes, not the pictures, and may stay quiet (${String(watchMsg?.content ?? "").slice(-160).replace(/\n/g, " / ")})`
+    );
+    await eyes.waitForFunction(() => document.getElementById("val-watch")?.textContent?.includes("记了 1 段笔记"), null, { timeout: 5000 });
+    const videoSpent = await eyes.evaluate(() => window.companion.sense.status().then((s) => s.video));
+    check(videoSpent.spentUsd > 0 && (await eyes.locator("#video-spent").innerText()).includes("今天花了"), `the notes count toward the video cap ($${videoSpent.spentUsd.toFixed(4)} of $${videoSpent.capUsd})`);
     await sleep(800);
-    // a cheaper model looks at the picture first, as her; when she doesn't want to say anything, the chat model isn't called
+    // a cheaper model reads the notes first, as her; when she doesn't want to say anything, the chat model isn't called
     await mainHooks(`h.chat.decide([{ speak: false, why: "没什么好说的" }])`);
+    await eyes.evaluate((script) => window.companion.life.testOuting(script), { json: [{ note: "又切回了第一个镜头。", moment: "" }] });
     const decBefore = (await mainHooks("return h.chat.decisions()")).length;
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
-    await eyes.evaluate(() => window.companion.sense.testWatchNow());
+    await eyes.evaluate(() => window.companion.sense.testHear("再来一遍"));
+    await eyes.evaluate(() => window.companion.sense.testWatchNow({ close: true }));
     for (let i = 0; i < 100 && (await mainHooks("return h.chat.decisions()")).length <= decBefore; i++) await sleep(100);
     await sleep(600);
     const decision = (await mainHooks("return h.chat.decisions()")).at(-1);
-    const reqAfter = (await mainHooks("return h.chat.requests()")).length;
+    watchReqs = (await mainHooks("return h.chat.requests()")).slice(reqBefore);
     check(
-        decision?.model === "claude-haiku-5-5" && decision.messages[0].content[0].type === "image" && reqAfter === reqBefore,
-        `陪你看: Haiku looks first, and its "no" costs no chat call (${decision?.model}, ${reqAfter - reqBefore} chat calls)`
+        decision?.model === "claude-haiku-5-5" && JSON.stringify(decision.messages).includes("又切回了第一个镜头") && watchReqs.every((r) => r.model === NOTE_MODEL),
+        `陪你看: Haiku reads the notes first, and its "no" costs no chat call (${decision?.model}, ${watchReqs.filter((r) => r.model !== NOTE_MODEL).length} chat calls)`
     );
     await eyes.locator("label:has(#sense-watch)").click();
     for (let i = 0; i < 40 && (mark = await eyeWindow()) !== null; i++) await sleep(100);
     check(mark === null && readConfig().life?.sense?.look === true, "turning 陪你看 off takes the eye away");
     await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac);
+
+    // a video file you give her: she watches it by herself in a hidden window, then tells you what she thought
+    const clipB64 = await eyes.evaluate(async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 320;
+        canvas.height = 180;
+        const ctx = canvas.getContext("2d");
+        const ac = new AudioContext();
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        const dest = ac.createMediaStreamDestination();
+        osc.connect(gain).connect(dest);
+        osc.start();
+        const stream = new MediaStream([...canvas.captureStream(15).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+        const rec = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp8,opus" });
+        const chunks = [];
+        rec.ondataavailable = (e) => chunks.push(e.data);
+        const t0 = performance.now();
+        // red, then blue; a tone that comes and goes, like someone talking
+        const draw = setInterval(() => {
+            const t = (performance.now() - t0) / 1000;
+            ctx.fillStyle = t < 2.5 ? "#c33" : "#33c";
+            ctx.fillRect(0, 0, 320, 180);
+            ctx.fillStyle = "#fff";
+            ctx.fillText(t.toFixed(1), 10, 20);
+            gain.gain.value = Math.floor(t * 2) % 3 === 2 ? 0 : 0.4;
+        }, 50);
+        rec.start(250);
+        await new Promise((r) => setTimeout(r, 5000));
+        await new Promise((r) => {
+            rec.onstop = r;
+            rec.stop();
+        });
+        clearInterval(draw);
+        osc.stop();
+        await ac.close();
+        const bytes = new Uint8Array(await new Blob(chunks, { type: "video/webm" }).arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        return btoa(bin);
+    });
+    const clipPath = join(work, "雨天 短片.webm");
+    writeFileSync(clipPath, Buffer.from(clipB64, "base64"));
+    check(clipB64.length > 2000, `a short test video was recorded (${Math.round((clipB64.length * 3) / 4 / 1024)} KB)`);
+    await eyes.evaluate((script) => window.companion.life.testOuting(script), { json: [{ note: "红色的画面换成蓝色，一直有断断续续的提示音。", moment: "变蓝的那一下" }] });
+    await mainHooks(`h.chat.script(["〔思考〕……红的变成蓝的，就这样？你给我看这个干什么。"])`);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    const notPmx = await eyes.evaluate((p) => window.companion.sense.watchFile(p), join(work, "a.pmx"));
+    check(notPmx.ok === false, `only video files (${notPmx.why})`);
+    const started = await eyes.evaluate((p) => window.companion.sense.watchFile(p), clipPath);
+    check(started.ok === true, `she starts watching a video file you gave her (${JSON.stringify(started)})`);
+    let fileView = null;
+    for (let i = 0; i < 300; i++) {
+        fileView = await eyes.evaluate(() => window.companion.sense.status().then((s) => s.file));
+        if (fileView && !["starting", "watching", "writing"].includes(fileView.state)) break;
+        await sleep(100);
+    }
+    check(fileView?.state === "done", `she watches it to the end (${JSON.stringify(fileView)})`);
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length < reqBefore + 2; i++) await sleep(100);
+    const fileReqs = (await mainHooks("return h.chat.requests()")).slice(reqBefore);
+    const fileNote = JSON.stringify(fileReqs.find((r) => r.model === NOTE_MODEL)?.messages ?? []);
+    check(fileNote.includes('"type":"image"') && fileNote.includes("视频文件「雨天 短片.webm」"), "the hidden page's pictures reach the notes");
+    check(fileNote.includes("这一段听到的话"), `and its sound is heard (${fileNote.includes("这一段没听到说话") ? "nothing heard" : "?"})`);
+    const thought = fileReqs.find((r) => r.model !== NOTE_MODEL)?.messages.at(-1)?.content ?? "";
+    check(thought.includes("你刚看完") && thought.includes("红色的画面换成蓝色") && thought.includes("这次一定要开口"), `then she tells you what she thought (${thought.slice(0, 120).replace(/\n/g, " / ")})`);
+    await eyes.waitForFunction(() => document.getElementById("val-file")?.textContent?.includes("看完了「雨天 短片.webm」"), null, { timeout: 5000 });
+    check(true, "the panel says she has watched it");
+    const fileLog = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n");
+    check(fileLog.includes("你自己看完了") && !fileLog.includes('"data":"/9j/'), "her diary's log keeps what she noted, not the pictures");
+    check(
+        await run.app.evaluate(({ BrowserWindow }) => !BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.getTitle() === "她在看视频 · 弗洛洛")),
+        "the hidden window is gone once she has watched it"
+    );
+    await sleep(800);
     if (shots) {
         const eyesHeight = await eyes.evaluate(() => document.body.scrollHeight);
         await run.app.evaluate(({ BrowserWindow }, h) => {
