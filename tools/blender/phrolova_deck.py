@@ -393,17 +393,20 @@ for c, e in ((blue, 1.6), (night, 2.4), (rain_night, 2.4)):
 light("fill_rain_night", "POINT", rain_night, (1.5, 2.5, 3.0), 6.0, (0.55, 0.62, 0.8), size=1.0)
 
 # ---------------------------------------------------------------- cameras
-HEAD = RAIL_SPOT + Vector((0, -0.06, 1.48))
+# her head while she leans on the coping, looking out (the app measured it: about 0.4 m forward of where she stands)
+HEAD = RAIL_SPOT + Vector((0, -0.42, 1.42))
 def look(az_from_north_to_west, down=0.03):
     t = math.radians(az_from_north_to_west)
     return Vector((-math.cos(t), -math.sin(t), -down))
-# beside her (you lean on the balustrade too, a little to her left): she in profile on the right, the town ahead,
-# the lighthouse and the sun to the left
-cam1 = K.camera("并肩", (2.30, 0.30, 1.52), Vector((2.30, 0.30, 1.52)) + look(17, 0.03), lens=26, focus=(0.2, 0.38, 1.45), fstop=8.0)
+# beside her (you lean on the balustrade too, a little to her left, a little out over it): her face in profile on
+# the right, the town ahead, the lighthouse and the sun to the left. Out over the coping, or it sees her back.
+BESIDE = Vector((1.95, -0.38, 1.46))
+cam1 = K.camera("并肩", tuple(BESIDE), BESIDE + look(7, 0.03), lens=26, focus=tuple(HEAD), fstop=8.0)
 # from the back of the terrace: her back against the sea and the sunset
 K.camera("远景", (2.70, 5.00, 1.68), Vector((2.70, 5.00, 1.68)) + Vector((-0.64, -0.77, -0.07)), lens=28, focus=(0.2, 0.4, 1.3), fstop=8.0)
-# close, when she turns to talk to you: her face, the bay's lights soft behind her
-K.camera("近景", (1.05, 0.10, 1.47), HEAD + Vector((0.0, 0.0, -0.03)), lens=42, focus=HEAD, fstop=2.0)
+# close, when she turns to talk to you: her face from out over the balustrade, the lemon tree and the town soft
+# behind her
+K.camera("近景", (0.95, -0.58, 1.40), HEAD + Vector((0.0, 0.0, -0.02)), lens=42, focus=HEAD, fstop=2.0)
 # at the bench: her face, the table in front, the balustrade and the town behind
 SEAT_HEAD = SEAT + Vector((0.05, 0, 0.72))
 K.camera("长椅", (-0.15, 2.25, 1.22), SEAT_HEAD + Vector((0, 0.12, -0.22)), lens=32, focus=SEAT_HEAD, fstop=4.0)

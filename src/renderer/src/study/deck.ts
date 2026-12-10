@@ -187,7 +187,7 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
             g.fill();
         }
         flare = Math.min(1.5, sharp + 0.12 * soft) * lamps;
-        const r = 3 + 26 * flare + 4 * lamps;
+        const r = 2 + 12 * flare + 3 * lamps;
         const halo = g.createRadialGradient(at[0], at[1], 0, at[0], at[1], r);
         halo.addColorStop(0, `rgba(255,244,220,${Math.min(1, 0.5 * lamps + flare)})`);
         halo.addColorStop(0.25, `rgba(255,226,170,${Math.min(1, 0.25 * lamps + 0.6 * flare)})`);

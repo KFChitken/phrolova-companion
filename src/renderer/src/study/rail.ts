@@ -36,7 +36,7 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
     const { s } = kit;
     // her side of the coping, and how close she stands to it (her feet a hand or two from the balusters)
     const inner = P.top.z + P.depth / 2;
-    const step = V(0, 0, Math.min(0, inner + 2.3 * s));
+    const step = V(0, 0, Math.min(0, inner + 1.6 * s));
     const capY = P.top.y;
     const seaward = V(0, kit.rest.eyes.y, -6000 * s);
     const sight = (name: string): Vector3 | null => P.sights.find((x) => x.name === name)?.at ?? null;
@@ -99,7 +99,7 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
             leanOn(p, 1, a);
             const S = kit.posed(S0, kit.bendOf(p));
             const cz = capInner(p);
-            const want = cz - 0.3 * P.depth;
+            const want = cz - 0.14 * P.depth;
             const dy = capY + 0.3 * s - S.y;
             const dz = want - S.z;
             const err = Math.abs(Math.hypot(dy, dz, 0.4 * s) - arm.a);
@@ -123,6 +123,8 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const contact = V(sign * 2.5 * s * spread, capY + 0.1 * s, cz - 1.4 * s);
         kit.place(p, side, kit.hand_(side, kit.wristAt(side, contact, along, palm), along, palm, SHAPE.relaxed, V(sign, -0.3, 0.6)), k);
     };
+    /** Her head lifted against her bend, so her face looks out level and not down at the coping */
+    const level = (p: StandPose, k = 0.85): Vector3 => V(-(p.lean + p.lean2) * k, 0, 0);
     /** Looking out: the sea straight ahead, now and then one of the far things, slowly */
     const lookOut = (p: StandPose, t: number, k: number, seed: number): void => {
         const n = farOff.length;
@@ -131,7 +133,7 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const next = n > 1 && (slot + 1) % 3 === 2 ? 1 + ((slot + 1 + seed) % (n - 1)) : 0;
         const blend = seg((t + seed * 7) % 11, 9.2, 11);
         const at = Vector3.Lerp(farOff[i] ?? seaward, farOff[next] ?? seaward, blend);
-        kit.lookAt(p, kit.local(p, at), k, V(0.02 * Math.sin(t * 0.21), 0.04 * Math.sin(t * 0.13 + seed), 0.03 * Math.sin(t * 0.17)));
+        kit.lookAt(p, kit.local(p, at), k, level(p).add(V(0.02 * Math.sin(t * 0.21), 0.04 * Math.sin(t * 0.13 + seed), 0.03 * Math.sin(t * 0.17))));
     };
     let runs = 0;
     let lastT = Infinity;
@@ -162,7 +164,6 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const p = atRail();
         const k = span(t, 0, 2, T - 2, T);
         leanOn(p, k, restLean - 0.12);
-        p.head = p.head.add(V(-0.05 * k, 0, 0.1 * k));
         lookOut(p, t * 0.6, 0.6, seed);
         p.head = p.head.add(V(0, 0, 0.12 * k));
         const b = kit.bendOf(p);
@@ -194,7 +195,7 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         // she turns a little toward it, and looks
         const yaw = Math.atan2(-target.x, -target.z);
         p.twist = clamp(yaw * 0.35, -0.3, 0.3) * up;
-        kit.lookAt(p, target, 1);
+        kit.lookAt(p, target, 1, level(p));
         handsOn(p, "L", rest);
         handsOn(p, "R", rest * (1 - up));
         const b = kit.bendOf(p);
