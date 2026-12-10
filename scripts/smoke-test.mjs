@@ -61,7 +61,7 @@ import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
-import { bedroomSmoke, studySmoke } from "./smoke-study.mjs";
+import { bedroomSmoke, studySmoke, washroomSmoke } from "./smoke-study.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
@@ -2766,6 +2766,8 @@ try {
     await studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, shots, userData });
     console.log("bedroom");
     await bedroomSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
+    console.log("washroom");
+    await washroomSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
 
     // ---------- the workshop ----------
     console.log("workshop");

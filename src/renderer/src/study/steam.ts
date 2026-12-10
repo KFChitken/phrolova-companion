@@ -96,10 +96,11 @@ void main(void) {
         float a = acc.a;
         vec3 c = a > 0.002 ? acc.rgb / a : tint;
         float l = dot(c, vec3(0.299, 0.587, 0.114));
-        c = mix(c, vec3(l), 0.6);
-        c = mix(c, tint * (0.55 + 0.6 * l), 0.5);
-        float shape = smoothstep(0.03, 0.75, a);
-        over(P, A, c, shape * show * mix(0.62, 0.42, steam));
+        // muted, and a little darker than the milky glass round her, so her shape reads through it even steamed up
+        c = mix(c, vec3(l), 0.5);
+        c = mix(c, tint * (0.38 + 0.5 * l), 0.45);
+        float shape = smoothstep(0.02, 0.6, a);
+        over(P, A, c, shape * show * mix(0.78, 0.6, steam));
     }
 
     // the water falling behind the glass, under the shower head: faint bright streaks running down
@@ -115,7 +116,7 @@ void main(void) {
     // mist on the glass as the room steams up, cleared in runs where drops have slid down
     vec2 q = vPane * size;
     float run = smoothstep(0.82, 0.97, noise(vec2(q.x * 3.2, q.y * 0.08 + floor(q.x * 3.2) * 7.0)));
-    float film = steam * (0.30 + 0.08 * noise(q * 0.9)) * (1.0 - 0.85 * run);
+    float film = steam * (0.22 + 0.06 * noise(q * 0.9)) * (1.0 - 0.85 * run);
     over(P, A, vec3(0.93, 0.94, 0.94), film);
 
     // drops on the glass: little bright beads (a cell of ~3 cm each, one bead in some), now and then one running
