@@ -55,6 +55,11 @@ import { displayName, gameChoices, groupByGame, type ModelPlace, type ModelsWind
 // Tests: keep the config in a throwaway folder instead of the real one
 if (process.env["PHROLOVA_USER_DATA"]) app.setPath("userData", process.env["PHROLOVA_USER_DATA"]);
 
+// One of her at a time: 弗洛洛.app and `npm run dev` share her settings, memory and keys (the same userData folder,
+// because the app's package.json name is the same), so the second one to start hands over to the first and quits.
+const firstInstance = !!process.env["PHROLOVA_USER_DATA"] || app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
+
 // 调试用：没有 GPU 的环境（例如云端测试）用软件渲染 WebGL
 if (process.env["PHROLOVA_SOFTWARE_GL"]) {
     app.commandLine.appendSwitch("use-gl", "angle");
@@ -1819,7 +1824,11 @@ function loadPage(win: BrowserWindow, page: string, hash: string): void {
 
 // ---------- 启动 ----------
 
+// started again (the app opened while `npm run dev` runs, or twice): she comes back instead
+app.on("second-instance", () => showPet());
+
 app.whenReady().then(() => {
+    if (!firstInstance) return;
     config = loadConfig();
     saveConfig(); // 确保文件存在、格式是最新的，方便手动修改
     watchConfig();
@@ -2037,6 +2046,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("will-quit", () => {
+    if (!firstInstance) return; // handed over to the one already running: nothing was started
     home?.dispose();
     idle?.dispose();
     globalShortcut.unregisterAll();
