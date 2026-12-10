@@ -168,10 +168,11 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     check(run8.length === 8 && !!eighth?.turnAwayMs, `the 8th poke in a row: she turns away for ${Math.round((eighth?.turnAwayMs ?? 0) / 1000)} s (${run8.map((r) => `${r.what.what.zone ?? r.what.what.kind}:${r.reaction.kind}`).join(" ")}${run8.length < 8 && inputOpen ? "; two clicks were taken for a double-click" : ""})`);
     const away = await run.pet.evaluate(() => window.__phrolova.turnedAway());
     check(away, "she has her back to you");
-    // (the flat test model's back is not drawn, so a real click there would go through the window: poke her in code)
-    await run.pet.evaluate(() => window.__phrolova.presetVoice.react({ kind: "poke", zone: "head" }));
-    await sleep(300);
-    check((await last())?.reaction.kind === "ignored", "a poke while she has her back turned is ignored");
+    // Poked in code, straight to the main process: the flat test model's back is not drawn, so a real click there
+    // would go through the window; and the pet itself keeps clicks to itself while she is talking (the word of her
+    // own after the 8th poke may have started by now), so through the pet nothing might reach the main process
+    const ignored = await run.pet.evaluate(() => window.companion.presets.react({ place: "pet", what: { kind: "poke", zone: "head" } }));
+    check(ignored?.kind === "ignored" && (await last())?.reaction.kind === "ignored", `a poke while she has her back turned is ignored (${ignored?.kind})`);
     await sleep(2000);
     check((readConfig().rotation ?? 0) === savedTurn, `turning away is not saved as her turn (${readConfig().rotation ?? 0}°)`);
 
