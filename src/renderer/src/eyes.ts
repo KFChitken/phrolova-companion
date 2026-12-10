@@ -1,7 +1,7 @@
 // The 「她能看到的」 panel (chat.html#eyes): each layer's switch and what she sees through it right now, the pause,
 // 让她看一眼 and 陪你看, the 「永远不看」 lists, and what went to the model today (Claude, or 阿里云百炼 while it is used).
 import type { CompanionApi } from "../../preload/index";
-import { LAYER_INFO, type LayerView, SENSE_LAYERS, type SenseLayer, type SenseStatus } from "../../shared/sense";
+import { type FileWatchView, LAYER_INFO, type LayerView, SENSE_LAYERS, type SenseLayer, type SenseStatus } from "../../shared/sense";
 import type { LifeStatus } from "../../shared/life";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import { renderLog } from "./rights";
@@ -12,6 +12,28 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 
 function senseApi(): CompanionApi["sense"] {
     return (window as unknown as { companion: CompanionApi }).companion.sense;
+}
+
+const mmss = (sec: number): string => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+
+/** The video file she was given, in a line */
+function fileText(f: FileWatchView | null): string {
+    if (!f) return "";
+    const where = f.duration ? `${mmss(f.at)} / ${mmss(f.duration)}` : "";
+    switch (f.state) {
+        case "starting":
+            return `正在打开「${f.name}」`;
+        case "watching":
+            return `在看「${f.name}」 · ${where} · 记了 ${f.notes} 段笔记`;
+        case "writing":
+            return `看完「${f.name}」了，在整理想法`;
+        case "done":
+            return `看完了「${f.name}」`;
+        case "failed":
+            return `没看成「${f.name}」：${f.note ?? ""}`;
+        case "stopped":
+            return `「${f.name}」看到 ${mmss(f.at)} 停了${f.note ? `（${f.note}）` : ""}`;
+    }
 }
 
 const hhmm = (iso: string): string => {
@@ -125,7 +147,21 @@ export function setupEyes(): void {
         $<HTMLInputElement>("sense-watch").checked = s.watch.on;
         $<HTMLInputElement>("sense-watch").disabled = !!s.pausedUntil;
         $<HTMLSelectElement>("watch-minutes").value = String(s.watch.minutes);
-        $("val-watch").textContent = s.watch.on ? (s.watch.nextAt ? `开着 · 下次大约 ${hhmm(s.watch.nextAt)} 看` : "开着") : "";
+        $("val-watch").textContent = !s.watch.on
+            ? ""
+            : s.watch.blocked
+              ? `开着 · 现在没看：${s.watch.blocked}`
+              : s.watch.title
+                ? `开着 · 在看${s.watch.title} · 记了 ${s.watch.notes} 段笔记`
+                : "开着";
+        const vcap = $<HTMLSelectElement>("video-cap");
+        if (!Array.from(vcap.options).some((o) => o.value === String(s.video.capUsd))) vcap.add(new Option(`$${s.video.capUsd}`, String(s.video.capUsd)));
+        vcap.value = String(s.video.capUsd);
+        $("video-spent").textContent = `陪你看和看视频文件记笔记的钱都算在这里，也算进每天的总上限。今天花了 $${s.video.spentUsd.toFixed(3)}；到了上限就不再记。`;
+        $("val-file").textContent = fileText(s.file);
+        const watchingFile = !!s.file && ["starting", "watching", "writing"].includes(s.file.state);
+        $("file-pick").hidden = watchingFile;
+        $("file-stop").hidden = !watchingFile || s.file?.state === "writing";
         const cap = $<HTMLSelectElement>("vision-cap");
         if (!Array.from(cap.options).some((o) => o.value === String(s.vision.capUsd))) cap.add(new Option(`$${s.vision.capUsd}`, String(s.vision.capUsd)));
         cap.value = String(s.vision.capUsd);
@@ -206,6 +242,9 @@ export function setupEyes(): void {
     $<HTMLInputElement>("sense-watch").addEventListener("change", (e) => apply(sense.watch((e.target as HTMLInputElement).checked)));
     $<HTMLSelectElement>("watch-minutes").addEventListener("change", (e) => apply(sense.setSettings({ watchMinutes: Number((e.target as HTMLSelectElement).value) })));
     $<HTMLSelectElement>("vision-cap").addEventListener("change", (e) => apply(sense.setSettings({ visionCapUsd: Number((e.target as HTMLSelectElement).value) })));
+    $<HTMLSelectElement>("video-cap").addEventListener("change", (e) => apply(sense.setSettings({ videoCapUsd: Number((e.target as HTMLSelectElement).value) })));
+    $("file-pick").addEventListener("click", () => void sense.pickFile().then(() => sense.status().then(render)));
+    $("file-stop").addEventListener("click", () => apply(sense.stopFile()));
     const hotkey = $<HTMLInputElement>("look-hotkey");
     hotkey.addEventListener("focus", () => {
         hotkey.value = "按下新的组合键……";

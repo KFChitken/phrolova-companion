@@ -10,6 +10,7 @@ export type ListenOutcome =
     | { kind: "heard"; heard: Heard }
     | { kind: "nothing" } // no speech, or the recognizer heard no words
     | { kind: "cancelled" }
+    | { kind: "audio"; audio: Float32Array } // record(): the sentence itself, not sent for recognition
     | { kind: "no-mic"; denied: boolean; message: string }
     | { kind: "error"; message: string };
 
@@ -37,6 +38,8 @@ export class Listener {
     private down: Downsampler | null = null;
     private settle: ((o: ListenOutcome) => void) | null = null;
     private abort: AbortController | null = null;
+    /** record(): hand back the audio instead of asking what was said */
+    private recordOnly = false;
     /** Bumped on every start and end, so a slow microphone that opens after a cancel is let go */
     private gen = 0;
     private readonly watchers = new Set<(phase: ListenPhase) => void>();
@@ -65,14 +68,22 @@ export class Listener {
         return this.vad?.endBy ?? (this.active ? this.endLater : null);
     }
 
+    /** Record one sentence and hand back its audio (16 kHz), without asking what was said (recording his voiceprint) */
+    record(endBy: EndBy = "pause", vad: Partial<VadOptions> = {}): Promise<ListenOutcome> {
+        return this.listen(endBy, vad, true);
+    }
+
     /** Listen for one sentence, until it ends the way `endBy` says */
-    async listen(endBy: EndBy = "pause", vad: Partial<VadOptions> = {}): Promise<ListenOutcome> {
+    async listen(endBy: EndBy = "pause", vad: Partial<VadOptions> = {}, recordOnly = false): Promise<ListenOutcome> {
         if (this.active) this.cancel();
         this.endLater = null;
-        const ep = this.opts.endpoint();
-        if (!ep) return { kind: "error", message: "voice service not ready" };
-        // the recognizer is loaded on first use: start loading it while you speak
-        fetch(`${ep.url}/stt/warm`, { method: "POST", headers: { "X-Voice-Token": ep.token } }).catch(() => undefined);
+        this.recordOnly = recordOnly;
+        if (!recordOnly) {
+            const ep = this.opts.endpoint();
+            if (!ep) return { kind: "error", message: "voice service not ready" };
+            // the recognizer is loaded on first use: start loading it while you speak
+            fetch(`${ep.url}/stt/warm`, { method: "POST", headers: { "X-Voice-Token": ep.token } }).catch(() => undefined);
+        }
         const gen = ++this.gen;
         this.setPhase("opening");
         const done = new Promise<ListenOutcome>((resolve) => (this.settle = resolve));
@@ -170,6 +181,7 @@ export class Listener {
         const audio = new Float32Array(parts.length * FRAME_SAMPLES);
         parts.forEach((f, i) => audio.set(f, i * FRAME_SAMPLES));
         this.frames = [];
+        if (this.recordOnly) return this.end({ kind: "audio", audio });
         void this.recognise(audio);
     }
 

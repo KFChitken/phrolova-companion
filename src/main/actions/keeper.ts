@@ -16,11 +16,12 @@ import type { SenseSettings } from "../../shared/sense";
 import { dayKey } from "../chat/memory";
 import { hostOf, matchesApp, matchesSite } from "../sense/watcher";
 import type { FoundSong } from "./find";
-import type { Done, MacHands } from "./hands";
+import { BROWSERS, type BrowserInfo } from "../sense/probes";
+import { type BrowserTab, type Done, type MacHands, PAUSE_JS, PLAY_JS, RESUME_JS } from "./hands";
 import { type MusicLibrary, norm, type SeenTrack } from "./library";
 
-export type ActionCommand = Extract<LifeCommand, { kind: "play" | "playlist" | "player" | "seek" | "volume" | "open" | "dnd" | "calendar" }>;
-const ACTION_KINDS = new Set<LifeCommand["kind"]>(["play", "playlist", "player", "seek", "volume", "open", "dnd", "calendar"]);
+export type ActionCommand = Extract<LifeCommand, { kind: "play" | "playlist" | "player" | "seek" | "volume" | "open" | "dnd" | "calendar" | "web_media" | "close_tab" }>;
+const ACTION_KINDS = new Set<LifeCommand["kind"]>(["play", "playlist", "player", "seek", "volume", "open", "dnd", "calendar", "web_media", "close_tab"]);
 export const isActionCommand = (c: LifeCommand): c is ActionCommand => ACTION_KINDS.has(c.kind);
 
 /** Commands that start music: they wait until she has said her line */
@@ -36,6 +37,14 @@ const MAX_LOG = 60;
 const CALL_MS = 2 * 60_000;
 /** Music waits at most this long for her to finish speaking */
 const VOICE_WAIT_MS = 60_000;
+
+/** Videos she paused in your browser can be started again by her this long after */
+const PAUSED_MS = 12 * 60 * 60_000;
+/** Tabs closed by one 「关标签=…」 at most */
+const MAX_CLOSE = 10;
+/** How to let her scripts into the browser (pausing a web video needs it) */
+const JS_HOW =
+    "浏览器没打开「允许 Apple 事件中的 JavaScript」：Chrome / Edge / Brave 在菜单栏 显示 → 开发者 里打开，Safari 在 开发 菜单里打开（先在 设置 → 高级 里勾上「显示网页开发者功能」）。打开后，凡是有权限控制这个浏览器的程序都能在网页里运行脚本";
 
 /** Words that mean you two are talking about music: then the songs you listened to come along in the message */
 const ABOUT_MUSIC = /歌|音乐|曲子|旋律|播放|放(一|首|点|些|个)|听(点|些|首|一|个)|spotify|歌单|切歌|暂停|音量|大声|小声|太吵|bgm|专辑|乐队|歌手|唱|伴奏|钢琴|小提琴|大提琴|交响|古典|爵士|摇滚|lo-?fi|playlist|song|music/i;
@@ -76,6 +85,8 @@ export interface KeeperDeps {
     /** The small mark above her head: a note for music, a hand for the rest */
     mark: (kind: "note" | "act") => void;
     changed: () => void;
+    /** The browser you used last (its bundle id, from 「她能看到的」), when known */
+    recentBrowser?: () => string | null;
     /** A line in the chat log, so her diary knows the music she put on */
     logEvent?: (text: string) => void;
     log?: (m: string) => void;
@@ -88,6 +99,8 @@ export interface KeeperDeps {
 interface TurnInfo {
     proactive: boolean;
     source: ChatSource | null;
+    /** The message she answers didn't sound like him (his voiceprint): nothing is done on the Mac */
+    notHim?: boolean;
     /** Music waiting for her to finish this turn */
     queue: ActionCommand[];
     ended: boolean;
@@ -111,6 +124,10 @@ export class ActionKeeper {
     private lastCallAt = -Infinity;
     /** You said something new: music still waiting goes on now */
     private userSpoke = 0;
+    /** The browser tabs whose videos she paused, so 「继续」 starts those again */
+    private paused: { app: string; tab: BrowserTab; at: number }[] = [];
+    /** Whether the latest message sounded like him (spoken messages with a voiceprint recorded) */
+    private lastNotHim = false;
 
     constructor(private readonly deps: KeeperDeps) {
         this.day = dayKey(this.now());
@@ -159,11 +176,12 @@ export class ActionKeeper {
         if (e.type === "user") {
             if (e.source === "call") this.lastCallAt = this.now().getTime();
             this.userSpoke++;
+            this.lastNotHim = e.speaker === "other";
             return;
         }
         if (e.type === "start") {
             if (e.source === "call") this.lastCallAt = this.now().getTime();
-            this.turns.set(e.turnId, { proactive: e.proactive, source: e.source, queue: [], ended: false });
+            this.turns.set(e.turnId, { proactive: e.proactive, source: e.source, notHim: !e.proactive && this.lastNotHim, queue: [], ended: false });
             // keep the last few
             for (const id of this.turns.keys()) if (this.turns.size > 20) this.turns.delete(id);
             return;
@@ -225,6 +243,7 @@ export class ActionKeeper {
     private refuse(c: ActionCommand, t: TurnInfo): string | null {
         const s = this.settings;
         if (!this.deps.supported) return "只有 Mac 上能做";
+        if (t.notHim) return "那句话听声音不是对方本人说的，你没有照着做（只照对方本人的话动电脑）";
         if (isMusic(c) && !s.music) return "对方没让你动 Spotify（「她能动手的」里关着）";
         if (t.proactive) {
             if (!isMusic(c)) return "你自己开口时不做这些，等对方让你做";
@@ -242,6 +261,8 @@ export class ActionKeeper {
         }
         if (c.kind === "dnd" && !(c.on ? s.dndOn : s.dndOff)) return "勿扰还没设好：对方要先在「快捷指令」里建一个，再把名字填到「她能动手的」里";
         if (c.kind === "calendar" && !s.calendar) return "对方没让你往日历里加东西";
+        if (c.kind === "web_media" && !s.webMedia) return "对方没让你暂停或播放网页里的视频";
+        if (c.kind === "close_tab" && !s.closeTabs) return "对方没让你关浏览器的标签";
         return null;
     }
 
@@ -264,6 +285,10 @@ export class ActionKeeper {
                 return c.on ? "打开勿扰" : "关掉勿扰";
             case "calendar":
                 return `在日历里加「${c.text}」`;
+            case "web_media":
+                return c.op === "pause" ? "暂停网页里的视频" : "让网页里的视频接着放";
+            case "close_tab":
+                return c.match ? `关掉「${c.match}」的标签` : "关掉前面那个标签";
         }
     }
 
@@ -300,7 +325,149 @@ export class ActionKeeper {
                 const hours = c.minutes % 60 === 0 ? `${c.minutes / 60} 小时` : `${c.minutes} 分钟`;
                 return this.result(`在日历里加了「${c.text}」（${prettyDay(at)}，${hours}）`, await this.deps.hands.addEvent(c.text, at, c.minutes, s.calendarName), false);
             }
+            case "web_media":
+                return c.op === "pause" ? this.pauseWeb() : this.resumeWeb();
+            case "close_tab":
+                return this.closeTab(c.match);
         }
+    }
+
+    // ---------- your browser (level 2) ----------
+
+    /** Tabs she may touch: not in an incognito window, not on a site in 「永远不看」 */
+    private allowedTab(t: BrowserTab): boolean {
+        if (t.private === "yes") return false;
+        const host = hostOf(t.url);
+        return !host || !matchesSite(host, this.deps.sense().neverSites);
+    }
+
+    /** The open browsers and their tabs; the first permission problem, if any */
+    private async openTabs(): Promise<{ open: { b: BrowserInfo; tabs: BrowserTab[] }[]; problem: Extract<Done, { ok: false }> | null }> {
+        const open: { b: BrowserInfo; tabs: BrowserTab[] }[] = [];
+        let problem: Extract<Done, { ok: false }> | null = null;
+        for (const b of BROWSERS) {
+            const r = await this.deps.hands.browserTabs(b);
+            if ("error" in r) {
+                problem ??= { ok: false, why: r.error, permission: r.permission };
+                continue;
+            }
+            if (r.tabs.length) open.push({ b, tabs: r.tabs });
+        }
+        // the browser you used last comes first
+        const recent = this.deps.recentBrowser?.() ?? null;
+        open.sort((x, y) => Number(y.b.bundleId === recent) - Number(x.b.bundleId === recent));
+        return { open, problem };
+    }
+
+    private async pauseWeb(): Promise<void> {
+        const what = "暂停网页里的视频";
+        const { open, problem } = await this.openTabs();
+        if (!open.length) return this.result(what, problem ?? { ok: false, why: "没有开着的浏览器" }, false);
+        let count = 0;
+        let jsOff = false;
+        let failed: Extract<Done, { ok: false }> | null = problem;
+        const now = this.now().getTime();
+        const paused: { app: string; tab: BrowserTab; at: number }[] = [];
+        for (const { b, tabs } of open) {
+            const mine = tabs.filter((t) => this.allowedTab(t));
+            const r = await this.deps.hands.inTabs(b, mine, PAUSE_JS);
+            if ("error" in r) {
+                failed ??= { ok: false, why: r.error, permission: r.permission };
+                continue;
+            }
+            jsOff ||= r.jsOff;
+            r.results.forEach((x, i) => {
+                const n = Number(x);
+                if (n > 0) {
+                    count += n;
+                    paused.push({ app: b.app, tab: mine[i]!, at: now });
+                }
+            });
+        }
+        if (paused.length) this.paused = paused;
+        if (count > 0) return this.result(`暂停了网页里在放的视频（${paused.length} 个标签）`, { ok: true }, false);
+        if (jsOff) return this.result(what, { ok: false, why: JS_HOW, permission: true }, false);
+        return this.result(what, failed ?? { ok: false, why: "网页里没有在放的视频（无痕窗口和「永远不看」的网站不碰）" }, false);
+    }
+
+    private async resumeWeb(): Promise<void> {
+        const what = "让网页里的视频接着放";
+        const now = this.now().getTime();
+        const mine = this.paused.filter((p) => now - p.at < PAUSED_MS);
+        this.paused = [];
+        let jsOff = false;
+        let failed: Extract<Done, { ok: false }> | null = null;
+        // the ones she paused herself
+        for (const b of BROWSERS) {
+            const tabs = mine.filter((p) => p.app === b.app).map((p) => p.tab);
+            if (!tabs.length) continue;
+            const r = await this.deps.hands.inTabs(b, tabs, RESUME_JS);
+            if ("error" in r) {
+                failed ??= { ok: false, why: r.error, permission: r.permission };
+                continue;
+            }
+            jsOff ||= r.jsOff;
+            if (r.results.some((x) => Number(x) > 0)) return this.result("让网页里的视频接着放了", { ok: true }, false);
+        }
+        // otherwise the tab in front of the browser you used last
+        const { open, problem } = await this.openTabs();
+        failed ??= problem;
+        for (const { b, tabs } of open) {
+            const front = tabs.find((t) => t.order === 0 && t.active);
+            if (!front || !this.allowedTab(front)) continue;
+            const r = await this.deps.hands.inTabs(b, [front], PLAY_JS);
+            if ("error" in r) {
+                failed ??= { ok: false, why: r.error, permission: r.permission };
+                continue;
+            }
+            jsOff ||= r.jsOff;
+            if (Number(r.results[0]) > 0) return this.result(`让 ${b.name} 里的视频接着放了`, { ok: true }, false);
+        }
+        if (jsOff) return this.result(what, { ok: false, why: JS_HOW, permission: true }, false);
+        return this.result(what, failed ?? { ok: false, why: "没找到暂停着的网页视频" }, false);
+    }
+
+    private async closeTab(match: string | null): Promise<void> {
+        const what = match ? `关掉「${match}」的标签` : "关掉前面那个标签";
+        const { open, problem } = await this.openTabs();
+        if (!open.length) return this.result(what, problem ?? { ok: false, why: "没有开着的浏览器" }, false);
+        if (!match) {
+            const recent = this.deps.recentBrowser?.() ?? null;
+            const pick = open.find((o) => o.b.bundleId === recent) ?? (open.length === 1 ? open[0] : undefined);
+            if (!pick) return this.result(what, { ok: false, why: `开着好几个浏览器（${open.map((o) => o.b.name).join("、")}），不知道是哪个：用「关标签=标题里的词」` }, false);
+            const front = pick.tabs.find((t) => t.order === 0 && t.active);
+            if (!front) return this.result(what, { ok: false, why: `${pick.b.name} 里没有标签` }, false);
+            const done = await this.deps.hands.closeTabs(pick.b, [front]);
+            if (!done.ok) return this.result(what, done, false);
+            // what it was, unless private or on a site she never looks at
+            const name = this.allowedTab(front) && front.private === "no" && front.title ? `「${front.title.slice(0, 40)}」` : "";
+            return this.result(`关掉了 ${pick.b.name} 前面的标签${name}`, { ok: true }, false);
+        }
+        const word = match.toLowerCase();
+        const hits: { b: BrowserInfo; tab: BrowserTab }[] = [];
+        for (const { b, tabs } of open) {
+            for (const t of tabs) {
+                if (!this.allowedTab(t)) continue;
+                if (t.title.toLowerCase().includes(word) || t.url.toLowerCase().includes(word)) hits.push({ b, tab: t });
+            }
+        }
+        if (!hits.length) return this.result(what, { ok: false, why: `没找到标题或网址里有「${match}」的标签` }, false);
+        const some = hits.slice(0, MAX_CLOSE);
+        let closed = 0;
+        for (const b of BROWSERS) {
+            const tabs = some.filter((h) => h.b.app === b.app).map((h) => h.tab);
+            if (!tabs.length) continue;
+            const done = await this.deps.hands.closeTabs(b, tabs);
+            if (!done.ok) return this.result(what, done, false);
+            closed += done.closed ?? 0;
+        }
+        if (!closed) return this.result(what, { ok: false, why: "标签没关掉" }, false);
+        const named = some
+            .filter((h) => h.tab.private === "no" && h.tab.title)
+            .slice(0, 3)
+            .map((h) => `「${h.tab.title.slice(0, 30)}」`);
+        const more = hits.length > MAX_CLOSE ? `（还有 ${hits.length - MAX_CLOSE} 个没关，一次最多关 ${MAX_CLOSE} 个）` : "";
+        return this.result(`关掉了 ${closed} 个标签${named.length ? `：${named.join("、")}` : ""}${more}`, { ok: true }, false);
     }
 
     private async playingNow(): Promise<boolean> {

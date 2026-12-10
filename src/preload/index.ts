@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 import type {
     BubbleSide,
@@ -27,7 +27,7 @@ import type { StudyPrefs } from "../shared/study";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { ModelsWindowState } from "../shared/wardrobe";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
-import type { VoiceSettings, VoiceStatus } from "../shared/voice";
+import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
@@ -186,8 +186,25 @@ const sense = {
     testSet: (state: Record<string, unknown>): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-set", state),
     /** Tests (fake Mac only): a line "heard" from a video */
     testHear: (text: string): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-hear", text),
-    /** Tests (fake Mac only): 陪你看 looks now */
-    testWatchNow: (): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-watch-now")
+    /** Tests (fake Mac only): 陪你看 takes a picture now (`scene` changes the fake picture); `close` writes the notes */
+    testWatchNow: (opts?: { scene?: number; close?: boolean }): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-watch-now", opts ?? {}),
+    /** A video file for her to watch by herself (dropped on her, or picked); why not, when she can't */
+    watchFile: (path: string): Promise<{ ok: true } | { ok: false; why: string }> => ipcRenderer.invoke("sense:watch-file", path),
+    /** Choose a video file for her to watch */
+    pickFile: (): Promise<{ ok: true } | { ok: false; why: string } | null> => ipcRenderer.invoke("sense:pick-file"),
+    stopFile: (): Promise<SenseStatus> => ipcRenderer.invoke("sense:stop-file"),
+    /** The path of a file dropped on a page */
+    pathOf: (file: File): string => webUtils.getPathForFile(file)
+};
+
+/** The hidden page that plays a video file she watches by herself: what it sees and hears goes to the main process */
+const viewing = {
+    meta: (m: { duration: number; width: number; height: number }): void => ipcRenderer.send("viewing:meta", m),
+    frame: (at: number, data: string): void => ipcRenderer.send("viewing:frame", at, data),
+    audio: (at: number, pcm: ArrayBuffer): void => ipcRenderer.send("viewing:audio", at, pcm),
+    progress: (at: number): void => ipcRenderer.send("viewing:progress", at),
+    done: (): void => ipcRenderer.send("viewing:done"),
+    error: (message: string): void => ipcRenderer.send("viewing:error", message)
 };
 
 /** A pose / motion file for the workshop: the file's bytes and the workshop's own .json beside it */
@@ -441,6 +458,11 @@ const api = {
         micAccess: (): Promise<{ granted: boolean; status: string }> => ipcRenderer.invoke("voice:mic-access"),
         /** System Settings › Privacy › Microphone */
         openMicSettings: (): void => ipcRenderer.send("voice:open-mic-settings"),
+        /** Recording his voiceprint: start, one sentence (16 kHz 16-bit PCM), finish (saves it) or cancel */
+        enrol: (step: EnrolStep): Promise<EnrolReply> => ipcRenderer.invoke("voice:enrol", step),
+        clearVoiceprint: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:voiceprint-clear"),
+        /** Forget how he usually sounds (start learning again) */
+        forgetHearing: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:hearing-forget"),
         /** The listening shortcut was pressed: start listening in this window */
         onListen: (cb: () => void): void => {
             ipcRenderer.on("voice:listen", () => cb());
@@ -491,6 +513,7 @@ const api = {
     chat,
     life,
     sense,
+    viewing,
     home,
     workshop,
 

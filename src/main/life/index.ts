@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, net, Notification, powerMonitor, screen, shell } from "electron";
 
-import type { ChatEvent, ChatSettings, TogetherKind } from "../../shared/chat";
+import { type ChatEvent, type ChatSettings, noteModel, type TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
 import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, type MoodView, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
 import type { MemoryStore } from "../chat/memory";
@@ -80,6 +80,8 @@ export interface LifeFeature {
     shotFor: (text: string) => Promise<Shot | null>;
     /** What a turn with a picture cost (pictures have their own daily cap) */
     addVisionCost: (usd: number) => void;
+    /** The video file she is watching by herself, or null (the local file protocol may read it while she does) */
+    watchingFile: () => string | null;
     /** The commands in a reply's tags (`turnId`: the reply, so she acts only as far as who asked allows) */
     onCommands: (commands: LifeCommand[], turnId?: number | null) => void;
     onChatEvent: (e: ChatEvent) => void;
@@ -517,6 +519,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         voiceBusy: host.busy,
         notice: notify,
         mark: (kind) => sense.flash(kind),
+        recentBrowser: () => sense.recentBrowser(),
         changed: broadcast,
         logEvent: host.logEvent,
         log: (m) => console.log(m),
@@ -537,7 +540,24 @@ export function setupLife(host: LifeHost): LifeFeature {
         interrupt: host.interrupt,
         busy: host.busy,
         mark: host.mark,
-        onSpotify: (t) => actions.observe(t ? { id: t.id, title: t.title, artist: t.artist, playing: t.playing, positionSec: t.positionSec, durationSec: t.durationSec } : null)
+        onSpotify: (t) => actions.observe(t ? { id: t.id, title: t.title, artist: t.artist, playing: t.playing, positionSec: t.positionSec, durationSec: t.durationSec } : null),
+        notes: {
+            provider: host.getProvider,
+            // Haiku on Claude, Qwen3.7-Flash on 百炼 (both see pictures)
+            model: () => noteModel(host.chatSettings()),
+            charge: (model, usage) => host.ledger.charge("video", model, usage),
+            room: () =>
+                Math.min(
+                    settings().sense.videoCapUsd - host.ledger.purposeUsd("video"),
+                    host.chatSettings().dailyBudgetUsd - host.ledger.todayUsd()
+                ),
+            spent: () => host.ledger.purposeUsd("video"),
+            log: (m) => console.log(m)
+        },
+        logEvent: (text, together) => host.logEvent(text, together),
+        notice: (text) => notify({ kind: "video", text, level: "notify" }),
+        preload: host.preload,
+        loadPage: host.loadPage
     });
 
     return {
@@ -557,6 +577,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         listened: () => sense.listened(),
         shotFor: (text) => sense.shotFor(text),
         addVisionCost: (usd) => sense.addVisionCost(usd),
+        watchingFile: () => sense.watchingFile(),
         onCommands: (commands, turnId = null) => {
             if (commands.some((c) => c.kind === "new_avatar") && avatar.request()) void avatar.pick("asked");
             for (const c of commands) if (c.kind === "look_up") lookUp(c.topic);

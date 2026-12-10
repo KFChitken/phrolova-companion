@@ -2,7 +2,7 @@
 
     phrolova-voice setup  [--voice-dir D] [--device cpu|mps] [--bert/--no-bert]
     phrolova-voice serve  --port N [--voice-dir D] [--device cpu|mps|auto] [--bert/--no-bert]
-                          [--parent-pid P] [--fake] [--no-stt]   (token in PHROLOVA_VOICE_TOKEN)
+                          [--parent-pid P] [--fake] [--no-stt] [--emotion-model]   (token in PHROLOVA_VOICE_TOKEN)
     phrolova-voice status [--voice-dir D]
     phrolova-voice say    TEXT --out file.wav [--emotion 平静] [--device ...] [--bert/--no-bert]
 """
@@ -23,6 +23,7 @@ from . import __version__
 from .assets import (
     fetch_base_models,
     fetch_reference_clips,
+    fetch_speaker_model,
     fetch_stt_model,
     fetch_voice_model,
     load_installed,
@@ -104,6 +105,39 @@ def _make_stt(args):
     return stt
 
 
+def _make_speaker(args):
+    """Voiceprints go with listening: no speech recognition, no voiceprint."""
+    from .speaker import SpeakerJudge
+
+    if getattr(args, "no_stt", False):
+        return None
+    if getattr(args, "fake", False):
+        from .speaker import FakeSpeaker
+
+        return SpeakerJudge(FakeSpeaker())
+    from .speaker import SpeakerModel
+
+    layout = Layout.at(args.voice_dir)
+    model = SpeakerModel(layout.speaker_model, fetch=lambda: fetch_speaker_model(layout))
+    model.start_loading()
+    return SpeakerJudge(model)
+
+
+def _make_emotion(args):
+    if getattr(args, "no_stt", False) or not getattr(args, "emotion_model", False):
+        return None
+    if getattr(args, "fake", False):
+        from .emotion import FakeEmotion
+
+        return FakeEmotion(os.environ.get("PHROLOVA_EMOTION_FAKE") or "happy")
+    from .emotion import Emotion2Vec, fetch_emotion_model
+
+    layout = Layout.at(args.voice_dir)
+    model = Emotion2Vec(layout.emotion_models, fetch=lambda: fetch_emotion_model(layout.emotion_models))
+    model.start_loading()
+    return model
+
+
 def _watch_parent(pid: int) -> None:
     """Exit when the app that started us is gone, so no orphan keeps the model in memory."""
 
@@ -138,7 +172,8 @@ def cmd_serve(args) -> int:
     from .terms import TermsFile
 
     layout = Layout.at(args.voice_dir)
-    app = create_app(engine, token, _make_stt(args), TermsFile(layout.stt_words), presets_dir=layout.root / "presets")
+    app = create_app(engine, token, _make_stt(args), TermsFile(layout.stt_words),
+                     speaker=_make_speaker(args), emotion=_make_emotion(args), presets_dir=layout.root / "presets")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
     return 0
 
@@ -198,6 +233,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--parent-pid", type=int, default=0)
     p.add_argument("--fake", action="store_true", help="tones instead of her voice (no models needed)")
     p.add_argument("--no-stt", action="store_true", help="no speech recognition")
+    p.add_argument("--emotion-model", action="store_true",
+                   help="a second opinion on emotion from emotion2vec+ (needs the emotion extra)")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("say", help="synthesise one line to a WAV file (for testing)")

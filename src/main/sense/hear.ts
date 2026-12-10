@@ -224,6 +224,9 @@ export class Hearing {
     /** Bumped when recent lines are dropped, so a line being recognised at that moment is dropped too */
     private generation = 0;
     private heard: { at: number; text: string }[] = [];
+    /** Who else wants each line (陪你看 keeps the whole video's words), and to know when recent lines are dropped */
+    private lineListeners = new Set<(text: string) => void>();
+    private cutListeners = new Set<(sinceMs: number) => void>();
     private crashes: number[] = [];
     private restartTimer: ReturnType<typeof setTimeout> | null = null;
     private broken: string | null = null;
@@ -396,7 +399,20 @@ export class Hearing {
         this.queue = [];
         this.segmenter = new Segmenter();
         this.generation++;
+        for (const l of this.cutListeners) l(now - PRIVACY_CUT_MS);
         if (this.heard.length !== before) this.deps.changed();
+    }
+
+    /** Calls back with each line kept from now on; returns the unsubscribe */
+    onLine(listener: (text: string) => void): () => void {
+        this.lineListeners.add(listener);
+        return () => this.lineListeners.delete(listener);
+    }
+
+    /** Calls back when the lines heard since a time (ms) must be dropped (privacy); returns the unsubscribe */
+    onCut(listener: (sinceMs: number) => void): () => void {
+        this.cutListeners.add(listener);
+        return () => this.cutListeners.delete(listener);
     }
 
     private enqueue(seg: Buffer): void {
@@ -441,6 +457,7 @@ export class Hearing {
         const now = this.now();
         this.heard.push({ at: now, text });
         this.prune(now);
+        for (const l of this.lineListeners) l(text);
         this.deps.changed();
     }
 

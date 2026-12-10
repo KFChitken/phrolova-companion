@@ -25,6 +25,13 @@ export interface VoiceSettings {
      * "heard=word". Her name and a few others are built in (voice-service/phrolova_voice/terms.py)
      */
     sttWords: string;
+    /**
+     * Tell her how you sounded: laughing, coughing, a catch in your voice (SenseVoice's tags), and, once it
+     * knows how you usually sound, when you sound different (slower, lower, quieter…). All measured on this Mac
+     */
+    hearTone: boolean;
+    /** A second opinion on emotion from emotion2vec+ (about 1.1 GB to download, about 1 GB of memory) */
+    emotionModel: boolean;
 }
 
 export const STT_WORDS_MAX = 3000;
@@ -48,7 +55,9 @@ export const DEFAULT_VOICE: VoiceSettings = {
     listenHotkey: "Alt+Shift+Space",
     listenEnd: "press",
     listenPause: 1.5,
-    sttWords: ""
+    sttWords: "",
+    hearTone: true,
+    emotionModel: false
 };
 
 export const VOLUME_PRESETS: { label: string; volume: number }[] = [
@@ -69,7 +78,9 @@ export function normalizeVoice(raw: unknown): VoiceSettings {
         listenHotkey: typeof r.listenHotkey === "string" ? r.listenHotkey.trim().slice(0, 60) : DEFAULT_VOICE.listenHotkey,
         listenEnd: r.listenEnd === "pause" || r.listenEnd === "press" ? r.listenEnd : DEFAULT_VOICE.listenEnd,
         listenPause: pause === null ? DEFAULT_VOICE.listenPause : Math.round(Math.min(5, Math.max(0.6, pause)) * 10) / 10,
-        sttWords: typeof r.sttWords === "string" ? r.sttWords.slice(0, STT_WORDS_MAX) : DEFAULT_VOICE.sttWords
+        sttWords: typeof r.sttWords === "string" ? r.sttWords.slice(0, STT_WORDS_MAX) : DEFAULT_VOICE.sttWords,
+        hearTone: typeof r.hearTone === "boolean" ? r.hearTone : DEFAULT_VOICE.hearTone,
+        emotionModel: typeof r.emotionModel === "boolean" ? r.emotionModel : DEFAULT_VOICE.emotionModel
     };
 }
 
@@ -96,11 +107,50 @@ export interface VoiceStatus {
     message?: string;
     /** Whether she can listen (speech recognition in the voice service) */
     stt: SttState;
+    /** The voiceprint model (same states as speech recognition; "off" while the service is not running) */
+    speaker?: SttState;
+    /** emotion2vec+ when 「更准地听情绪」 is on ("off" otherwise) */
+    emotion2?: SttState;
+    /** His voiceprint, if he recorded one (only when it was recorded, never the numbers) */
+    voiceprint?: { at: string; clips: number } | null;
+    /** How much of his usual voice she has learnt (from the Mac's microphone) */
+    hearing?: { samples: number; days: number; ready: boolean };
     /** False when the listening shortcut could not be registered (another app has it) */
     listenHotkeyOk?: boolean;
     /** Only when ready: where the pet window sends speech requests */
     endpoint?: { url: string; token: string };
     settings: VoiceSettings;
+}
+
+/** Sentences he reads to record his voiceprint; NEED_CLIPS of them must come out clear */
+export const ENROL_LINES = [
+    "今天的天气还不错，适合出去走走。",
+    "我想听一首安静一点的钢琴曲。",
+    "弗洛洛，你今天过得怎么样？",
+    "晚上早点休息，明天还要早起。",
+    "这本书我已经看了一半了。",
+    "帮我记一下，下周三下午三点开会。",
+    "窗外好像下雨了，声音很好听。",
+    "我们一起把这首曲子听完吧。"
+];
+export const NEED_CLIPS = 6;
+
+/** How you usually sound is compared with only after this many sentences, over this many days */
+export const HEAR_NEED_SAMPLES = 30;
+export const HEAR_NEED_DAYS = 3;
+
+/** One step of recording his voiceprint, and what came of it */
+export type EnrolStep = { kind: "start" } | { kind: "clip"; pcm: ArrayBuffer } | { kind: "finish" } | { kind: "cancel" };
+
+export interface EnrolReply {
+    ok: boolean;
+    /** Clear sentences so far, and how many are needed */
+    count: number;
+    need: number;
+    /** When not ok: too-short (say it again), not-ready / downloading (the voiceprint model), too-few, inconsistent, no-encryption, … */
+    why?: string;
+    /** The voiceprint was saved */
+    done?: boolean;
 }
 
 /** The mouth shape of one spoken unit: the MMD vowel morphs, or "n" for a closed hum */

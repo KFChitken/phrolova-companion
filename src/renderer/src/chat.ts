@@ -25,6 +25,7 @@ import type { PresetGenerate, PresetStatus } from "../../shared/presets";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
 import { setupEyes } from "./eyes";
+import { setupHearing } from "./hearing";
 import { setupRights, setupSnooze, showAvatar } from "./rights";
 
 declare global {
@@ -530,6 +531,7 @@ function setupSettings(): void {
     voice.onStatus(renderListen);
     void voice.getStatus().then(renderListen);
 
+    setupHearing();
     setupPresetSettings();
 }
 

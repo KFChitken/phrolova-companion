@@ -1,5 +1,6 @@
 // Types shared by the chat core (main process), the pet window, the chat windows, and later the voice
 // and "home" features. Everything here is plain data so it can cross IPC.
+import type { HeardVoice, SpeakerVerdict } from "./listen.ts";
 
 /** The emotions Claude may tag a sentence with; each maps to facial morphs on the pet */
 export const EMOTIONS = ["平静", "微笑", "轻笑", "害羞", "不悦", "惊讶", "哀伤", "思考"] as const;
@@ -19,8 +20,10 @@ export type EndReason = "done" | "interrupted" | "budget" | "silent" | "error";
 export type PlaybackPhase = "start" | "progress" | "end";
 
 export interface SendMeta {
-    /** Emotion the speech recogniser heard in the user's voice (a hint, not a fact) */
+    /** Emotion the speech recogniser heard in the user's voice (a hint, not a fact); older pages send only this */
     userEmotion?: string;
+    /** A spoken message: how it sounded and whose voice it was (put into words by src/main/chat/hearing.ts) */
+    voice?: HeardVoice;
 }
 
 /** What the "home" feature tells the chat core about where she is; null fields = not at home */
@@ -39,7 +42,7 @@ export interface Playback {
 }
 
 export type ChatEvent =
-    | { type: "user"; text: string; source: ChatSource }
+    | { type: "user"; text: string; source: ChatSource; speaker?: SpeakerVerdict }
     /** `source`: where the message she is answering came from (null when she speaks first) */
     | { type: "start"; turnId: number; proactive: boolean; source: ChatSource | null }
     | {
@@ -232,8 +235,11 @@ export interface LogEntry {
     together?: TogetherKind;
 }
 
-/** Time spent together: a visit to her study, a stretch of focus time she kept you company through */
-export type TogetherKind = "study" | "focus";
+/**
+ * Time spent together: a visit to her study, a stretch of focus time she kept you company through, a video you
+ * watched together (陪你看) or one you gave her to watch
+ */
+export type TogetherKind = "study" | "focus" | "watch";
 
 /**
  * Whether entries not yet in her memory are worth a call to fold them in: something you said, or time you spent
@@ -249,13 +255,14 @@ export interface HistoryDay {
 }
 
 /** What a call was for, in the spending ledger (chat-usage.json) */
-export type SpendPurpose = "reply" | "proactive" | "judge" | "memory" | "outing" | "lookup" | "vision" | "avatar";
+export type SpendPurpose = "reply" | "proactive" | "judge" | "memory" | "outing" | "lookup" | "vision" | "video" | "avatar";
 
 export const SPEND_PURPOSES: { id: SpendPurpose; label: string }[] = [
     { id: "reply", label: "回你的话" },
     { id: "proactive", label: "她主动开口" },
     { id: "judge", label: "想要不要开口" },
     { id: "vision", label: "看画面" },
+    { id: "video", label: "看视频记笔记" },
     { id: "memory", label: "整理记忆" },
     { id: "outing", label: "出门上网" },
     { id: "lookup", label: "去查东西" },

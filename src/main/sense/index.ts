@@ -5,18 +5,21 @@
 import { release } from "node:os";
 import { join } from "node:path";
 
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, type NativeImage, net, Notification, powerMonitor, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, type NativeImage, net, Notification, powerMonitor, shell, Tray } from "electron";
 
-import type { ChatEvent } from "../../shared/chat";
+import type { ChatEvent, TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
-import { normalizeSense, type SenseSettings, type SenseStatus } from "../../shared/sense";
+import { FRAME_SIDE, PROBE_MS } from "../../shared/frames";
+import { normalizeSense, type SenseSettings, type SenseStatus, VIDEO_EXTENSIONS, type WatchView } from "../../shared/sense";
 import type { ProactiveCue } from "../chat/prompt";
+import { FileWatch } from "./fileview";
 import { Hearing, type Recognised, RATE } from "./hear";
 import { fakeHearHelper, macHearHelper } from "./hearHelper";
 import { type Capture, captureWindow, fakeCapture, screenPermission } from "./look";
 import { findLyrics, type Lyrics, type SongQuery } from "./lyrics";
 import { type FakeSenseState, fakeProbes, macProbes, type SpotifyTrack } from "./probes";
-import { asksToLook, LOOK_EST_USD, type Shot, WatchClock } from "./vision";
+import { FramePicker, NOTE_EST_USD, type NoteDeps, notesForHer, NoteWriter, Viewing } from "./viewing";
+import { asksToLook, LOOK_EST_USD, type Shot, WatchTalk } from "./vision";
 import { FAST_MS, type SenseCue, SenseWatcher } from "./watcher";
 
 /** The small mark above her head: a blink when she looks, steady while 陪你看 is on, a note or a hand when she acts */
@@ -41,6 +44,15 @@ export interface SenseHost {
     mark: (m: EyeMark) => void;
     /** Spotify was read: 「我们听过的歌」 counts from here */
     onSpotify?: (track: SpotifyTrack | null) => void;
+    /** Notes of the videos she watches: the cheap model, and the day's spending on them */
+    notes: NoteDeps & { spent: () => number };
+    /** A line in the chat log for her memory (`together`: time you two spent together) */
+    logEvent: (text: string, together?: TogetherKind) => void;
+    /** A notification about a video file you gave her (it started, it can't be watched…) */
+    notice: (text: string) => void;
+    /** The hidden page that plays a video file */
+    preload: string;
+    loadPage: (win: BrowserWindow, page: string, hash: string) => void;
 }
 
 export interface SenseFeature {
@@ -55,6 +67,10 @@ export interface SenseFeature {
     addVisionCost: (usd: number) => void;
     /** The mark above her head for a moment (then back to 陪你看's eye, if it is on) */
     flash: (kind: "flash" | "note" | "act") => void;
+    /** The browser you used last (its bundle id), when she has seen it */
+    recentBrowser: () => string | null;
+    /** The video file she is watching by herself (the local file protocol lets the hidden page read it), or null */
+    watchingFile: () => string | null;
     onChatEvent: (e: ChatEvent) => void;
     status: () => SenseStatus;
     menuItems: () => MenuItemConstructorOptions[];
@@ -62,6 +78,18 @@ export interface SenseFeature {
 }
 
 const UA = "PhrolovaCompanion/0.3 (personal desktop companion app)";
+
+/** Root mean square of 16-bit PCM */
+function loudness(pcm: Buffer): number {
+    const n = Math.floor(pcm.length / 2);
+    if (!n) return 0;
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+        const v = pcm.readInt16LE(i * 2);
+        sum += v * v;
+    }
+    return Math.sqrt(sum / n);
+}
 
 /** Who macOS will ask about permissions: the terminal she was started from, while she runs from npm */
 function launcherName(): string | null {
@@ -172,10 +200,15 @@ export function setupSense(host: SenseHost): SenseFeature {
     });
     watcher.attachHearing(hearing);
     let warmed = false;
-    async function recognise(pcm: Buffer): Promise<Recognised | "not_ready"> {
-        if (host.fake) return { text: "", lang: null, event: null };
+    /** Words from a stretch of sound (`file`: from a video file she is watching) */
+    async function recognise(pcm: Buffer, file = false): Promise<Recognised | "not_ready"> {
+        if (host.fake && !file) return { text: "", lang: null, event: null };
         const v = host.voice();
-        if (!v) return "not_ready";
+        if (!v) {
+            if (!host.fake) return "not_ready";
+            // tests without her voice: anything loud is a line
+            return { text: loudness(pcm) > 300 ? "（测试）视频里有人在说话" : "", lang: "zh", event: null };
+        }
         if (!warmed) {
             warmed = true;
             void fetch(`${v.url}/stt/warm`, { method: "POST", headers: { "X-Voice-Token": v.token }, signal: AbortSignal.timeout(5000) }).catch(() => undefined);
@@ -200,7 +233,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         if (flashTimer) clearTimeout(flashTimer);
         flashTimer = setTimeout(() => {
             flashTimer = null;
-            host.mark(watching ? "watch" : null);
+            host.mark(eyeOpen() ? "watch" : null);
         }, 1400);
     }
 
@@ -289,55 +322,216 @@ export function setupSense(host: SenseHost): SenseFeature {
     }
     registerHotkey();
 
-    // ---- 陪你看 ----
+    // ---- 陪你看: pictures about every 10 seconds and the words, written up every few minutes; she reads the notes ----
 
     let watching = false;
-    const clock = new WatchClock();
+    let viewing: Viewing | null = null;
+    let viewStart = 0;
+    let lastProbe = -Infinity;
+    let probeBusy = false;
+    let blocked: string | null = null;
+    let lastWhat: string | null = null;
+    /** Tests: the fake picture changes scene when this changes */
+    let fakeScene = 0;
+    const picker = new FramePicker();
+    const writer = new NoteWriter(host.notes);
+    const talk = new WatchTalk();
     let watchTurn: number | null = null;
-    let watchBusy = false;
-    function setWatching(on: boolean): void {
+    const eyeOpen = (): boolean => watching || files.active();
+
+    function setWatching(on: boolean, why: "you" | "away" = "you"): void {
         on = on && supported && settings().look;
         if (on === watching) return;
         watching = on;
-        if (on) clock.reset(Date.now());
-        if (!flashTimer) host.mark(on ? "watch" : null);
+        if (on) {
+            viewing = null;
+            lastProbe = -Infinity;
+            blocked = null;
+            lastWhat = null;
+            picker.reset();
+            talk.reset();
+        } else if (viewing) {
+            const v = viewing;
+            viewing = null;
+            void finishViewing(v, why);
+        }
+        if (!flashTimer) host.mark(eyeOpen() ? "watch" : null);
         notify();
     }
-    function watchTick(): void {
-        if (!watching || watchBusy) return;
-        if (!watcher.lookOn()) return setWatching(false);
+
+    /** What to watch now, or why not (the same checks as a look, read afresh, and today's cap for notes) */
+    async function watchTarget(): Promise<{ ok: true; pid: number; what: string } | { ok: false; why: string }> {
+        if (host.notes.room() < NOTE_EST_USD) return { ok: false, why: `今天看视频的花费到上限了（$${settings().videoCapUsd}）` };
         let locked = false;
         try {
             locked = powerMonitor.getSystemIdleState(1) === "locked";
         } catch {
             // not available: count as not locked
         }
-        const now = Date.now();
-        const due = clock.due({ now, on: true, minutes: settings().watchMinutes, canLook: watcher.lookTarget().ok, away: locked, busy: host.busy(), roomUsd: watcher.visionRoom() });
-        if (!due) return;
-        watchBusy = true;
-        clock.looked(now);
-        void takeShot()
-            .then((r) => {
-                if (!r.ok || !watching) return;
-                watchTurn = host.speak({ reason: "watch", what: r.shot.what }, { count: false, shot: r.shot });
-            })
-            .finally(() => {
-                watchBusy = false;
-            });
+        if (locked) return { ok: false, why: "屏幕锁着" };
+        await watcher.recheck();
+        return watcher.lookTarget();
     }
-    const stopWatching = (): void => setWatching(false);
+
+    async function probe(now: number): Promise<void> {
+        const target = await watchTarget();
+        if (!watching) return;
+        if (!target.ok) {
+            if (target.why !== blocked) {
+                // a private window or a meeting came to the front: what was just collected goes too
+                if (viewing && blocked === null) viewing.dropSince(now - viewStart - PROBE_MS);
+                blocked = target.why;
+                notify();
+            }
+            return;
+        }
+        if (blocked !== null) {
+            blocked = null;
+            notify();
+        }
+        if (!viewing) {
+            viewing = new Viewing(target.what, "together", settings().watchMinutes * 60_000);
+            viewStart = now;
+        }
+        const at = now - viewStart;
+        if (lastWhat !== target.what) {
+            if (lastWhat !== null) viewing.addLine({ at, text: `（画面换成了${target.what}）` });
+            lastWhat = target.what;
+        }
+        let c: Capture;
+        try {
+            c = host.fake ? fakeCapture(target.what, fakeScene) : await captureWindow(target.pid, target.what, { maxSide: FRAME_SIDE, quality: 70 });
+        } catch (err) {
+            c = { ok: false, reason: "failed", note: (err as Error).message };
+        }
+        if (!c.ok) {
+            lastCaptureNote = c.note;
+            notify();
+            return;
+        }
+        // and once more after: a private window that came up while the picture was taken drops it
+        await watcher.recheck();
+        const after = watcher.lookTarget();
+        if (!after.ok || after.pid !== target.pid || !watching || !viewing) return;
+        lastCaptureNote = null;
+        if (picker.consider(at, c.thumb)) viewing.addFrame({ at, data: c.shot.data, mediaType: "image/jpeg" });
+    }
+
+    function watchTick(force = false): void {
+        if (!watching) return;
+        if (!watcher.lookOn()) return setWatching(false);
+        const now = Date.now();
+        if (!probeBusy && (force || now - lastProbe >= PROBE_MS)) {
+            lastProbe = now;
+            probeBusy = true;
+            void probe(now)
+                .catch((err: unknown) => console.warn(`[看视频] 截图出错：${(err as Error).message}`))
+                .finally(() => {
+                    probeBusy = false;
+                    if (force) closeStretch(Date.now(), true);
+                });
+        }
+        if (!force) closeStretch(now, false);
+    }
+
+    /** A stretch of notes is due: written up by the cheap model, then she may say something */
+    function closeStretch(now: number, force: boolean): void {
+        const v = viewing;
+        if (!v || !watching) return;
+        const at = now - viewStart;
+        if (!(force ? v.pending : v.due(at))) return;
+        const stretch = v.take(at);
+        if (!stretch) return;
+        void writer.write(v, stretch).then((r) => {
+            notify();
+            if (!r.ok || !watching || viewing !== v) return;
+            if (!talk.may(Date.now(), host.busy())) return;
+            watchTurn = host.speak({ reason: "watch", what: v.title, note: r.note.text, moment: r.note.moment }, { count: false });
+        });
+    }
+
+    /** 陪你看 ended (you turned it off, or the Mac locked or slept): the last notes, the whole video in a few lines */
+    async function finishViewing(v: Viewing, why: "you" | "away"): Promise<void> {
+        const stretch = v.take(v.reached);
+        if (stretch && (stretch.frames.length || stretch.lines.length)) await writer.write(v, stretch);
+        if (!v.notes.length) return;
+        const summary = await writer.summary(v);
+        const minutes = Math.max(1, v.minutes);
+        if (minutes >= 3) host.logEvent(`一起看了${v.title}（约 ${minutes} 分钟）。你边看边记的：${summary}`, "watch");
+        notify();
+        // you turned it off yourself: she may say what she thought (not when you walked away)
+        if (why === "you" && minutes >= 3 && !host.busy()) host.speak({ reason: "watched", what: v.title, minutes, summary, file: false }, { count: false });
+    }
+
+    hearing.onLine((text) => {
+        if (watching && viewing && blocked === null) viewing.addLine({ at: Date.now() - viewStart, text });
+    });
+    hearing.onCut((since) => {
+        if (viewing) viewing.dropSince(since - viewStart);
+    });
+
+    const stopWatching = (): void => setWatching(false, "away");
     powerMonitor.on("lock-screen", stopWatching);
     powerMonitor.on("suspend", stopWatching);
 
+    function watchView(): WatchView {
+        return { on: watching, minutes: settings().watchMinutes, title: viewing?.title ?? null, notes: viewing?.notes.length ?? 0, blocked };
+    }
+
+    // ---- a video file you gave her: she watches it by herself in a hidden window ----
+
+    const files = new FileWatch({
+        fake: host.fake,
+        preload: host.preload,
+        loadPage: host.loadPage,
+        recognise: (pcm) => recognise(pcm, true),
+        writer,
+        room: host.notes.room,
+        changed: () => {
+            if (!flashTimer) host.mark(eyeOpen() ? "watch" : null);
+            notify();
+        },
+        notice: host.notice,
+        logEvent: host.logEvent,
+        speak: (cue) => host.speak(cue, { count: false }),
+        busy: host.busy,
+        log: (m) => console.log(m)
+    });
+
+    async function pickVideo(parent: BrowserWindow | null): Promise<string | null> {
+        const opts: Electron.OpenDialogOptions = {
+            title: "给她看个视频",
+            buttonLabel: "给她看",
+            properties: ["openFile"],
+            filters: [{ name: "视频", extensions: VIDEO_EXTENSIONS }]
+        };
+        const r = parent && !parent.isDestroyed() ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
+        return r.canceled ? null : (r.filePaths[0] ?? null);
+    }
+
+    function fileItems(): MenuItemConstructorOptions[] {
+        const v = files.view();
+        if (files.active() && v) return [{ label: `别看「${v.name}」了`, click: () => files.stop("你让她别看了") }];
+        return [
+            {
+                label: "给她看个视频…",
+                click: () =>
+                    void pickVideo(null).then((p) => {
+                        if (p) startFile(p);
+                    })
+            }
+        ];
+    }
+
     function status(): SenseStatus {
         const s = settings();
-        const next = watching ? clock.nextAt(s.watchMinutes) : null;
         const base = watcher.status();
         if (lastCaptureNote && base.layers.look.state === "ok") base.layers.look = { ...base.layers.look, note: `上次没截成：${lastCaptureNote}` };
         return {
             ...base,
-            watch: { on: watching, minutes: s.watchMinutes, nextAt: next ? new Date(next).toISOString() : null },
+            watch: watchView(),
+            file: files.view(),
+            video: { spentUsd: host.notes.spent(), capUsd: s.videoCapUsd },
             lookHotkey: hotkey.accel ? hotkey : { accel: s.lookHotkey, ok: true },
             screen: host.fake ? "granted" : supported ? screenPermission() : "unsupported"
         };
@@ -361,7 +555,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         const hk = settings().lookHotkey.replace("Alt", "⌥").replace("Shift", "⇧").replace("CommandOrControl", "⌘").replace(/\+/g, "");
         return [
             { label: `让她看一眼${hk ? `（${hk}）` : ""}`, enabled: !watcher.paused(), click: () => void lookNow() },
-            { label: `陪你看（每 ${settings().watchMinutes} 分钟看一眼）`, type: "checkbox", checked: watching, enabled: !watcher.paused(), click: (item) => setWatching(item.checked) }
+            { label: "陪你看（全程看着，边看边记）", type: "checkbox", checked: watching, enabled: !watcher.paused(), click: (item) => setWatching(item.checked) }
         ];
     }
 
@@ -417,6 +611,21 @@ export function setupSense(host: SenseHost): SenseFeature {
         setWatching(!!on);
         return status();
     });
+    // a video file for her to watch by herself: dropped on her (its path), or picked here
+    const startFile = (path: string): { ok: true } | { ok: false; why: string } => {
+        const r = files.start(path);
+        if (!r.ok) host.notice(`弗洛洛没看：${r.why}`);
+        return r;
+    };
+    ipcMain.handle("sense:watch-file", (_e, path: unknown) => (typeof path === "string" && path ? startFile(path) : { ok: false, why: "没拿到文件" }));
+    ipcMain.handle("sense:pick-file", async (e) => {
+        const r = await pickVideo(BrowserWindow.fromWebContents(e.sender));
+        return r ? startFile(r) : null;
+    });
+    ipcMain.handle("sense:stop-file", () => {
+        files.stop("你让她别看了");
+        return status();
+    });
     ipcMain.on("sense:open-privacy", (_e, which?: string) => {
         if (process.platform !== "darwin") return;
         const pane = which === "screen" ? "Privacy_ScreenCapture" : "Privacy_Automation";
@@ -437,16 +646,28 @@ export function setupSense(host: SenseHost): SenseFeature {
         hearing.addHeard(String(text));
         return status();
     });
-    ipcMain.handle("sense:test-watch-now", () => {
+    // tests only: 陪你看 takes a picture now (`scene` changes the fake picture) and, with `close`, writes the notes
+    ipcMain.handle("sense:test-watch-now", async (_e, opts?: { scene?: number; close?: boolean }) => {
         if (!fakes) return null;
-        clock.reset(Date.now() - 60 * 60_000);
-        clock.looked(Date.now() - 60 * 60_000);
-        watchTick();
+        if (typeof opts?.scene === "number") fakeScene = opts.scene;
+        if (opts?.close) {
+            talk.reset();
+            watchTick(true);
+        } else {
+            lastProbe = -Infinity;
+            watchTick();
+        }
+        for (let i = 0; i < 50 && probeBusy; i++) await new Promise((r) => setTimeout(r, 20));
         return status();
     });
 
     return {
-        contextLines: (viaPhone) => watcher.contextLines(viaPhone),
+        contextLines: (viaPhone) => [
+            ...watcher.contextLines(viaPhone),
+            // the notes of what you are watching together (on the phone you are not at the Mac); a file she watches alone
+            ...(watching && viewing && !viaPhone ? notesForHer(viewing) : []),
+            ...files.contextLines()
+        ],
         pendingCue: () => watcher.pendingCue(),
         takeCue: () => watcher.takeCue(),
         listened: () => (settings().rememberMusic ? watcher.listened() : []),
@@ -462,23 +683,29 @@ export function setupSense(host: SenseHost): SenseFeature {
         },
         addVisionCost: (usd) => watcher.addVision(usd),
         flash: (kind) => flash(kind),
+        watchingFile: () => files.path(),
+        recentBrowser: () => watcher.recentBrowser(),
         onChatEvent: (e) => {
             if (watchTurn !== null && e.type === "sentence" && e.turnId === watchTurn) {
-                clock.spoke(Date.now());
+                talk.spoke(Date.now());
                 watchTurn = null;
             }
         },
         status,
-        menuItems: () => (supported ? [{ label: watcher.seeing() ? "她能看到的…（眼睛开着）" : "她能看到的…", click: () => host.openPanel() }, ...lookItems()] : []),
+        menuItems: () => [
+            ...(supported ? [{ label: watcher.seeing() ? "她能看到的…（眼睛开着）" : "她能看到的…", click: () => host.openPanel() }, ...lookItems()] : []),
+            ...fileItems()
+        ],
         dispose: () => {
             clearInterval(timer);
             if (notifyTimer) clearTimeout(notifyTimer);
             if (flashTimer) clearTimeout(flashTimer);
             hearing.dispose();
+            files.dispose();
             if (hotkey.accel && hotkey.ok) globalShortcut.unregister(hotkey.accel);
             powerMonitor.off("lock-screen", stopWatching);
             powerMonitor.off("suspend", stopWatching);
-            for (const ch of ["sense:status", "sense:set-settings", "sense:pause", "sense:look", "sense:watch", "sense:test-set", "sense:test-hear", "sense:test-watch-now"]) ipcMain.removeHandler(ch);
+            for (const ch of ["sense:status", "sense:set-settings", "sense:pause", "sense:look", "sense:watch", "sense:test-set", "sense:test-hear", "sense:test-watch-now", "sense:watch-file", "sense:pick-file", "sense:stop-file"]) ipcMain.removeHandler(ch);
             ipcMain.removeAllListeners("sense:open-privacy");
             ipcMain.removeAllListeners("sense:open-panel");
             if (tray && !tray.isDestroyed()) tray.destroy();
