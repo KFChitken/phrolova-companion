@@ -108,7 +108,7 @@ export interface StudyVariant {
      * The same hours with the room steamed up (the shower running a while: misted glass and mirror, a haze): shown
      * in place of the plain one while the room is steamy, faded in and out slowly
      */
-    steam: boolean;
+    steam?: boolean;
 }
 
 export const VARIANT_WHEN = ["asleep"] as const;

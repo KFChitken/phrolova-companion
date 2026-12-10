@@ -183,6 +183,22 @@ export function pickAudio(paths: string[]): string[] {
     return [...best.values()].sort((a, b) => audioName(a).localeCompare(audioName(b), "zh-Hans-CN", { numeric: true }));
 }
 
+/**
+ * The songs she may sing: one file each, the vocals-only one ("…-只有人声") when there is one (the music under the
+ * other would sound odd from a shower)
+ */
+export function songbook(files: string[]): string[] {
+    const VOCALS = /[-_ ]*(只有人声|人声|vocals?)$/i;
+    const best = new Map<string, string>();
+    for (const f of files) {
+        const name = audioName(f);
+        const key = name.replace(VOCALS, "").trim().toLowerCase();
+        const had = best.get(key);
+        if (!had || (VOCALS.test(name) && !VOCALS.test(audioName(had)))) best.set(key, f);
+    }
+    return [...best.values()];
+}
+
 /** "01 Petrichor" from ".../flac/01 Petrichor.flac" */
 export function audioName(path: string): string {
     return (path.split(/[\\/]/).pop() ?? path).replace(/\.[^.]+$/, "");

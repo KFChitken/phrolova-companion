@@ -699,3 +699,91 @@ test("what she wears in a room: its own model while that is in the wardrobe, oth
     assert.equal(roomModel(normalizeStudyPrefs({ model: "/a/旧的.pmx" }), models, "/a/原皮.pmx"), "/a/原皮.pmx");
     assert.equal(normalizeStudyPrefs({ model: 3 }).model, null);
 });
+
+test("a washroom: a file with a basin and no seat is one; its steamy lightings are only for after a shower", async () => {
+    const { ROOM_KINDS, anchorOf } = await import("../src/shared/study.ts");
+    const washroom = (extra: Record<string, unknown> = {}): Record<string, unknown> =>
+        minimal({
+            name: undefined,
+            variants: [
+                { id: "night", name: "夜里", hours: [19, 6], ambient: [0.02, 0.03, 0.05] },
+                { id: "night_steam", name: "夜里_水汽", hours: [19, 6], ambient: [0.03, 0.03, 0.05], steam: true },
+                { id: "day", name: "白天", hours: [6, 19], ambient: [0.3, 0.3, 0.3] },
+                { id: "day_steam", name: "白天_水汽", hours: [6, 19], ambient: [0.32, 0.32, 0.32], steam: true }
+            ],
+            anchors: { 洗手台: { matrix: T(1, 0.9, 0) }, 水池: { matrix: T(1, 1.2, 0.84) }, 淋浴: { matrix: T(-1.2, 1.1, 0.06) }, 花洒: { matrix: T(-1.2, 1.4, 2.1) } },
+            ...extra
+        });
+    const parsed = parseStudy(washroom());
+    assert.ok("scene" in parsed, JSON.stringify(parsed));
+    const scene = parsed.scene;
+    assert.equal(scene.kind, "washroom");
+    assert.equal(scene.name, ROOM_KINDS.washroom.label);
+    assert.ok(anchorOf(scene, "sink") && anchorOf(scene, "basin") && anchorOf(scene, "shower") && anchorOf(scene, "showerhead"));
+    // by the clock: the plain lightings only; steamy: the hour's steamed-up twin
+    assert.equal(variantFor(scene.variants, 23)!.id, "night");
+    assert.equal(variantFor(scene.variants, 12)!.id, "day");
+    assert.equal(variantFor(scene.variants, 23, false, true)!.id, "night_steam");
+    assert.equal(variantFor(scene.variants, 12, false, true)!.id, "day_steam");
+    // a room without steamy pictures stays plain
+    const plain = parseStudy(minimal());
+    assert.ok("scene" in plain);
+    assert.equal(variantFor(plain.scene.variants, 23, false, true)!.id, "night");
+    // no basin marked: it cannot be one; no shower: it can, with a word about it
+    const noSink = parseStudy(washroom({ kind: "washroom", anchors: { 淋浴: { matrix: T(-1.2, 1.1, 0.06) } } }));
+    assert.ok("error" in noSink && noSink.error.includes("洗手台"));
+    const noShower = parseStudy(washroom({ anchors: { 洗手台: { matrix: T(1, 0.9, 0) } } }));
+    assert.ok("scene" in noShower);
+    assert.equal(noShower.scene.kind, "washroom");
+    assert.ok(noShower.warnings.some((w) => w.includes("淋浴")));
+    // a seat makes it a study unless the file says otherwise
+    const withSeat = parseStudy(washroom({ anchors: { 座位: { matrix: T(0.1, 0.2, 0.46) }, 洗手台: { matrix: T(1, 0.9, 0) } } }));
+    assert.ok("scene" in withSeat);
+    assert.equal(withSeat.scene.kind, "study");
+});
+
+test("in her washroom: everyday things at the basin, a shower now and then (behind frosted glass, dressed), never a desk", async () => {
+    const { WASH_ACTIVITY_NAMES, isStandingSpot } = await import("../src/shared/study.ts");
+    let seed = 11;
+    const rand = (): number => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const count = (hour: number, can: (a: RoomActivity) => boolean = () => true, n = 400): Record<string, number> => {
+        const out: Record<string, number> = {};
+        const recent: RoomActivity[] = [];
+        for (let i = 0; i < n; i++) {
+            const a = pickActivity<RoomActivity>(hour, "free", recent, can, rand, "washroom");
+            out[a] = (out[a] ?? 0) + 1;
+            recent.push(a);
+            if (recent.length > 6) recent.shift();
+        }
+        return out;
+    };
+    const evening = count(21);
+    for (const a of Object.keys(evening)) assert.ok((WASH_ACTIVITY_NAMES as string[]).includes(a), `${a} in a washroom`);
+    assert.ok((evening["shower"] ?? 0) > 0, JSON.stringify(evening));
+    assert.ok((evening["brush"] ?? 0) > 0, JSON.stringify(evening));
+    // when she cannot (just showered, no shower marked, you studying elsewhere) she does not
+    assert.equal(count(21, (a) => a !== "shower")["shower"] ?? 0, 0);
+    // where she is for each
+    assert.equal(spotOf("shower"), "shower");
+    assert.equal(spotOf("brush"), "sink");
+    assert.equal(spotOf("wipe"), "sink");
+    assert.ok(isStandingSpot("sink") && isStandingSpot("shower") && !isStandingSpot("desk") && !isStandingSpot("bed"));
+    // what the chat is told in the shower: dressed, the door shut, you outside, nothing about her body, nothing flirty
+    const text = studyPlaceText("", "shower", "free", "washroom");
+    for (const w of ["穿着衣服", "打不开", "磨砂", "不谈身体", "不暧昧", "冷下来"]) assert.ok(text.includes(w), `${w}: ${text}`);
+    assert.ok(activityInfo("brush", "washroom").label.length > 0);
+    assert.ok(activityInfo("shower", "washroom").doing.includes("磨砂"));
+});
+
+test("her songbook: one file a song, the vocals-only one first; the folder is kept with the home settings", async () => {
+    const { songbook, normalizeHome } = await import("../src/shared/home.ts");
+    assert.deepEqual(songbook(["/歌/Reveries in the Crimson Beyond.flac", "/歌/Reveries in the Crimson Beyond-只有人声.wav", "/歌/绿袖子.wav"]), [
+        "/歌/Reveries in the Crimson Beyond-只有人声.wav",
+        "/歌/绿袖子.wav"
+    ]);
+    assert.deepEqual(songbook(["/歌/a-只有人声.wav", "/歌/a.mp3"]), ["/歌/a-只有人声.wav"]);
+    assert.deepEqual(songbook([]), []);
+    assert.equal(normalizeHome({}).songFolder, null);
+    assert.equal(normalizeHome({ songFolder: "/Users/b/歌本" }).songFolder, "/Users/b/歌本");
+    assert.equal(normalizeHome({ songFolder: 3 }).songFolder, null);
+});
