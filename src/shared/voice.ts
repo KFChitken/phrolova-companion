@@ -1,5 +1,7 @@
 // Types and pure helpers shared by the main process, the pet window and the tests for her voice.
 
+import type { EarsStatus } from "./wake";
+
 /** Where the voice model runs: the Mac's GPU (Metal) or its CPU */
 export type VoiceDevice = "cpu" | "mps";
 
@@ -32,7 +34,21 @@ export interface VoiceSettings {
     hearTone: boolean;
     /** A second opinion on emotion from emotion2vec+ (about 1.1 GB to download, about 1 GB of memory) */
     emotionModel: boolean;
+    /**
+     * 「常开耳朵」: the microphone stays on and saying 「弗洛洛」 starts listening, as the shortcut does. Needs his
+     * voiceprint: what is said after her name reaches her only if it sounds like him
+     */
+    ears: boolean;
+    /** How easily her name wakes her: "high" hears it more often, and by mistake more often */
+    earsSensitivity: WakeSensitivity;
 }
+
+export type WakeSensitivity = "low" | "normal" | "high";
+export const WAKE_SENSITIVITIES: { value: WakeSensitivity; label: string }[] = [
+    { value: "low", label: "不太灵（少误叫醒）" },
+    { value: "normal", label: "正常" },
+    { value: "high", label: "灵敏（远一点也听得到）" }
+];
 
 export const STT_WORDS_MAX = 3000;
 
@@ -57,7 +73,9 @@ export const DEFAULT_VOICE: VoiceSettings = {
     listenPause: 1.5,
     sttWords: "",
     hearTone: true,
-    emotionModel: false
+    emotionModel: false,
+    ears: false,
+    earsSensitivity: "normal"
 };
 
 export const VOLUME_PRESETS: { label: string; volume: number }[] = [
@@ -80,7 +98,11 @@ export function normalizeVoice(raw: unknown): VoiceSettings {
         listenPause: pause === null ? DEFAULT_VOICE.listenPause : Math.round(Math.min(5, Math.max(0.6, pause)) * 10) / 10,
         sttWords: typeof r.sttWords === "string" ? r.sttWords.slice(0, STT_WORDS_MAX) : DEFAULT_VOICE.sttWords,
         hearTone: typeof r.hearTone === "boolean" ? r.hearTone : DEFAULT_VOICE.hearTone,
-        emotionModel: typeof r.emotionModel === "boolean" ? r.emotionModel : DEFAULT_VOICE.emotionModel
+        emotionModel: typeof r.emotionModel === "boolean" ? r.emotionModel : DEFAULT_VOICE.emotionModel,
+        ears: typeof r.ears === "boolean" ? r.ears : DEFAULT_VOICE.ears,
+        earsSensitivity: WAKE_SENSITIVITIES.some((s) => s.value === r.earsSensitivity)
+            ? (r.earsSensitivity as WakeSensitivity)
+            : DEFAULT_VOICE.earsSensitivity
     };
 }
 
@@ -119,6 +141,8 @@ export interface VoiceStatus {
     hearing?: { samples: number; days: number; ready: boolean };
     /** False when the listening shortcut could not be registered (another app has it) */
     listenHotkeyOk?: boolean;
+    /** 「常开耳朵」, when it is switched on */
+    ears?: EarsStatus;
     /** Only when ready: where the pet window sends speech requests */
     endpoint?: { url: string; token: string };
     settings: VoiceSettings;
