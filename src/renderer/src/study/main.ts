@@ -3,7 +3,7 @@
 // timer, quiet while you work, a break after it. Talking, her voice and listening work as in the walk-around home.
 // The same page is the corner window (mini): while you study on another desktop, just her at her desk, quietly.
 import { Color3 } from "@babylonjs/core/Maths/math.color";
-import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 
@@ -51,9 +51,11 @@ import { attachMouth } from "../voice/mouth";
 import { VoicePlayer } from "../voice/player";
 import { loadObject } from "../home/room";
 import { createBedPoser } from "./bed";
+import { attachShoes } from "./shoes";
 import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
 import { attachProps, findProps, makePen, prepareProp, type Prop } from "./props";
 import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
+import { addRestingFurniture } from "./furniture";
 import { isMirror, setupMirrors } from "./mirror";
 import { createSoundscape } from "./sounds";
 import { makeWheel } from "./wheel";
@@ -223,6 +225,11 @@ async function boot(): Promise<void> {
         return message(`她的模型读不了：<br />${String(err)}`);
     }
     attachParts(stage, partChoiceFor(config, config.currentModel));
+    // her hair and clothes rest on her bed instead of hanging through it
+    if (scene.kind === "bedroom") {
+        const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes);
+        if (api.debug) console.info(`[书房] 床上 ${n} 块碰撞体（第 ${stage.looseGroup} 组）`);
+    }
     if (config.renderStyle === "snowbreak") {
         try {
             applySnowbreakStyle(stage);
@@ -241,6 +248,9 @@ async function boot(): Promise<void> {
     offset.parent = lieNode;
     mesh.parent = offset;
     const herMeshes = [mesh, ...mesh.getChildMeshes()];
+    // in bed her shoes are off
+    const shoes = scene.kind === "bedroom" ? attachShoes(herMeshes) : null;
+    if (shoes && api.debug) console.info(`[书房] 鞋 ${shoes.count} 块`);
     for (const m of herMeshes) {
         m.renderingGroupId = 1;
         m.receiveShadows = true;
@@ -307,14 +317,22 @@ async function boot(): Promise<void> {
         return { pos: new Vector3(a.pos[0], a.pos[1], a.pos[2]).add(dir.scale(along)), yaw: t };
     })();
     let spot: Spot = "desk";
-    /** Puts her at her desk (sitting) or on her bed (on her back, turned round her hips) */
+    const onBack = Quaternion.RotationAxis(Vector3.Right(), Math.PI / 2);
+    /** In bed: on her back, turned onto her side as far as her pose says (round the length of her body) */
+    const layDown = (): void => {
+        if (!bed) return;
+        const roll = bed.pose.roll;
+        lieNode.position.set(0, bed.above(roll), 0);
+        lieNode.rotationQuaternion = onBack.multiply(Quaternion.RotationAxis(Vector3.Up(), roll));
+    };
+    /** Puts her at her desk (sitting) or on her bed (on her back or a side, turned round her hips) */
     const placeAt = (to: Spot): void => {
         if (to === "bed" && bedPlace && bed) {
             spot = "bed";
             body.position.copyFrom(bedPlace.pos);
             body.rotation.y = bedPlace.yaw;
-            lieNode.position.set(0, bed.hipAbove, 0);
-            lieNode.rotation.x = Math.PI / 2;
+            layDown();
+            shoes?.off(true);
             offset.position.set(0, -bed.hipY, 0);
         } else {
             spot = "desk";
@@ -323,8 +341,9 @@ async function boot(): Promise<void> {
             body.position.set(seat.pos[0] - (sh.x * Math.cos(t) + sh.z * Math.sin(t)), floorY, seat.pos[2] - (-sh.x * Math.sin(t) + sh.z * Math.cos(t)));
             body.rotation.y = t;
             lieNode.position.set(0, 0, 0);
-            lieNode.rotation.x = 0;
+            lieNode.rotationQuaternion = Quaternion.Identity();
             offset.position.set(0, 0, 0);
+            shoes?.off(false);
         }
         body.computeWorldMatrix(true);
     };
@@ -417,8 +436,10 @@ async function boot(): Promise<void> {
                 cutting = true;
                 then();
                 cutting = false;
-                if (spot === "bed") bed!.update(0);
-                else poser.update(0);
+                if (spot === "bed") {
+                    bed!.update(0);
+                    layDown();
+                } else poser.update(0);
                 physicsReset = 2;
                 void showView(view, 0);
                 // stay dark while her hair and clothes settle from where they start (lying down they fall a
@@ -1160,6 +1181,7 @@ async function boot(): Promise<void> {
             bed.attention = doing === "sleep" ? 0 : attention;
             bed.viewer = Vector3.TransformCoordinates(camera.position, Matrix.Invert(mesh.getWorldMatrix()));
             bed.update(dt);
+            layDown();
             if (bed.done && !moving) nextActivity();
         } else {
             poser.update(dt);

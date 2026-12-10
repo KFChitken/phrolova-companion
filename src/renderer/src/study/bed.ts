@@ -1,12 +1,15 @@
 // Her in bed, in her bedroom: lying on her back, her hands folded on her middle, asleep (eyes closed, slow breath,
 // her head turned a little your way) or awake and looking up at the ceiling, at the window, at you when you talk.
-// Like the desk it is code, no motion files: the room turns her whole body onto her back (main.ts, round her hips);
-// here, in her own rest space before that turn, her neck bends forward onto the pillow and her arms are placed by
-// the desk's two-bone IK. She does not lie down on screen: the view cuts to the bed in the dark (main.ts).
+// Asleep she also lies on one side or the other, curled a little, and every few minutes turns over, slowly.
+// Like the desk it is code, no motion files: the room turns her whole body onto her back (main.ts, round her hips),
+// and onto her side by `roll` (round the length of her body); here, in her own rest space before those turns, her
+// neck bends onto the pillow, her knees draw up through the leg IK and her arms are placed by the desk's two-bone
+// IK. She does not lie down on screen: the view cuts to the bed in the dark (main.ts).
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import { type Finger, FINGERS, fingerBones } from "../../../shared/hands";
+import { type Posture, ROLL, sleepTurns, type Turn, turning } from "../../../shared/sleep";
 import type { BedActivity } from "../../../shared/study";
 import type { PoseContext } from "../behavior";
 import type { Stage } from "../stage";
@@ -30,8 +33,11 @@ export interface BedPose {
     L: HandPose;
     /** 0..1 eyes closed */
     eyes: number;
-    /** 0..1 her right knee drawn up a little */
-    knee: number;
+    /** Where her feet go (the leg IK), from where they are standing, in her rest space: her knees bend */
+    footL: Vector3;
+    footR: Vector3;
+    /** Her turn onto her side, round the length of her body (radians): + onto her right side, - her left, 0 her back */
+    roll: number;
 }
 
 const mixPose = (a: BedPose, b: BedPose, t: number): BedPose =>
@@ -47,8 +53,11 @@ const mixPose = (a: BedPose, b: BedPose, t: number): BedPose =>
                 R: mixHand(a.R, b.R, t),
                 L: mixHand(a.L, b.L, t),
                 eyes: lerp(a.eyes, b.eyes, t),
-                knee: lerp(a.knee, b.knee, t)
+                footL: Vector3.Lerp(a.footL, b.footL, t),
+                footR: Vector3.Lerp(a.footR, b.footR, t),
+                roll: lerp(a.roll, b.roll, t)
             };
+
 
 export interface BedPoser {
     readonly activity: BedActivity;
@@ -67,8 +76,12 @@ export interface BedPoser {
     readonly hipY: number;
     readonly hipAbove: number;
     readonly headFromHip: number;
+    /** How high her hip joints are above the mattress turned `roll` onto her side (her side is wider than her back) */
+    above(roll: number): number;
     /** The pillow under her head is this much above the mattress (units); her neck bends to put her head on it */
     pillow: number;
+    /** Asleep: when she turns over and onto what (seconds into her sleep); set by tests to see her turn */
+    turns: Turn[];
     /** Starts lying there doing this; asleep → awake opens her eyes slowly */
     start(a: BedActivity, seconds: number): void;
     wrapUp(): void;
@@ -207,23 +220,87 @@ export function createBedPoser(stage: Stage): BedPoser {
         R: onBelly("R", breathe),
         L: onBelly("L", breathe),
         eyes: 0,
-        knee: 0
+        footL: V(0.35 * s, 0, 0),
+        footR: V(-0.25 * s, 0, 0),
+        roll: 0
     });
+    /** Her right knee drawn up a little (0..1): her foot slides up the bed */
+    const kneeUp = (p: BedPose, knee: number): void => {
+        p.footR = V(-0.25 * s, thigh * 0.2 * knee, -thigh * 0.04 * knee);
+    };
+
+    // on her side, curled a little: knees drawn up (the upper one further, down over the lower), her lower hand by
+    // her face on the pillow, her upper arm across in front of her, its hand on the sheet; her head level on the
+    // pillow. Made for her right side (the bed below her is -X in her rest space) and mirrored for her left.
+    const shoulderR = arms.R?.S ?? V(-1.5 * s, 16.9 * s, 0.3 * s);
+    /** How far her side is from the length of her body, to the bed below her (her shoulder, her hip) */
+    const sideDepth = 1.62 * s;
+    const mirror = (v: Vector3, m: number): Vector3 => V(v.x * m, v.y, v.z);
+    const mirrorHand = (h: HandPose, m: number): HandPose =>
+        m > 0 ? h : { ...h, at: mirror(h.at, m), pole: mirror(h.pole, m), aim: h.aim ? { ...h.aim, along: mirror(h.aim.along, m), palm: mirror(h.aim.palm, m) } : undefined };
+    const byFace: HandPose = {
+        at: V(-sideDepth + 0.35 * s, headMid.y - 1.7 * s, headMid.z - 2.1 * s),
+        pole: V(-0.3, -1, -0.45),
+        wrist: V(0, 0, 0),
+        curl: [0.3, 0.32, 0.4, 0.46, 0.52],
+        aim: { along: V(0, 0.55, -0.8).normalize(), palm: V(-1, 0, 0), w: 1 }
+    };
+    const onSheet: HandPose = {
+        at: V(-sideDepth + 0.55 * s, hipRest.y + 4.1 * s, shoulderR.z - 2.9 * s),
+        pole: V(0.75, -0.25, 0.6),
+        wrist: V(0, 0, 0),
+        curl: [0.2, 0.25, 0.3, 0.36, 0.42],
+        aim: { along: V(-0.25, -0.1, -1).normalize(), palm: V(-1, 0, 0), w: 1 }
+    };
+    const onSide = (side: "right" | "left", breathe: number): BedPose => {
+        // m: +1 her right side down, -1 her left (mirrored)
+        const m = side === "right" ? 1 : -1;
+        const lower = mirrorHand(byFace, m);
+        const upper = mirrorHand(onSheet, m);
+        const lowerFoot = V(-0.1 * s * m, 2.5 * s, -1.3 * s);
+        const upperFoot = V(-1.1 * s * m, 3.3 * s, -2.2 * s);
+        // her head stays level: it tips up off the shoulder below it, away from the bed
+        const tip = -0.13 * m;
+        return {
+            upper: -0.08,
+            upper2: -0.06 - 0.02 * breathe,
+            neck: V(-0.12, 0, tip),
+            head: V(-0.06, 0, tip * 0.7),
+            R: m > 0 ? lower : upper,
+            L: m > 0 ? upper : lower,
+            eyes: 1,
+            footR: m > 0 ? lowerFoot : upperFoot,
+            footL: m > 0 ? upperFoot : lowerFoot,
+            roll: ROLL[side]
+        };
+    };
 
     type Timeline = (t: number, T: number) => BedPose;
     let breath = 0;
     /** Just woken: her eyes open slowly over the first seconds of lying awake */
     let woke = false;
-    // asleep: slow, deep breaths; her head a little toward you, a little to one side
-    const sleep: Timeline = (t) => {
-        const b = 0.5 + 0.5 * Math.sin(breath * 1.15);
+    /** Asleep: when she turns over, and onto what (made when she falls asleep) */
+    let turns: Turn[] = [];
+    // asleep on her back: slow, deep breaths; her head a little toward you, a little to one side
+    const onBack = (t: number, b: number): BedPose => {
         const p = base(b);
         const you = towardYou();
         p.neck = p.neck.add(V(0, you.yaw * 0.2, 0));
         p.head = p.head.add(V(0, you.yaw * 0.25, Math.sign(you.yaw || 1) * -0.12));
         p.eyes = 1;
-        p.knee = 0.35 + 0.1 * seg(t % 600, 300, 320) * (1 - seg(t % 600, 560, 590));
+        kneeUp(p, 0.35 + 0.1 * seg(t % 600, 300, 320) * (1 - seg(t % 600, 560, 590)));
         return p;
+    };
+    const lying = (posture: Posture, t: number, b: number): BedPose => (posture === "back" ? onBack(t, b) : onSide(posture, b));
+    // asleep: on her back or a side, turning over now and then (her arms and legs a little behind her body)
+    const sleep: Timeline = (t) => {
+        const b = 0.5 + 0.5 * Math.sin(breath * 1.15);
+        const { from, to, k } = turning(turns, t);
+        if (k >= 1 || from === to) return lying(to, t, b);
+        const p = mixPose(lying(from, t, b), lying(to, t, b), k);
+        const limbs = ease(Math.min(1, Math.max(0, k * 1.25 - 0.2)));
+        const late = mixPose(lying(from, t, b), lying(to, t, b), limbs);
+        return { ...p, R: late.R, L: late.L, footL: late.footL, footR: late.footR };
     };
     // awake: looking up at the ceiling, now and then somewhere else for a while, at you when you talk
     const lie: Timeline = (t) => {
@@ -238,7 +315,7 @@ export function createBedPoser(stage: Stage): BedPoser {
         p.neck = p.neck.add(V(0, lerp(0.25 * wander, you.yaw * 0.35, k), 0));
         p.head = p.head.add(V(lerp(0.05 * Math.sin(t * 0.21), you.pitch * 0.6, k), lerp(0.35 * wander + 0.05 * Math.sin(t * 0.13), you.yaw * 0.55, k), 0));
         p.eyes = woke ? 1 - seg(t, 0.4, 3.2) : 0;
-        p.knee = 0.6 + 0.15 * Math.sin(t * 0.05);
+        kneeUp(p, 0.6 + 0.15 * Math.sin(t * 0.05));
         return p;
     };
     const TIMELINES: Record<BedActivity, Timeline> = { sleep, lie };
@@ -268,9 +345,9 @@ export function createBedPoser(stage: Stage): BedPoser {
 
     const apply = (ctx: PoseContext): void => {
         const p = pose;
-        // her legs lie out straight, a little apart; one knee drawn up a little (her foot slides up the bed)
-        ctx.move(B.ikL, V(0.35 * s, 0, 0));
-        ctx.move(B.ikR, V(-0.25 * s, thigh * 0.2 * p.knee, -thigh * 0.04 * p.knee));
+        // her legs lie out straight, a little apart, one knee drawn up a little; on her side both are drawn up
+        ctx.move(B.ikL, p.footL);
+        ctx.move(B.ikR, p.footR);
         const bend: Bend = { q1: qX(p.upper), q2: qX(p.upper2) };
         ctx.set(B.upper, bend.q1);
         ctx.set(B.upper2, bend.q2);
@@ -329,14 +406,27 @@ export function createBedPoser(stage: Stage): BedPoser {
         hipY: hipRest.y,
         hipAbove: headRest.y * 0.07,
         headFromHip: headMid.y - hipRest.y,
+        above(roll: number): number {
+            const side = Math.sin(roll) ** 2;
+            // rolling over she goes over her shoulder blade, a little higher on the way
+            return lerp(headRest.y * 0.07, sideDepth, side) + 0.12 * s * Math.sin(2 * roll) ** 2;
+        },
         get pillow(): number {
             return pillow;
+        },
+        get turns(): Turn[] {
+            return turns;
+        },
+        set turns(v: Turn[]) {
+            turns = v;
         },
         set pillow(v: number) {
             pillow = v;
         },
         start(a: BedActivity, seconds: number): void {
             woke = current === "sleep" && a === "lie" && time > 0;
+            // falling asleep: her first turn is toward you (the side you are on, as she lies on her back)
+            if (a === "sleep") turns = sleepTurns(Math.max(5, seconds), viewer ? (viewer.x > 0 ? "left" : "right") : null);
             from = pose;
             fade = 0;
             current = a;

@@ -34,6 +34,7 @@ import type { ChestMode, ChestStrength } from "../../shared/chest";
 import type { PetFrame } from "../../shared/fit";
 import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
 import { describeRepair, repairPhysics } from "../../shared/physicsRepair";
+import { looseCollisionGroup } from "../../shared/roomCollision";
 import { type ChestSetup, NO_CHEST, prepareChest, useMmdChestJoints } from "./chest";
 import { classifyMaterial, PART_LABEL } from "./renderStyle";
 
@@ -70,6 +71,10 @@ export interface Stage {
     parts: ModelParts;
     /** The meshes that draw each part */
     partMeshes: Map<string, AbstractMesh[]>;
+    /** The physics (null without): a room adds its furniture to it for her hair and clothes to rest on */
+    physicsRuntime: MultiPhysicsRuntime | null;
+    /** The collision group most of her hair and clothes collide with (-1: none), for those room bodies */
+    looseGroup: number;
 }
 
 export interface StageOptions {
@@ -117,9 +122,10 @@ export async function createStage(canvas: HTMLCanvasElement, opts: StageOptions)
     // 「尘白禁区游戏风」会在模型加载后改灯光（见 renderStyle.ts）
 
     let runtime: MmdRuntime;
+    let physicsRuntime: MultiPhysicsRuntime | null = null;
     if (opts.physics) {
         const wasm = await GetMmdWasmInstance(new MmdWasmInstanceTypeSPR());
-        const physicsRuntime = new MultiPhysicsRuntime(wasm);
+        physicsRuntime = new MultiPhysicsRuntime(wasm);
         physicsRuntime.setGravity(new Vector3(0, -98, 0));
         physicsRuntime.register(scene);
         runtime = new MmdRuntime(scene, new MmdBulletPhysics(physicsRuntime));
@@ -147,7 +153,9 @@ export async function createStage(canvas: HTMLCanvasElement, opts: StageOptions)
         physicsFix: "",
         view: null,
         parts: { parts: [], kinds: [], switches: [], unseen: [] },
-        partMeshes: new Map()
+        partMeshes: new Map(),
+        physicsRuntime,
+        looseGroup: -1
     };
 }
 
@@ -173,6 +181,7 @@ export async function loadModel(
     stage.chest = prepareChest(mesh.metadata, chest, physics);
     console.info(`[弗洛洛] 胸部：${stage.chest.why}`);
     recordParts(stage, mesh);
+    stage.looseGroup = looseCollisionGroup(mesh.metadata.rigidBodies);
     const needsStrands = mesh.metadata.rigidBodies.length === 0;
     const model = stage.runtime.createMmdModel(mesh, {
         materialProxyConstructor: MmdStandardMaterialProxy,
