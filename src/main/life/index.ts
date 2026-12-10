@@ -613,7 +613,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         const a = settings().actions;
         const level23 = a.computer || a.webMedia || a.closeTabs;
         return {
-            unavailable: desk?.unavailable() ?? "只有 Mac 上能用",
+            unavailable: desk ? desk.unavailable() : "只有 Mac 上能用",
             accessibility: host.fakeWeb ? true : process.platform === "darwin" && host.packaged ? systemPreferences.isTrustedAccessibilityClient(false) : null,
             spentUsd: host.ledger.purposeUsd("computer"),
             running: desk?.running() ?? null,

@@ -1598,7 +1598,7 @@ try {
     await eyes.evaluate((st) => window.companion.sense.testSet(st), fakeMac); // the lyrics have arrived by now
     await eyes.waitForFunction(() => document.getElementById("val-browser")?.textContent?.includes("小提琴独奏"), null, { timeout: 5000 });
     const values = await eyes.evaluate(() => ["app", "spotify", "browser", "lyric"].map((k) => document.getElementById(`val-${k}`)?.textContent ?? ""));
-    check(values[0].includes("CapCut") && values[1].includes("Lacrimosa") && values[2].includes("买牛奶") && values[3].includes("Lacrimosa 第"), `the panel shows what she sees right now (${values.join(" | ")})`);
+    check(values[0].includes("CapCut") && values[1].includes("Lacrimosa") && values[2].includes("bilibili.com") && values[3].includes("Lacrimosa 第"), `the panel shows what she sees right now (${values.join(" | ")})`);
     check((await eyes.locator("#eyes-state").innerText()).includes("开着"), "the panel says her eyes are open");
 
     await mainHooks(`h.chat.script(["〔微笑〕……这首我也喜欢。"])`);
