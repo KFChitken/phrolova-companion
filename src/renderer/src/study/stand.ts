@@ -393,8 +393,11 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         const bend = bendOf(p);
         ctx.set(B.upper, bend.q1);
         ctx.set(B.upper2, bend.q2);
-        ctx.rotate(B.neck, qPYR(p.neck.scale(look)));
-        ctx.rotate(B.head, qPYR(p.head.scale(look)));
+        // turned to you, her own head movements give way, but not the lift that keeps her face up while she bends
+        // (leaning on a balustrade she would otherwise look at you from under her brows)
+        const lift = V(-Math.min(0, p.lean + p.lean2) * (1 - look), 0, 0);
+        ctx.rotate(B.neck, qPYR(p.neck.scale(look).add(lift.scale(0.4))));
+        ctx.rotate(B.head, qPYR(p.head.scale(look).add(lift.scale(0.6))));
         for (const side of ["R", "L"] as const) {
             const arm = arms[side];
             const w = clamp(p.arms[side], 0, 1);

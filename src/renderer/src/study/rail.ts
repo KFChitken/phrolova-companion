@@ -129,10 +129,13 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
     const lookOut = (p: StandPose, t: number, k: number, seed: number): void => {
         const n = farOff.length;
         const slot = Math.floor((t + seed * 7) / 11);
-        const i = n > 1 && slot % 3 === 2 ? 1 + ((slot + seed) % (n - 1)) : 0;
-        const next = n > 1 && (slot + 1) % 3 === 2 ? 1 + ((slot + 1 + seed) % (n - 1)) : 0;
+        // one look in four at something else (all of it lies to her right, along the bay): half turned toward it, her
+        // eyes doing the rest, so from beside her (on her left) you do not see only the back of her head
+        const i = n > 1 && slot % 4 === 3 ? 1 + ((slot + seed) % (n - 1)) : 0;
+        const next = n > 1 && (slot + 1) % 4 === 3 ? 1 + ((slot + 1 + seed) % (n - 1)) : 0;
+        const toward = (x: Vector3 | undefined, j: number): Vector3 => (j === 0 || !x ? seaward : Vector3.Lerp(seaward, x.normalizeToNew().scale(seaward.length()), 0.6));
         const blend = seg((t + seed * 7) % 11, 9.2, 11);
-        const at = Vector3.Lerp(farOff[i] ?? seaward, farOff[next] ?? seaward, blend);
+        const at = Vector3.Lerp(toward(farOff[i], i), toward(farOff[next], next), blend);
         kit.lookAt(p, kit.local(p, at), k, level(p).add(V(0.02 * Math.sin(t * 0.21), 0.04 * Math.sin(t * 0.13 + seed), 0.03 * Math.sin(t * 0.17))));
     };
     let runs = 0;

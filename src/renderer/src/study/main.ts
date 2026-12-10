@@ -1133,7 +1133,9 @@ async function boot(): Promise<void> {
     function cutToFace(): void {
         lastTalk = performance.now();
         if (!deck || mini || moving || spot !== "rail" || chatCut) return;
-        const close = viewFor(scene.views, spotBody("rail"), null);
+        // where she really is (leaning over the coping her chest and head are well in front of her mark)
+        const c = chest();
+        const close = viewFor(scene.views, [[c.x, c.y + 0.3 * U, c.z], c.asArray() as V3], null);
         if (!close || close === view) return;
         chatCut = view;
         void showView(close, 900);
