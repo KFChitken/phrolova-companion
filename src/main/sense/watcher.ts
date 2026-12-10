@@ -78,6 +78,8 @@ export interface SenseDeps {
     launcher: string | null;
     /** Spotify was read (null: nothing playing, or it couldn't be read): 「我们听过的歌」 counts from here */
     onSpotify?: (track: SpotifyTrack | null) => void;
+    /** Another app came to the front (only while 「前台 App」 is on: she may know which app you use) */
+    onFrontApp?: (app: { name: string; bundleId: string | null }) => void;
     log?: (m: string) => void;
     now?: () => Date;
 }
@@ -369,8 +371,16 @@ export class SenseWatcher {
         if (browser) this.lastBrowser = browser;
         const same = this.app && this.app.name === front.name && this.app.bundleId === front.bundleId;
         const changed = !same || this.selfFront;
-        if (!same) this.app = { name: front.name, bundleId: front.bundleId, pid: front.pid, since: nowMs, seen: nowMs };
-        else {
+        if (!same) {
+            this.app = { name: front.name, bundleId: front.bundleId, pid: front.pid, since: nowMs, seen: nowMs };
+            if (s.app) {
+                try {
+                    this.deps.onFrontApp?.({ name: front.name, bundleId: front.bundleId ?? null });
+                } catch (err) {
+                    this.deps.log?.(`[眼睛] 换 App 的回调出错：${(err as Error).message}`);
+                }
+            }
+        } else {
             this.app!.seen = nowMs;
             this.app!.pid = front.pid;
         }

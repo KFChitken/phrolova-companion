@@ -24,10 +24,54 @@
 //   toothbrush comes up into her hand; she goes into the shower: nothing of her is drawn (only a blur on the frosted
 //   glass), the water runs and the room starts to steam up, the chat knows she is showering, dressed, you outside;
 //   steamed up, the misted mirror can be wiped with the mouse; her memory says it was the washroom
+// Her pre-made lines in the rooms: coming in says the room's own line (in bed, in the shower: theirs); a real click on
+//   her while she writes gets her lines about writing; in bed a poke and waking her up get the bed's lines; on the
+//   terrace she names what she points at; going out of the washroom, its own line
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { makeTestBedroom, makeTestDeck, makeTestStudy, makeTestWashroom, TEST_BEDROOM, TEST_DECK, TEST_STUDY, TEST_WASHROOM } from "./make-test-study.mjs";
+
+/** The written lines (texts only), to tell which kind of line she said */
+const LINES = ["lines-step1.json", "lines-step2.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
+
+/** What she did about things lately (her pre-made lines), numbered: the ones after `from` */
+async function reactionsSince(hooks, from = 0) {
+    return (await hooks("return h.presets.reactions()")).filter((r) => r.n > from);
+}
+const lastReaction = async (hooks) => (await hooks("return h.presets.reactions()")).at(-1)?.n ?? 0;
+/** The first reaction after `from` that `pred` takes, waiting up to `ms` for it */
+async function waitReaction(hooks, pred, from = 0, ms = 6000) {
+    const end = Date.now() + ms;
+    for (;;) {
+        const hit = (await reactionsSince(hooks, from)).find(pred);
+        if (hit || Date.now() > end) return hit ?? null;
+        await new Promise((r) => setTimeout(r, 250));
+    }
+}
+
+/** A real click on her (on a bone's spot on the screen), as you would */
+async function clickHer(page, bone = "上半身") {
+    const pt = await page.evaluate((name) => {
+        const S = window.__study;
+        const scene = S.stage.scene;
+        const b = S.stage.model.runtimeBones.find((x) => x.name === name) ?? S.stage.model.runtimeBones.find((x) => x.name === "頭");
+        const m = b.worldMatrix;
+        const W = S.stage.mesh.getWorldMatrix();
+        const V = S.stage.camera.position.constructor;
+        const at = V.TransformCoordinates(new V(m[12], m[13], m[14]), W);
+        const eng = scene.getEngine();
+        const w = eng.getRenderWidth();
+        const h = eng.getRenderHeight();
+        const cam = scene.activeCamera ?? S.stage.camera;
+        const p = V.Project(at, W.constructor.Identity(), scene.getTransformMatrix(), cam.viewport.toGlobal(w, h));
+        const r = document.getElementById("stage").getBoundingClientRect();
+        return { x: r.left + (p.x / w) * r.width, y: r.top + (p.y / h) * r.height };
+    }, bone);
+    await page.mouse.move(pt.x, pt.y);
+    await page.mouse.click(pt.x, pt.y);
+    return pt;
+}
 
 export async function studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, shots, userData }) {
     const studyPath = makeTestStudy(join(work, "study"));
@@ -76,6 +120,9 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     });
     const seatTop = TEST_STUDY.seat[2] * 12.5;
     check(hipY > seatTop && hipY < seatTop + 3, `she sits on the seat (hips at ${hipY.toFixed(1)}, seat ${seatTop.toFixed(1)})`);
+
+    const came = await waitReaction(hooks, (r) => r.what.what.kind === "arrive");
+    check(came?.what.place === "study" && came.what.what.zone === "study" && came.reaction.kind === "line", `you come in: a line for the study (${came?.what.what.zone}: ${came?.reaction.text})`);
 
     const props = await page.evaluate(() => [...window.__study.props.props.values()].map((p) => `${p.name}${p.made ? "(made)" : ""}`).sort());
     check(props.join(",") === "book,cup,pen(made)", `her cup and book are found, and she gets a pen (${props.join(", ")})`);
@@ -150,6 +197,15 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     await run_(4);
     sounds = await heard();
     check(sounds.includes("pen"), "her pen is heard on the page while it moves");
+    // poking her while she writes: she is busy, and says one of her lines about writing (or just looks up)
+    const beforePoke = await lastReaction(hooks);
+    await clickHer(page);
+    const poked = await waitReaction(hooks, (r) => r.what.what.kind === "poke", beforePoke);
+    const writeLines = new Set(LINES.filter((l) => l.activity === "write").map((l) => l.text));
+    check(
+        poked?.what.busy === true && poked.what.activity === "write" && (poked.reaction.kind === "silent" || writeLines.has(poked.reaction.text)),
+        `a real click while she writes: busy, her lines about writing (${poked ? `${poked.what.what.zone}, ${poked.reaction.kind} ${poked.reaction.text ?? ""}` : "no reaction"})`
+    );
     if (shots) await page.screenshot({ path: join(shots, "study-write.png") });
 
     // studying together: the timer starts her life engine's focus time
@@ -498,6 +554,13 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     const headOff = Math.hypot(st.head[0] - pillow[0], st.head[2] - pillow[2]);
     check(headOff < 2.5 && st.head[1] > mattress && st.hip[1] > mattress && st.hip[1] < mattress + 3, `her head on the pillow, her hips on the bed (head ${headOff.toFixed(1)} from the pillow; hips ${(st.hip[1] - mattress).toFixed(1)} above the mattress)`);
     check(st.context.includes("卧室") && st.context.includes("躺在床上"), `the chat knows she is lying in bed (${st.context})`);
+    const inBed = await waitReaction(hooks, (r) => r.what.what.kind === "arrive");
+    check(inBed?.what.what.zone === "bed" && inBed.reaction.kind === "line", `you come in, she is awake in bed: the bed's line (${inBed?.reaction.text})`);
+    const bedLines = new Set(LINES.filter((l) => l.cat === "bed_poke").map((l) => l.text));
+    let from = await lastReaction(hooks);
+    await clickHer(page);
+    const bedPoke = await waitReaction(hooks, (r) => r.what.what.kind === "bed_poke", from);
+    check(bedPoke?.reaction.kind === "line" && bedLines.has(bedPoke.reaction.text), `a real click on her in bed: one of her lines for that (${bedPoke?.reaction.text})`);
 
     await page.evaluate(() => window.__study.start("sleep", 900));
     await run_(4);
@@ -518,6 +581,15 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     await run_(4);
     st = await state();
     check(st.doing === "lie" && st.variant === "夜里" && st.eyes < 0.2, `you talk, she wakes: the lamp on, her eyes open (${st.doing}, ${st.variant}, eyes ${st.eyes?.toFixed(2)})`);
+    // asleep again, a click wakes her: still lying there, and she says so
+    await page.evaluate(() => window.__study.start("sleep", 900));
+    await run_(4);
+    from = await lastReaction(hooks);
+    await clickHer(page);
+    const woken = await waitReaction(hooks, (r) => r.what.what.kind === "woken", from, 8000);
+    st = await state();
+    const wokenLines = new Set(LINES.filter((l) => l.cat === "woken").map((l) => l.text));
+    check(st.doing === "lie" && woken?.reaction.kind === "line" && wokenLines.has(woken.reaction.text), `a real click wakes her: one of her lines for being woken (${st.doing}; ${woken?.reaction.text})`);
 
     await page.evaluate(() => window.__study.start("write", 30));
     // the room goes dark, she is at the dressing table, it comes back
@@ -652,12 +724,24 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     st = await state();
     check(st.variant === "白天" && st.fx.lights.every((f) => !f) && st.fx.levels[0] === 0, `day: the day's lighting, no town lights (${st.variant}, ${JSON.stringify(st.fx)})`);
 
-    // pointing at the lighthouse
-    await page.evaluate(() => window.__study.start("point", 12));
+    // pointing at the lighthouse (she names it most times: here every time)
+    const beforeSight = await lastReaction(hooks);
+    await page.evaluate(() => {
+        const random = Math.random;
+        Math.random = () => 0.1;
+        try {
+            window.__study.start("point", 12);
+        } finally {
+            Math.random = random;
+        }
+    });
     await run_(4);
     st = await state();
     check(st.doing === "point" && st.marks.includes("pointing"), `she points something out across the bay (${st.doing}, ${st.marks})`);
     check(st.context.includes("指着灯塔"), `the chat knows what she points at (${st.context})`);
+    const sight = await waitReaction(hooks, (r) => r.what.what.kind === "sight", beforeSight, 8000);
+    const dayLighthouse = new Set(LINES.filter((l) => l.cat === "sight" && l.zone === "灯塔" && !l.dark).map((l) => l.text));
+    check(sight?.what.what.name === "灯塔" && sight.what.what.dark === false && dayLighthouse.has(sight.reaction.text), `she names it: a daytime line about the lighthouse (${sight?.reaction.text})`);
 
     // to the bench for tea: the view cuts to it and she sits
     await page.evaluate(() => window.__study.freeze(false));
@@ -758,6 +842,8 @@ export async function washroomSmoke({ launch, check, sleep, configPath, writeFil
     const off = Math.hypot(st.body[0] - sink[0], st.body[2] - sink[2]);
     check(off < 3 && st.hip[1] > 0.4 * (st.head[1] - st.body[1]), `on her feet where the basin's mark is (${off.toFixed(1)} from it; hips ${st.hip[1].toFixed(1)}, head ${st.head[1].toFixed(1)})`);
     check(st.context.includes("洗漱间"), `the chat knows she is in her washroom (${st.context})`);
+    const cameIn = await waitReaction(hooks, (r) => r.what.what.kind === "arrive");
+    check(cameIn?.what.what.zone === "washroom" && cameIn.reaction.kind === "line", `you come in: a line for the washroom (${cameIn?.reaction.text})`);
 
     await page.evaluate(() => window.__study.start("brush", 40));
     await run_(5);
@@ -774,6 +860,15 @@ export async function washroomSmoke({ launch, check, sleep, configPath, writeFil
     check(st.hidden && st.frosted === 1, `behind the frosted glass: nothing of her drawn in the room, only her blur on the glass (hidden ${st.hidden}, ${st.frosted} pane)`);
     check(st.steam.flow > 0.5 && st.steam.steam > 0, `the water runs, the room starts to steam up (water ${st.steam.flow.toFixed(2)}, steam ${st.steam.steam.toFixed(3)})`);
     check(st.context.includes("淋浴") && st.context.includes("穿着衣服") && st.context.includes("不暧昧"), `the chat knows she is in the shower, dressed, you outside (${st.context})`);
+    // you step out and come back while she showers: she answers through the door
+    let from = await lastReaction(hooks);
+    await hooks("h.home.away()");
+    await sleep(800);
+    await hooks("h.home.back()");
+    const door = await waitReaction(hooks, (r) => r.what.what.kind === "arrive", from);
+    const showerLines = new Set(LINES.filter((l) => l.cat === "arrive" && l.zone === "shower").map((l) => l.text));
+    check(door?.what.what.zone === "shower" && showerLines.has(door.reaction.text), `back while she showers: her line through the door (${door?.reaction.text})`);
+    await page.evaluate(() => window.__study.freeze(true));
 
     // out of the shower, the room steamed up: the misted mirror, wiped with the mouse
     await page.evaluate(() => window.__study.setSteam(0.9));
@@ -803,9 +898,12 @@ export async function washroomSmoke({ launch, check, sleep, configPath, writeFil
         window.__study.setSteam(null);
         window.__study.freeze(false);
     });
+    from = await lastReaction(hooks);
     const closed = page.waitForEvent("close", { timeout: 40_000 });
     await page.locator("#btn-out").click();
     await closed;
+    const left = await waitReaction(hooks, (r) => r.what.what.kind === "leave", from, 3000);
+    check(left?.what.what.zone === "washroom", `going out: the washroom's own line (${left?.reaction.text ?? left?.reaction.kind})`);
     if (userData) {
         await sleep(500);
         const logDir = join(userData, "弗洛洛的记忆", "聊天记录");

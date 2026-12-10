@@ -46,6 +46,21 @@ describe("ProactiveScheduler", () => {
         expect(s.tick(base("2026-12-06T14:00:00", 5))).toEqual({ reason: "return", awayMs: 2 * 3600_000 });
     });
 
+    it("notices every return after 20+ minutes, whether she may speak or not (for her pre-made lines), once each", () => {
+        const s = new ProactiveScheduler();
+        s.startup(base("2026-12-06T10:00:00", 0, { enabled: false }));
+        s.tick(base("2026-12-06T10:10:00", 5));
+        expect(s.takeReturn()).toBeNull(); // a 10-minute break
+        expect(s.tick(base("2026-12-06T10:40:00", 5, { enabled: false }))).toBeNull();
+        expect(s.takeReturn()).toBe(30 * 60_000);
+        expect(s.takeReturn()).toBeNull();
+        // she greets live, and the return is still told (the caller skips her pre-made line then)
+        expect(s.tick(base("2026-12-06T12:00:00", 5))?.reason).toBe("return");
+        expect(s.takeReturn()).toBe(80 * 60_000);
+        s.tick(base("2026-12-06T12:01:00", 5));
+        expect(s.takeReturn()).toBeNull();
+    });
+
     it("has no daily limit: every return after 30 minutes away gets her hello, 20 minutes apart at least", () => {
         const s = new ProactiveScheduler();
         s.startup(base("2026-12-06T08:00:00", 0));

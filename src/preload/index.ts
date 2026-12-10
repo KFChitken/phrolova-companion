@@ -21,7 +21,7 @@ import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { IdleRoom, IdleState } from "../shared/idle";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
-import type { PresetSettings, PresetStatus, ReactRequest, Reaction } from "../shared/presets";
+import type { Happening, PresetSettings, PresetStatus, ReactRequest, Reaction } from "../shared/presets";
 import type { GiveInput, GiveResult, SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState, StudyState } from "../main/home";
 import type { SkyPlace, Weather } from "../shared/sky";
@@ -112,7 +112,13 @@ const presets = {
     reload: (): Promise<PresetStatus> => ipcRenderer.invoke("presets:reload"),
     openFolder: (): void => ipcRenderer.send("presets:open-folder"),
     /** 「刚才那句没念好」 */
-    bad: (): Promise<boolean> => ipcRenderer.invoke("presets:bad")
+    bad: (): Promise<boolean> => ipcRenderer.invoke("presets:bad"),
+    /** A line the app chose for something it noticed (you are back, bedtime…), to be said in this window */
+    onPlay: (cb: (p: { what: Happening; reaction: Reaction }) => void): (() => void) => {
+        const listener = (_e: unknown, p: { what: Happening; reaction: Reaction }): void => cb(p);
+        ipcRenderer.on("presets:play", listener);
+        return () => ipcRenderer.off("presets:play", listener);
+    }
 };
 
 /** Her rights: bedtime, the promises she keeps, focus time (the 「她的权利」 page, the snooze bar, "home") */

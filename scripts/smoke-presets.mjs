@@ -7,10 +7,15 @@
 //   a real drag: 「把你拎起来」
 //   poked eight times in a row: she turns her back (her turn is not saved), and a poke meanwhile is ignored
 //   the chat knows: the next message's context says where she was touched, what she said, and today's count
-//   the settings window has the 「预设语音」 part: counts, the switches and how many words of her own a day (saved);
-//   how close she thinks you are is not shown
+//   lines the app starts itself (sitting too long, you are back, a word to herself, your game) are said in the pet's
+//   window: the bubble shows them; back after 35 minutes is a short absence's line, after 15 nothing; the game once
+//   the settings window has the 「预设语音」 part: counts, the switches, how many words of her own a day and how often
+//   she mumbles (saved); how close she thinks you are is not shown
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+
+/** The written lines (texts only), to tell which kind of line she said */
+const LINES = ["lines-step1.json", "lines-step2.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
 
 export async function presetsSmoke({ run, check, sleep, userData, configPath, shots }) {
     console.log("pre-made lines");
@@ -195,6 +200,44 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     check(ctx.includes("摸你的头") && ctx.includes("戳你的脸"), "…by the part of her (her head, her face)");
     check(ctx.includes("连着戳了你 8 下"), "after the 8th poke she was asked whether to add a word of her own");
 
+    // ---- lines the app starts itself, said in the pet's window ----
+    const quiet = () => run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
+    const bubbleSays = (text) =>
+        run.pet.waitForFunction((t) => (document.getElementById("bubble")?.textContent ?? "").includes(t), text, { timeout: 15_000 }).then(
+            () => true,
+            () => false
+        );
+    await quiet();
+    let m0 = await mark();
+    const sit = await hooks("return h.presets.say(a)", { kind: "sit" });
+    const sitR = (await since(m0)).at(-1);
+    check(typeof sit === "string" && sitR?.what.place === "pet" && sitR.what.what.kind === "sit", `sitting too long, her live voice not there: one of her lines for it (${sit})`);
+    check(!!sit && (await bubbleSays(sit)), "…said in her window: the bubble shows it");
+    await quiet();
+    await sleep(500);
+    m0 = await mark();
+    const back = await hooks("return h.presets.back(a)", 35 * 60_000);
+    const backR = (await since(m0)).at(-1);
+    const shortBack = new Set(LINES.filter((l) => l.cat === "back" && l.zone === "short").map((l) => l.text));
+    // (between 4:00 and 4:35 her day turned over meanwhile: then it is a greeting)
+    check(
+        (backR?.what.what.kind === "back" && (backR.reaction.kind === "silent" || shortBack.has(back))) || backR?.what.what.kind === "greet",
+        `back after 35 minutes: a line for a short absence, or just a look (${backR?.what.what.kind} ${backR?.reaction.kind} ${back ?? ""})`
+    );
+    check((await hooks("return h.presets.back(a)", 15 * 60_000)) === null, "back after 15 minutes: nothing");
+    await quiet();
+    await sleep(500);
+    m0 = await mark();
+    const mumbled = await hooks("return h.presets.mumble()");
+    const mumbleR = (await since(m0)).at(-1);
+    check(typeof mumbled === "string" && mumbleR?.what.what.kind === "mumble" && LINES.some((l) => l.cat === "mumble" && l.text === mumbled), `a word to herself (${mumbled})`);
+    await quiet();
+    await sleep(500);
+    const game = await hooks("return h.presets.say(a)", { kind: "game" });
+    const gameAgain = await hooks("return h.presets.say(a)", { kind: "game" });
+    check(typeof game === "string" && LINES.some((l) => l.cat === "game" && l.text === game) && gameAgain === null, `you open her game: a word about it, once (${game}; again: ${gameAgain})`);
+    await quiet();
+
     // ---- the settings window ----
     // (found among the app's windows: a new window's address can still be blank when it is first announced, and
     // one already open is only brought to the front)
@@ -213,12 +256,13 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
         count: document.getElementById("presets-count").textContent,
         stage: !!document.getElementById("presets-stage"),
         perDay: document.getElementById("presets-per-day").value,
+        mumble: document.getElementById("presets-mumble").value,
         groups: document.getElementById("presets-groups").rows.length,
         on: document.getElementById("presets-on").checked,
         making: document.getElementById("presets-making").textContent
     }));
-    check(/402 句台词/.test(shown.count) && shown.groups >= 8 && shown.on, `「预设语音」 shows the library (${shown.count}; ${shown.making})`);
-    check(!shown.stage && shown.perDay === "3", `…a word of her own at most 3 times a day; how close you are is not shown (${shown.perDay})`);
+    check(/766 句台词/.test(shown.count) && shown.groups >= 13 && shown.on, `「预设语音」 shows the library, both batches (${shown.count}; ${shown.groups} groups; ${shown.making})`);
+    check(!shown.stage && shown.perDay === "3" && shown.mumble === "some", `…a word of her own at most 3 times a day, she mumbles now and then; how close you are is not shown (${shown.perDay}, ${shown.mumble})`);
     if (shots) {
         // the section with its title and footnote, the window made tall enough to hold it
         const size = await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("#settings"))?.getContentSize());
@@ -244,8 +288,12 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     check(readConfig().presets?.followUpsPerDay === 5, `how many a day is saved (${readConfig().presets?.followUpsPerDay})`);
     await settingsPage.locator("label:has(#presets-follow)").click();
     await settingsPage.selectOption("#presets-generate", "manual");
+    await settingsPage.selectOption("#presets-mumble", "often");
     await sleep(500);
     const saved = readConfig().presets;
-    check(saved?.followUps === false && saved?.generate === "manual" && (await settingsPage.locator("#presets-per-day").isDisabled()), `the switches are saved (${JSON.stringify(saved)})`);
+    check(
+        saved?.followUps === false && saved?.generate === "manual" && saved?.mumble === "often" && (await settingsPage.locator("#presets-per-day").isDisabled()),
+        `the switches are saved (${JSON.stringify(saved)})`
+    );
     await settingsPage.close();
 }

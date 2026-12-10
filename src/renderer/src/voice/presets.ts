@@ -19,6 +19,8 @@ export interface PresetHost {
     talking: () => boolean;
     /** She is busy (writing a score, reading, your focus time): pokes get 「她正忙」 */
     busy?: () => boolean;
+    /** What she is busy with (her own lines for it first), or null */
+    activity?: () => string | null;
     face: (e: Emotion) => void;
     /** Her face at rest again (her mood's) */
     rest: () => void;
@@ -39,6 +41,8 @@ const CACHE = 24;
 export interface PresetVoice {
     /** Something happened: she reacts (resolves with what she did; null when she let it pass) */
     react: (what: Happening) => Promise<Reaction | null>;
+    /** The app noticed something and chose her line already (you are back, bedtime…): she says it */
+    play: (what: Happening, r: Reaction) => Promise<void>;
     /** A pre-made line is being said right now */
     speaking: () => boolean;
 }
@@ -109,11 +113,18 @@ export function attachPresets(h: PresetHost): PresetVoice {
         if (h.talking()) return null;
         let r: Reaction;
         try {
-            r = await h.api.presets.react({ place: h.place, what, ...(h.busy?.() ? { busy: true } : {}) });
+            const busy = what.kind === "poke" && !!h.busy?.();
+            const activity = busy ? (h.activity?.() ?? null) : null;
+            r = await h.api.presets.react({ place: h.place, what, ...(busy ? { busy: true } : {}), ...(activity ? { activity } : {}) });
         } catch {
             return null;
         }
-        if (h.talking() || r.kind === "ignored") return r;
+        await perform(what, r);
+        return r;
+    }
+
+    async function perform(what: Happening, r: Reaction): Promise<void> {
+        if (h.talking() || r.kind === "ignored") return;
         if (r.turnAwayMs) h.turnAway?.(r.turnAwayMs);
         if (r.kind === "silent") {
             if (r.smile && what.kind === "poke") h.tilt?.();
@@ -121,16 +132,15 @@ export function attachPresets(h: PresetHost): PresetVoice {
             if (r.action) h.action?.(r.action);
             if (r.dots && !saying) h.say("……");
             restSoon(2200);
-            return r;
+            return;
         }
         if (r.smile && what.kind === "poke") h.tilt?.();
         h.face(r.emotion);
         if (r.action) h.action?.(r.action);
         const rec = r.sound && r.audio ? await load(r.audio, r.text, r.mouth) : null;
-        if (h.talking()) return r;
+        if (h.talking()) return;
         play(r, rec);
-        return r;
     }
 
-    return { react, speaking: () => saying > 0 };
+    return { react, play: perform, speaking: () => saying > 0 };
 }

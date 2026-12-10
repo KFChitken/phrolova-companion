@@ -60,6 +60,8 @@ export interface SenseHost {
     mark: (m: EyeMark) => void;
     /** Spotify was read: 「我们听过的歌」 counts from here */
     onSpotify?: (track: SpotifyTrack | null) => void;
+    /** You switched to another app (only while she may see which app is in front) */
+    onFrontApp?: (app: { name: string; bundleId: string | null }) => void;
     /** Notes of the videos she watches: the cheap model, and the day's spending on them */
     notes: NoteDeps & { spent: () => number };
     /** A line in the chat log for her memory (`together`: time you two spent together) */
@@ -234,6 +236,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         changed: notify,
         launcher: host.fake ? "终端" : launcherName(),
         onSpotify: (t) => host.onSpotify?.(t),
+        onFrontApp: (a) => host.onFrontApp?.(a),
         log: (m) => console.log(m)
     });
 

@@ -1,14 +1,27 @@
 // Her pre-made lines in the app: IPC for the windows she is in (what she does about a poke, a drag, being hidden…),
-// the recordings' bytes, the 「预设语音」 part of the chat settings, and making the recordings that are missing or
-// came out wrong while the Mac is plugged in and left alone (the voice service says each line, listens to it, and
-// keeps the best take). The deciding is in brain.ts.
+// lines for things the app notices itself (you are back, bedtime when her live voice can't, you put bedtime off, your
+// game, a word to herself now and then: said on the desktop), the recordings' bytes, the 「预设语音」 part of the chat
+// settings, and making the recordings that are missing or came out wrong while the Mac is plugged in and left alone
+// (the voice service says each line, listens to it, and keeps the best take). The deciding is in brain.ts.
 import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, powerMonitor, shell } from "electron";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { AppConfig } from "../../shared/config";
 import type { MoodView } from "../../shared/life";
-import { normalizePresets, type PresetLine, type PresetSettings, type PresetStatus, type ReactRequest, type Reaction, type RelStage, isRelStage } from "../../shared/presets";
+import {
+    BACK_AFTER_MS,
+    type Happening,
+    isRelStage,
+    MUMBLE_MINUTES,
+    normalizePresets,
+    type PresetLine,
+    type PresetSettings,
+    type PresetStatus,
+    type ReactRequest,
+    type Reaction,
+    type RelStage
+} from "../../shared/presets";
 import type { ProactiveCue } from "../chat/prompt";
 import { PresetBrain, presetFileSize, STEM } from "./brain";
 import { PRESET_LINES } from "./lines";
@@ -31,11 +44,28 @@ export interface PresetsHost {
     talking: () => boolean;
     /** She speaks first; null when she can't now */
     speakFirst: (cue: ProactiveCue) => number | null;
+    /** The pet's window while she is on the desktop (not hidden, not at home): where lines the app starts are said */
+    petWindow: () => BrowserWindow | null;
+    /** When you last talked to her (epoch ms), or null */
+    lastChat: () => number | null;
     logEvent: (text: string) => void;
     dayOf: (t: number) => string;
 }
 
+/** Lines the app starts itself (not a window): what happened, and what she did */
+export interface PresetPlay {
+    what: Happening;
+    reaction: Reaction;
+}
+
 export interface PresetsFeature {
+    /**
+     * Something the app noticed (bedtime, you put it off, your game…): she says a line in the pet's window. The text she
+     * said, or null when she couldn't (hidden, at home, talking, the lines are off) or only made a face
+     */
+    say: (what: Happening) => string | null;
+    /** You are back at the computer after `awayMs` and her live voice didn't greet you: a line, if it is time for one */
+    back: (awayMs: number) => string | null;
     /** For the chat's context: recent touches and today's count */
     contextLines: () => string[];
     /** For her diary: the touches since her memory was last reorganised */
@@ -43,13 +73,27 @@ export interface PresetsFeature {
     menuItems: () => MenuItemConstructorOptions[];
     shutdown: () => void;
     /** Tests: what happened and what she did about it, latest last; the settings window's status */
-    test: { reactions: () => { n: number; what: ReactRequest; reaction: Reaction }[]; status: () => PresetStatus; make: (only?: (line: PresetLine) => boolean) => Promise<number> };
+    test: {
+        reactions: () => { n: number; what: ReactRequest; reaction: Reaction }[];
+        status: () => PresetStatus;
+        make: (only?: (line: PresetLine) => boolean) => Promise<number>;
+        /** Her next word to herself is due now (the usual checks still apply) */
+        mumbleNow: () => string | null;
+    };
 }
 
 /** Left alone this long, the Mac may make recordings (when that is allowed) */
 const IDLE_SECONDS = 5 * 60;
 /** While making: a touch of the mouse or keyboard within this many seconds stops it */
 const ACTIVE_SECONDS = 4;
+/** She mumbles only while you are at the computer (touched it this recently)… */
+const MUMBLE_ACTIVE_SECONDS = 90;
+/** …and haven't talked to her for this long, nor heard a pre-made line from her */
+const MUMBLE_QUIET_MS = 10 * 60_000;
+/** Opening your game again within this long gets nothing */
+const GAME_GAP_MS = 4 * 3600_000;
+/** Things she says on her own, not answers: not in a meeting, not while you focus */
+const UNASKED = new Set<Happening["kind"]>(["back", "mumble", "game"]);
 
 export function setupPresets(host: PresetsHost): PresetsFeature {
     const dir = join(host.voiceDir, "presets");
@@ -197,17 +241,68 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
     /** The last 50 reactions, numbered from the start (for the tests) */
     const reactions: { n: number; what: ReactRequest; reaction: Reaction }[] = [];
     let reacted = 0;
-    ipcMain.handle("presets:react", (_e, req: ReactRequest): Reaction => {
+    /** When she last said a pre-made line (her mumbling waits a while after one) */
+    let lastLineAt = 0;
+    const react = (req: ReactRequest): Reaction => {
         try {
             const reaction = brain.react(req);
             reactions.push({ n: ++reacted, what: req, reaction });
             if (reactions.length > 50) reactions.shift();
+            if (reaction.kind === "line") lastLineAt = Date.now();
             return reaction;
         } catch (err) {
             console.warn("[预设语音] 出错：", err);
             return { kind: "ignored" };
         }
-    });
+    };
+    ipcMain.handle("presets:react", (_e, req: ReactRequest): Reaction => react(req));
+
+    // ---------- lines the app starts ----------
+
+    let lastGameAt = -Infinity;
+    function say(what: Happening): string | null {
+        const win = host.petWindow();
+        if (!win || win.isDestroyed() || !settings().enabled || host.talking()) return null;
+        if (UNASKED.has(what.kind) && (host.meeting() || host.focusing())) return null;
+        if (what.kind === "game") {
+            if (Date.now() - lastGameAt < GAME_GAP_MS) return null;
+            lastGameAt = Date.now();
+        }
+        const reaction = react({ place: "pet", what });
+        if (reaction.kind === "ignored") return null;
+        win.webContents.send("presets:play", { what, reaction } satisfies PresetPlay);
+        return reaction.kind === "line" ? reaction.text : null;
+    }
+
+    function back(awayMs: number): string | null {
+        if (!(awayMs >= BACK_AFTER_MS)) return null;
+        const now = Date.now();
+        // away overnight (past 4 AM, her new day) but not a whole day: a greeting for the time of day, not 「你回来了」
+        const newDay = awayMs < 24 * 3600_000 && host.dayOf(now - awayMs) !== host.dayOf(now);
+        return say(newDay ? { kind: "greet" } : { kind: "back", awayMs });
+    }
+
+    // a word to herself now and then, while you are at the computer and not talking to her
+    let nextMumbleAt = 0;
+    const mumbleGap = (): number => {
+        const often = settings().mumble;
+        const minutes = often === "off" ? 60 : MUMBLE_MINUTES[often];
+        return minutes * 60_000 * (0.6 + 0.8 * Math.random());
+    };
+    function mumble(force = false): string | null {
+        const s = settings();
+        const now = Date.now();
+        if (s.mumble === "off" || !s.enabled) return null;
+        if (!nextMumbleAt) nextMumbleAt = now + mumbleGap();
+        if (!force && now < nextMumbleAt) return null;
+        if (!force && powerMonitor.getSystemIdleTime() > MUMBLE_ACTIVE_SECONDS) return null;
+        const chatAt = host.lastChat();
+        if (!force && ((chatAt !== null && now - chatAt < MUMBLE_QUIET_MS) || now - lastLineAt < MUMBLE_QUIET_MS)) return null;
+        const said = say({ kind: "mumble" });
+        if (said !== null || force) nextMumbleAt = now + mumbleGap();
+        return said;
+    }
+    const mumbleTimer = setInterval(() => void mumble(), 60_000);
     ipcMain.handle("presets:audio", async (_e, stem: string): Promise<Uint8Array | null> => {
         const path = typeof stem === "string" && STEM.test(stem) ? brain.audioPath(stem) : null;
         if (!path) return null;
@@ -252,6 +347,8 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
     });
 
     return {
+        say,
+        back,
         contextLines: () => brain.contextLines(),
         summarySince: (upTo) => brain.summarySince(upTo),
         menuItems: () => {
@@ -268,6 +365,7 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
         },
         shutdown: () => {
             clearInterval(timer);
+            clearInterval(mumbleTimer);
             running?.abort.abort();
             brain.flush();
         },
@@ -286,7 +384,8 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
                     forced = false;
                 }
                 return done - before;
-            }
+            },
+            mumbleNow: () => mumble(true)
         }
     };
 }
