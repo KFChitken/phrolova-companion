@@ -2377,6 +2377,53 @@ try {
     await hearWin.waitForFunction(() => document.getElementById("emotion-model-note")?.textContent === "现在在用。", null, { timeout: 5000 }).catch(() => undefined);
     check((await hearWin.locator("#emotion-model-note").textContent()) === "现在在用。", `the settings say it is in use (${await hearWin.locator("#emotion-model-note").textContent()})`);
     check(vs?.voiceprint?.clips === 6, "the voiceprint is still there after the restart");
+
+    // 「常开耳朵」: calling her name starts listening (the fake spotter hears it after a second of the fake
+    // microphone's syllables); what follows reaches her because it sounds like his voiceprint
+    const earsWindow = () => run.app.windows().find((w) => w.url().includes("wake.html")) ?? null;
+    check(!earsWindow() && readConfig().voice?.ears !== true, "the always-on ears are off unless he turns them on (no listening window)");
+    check(
+        !(await hearWin.locator("#ears").isDisabled()) && (await hearWin.locator("#ears-status").textContent()) === "关着",
+        `with his voiceprint recorded it can be switched on (${await hearWin.locator("#ears-status").textContent()})`
+    );
+    await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
+    await run.pet.evaluate(() => {
+        const rec = { called: [], said: [] };
+        window.__earsRec = rec;
+        window.companion.voice.onCalled((e) => rec.called.push(e.kind));
+        rec.unlisten = window.companion.chat.onEvent((e) => {
+            if (e.type === "user" && e.source === "voice") rec.said.push({ text: e.text, speaker: e.speaker ?? null });
+        });
+    });
+    await hearWin.locator("label:has(#ears)").click();
+    await sleep(400);
+    check(readConfig().voice?.ears === true, "switching the ears on is saved");
+    await run.pet
+        .waitForFunction(() => window.__earsRec.said.length > 0, null, { timeout: 30_000, polling: 100 })
+        .catch(() => undefined);
+    const byName = await run.pet.evaluate(() => ({ called: window.__earsRec.called, said: window.__earsRec.said }));
+    check(!!earsWindow(), "a hidden window listens for her name");
+    check(
+        byName.called[0] === "hearing" && byName.called.includes("thinking") && byName.called.includes("heard"),
+        `hearing her name, she shows she is listening, then sends what you said (${byName.called.join(", ")})`
+    );
+    check(
+        byName.said[0]?.text?.includes("弗洛洛") && byName.said[0]?.text?.includes("下雪") && byName.said[0]?.speaker === "you",
+        `what you said after her name reaches her, as your voice (${JSON.stringify(byName.said[0])})`
+    );
+    const earsNow = (await voiceHooks("return h.voiceStatus()"))?.ears?.state;
+    check(["listening", "paused", "hearing", "preparing"].includes(earsNow), `the settings can say what the ears are doing (${earsNow})`);
+    // switched off from the 声音 menu: the window (and the microphone) closes
+    await voiceHooks("h.updateVoice({ ears: false })");
+    for (let i = 0; i < 20 && earsWindow(); i++) await sleep(250);
+    check(!earsWindow() && (await voiceHooks("return h.voiceStatus()"))?.ears?.state === "off", "switching them off closes the listening window");
+    await run.pet.evaluate(() => window.__earsRec.unlisten?.());
+    await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
+    check(
+        JSON.stringify(await voiceHooks("return h.menuLabels()")).includes("常开耳朵"),
+        "the 声音 menu can switch the ears off quickly"
+    );
+
     // forgetting the voiceprint
     await hearWin.locator("#vp-clear").click();
     await hearWin.waitForFunction(() => document.getElementById("vp-status")?.textContent === "还没录", null, { timeout: 5000 }).catch(() => undefined);

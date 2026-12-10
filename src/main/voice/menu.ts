@@ -18,7 +18,9 @@ function prettyAccelerator(accel: string): string {
 export function voiceMenu(
     service: VoiceService,
     settings: VoiceSettings,
-    update: (change: Partial<VoiceSettings>) => void
+    update: (change: Partial<VoiceSettings>) => void,
+    /** 「常开耳朵」 can be switched on (his voiceprint is recorded) */
+    earsAllowed = false
 ): Electron.MenuItemConstructorOptions[] {
     const status = service.status();
     const devices: { id: VoiceDevice; label: string }[] = [
@@ -34,6 +36,14 @@ export function voiceMenu(
             type: "checkbox",
             checked: settings.enabled,
             click: (item) => update({ enabled: item.checked })
+        },
+        {
+            // quick to switch off from here; switching on needs the voiceprint (对话设置 › 叫她的名字)
+            label: "叫「弗洛洛」就能说话（常开耳朵）",
+            type: "checkbox",
+            checked: settings.ears,
+            enabled: settings.ears || earsAllowed,
+            click: (item) => update({ ears: item.checked })
         },
         {
             label: "音量",

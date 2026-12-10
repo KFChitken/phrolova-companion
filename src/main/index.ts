@@ -47,6 +47,8 @@ import { type EnrolReply, type EnrolStep, normalizeVoice, type VoiceSettings, ty
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
 import { VoiceService } from "./voice/service";
+import { WakeEars } from "./voice/wake";
+import type { CalledEvent } from "../shared/wake";
 import { NEED_CLIPS, VoiceprintStore } from "./voice/voiceprint";
 import { type RunLog, startRunLog } from "./runLog";
 import { WindowWatcher } from "./windowWatcher";
@@ -188,11 +190,21 @@ function watchConfig(): void {
 
 let voice: VoiceService | null = null;
 let voiceprints: VoiceprintStore | null = null;
+/** 「常开耳朵」: listening for her name while it is switched on */
+let ears: WakeEars | null = null;
+/** The screen is locked or the Mac is asleep: her name isn't listened for */
+let screenLocked = false;
 
 function voiceStatus(): VoiceStatus {
     const status = voice?.status() ?? { state: "off" as const, stt: "off" as const, settings: config.voice };
     const vp = voiceprints?.get() ?? null;
-    return { ...status, listenHotkeyOk, voiceprint: vp ? { at: vp.at, clips: vp.clips } : null, hearing: chat?.hearing.status() };
+    return {
+        ...status,
+        listenHotkeyOk,
+        voiceprint: vp ? { at: vp.at, clips: vp.clips } : null,
+        hearing: chat?.hearing.status(),
+        ears: ears?.status()
+    };
 }
 
 /** Recording his voiceprint: the sentences read so far (voiceprint numbers only, never the audio) */
@@ -229,6 +241,8 @@ async function enrol(step: EnrolStep): Promise<EnrolReply> {
 }
 
 function sendVoiceStatus(): void {
+    // the voice service, the voiceprint or a setting changed: 「常开耳朵」 may open or close its microphone
+    ears?.sync();
     // the pet, her home and the chat settings window all show it
     const status = voiceStatus();
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("voice:status", status);
@@ -256,6 +270,7 @@ function startVoice(): void {
         }
     });
     voice.on("status", sendVoiceStatus);
+    startEars();
     writeSttWords();
     void voice.start();
     registerListenHotkey();
@@ -280,6 +295,11 @@ function updateVoice(change: Partial<VoiceSettings>): VoiceStatus {
     const prev = config.voice;
     config.voice = normalizeVoice({ ...prev, ...change });
     saveConfig();
+    if (config.voice.ears && !prev.ears) {
+        // switched on: ask for the microphone now (macOS asks once), and try again if it failed before
+        ears?.retry();
+        void micAccess().then(() => sendVoiceStatus());
+    }
     if (prev.listenHotkey !== config.voice.listenHotkey) registerListenHotkey();
     if (prev.sttWords !== config.voice.sttWords) writeSttWords();
     voice?.applySettings(prev);
@@ -305,6 +325,52 @@ function registerListenHotkey(): void {
         listenHotkeyOk = false;
     }
     if (!listenHotkeyOk) console.warn(`[声音] 快捷键 ${accel} 注册失败（可能被别的软件占用了），可以在「对话设置」里换一个`);
+}
+
+/** 「常开耳朵」 */
+function startEars(): void {
+    ears = new WakeEars({
+        settings: () => config.voice,
+        endpoint: () => {
+            const s = voice?.status();
+            return s?.state === "ready" && s.stt === "ready" ? (s.endpoint ?? null) : null;
+        },
+        voiceprint: () => !!voiceprints?.get(),
+        mic: () => (process.platform === "darwin" ? systemPreferences.getMediaAccessStatus("microphone") : "granted"),
+        quiet: () => ({
+            locked: screenLocked,
+            call: phone?.test.inCall() ?? false,
+            meeting: chat?.life.meeting() ?? false,
+            working: chat?.life.working() ?? false,
+            busy: chat?.busy() ?? false
+        }),
+        called,
+        changed: sendVoiceStatus,
+        preload: join(here, "../preload/index.cjs"),
+        loadPage,
+        log: (m) => console.log(m)
+    });
+    const lock = (on: boolean) => () => {
+        screenLocked = on;
+        ears?.sync();
+    };
+    powerMonitor.on("lock-screen", lock(true));
+    powerMonitor.on("suspend", lock(true));
+    powerMonitor.on("unlock-screen", lock(false));
+    powerMonitor.on("resume", lock(false));
+}
+
+/** She heard her name: the window she is in shows it, and gets the sentence if it was his */
+function called(e: CalledEvent): void {
+    const corner = home?.miniWindow();
+    if (corner) {
+        corner.webContents.send("voice:called", e);
+        return;
+    }
+    if (e.kind === "hearing") showPet();
+    const target = home?.isPresent() ? home.window() : pet;
+    if (!target || target.isDestroyed()) return;
+    target.webContents.send("voice:called", e);
 }
 
 function listen(): void {
@@ -1748,7 +1814,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
                 click: () => setSize(p)
             }))
         },
-        ...(voice ? [{ label: "声音", submenu: voiceMenu(voice, config.voice, updateVoice) }] : []),
+        ...(voice ? [{ label: "声音", submenu: voiceMenu(voice, config.voice, updateVoice, !!voiceprints?.get()) }] : []),
         { type: "separator" },
         { label: "开发者工具", enabled: !!pet, click: () => pet?.webContents.openDevTools({ mode: "detach" }) },
         ...(runLog ? [{ label: "打开运行日志", click: () => shell.showItemInFolder(runLog.path) }] : []),
@@ -2181,6 +2247,7 @@ app.on("will-quit", () => {
     idle?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
+    ears?.dispose();
     voice?.shutdown();
 });
 
