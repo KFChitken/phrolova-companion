@@ -6,6 +6,8 @@ import "./style.css";
 import type { ChatEvent, LogEntry } from "../shared/chat";
 import { cleanHeard, type EndBy, heardVoice, type HeardVoice, inSpokenLanguage, userEmotionFrom } from "../shared/listen";
 import { deviceNameFrom, type HistoryDayResponse, type HistoryResponse, type PairResponse, type PhoneStatus } from "../shared/phone";
+import type { LifeNotice } from "../shared/life";
+import { setupNotify } from "./notify";
 import { fileKind, type GiveResult } from "../shared/sense";
 import { toSpeakText } from "../main/chat/text";
 import { Listener, type ListenOutcome, type ListenPhase } from "../renderer/src/voice/listen";
@@ -129,6 +131,37 @@ interface Cache {
     entries: LogEntry[];
 }
 
+/** A card under her words for a link she shared: title and site; opens in Safari */
+function linkCard(link: { title: string; url: string; source: string }): HTMLElement {
+    const card = document.createElement("a");
+    card.className = "link-card";
+    card.target = "_blank";
+    card.rel = "noopener noreferrer";
+    let host = "";
+    try {
+        const u = new URL(link.url);
+        // only web pages: a card never opens anything else
+        if (u.protocol === "https:" || u.protocol === "http:") card.href = u.href;
+        host = u.hostname.replace(/^www\./, "");
+    } catch {
+        host = "";
+    }
+    const icon = document.createElement("span");
+    icon.className = "lc-icon";
+    icon.textContent = "↗";
+    const body = document.createElement("span");
+    body.className = "lc-body";
+    const title = document.createElement("span");
+    title.className = "lc-title";
+    title.textContent = link.title || host || link.url;
+    const source = document.createElement("span");
+    source.className = "lc-source";
+    source.textContent = [link.source, host].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
+    body.append(title, source);
+    card.append(icon, body);
+    return card;
+}
+
 function setupChat(): { start: () => void; stop: () => void } {
     const log = $("log");
     const input = $<HTMLInputElement>("text");
@@ -138,6 +171,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     const readBtn = $<HTMLButtonElement>("read-aloud");
     const readToggle = $<HTMLInputElement>("read-toggle");
     const callBtn = $<HTMLButtonElement>("call-btn");
+    const notify = setupNotify((m, ms) => toast(m, ms));
 
     let status: PhoneStatus | null = null;
     let online = false;
@@ -164,7 +198,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     /** Today's conversation as the phone knows it, kept for when the Mac can't be reached */
     let todayEntries: LogEntry[] = [];
     /** Her replies being written, for that copy (whatever day is shown) */
-    const replies = new Map<number, { text: string; proactive: boolean }>();
+    const replies = new Map<number, { text: string; proactive: boolean; links?: NonNullable<LogEntry["links"]> }>();
 
     // ---- her voice ----
     const voice = new VoicePlayer();
@@ -269,12 +303,43 @@ function setupChat(): { start: () => void; stop: () => void } {
         return el;
     }
 
-    function addEvent(text: string): void {
+    function addEvent(text: string): HTMLElement {
         log.querySelector(".empty")?.remove();
         const el = document.createElement("div");
         el.className = "event";
         el.textContent = text;
         log.appendChild(el);
+        return el;
+    }
+
+    /**
+     * Something she tells you outside the chat. Her own words are in the chat already (the notice names their
+     * turn); what she couldn't say comes as the app's words. At bedtime: 「再给我 15 分钟」.
+     */
+    function showNotice(n: LifeNotice): void {
+        if (viewing || n.kind === "share") return; // a shared link is a card under her words
+        const snooze = n.action === "snooze" && !!status?.canSnooze;
+        if (n.turnId !== undefined && !snooze) return;
+        const follow = atBottom();
+        const el = n.turnId === undefined ? addEvent(n.text) : addEvent("");
+        el.classList.add("notice");
+        if (snooze) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn";
+            btn.textContent = "再给我 15 分钟";
+            btn.addEventListener("click", () => {
+                btn.disabled = true;
+                api<{ ok: boolean; left: number }>("/api/life/snooze", {})
+                    .then((r) => toast(r.ok ? `好，再给你 15 分钟${r.left > 0 ? `（今晚还能推迟 ${r.left} 次）` : ""}` : "今晚不能再推迟了", 3500))
+                    .catch(() => {
+                        btn.disabled = false;
+                        toast("连不上 Mac");
+                    });
+            });
+            el.appendChild(btn);
+        }
+        if (follow) scrollDown();
     }
 
     function renderEntry(e: LogEntry): void {
@@ -282,6 +347,7 @@ function setupChat(): { start: () => void; stop: () => void } {
         else if (e.role === "assistant") {
             const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : ""].filter(Boolean);
             const el = addMessage("her", e.text, notes.join(" · "));
+            for (const link of e.links ?? []) el.insertBefore(linkCard(link), el.querySelector(".meta"));
             const emotion = /〔([^·〕]+)/.exec(e.raw ?? "")?.[1];
             speakButton(el, () => ({ speak: toSpeakText(e.text), emotion }));
         } else addEvent(`${clock(e.t)} ${e.text}`);
@@ -328,6 +394,9 @@ function setupChat(): { start: () => void; stop: () => void } {
             const r = replies.get(e.turnId) ?? { text: "", proactive: false };
             r.text += e.display;
             replies.set(e.turnId, r);
+        } else if (e.type === "share") {
+            const r = replies.get(e.turnId);
+            if (r) (r.links ??= []).push({ title: e.title, url: e.url, source: e.source });
         } else if (e.type === "end") {
             const r = replies.get(e.turnId);
             replies.delete(e.turnId);
@@ -335,6 +404,7 @@ function setupChat(): { start: () => void; stop: () => void } {
                 const entry: LogEntry = { t, role: "assistant", text: r.text };
                 if (r.proactive) entry.proactive = true;
                 if (e.reason === "interrupted") entry.interrupted = true;
+                if (r.links?.length) entry.links = r.links;
                 saveCache([...todayEntries, entry]);
             }
             // then take the Mac's own record of it (cut where her voice stopped, and so on)
@@ -459,6 +529,9 @@ function setupChat(): { start: () => void; stop: () => void } {
             turn.el.querySelector(".text")!.textContent += e.display;
             turn.speak += e.speak;
             turn.emotion ??= e.emotion;
+        } else if (e.type === "share") {
+            const turn = live.get(e.turnId);
+            if (turn) turn.el.insertBefore(linkCard({ title: e.title, url: e.url, source: e.source }), turn.el.querySelector(".meta"));
         } else if (e.type === "end") {
             const turn = live.get(e.turnId);
             if (turn?.el.classList.contains("typing")) turn.el.remove(); // she chose to say nothing
@@ -526,6 +599,7 @@ function setupChat(): { start: () => void; stop: () => void } {
         mic.hidden = !(online && status?.stt);
         attBtn.hidden = !(online && status?.canGive);
         callBtn.hidden = !(online && status?.canCall);
+        notify.show(!!status?.canPush);
         $("cost").textContent = status ? `$${status.todayUsd.toFixed(2)}（每天上限 $${status.dailyBudgetUsd.toFixed(2)}，和 Mac 上共用）` : "—";
         $("device-name").textContent = status?.device || auth.device() || "这台手机";
         voice.setEndpoint(voiceEndpoint());
@@ -952,6 +1026,7 @@ function setupChat(): { start: () => void; stop: () => void } {
                 backoff = 1000;
                 kick();
                 void loadToday();
+                notify.refresh();
             },
             onData: kick,
             onEvent: (e) => {
@@ -959,7 +1034,8 @@ function setupChat(): { start: () => void; stop: () => void } {
                     status = e.status;
                     showAvatar(e.status.avatar);
                     renderStatus();
-                } else handle(e.event);
+                } else if (e.type === "notice") showNotice(e.notice);
+                else handle(e.event);
             }
         })
             .catch((err: unknown) => {

@@ -1,6 +1,7 @@
 // Talking with her from the phone: what the Mac's phone service and the phone page say to each other,
 // and the phone settings kept in config.json. Plain data only (it crosses HTTP and IPC).
 import type { ChatEvent, LogEntry } from "./chat.ts";
+import type { LifeNotice } from "./life.ts";
 
 /** Port the phone service listens on, on this Mac only (127.0.0.1); Tailscale Serve passes the phone's requests to it */
 export const DEFAULT_PHONE_PORT = 47615;
@@ -49,6 +50,10 @@ export interface PhoneStatus {
     inCall: boolean;
     /** The Mac takes pictures and videos from the phone (older Macs don't: the page hides the button) */
     canGive?: boolean;
+    /** The Mac can send notifications to the phone (GET /api/push) */
+    canPush?: boolean;
+    /** 「再给我 15 分钟」 works from the phone (POST /api/life/snooze) */
+    canSnooze?: boolean;
 }
 
 /** What /api/send and /api/video answer when a picture or a video couldn't be given to her */
@@ -57,8 +62,44 @@ export interface GiveRefusal {
     why: string;
 }
 
-/** One message on the event stream */
-export type PhoneEvent = { type: "status"; status: PhoneStatus } | { type: "chat"; event: ChatEvent };
+/** One message on the event stream: what the Mac says about itself, a chat event, or something she tells you outside the chat (bedtime, a reminder, a link) */
+export type PhoneEvent = { type: "status"; status: PhoneStatus } | { type: "chat"; event: ChatEvent } | { type: "notice"; notice: LifeNotice };
+
+// ---------- notifications on the phone (Web Push from the Mac) ----------
+
+/** What she can tell you on the phone's lock screen while you are away from the Mac */
+export type PushKind = "bedtime" | "reminder" | "share" | "chat";
+export const PUSH_KINDS: readonly { id: PushKind; label: string }[] = [
+    { id: "bedtime", label: "催你睡觉" },
+    { id: "reminder", label: "约好的提醒" },
+    { id: "share", label: "她分享的东西" },
+    { id: "chat", label: "她主动说的其他话" }
+];
+export type PushKinds = Record<PushKind, boolean>;
+export const DEFAULT_PUSH_KINDS: PushKinds = { bedtime: true, reminder: true, share: true, chat: true };
+
+export function normalizePushKinds(raw: unknown): PushKinds {
+    const r = (raw && typeof raw === "object" ? raw : {}) as Partial<Record<PushKind, unknown>>;
+    const out = { ...DEFAULT_PUSH_KINDS };
+    for (const k of PUSH_KINDS) if (typeof r[k.id] === "boolean") out[k.id] = r[k.id] as boolean;
+    return out;
+}
+
+/** GET /api/push: the Mac's key to subscribe with, and whether this phone gets notifications */
+export interface PushState {
+    key: string;
+    subscribed: boolean;
+    kinds: PushKinds;
+}
+
+/** What one notification carries (encrypted for the phone; Apple takes 4 KB at most) */
+export interface PushPayload {
+    kind: PushKind;
+    title: string;
+    body: string;
+    /** Notifications with the same tag replace each other on the phone */
+    tag: string;
+}
 
 export interface PairRequest {
     code: string;

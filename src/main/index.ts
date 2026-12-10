@@ -40,7 +40,7 @@ import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../s
 import { cleanPartChoice, type ModelParts, type PartsWindowState, planTrash, type TrashPlan } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
 import { normalizeIdle } from "../shared/idle";
-import { normalizeLife } from "../shared/life";
+import { type LifeNotice, normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
 import { normalizePresets } from "../shared/presets";
 import { type EnrolReply, type EnrolStep, normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
@@ -2067,6 +2067,9 @@ app.whenReady().then(() => {
         hasModel: () => !!config.currentModel,
         pet: { visible: () => !!pet && !pet.isDestroyed() && !hidden, hide: () => hidePet(true), show: showPet },
         onProfile: (cb) => chat?.life.onProfile(cb) ?? (() => undefined),
+        onNotice: (cb) => chat?.life.onNotice(cb) ?? (() => undefined),
+        snooze: () => chat?.life.snooze() ?? { ok: false, left: 0 },
+        anyPushEndpoint: !!process.env["PHROLOVA_FAKE_TAILSCALE"],
         tailscale: process.env["PHROLOVA_FAKE_TAILSCALE"] ? new Tailscale({ findCli: () => "/Applications/Tailscale.app/Contents/MacOS/Tailscale", spawn: fakeSpawner() }) : undefined
     });
     workshop = setupWorkshop({
@@ -2169,7 +2172,9 @@ function exposeForTests(): void {
         },
         life: {
             /** Dim the screen as at bedtime (0 = off): the dimmer windows and the snooze bar */
-            dim: (level: number) => chat?.life.test.dim(level)
+            dim: (level: number) => chat?.life.test.dim(level),
+            /** As if she told you something outside the chat (a reminder, bedtime…) */
+            notice: (n: LifeNotice) => chat?.life.test.notice(n)
         },
         home: {
             open: () => home?.open(),
@@ -2193,7 +2198,9 @@ function exposeForTests(): void {
             status: () => phone?.test.status(),
             port: () => phone?.test.port(),
             setEnabled: (on: boolean) => phone?.test.setEnabled(on),
-            inCall: () => phone?.test.inCall()
+            inCall: () => phone?.test.inCall(),
+            setAway: (away: boolean | null) => phone?.test.setAway(away),
+            pushed: () => phone?.test.pushed() ?? []
         },
         presets: {
             reactions: () => presets?.test.reactions() ?? [],

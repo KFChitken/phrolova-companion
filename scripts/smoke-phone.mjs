@@ -10,7 +10,9 @@
 //   heard and answered with her voice and captions, 静音/背景/字幕, hanging up brings the pet back
 //   the sheet lists the days; the switch off: the phone says she is away and keeps the messages; on again: it
 //   reconnects by itself; 解除配对 on the Mac sends the phone back to the pairing screen
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createDecipheriv, createECDH, hkdfSync } from "node:crypto";
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -18,6 +20,22 @@ const require = createRequire(import.meta.url);
 
 const IPHONE_UA =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+
+/** Reads a Web Push message as the phone would (RFC 8291, aes128gcm): `d` is the phone's private key, `auth` its secret */
+function readPush(body, d, auth) {
+    const hk = (salt, ikm, info, n) => Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from(info), n));
+    const salt = body.subarray(0, 16);
+    const idLen = body.readUInt8(20);
+    const asPublic = body.subarray(21, 21 + idLen);
+    const sealed = body.subarray(21 + idLen);
+    const ecdh = createECDH("prime256v1");
+    ecdh.setPrivateKey(Buffer.from(d, "base64url"));
+    const ikm = hk(Buffer.from(auth, "base64url"), ecdh.computeSecret(asPublic), Buffer.concat([Buffer.from("WebPush: info\0"), ecdh.getPublicKey(), asPublic]), 32);
+    const decipher = createDecipheriv("aes-128-gcm", hk(salt, ikm, "Content-Encoding: aes128gcm\0", 16), hk(salt, ikm, "Content-Encoding: nonce\0", 12));
+    decipher.setAuthTag(sealed.subarray(sealed.length - 16));
+    const plain = Buffer.concat([decipher.update(sealed.subarray(0, sealed.length - 16)), decipher.final()]);
+    return JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString());
+}
 
 export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, shots, speechWav, port }) {
     writeConfig({ phone: { enabled: true, port } });
@@ -83,6 +101,30 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
                 }
             }
         });
+        // added to the Home Screen or not (the test switches it); and a push service of its own: Chromium here has
+        // none, so subscribing gives a stand-in address and keys the test can read the Mac's messages with
+        Object.defineProperty(navigator, "standalone", { configurable: true, get: () => window.__standalone === true });
+        if (window.PushManager) {
+            let current = null;
+            const b64 = (u) => btoa(String.fromCharCode(...u)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+            PushManager.prototype.getSubscription = async () => current;
+            PushManager.prototype.subscribe = async (opts) => {
+                const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+                const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+                const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+                const auth = crypto.getRandomValues(new Uint8Array(16));
+                const endpoint = window.__pushEndpoint;
+                window.__pushSecret = { d: jwk.d, auth: b64(auth) };
+                const key = opts.applicationServerKey;
+                current = {
+                    endpoint,
+                    options: { applicationServerKey: key.buffer ?? key },
+                    toJSON: () => ({ endpoint, keys: { p256dh: b64(raw), auth: b64(auth) } }),
+                    unsubscribe: async () => ((current = null), true)
+                };
+                return current;
+            };
+        }
         const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
         navigator.mediaDevices.getUserMedia = (c) =>
             c?.audio && type !== "auto" && type !== "play-and-record"
@@ -172,6 +214,158 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await run.pet.evaluate(() => window.companion.chat.send("我在电脑这边", "pet"));
     await phone.waitForFunction(() => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent === "嗯，看到了。"), null, { timeout: 20_000 });
     check(true, "a conversation at the Mac shows up on the phone as it happens");
+
+    // ---- a link she shared: a card under her words on the phone too ----
+    const todayLog = readdirSync(logDir)
+        .map((f) => join(logDir, f))
+        .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+    appendFileSync(
+        todayLog,
+        JSON.stringify({
+            t: new Date().toISOString(),
+            role: "assistant",
+            text: "有人在拍卖一把三百年前的琴。",
+            links: [{ title: "一把 1714 年的斯特拉迪瓦里要拍卖", url: "https://www.example.com/strad", source: "Example News" }]
+        }) + "\n"
+    );
+    await phone.reload();
+    await phone.waitForSelector("#log .link-card", { timeout: 20_000 });
+    const phoneCard = await phone.evaluate(() => {
+        const a = [...document.querySelectorAll(".msg.her .link-card")].at(-1);
+        return { text: a?.innerText.replace(/\n/g, " "), href: a?.getAttribute("href"), target: a?.getAttribute("target"), under: a?.closest(".msg")?.querySelector(".text")?.textContent };
+    });
+    check(
+        phoneCard.href === "https://www.example.com/strad" && phoneCard.target === "_blank" && phoneCard.text.includes("一把 1714 年") && phoneCard.text.includes("example.com") && phoneCard.under === "有人在拍卖一把三百年前的琴。",
+        `a link she shared shows as a card under her words, opening in Safari (${JSON.stringify(phoneCard)})`
+    );
+    await shot(phone, "link-card");
+
+    // ---- notifications: turned on from the sheet, sent by the Mac only while you are away from it ----
+    const pushed = [];
+    const pushServer = createServer((req, res) => {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+            pushed.push({ url: req.url, headers: req.headers, body: Buffer.concat(chunks) });
+            res.writeHead(201).end();
+        });
+    });
+    await new Promise((r) => pushServer.listen(0, "127.0.0.1", r));
+    const pushEndpoint = `http://127.0.0.1:${pushServer.address().port}/push/phone-1`;
+    await phone.locator("#more").click();
+    await phone.waitForSelector("#sheet:not([hidden])");
+    await phone.waitForSelector("#push-group:not([hidden])", { timeout: 5000 });
+    check(
+        (await phone.locator("#push-note").textContent()).includes("添加到主屏幕") && (await phone.locator("#push-btn").isDisabled()),
+        "in Safari, notifications say to add her to the Home Screen first"
+    );
+    await context.grantPermissions(["notifications"], { origin: base });
+    await phone.evaluate((endpoint) => {
+        window.__standalone = true;
+        window.__pushEndpoint = endpoint;
+    }, pushEndpoint);
+    await phone.locator("#sheet-back").click({ position: { x: 10, y: 10 } });
+    await phone.locator("#more").click();
+    await phone.waitForSelector("#sheet:not([hidden])");
+    await phone.waitForFunction(() => !document.getElementById("push-btn").disabled, null, { timeout: 5000 });
+    await phone.locator("#push-btn").click();
+    await phone.waitForFunction(() => document.getElementById("push-btn").textContent === "关掉", null, { timeout: 10_000 });
+    check(
+        (await phone.locator("#push-kinds .row").count()) === 4 && (await phone.locator("#push-kinds input:checked").count()) === 4,
+        "from the Home Screen, 「打开」 turns notifications on, with all four kinds"
+    );
+    await shot(phone, "push-on");
+    await phone.locator("#push-chat").uncheck();
+    await phone.waitForFunction(async () => (await (await fetch("/api/push", { headers: { Authorization: `Bearer ${localStorage.getItem("phrolova.phone.token")}` } })).json()).kinds.chat === false, null, {
+        timeout: 5000
+    });
+    check(true, "a kind switched off is kept on the Mac");
+    await phone.locator("#sheet-back").click({ position: { x: 10, y: 10 } });
+
+    // at the Mac, or with her page open in front: no notification
+    await hooks("h.phone.setAway(false)");
+    await hooks("h.life.notice(a)", { kind: "reminder", text: "该喝水了。", level: "notify" });
+    await hooks("h.phone.setAway(true)");
+    await hooks("h.life.notice(a)", { kind: "reminder", text: "站起来走走。", level: "notify" });
+    await sleep(1500);
+    check(pushed.length === 0, `nothing is pushed while you are at the Mac, or while her page is open in front (${pushed.length})`);
+    await phone.waitForFunction(() => [...document.querySelectorAll("#log .event.notice")].some((e) => e.textContent.includes("站起来走走。")), null, { timeout: 5000 });
+    check(true, "the open page shows what she couldn't say herself");
+    // the page goes to the background (as Safari tells the Mac when you switch away)
+    await phone.evaluate(() =>
+        fetch("/api/presence", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${localStorage.getItem("phrolova.phone.token")}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ visible: false })
+        })
+    );
+    await hooks("h.life.notice(a)", { kind: "reminder", text: "该给妈妈打电话了。", level: "notify" });
+    for (let i = 0; i < 50 && !pushed.length; i++) await sleep(100);
+    const secret = await phone.evaluate(() => window.__pushSecret);
+    let pushedMsg = null;
+    try {
+        pushedMsg = pushed[0] && readPush(pushed[0].body, secret.d, secret.auth);
+    } catch (err) {
+        pushedMsg = { error: err.message };
+    }
+    const macKey = (await phone.evaluate(async () => (await fetch("/api/push", { headers: { Authorization: `Bearer ${localStorage.getItem("phrolova.phone.token")}` } })).json())).key;
+    check(
+        pushed.length === 1 &&
+            pushed[0].url === "/push/phone-1" &&
+            pushed[0].headers["content-encoding"] === "aes128gcm" &&
+            String(pushed[0].headers["authorization"]).endsWith(`, k=${macKey}`) &&
+            pushedMsg?.kind === "reminder" &&
+            pushedMsg.title === "弗洛洛 · 提醒" &&
+            pushedMsg.body === "该给妈妈打电话了。",
+        `away from the Mac with the page in the background, a reminder is pushed to the phone, encrypted for it (${pushed.length}: ${JSON.stringify(pushedMsg)})`
+    );
+    const jwt = JSON.parse(Buffer.from(String(pushed[0]?.headers["authorization"] ?? "").split("t=")[1]?.split(".")[1] ?? "", "base64url").toString() || "{}");
+    check(jwt.aud === new URL(pushEndpoint).origin && jwt.sub === `https://127.0.0.1:${port}`, `signed for the push service, as the page's own address (${JSON.stringify(jwt)})`);
+    await hooks("h.life.notice(a)", { kind: "share", text: "今天看到一首很安静的曲子。", link: "https://example.org/a", level: "say", turnId: 9999 });
+    await hooks("h.life.notice(a)", { kind: "bedtime", text: "弗洛洛提议你 0:30 睡。点这里确认，才算数。", level: "notify", action: "rights" });
+    for (let i = 0; i < 30 && pushed.length < 2; i++) await sleep(100);
+    await sleep(500);
+    const shareMsg = pushed[1] ? readPush(pushed[1].body, secret.d, secret.auth) : null;
+    check(
+        pushed.length === 2 && shareMsg?.kind === "share" && shareMsg.body === "今天看到一首很安静的曲子。\nexample.org",
+        `a link she shares is pushed with its site; a bedtime to confirm on the Mac is not (${pushed.length}: ${JSON.stringify(shareMsg)})`
+    );
+    // the phone shows it: the service worker puts it on the lock screen
+    const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker", { timeout: 10_000 }));
+    await worker.evaluate((data) => {
+        try {
+            self.dispatchEvent(new PushEvent("push", { data }));
+        } catch {
+            // waitUntil on a made-up event may throw; the notification is shown all the same
+        }
+    }, JSON.stringify({ kind: "reminder", title: "弗洛洛 · 提醒", body: "该给妈妈打电话了。", tag: "reminder-1" }));
+    let shown = [];
+    for (let i = 0; i < 30 && !shown.length; i++) {
+        await sleep(100);
+        shown = await phone.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => ({ title: n.title, body: n.body, tag: n.tag })));
+    }
+    check(
+        shown.length === 1 && shown[0].title === "弗洛洛 · 提醒" && shown[0].body === "该给妈妈打电话了。" && shown[0].tag === "reminder-1",
+        `the phone shows a pushed message as a notification (${JSON.stringify(shown)})`
+    );
+    // back in front: no more notifications; bedtime's 「再给我 15 分钟」 is on the page
+    await phone.evaluate(() =>
+        fetch("/api/presence", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${localStorage.getItem("phrolova.phone.token")}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ visible: true })
+        })
+    );
+    await hooks("h.life.notice(a)", { kind: "bedtime", text: "已经十二点半了，去睡吧。", level: "dim", action: "snooze" });
+    await phone.waitForFunction(() => [...document.querySelectorAll("#log .event.notice")].some((e) => e.textContent.includes("十二点半") && e.querySelector("button")), null, { timeout: 5000 });
+    await sleep(800);
+    check(pushed.length === 2, `with the page in front again, bedtime shows there and is not pushed (${pushed.length})`);
+    await phone.locator("#log .event.notice button").last().click();
+    await phone.waitForFunction(() => /再给你 15 分钟|不能再推迟/.test(document.getElementById("toast").textContent), null, { timeout: 5000 });
+    check(true, `「再给我 15 分钟」 on the phone asks the Mac (${await phone.locator("#toast").textContent()})`);
+    await shot(phone, "notice");
+    await hooks("h.phone.setAway(null)");
+    pushServer.close();
 
     // ---- a picture from the phone: shrunk on the phone, she answers there ----
     check(await phone.locator("#att-btn").isVisible(), "the phone's chat has a picture button");

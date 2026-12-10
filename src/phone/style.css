@@ -202,3 +202,18 @@ body:not(.voice) .speak { display: none; }
 .call-round.end:active svg { background: #d92c22; }
 #call-toast { position: absolute; left: 50%; top: calc(86px + env(safe-area-inset-top)); transform: translateX(-50%); max-width: 86%; padding: 8px 14px; border-radius: 12px;
   background: rgba(0, 0, 0, 0.6); font-size: 14px; text-align: center; }
+
+/* ---- a link she shared (title and site; opens in Safari) ---- */
+.link-card { display: flex; align-items: center; gap: 10px; margin-top: 6px; padding: 8px 12px 8px 8px; max-width: 100%;
+  border: 1px solid var(--her-line); border-radius: 14px; background: var(--her); box-shadow: var(--shadow); color: var(--text); text-align: left; }
+.link-card:active { border-color: var(--accent); }
+.link-card .lc-icon { flex: none; width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: #fff; font-size: 15px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+.link-card .lc-body { min-width: 0; display: flex; flex-direction: column; }
+.link-card .lc-title { font-size: 14px; font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.link-card .lc-source { font: 11.5px/1.4 var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- something she tells you outside the chat (a reminder when she couldn't say it, bedtime's snooze) ---- */
+.event.notice { display: flex; flex-direction: column; align-items: center; gap: 8px; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: var(--text); }
+.event.notice .btn { font-size: 13px; }
+#push-kinds .row { border-top: 1px solid var(--line); }

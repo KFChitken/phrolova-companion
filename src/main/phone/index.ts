@@ -1,16 +1,17 @@
 // Talking with her from the phone: runs the phone service while 「手机能找到她」 is on, keeps Tailscale Serve
 // pointed at it, keeps the Mac from idle sleep, and owns the Mac's 「手机」 window (address, QR code, pairing
 // code, paired phones).
-import { app, BrowserWindow, clipboard, ipcMain, type MenuItemConstructorOptions, nativeImage, type NativeImage, powerSaveBlocker, shell } from "electron";
+import { app, BrowserWindow, clipboard, ipcMain, type MenuItemConstructorOptions, nativeImage, type NativeImage, net, powerMonitor, powerSaveBlocker, shell } from "electron";
 import { join } from "node:path";
 
 import type { AppConfig } from "../../shared/config";
-import type { ProfileView } from "../../shared/life";
-import { normalizePhone, type PhoneLinkStatus, type PhoneSettings } from "../../shared/phone";
+import type { LifeNotice, ProfileView } from "../../shared/life";
+import { normalizePhone, type PhoneLinkStatus, type PhoneSettings, type PushState } from "../../shared/phone";
 import type { ChatBridge } from "../chat";
 import { DeviceStore, Pairing } from "./devices";
 import { CallService } from "./call";
 import { avatarKey, flattenBgra } from "./picture";
+import { PushNotifier, PushService } from "./push";
 import { PhoneServer } from "./server";
 import { Tailscale, type TailscaleReport } from "./tailscale";
 
@@ -34,9 +35,18 @@ export interface PhoneHost {
     hasModel: () => boolean;
     /** The pet steps away during a video call */
     pet: { visible: () => boolean; hide: () => void; show: () => void };
+    /** What she tells you outside the chat (bedtime, reminders, links); returns the unsubscribe */
+    onNotice?: (cb: (n: LifeNotice) => void) => () => void;
+    /** 「再给我 15 分钟」 at bedtime */
+    snooze?: () => { ok: boolean; left: number };
     /** Tests: a stand-in for the tailscale command */
     tailscale?: Tailscale;
+    /** Tests: notifications may go to a local stand-in for the push service */
+    anyPushEndpoint?: boolean;
 }
+
+/** Nobody has touched the Mac for this long (or it is locked): her notices go to the phone too */
+const AWAY_SECONDS = 180;
 
 /** Her avatar as the phone gets it: the picture as it is, and home-screen icons made from it (kept until it changes) */
 function avatarPictures(profile: () => ProfileView | null): { key: () => string | null; refresh: () => void; picture: (what: "avatar" | number) => Buffer | null } {
@@ -88,7 +98,16 @@ export interface PhoneFeature {
     /** Her voice or listening became ready or stopped */
     voiceChanged: () => void;
     shutdown: () => Promise<void>;
-    test: { status: () => PhoneLinkStatus; port: () => number | null; setEnabled: (on: boolean) => Promise<PhoneLinkStatus>; inCall: () => boolean };
+    test: {
+        status: () => PhoneLinkStatus;
+        port: () => number | null;
+        setEnabled: (on: boolean) => Promise<PhoneLinkStatus>;
+        inCall: () => boolean;
+        /** Pretend nobody is (true) or somebody is (false) at the Mac; null: ask the Mac again */
+        setAway: (away: boolean | null) => void;
+        /** Notifications sent so far */
+        pushed: () => { phone: string; payload: unknown; status: number }[];
+    };
 }
 
 /** Only these pages may be opened from the window (Tailscale's download and settings pages) */
@@ -112,10 +131,34 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
         server.pushStatus();
     });
 
+    let awayOverride: boolean | null = null;
+    const away = (): boolean => {
+        if (awayOverride !== null) return awayOverride;
+        try {
+            return powerMonitor.getSystemIdleState(AWAY_SECONDS) !== "active";
+        } catch {
+            return false;
+        }
+    };
+    const pushes: PushService = new PushService({
+        file: join(app.getPath("userData"), "phone-push.json"),
+        fetch: async (url, init) => {
+            const res = await net.fetch(url, { method: init.method, headers: init.headers, body: Buffer.from(init.body) });
+            return { status: res.status, text: () => res.text() };
+        },
+        away,
+        looking: (id: string): boolean => server.looking(id),
+        anyEndpoint: host.anyPushEndpoint,
+        log
+    });
+    const notifier = new PushNotifier((kind, title, body, tag) => void pushes.deliver(kind, title, body, tag));
+    host.chat.subscribe((e) => notifier.onChat(e));
+    host.onNotice?.((n) => notifier.onNotice(n));
+
     const settings = (): PhoneSettings => host.getConfig().phone;
     const target = (): string => `http://127.0.0.1:${settings().port}`;
 
-    const server = new PhoneServer({
+    const server: PhoneServer = new PhoneServer({
         backend: {
             send: (text, meta, via) => host.chat.send(text, meta, via),
             interrupt: () => host.chat.interrupt(),
@@ -131,7 +174,15 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
             avatarKey: avatar.key,
             picture: avatar.picture,
             givePicture: (data, name, text) => host.chat.givePicture(data, name, text),
-            video: host.chat.phoneVideo
+            video: host.chat.phoneVideo,
+            onNotice: host.onNotice,
+            snooze: host.snooze
+        },
+        push: {
+            state: (id): PushState => pushes.state(id),
+            subscribe: (id, sub, kinds, origin) => pushes.subscribe(id, sub, kinds, origin),
+            setKinds: (id, kinds) => pushes.setKinds(id, kinds),
+            forget: (id) => pushes.forget(id)
         },
         devices,
         pairing,
@@ -332,6 +383,15 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
             call.end();
             await server.stop();
         },
-        test: { status, port: () => server.port, setEnabled, inCall: () => call.active() }
+        test: {
+            status,
+            port: () => server.port,
+            setEnabled,
+            inCall: () => call.active(),
+            setAway: (a) => {
+                awayOverride = a;
+            },
+            pushed: () => [...pushes.sent]
+        }
     };
 }
