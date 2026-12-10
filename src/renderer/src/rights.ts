@@ -1,13 +1,14 @@
 // The 「她的权利」 page (chat.html#rights) and the snooze bar shown while the screen dims at bedtime (#snooze).
 import type { CompanionApi } from "../../preload/index";
 import { type ActionLogEntry, type ActionSettings, OWN_MUSIC, type OwnMusic, spotifyUri, VOLUME_CHOICES } from "../../shared/actions";
+import type { ChatStatus } from "../../shared/chat";
 import {
+    BAILIAN_OUTING_MODELS,
     BEDTIME_LEVELS,
     type BedtimeLevel,
     type LifeStatus,
     OUTING_CAPS,
     OUTING_MODELS,
-    type OutingModel,
     prettyAt,
     type ProfileView,
     SIT_CHOICES,
@@ -89,8 +90,20 @@ export function setupRights(): void {
     const temper = $<HTMLSelectElement>("temper");
     for (const t of TEMPERS) temper.append(new Option(t.label, t.id));
 
+    // the outing model of whichever provider is in use (on 阿里云百炼 it is kept with the chat settings)
+    const chatApi = (window as unknown as { companion: CompanionApi }).companion.chat;
+    let chatSt: ChatStatus | null = null;
     const outModel = $<HTMLSelectElement>("out-model");
-    for (const m of OUTING_MODELS) outModel.append(new Option(m.label, m.id));
+    const outModels = (): { id: string; label: string; note: string }[] => (chatSt?.provider === "bailian" ? BAILIAN_OUTING_MODELS : OUTING_MODELS);
+    let outListed = "";
+    const fillOutModels = (): void => {
+        const list = outModels();
+        const key = list.map((m) => m.id).join();
+        if (key === outListed) return;
+        outListed = key;
+        outModel.replaceChildren(...list.map((m) => new Option(m.label, m.id)));
+    };
+    fillOutModels();
     const outCap = $<HTMLSelectElement>("out-cap");
     for (const c of OUTING_CAPS) outCap.append(new Option("$" + c + (c === 0.6 ? "（推荐）" : ""), String(c)));
 
@@ -142,6 +155,14 @@ export function setupRights(): void {
     for (const v of VOLUME_CHOICES) sysVol.append(new Option(`最多 ${v}` + (v === 50 ? "（推荐）" : ""), String(v)));
     let actionNote = "";
 
+    /** Where her song memory goes when you talk about music: the provider in use */
+    function renderSongsNote(s: LifeStatus): void {
+        const to = chatSt?.provider === "bailian" ? "阿里云百炼" : "Claude";
+        $("act-songs-note").textContent =
+            `这台 Mac 上 Spotify 放过半分钟的歌，记歌名、歌手、几次、常在什么时候听，存在她记忆文件夹的「听过的歌.json」；你们聊到音乐时，常听的十几首随那条消息发给${to}。要开着「她能看到的」→「Spotify 在放的歌」才记得到；她自己放的歌总会记。` +
+            (s.actions.songs ? `现在记着 ${s.actions.songs} 首。` : "");
+    }
+
     function renderActions(s: LifeStatus): void {
         const a = s.settings.actions;
         $<HTMLInputElement>("act-music").checked = a.music;
@@ -156,9 +177,7 @@ export function setupRights(): void {
         $<HTMLInputElement>("act-find").checked = a.findNew;
         $<HTMLInputElement>("act-library").checked = a.library;
         const st = s.actions;
-        $("act-songs-note").textContent =
-            "这台 Mac 上 Spotify 放过半分钟的歌，记歌名、歌手、几次、常在什么时候听，存在她记忆文件夹的「听过的歌.json」；你们聊到音乐时，常听的十几首随那条消息发给 Claude。要开着「她能看到的」→「Spotify 在放的歌」才记得到；她自己放的歌总会记。" +
-            (st.songs ? `现在记着 ${st.songs} 首。` : "");
+        renderSongsNote(s);
         $("act-songs-row").hidden = !a.music || st.songs === 0;
         $("act-top").textContent = st.top.length ? `最常听：${st.top.map((t) => `《${t.title}》${t.plays ? ` ${t.plays} 次` : ""}`).join("、")}` : "";
         renderPlaylists(a);
@@ -257,8 +276,10 @@ export function setupRights(): void {
         if (document.activeElement !== t1) t1.value = o.times[0] ?? "18:00";
         if (document.activeElement !== t2) t2.value = o.times[1] ?? "12:00";
         t2.hidden = o.perDay < 2;
-        outModel.value = o.model;
-        $("out-model-note").textContent = (OUTING_MODELS.find((m) => m.id === o.model)?.note ?? "") + "；她的感想用聊天的模型写";
+        fillOutModels();
+        const using = chatSt?.provider === "bailian" ? chatSt.settings.bailian.outingModel : o.model;
+        outModel.value = using;
+        $("out-model-note").textContent = (outModels().find((m) => m.id === using)?.note ?? "") + "；她的感想用聊天的模型写";
         if (!OUTING_CAPS.includes(o.dailyCapUsd) && !outCap.querySelector(`option[value="${o.dailyCapUsd}"]`)) outCap.append(new Option("$" + o.dailyCapUsd, String(o.dailyCapUsd)));
         outCap.value = String(o.dailyCapUsd);
         const forYou = $<HTMLInputElement>("for-you");
@@ -435,7 +456,24 @@ export function setupRights(): void {
             if (times.every((t) => /^\d{2}:\d{2}$/.test(t))) setOut({ times });
         });
     }
-    outModel.addEventListener("change", () => setOut({ model: outModel.value as OutingModel }));
+    outModel.addEventListener("change", () => {
+        if (chatSt?.provider === "bailian") {
+            const id = BAILIAN_OUTING_MODELS.find((m) => m.id === outModel.value)?.id;
+            if (id) void chatApi.setSettings({ bailian: { outingModel: id } }).then(() => life.status().then(render));
+            return;
+        }
+        const id = OUTING_MODELS.find((m) => m.id === outModel.value)?.id;
+        if (id) setOut({ model: id });
+    });
+    const onChat = (c: ChatStatus): void => {
+        chatSt = c;
+        if (st) {
+            renderOutings(st);
+            renderSongsNote(st);
+        }
+    };
+    void chatApi.status().then(onChat);
+    chatApi.onStatus(onChat);
     outCap.addEventListener("change", () => setOut({ dailyCapUsd: Number(outCap.value) }));
     $<HTMLInputElement>("for-you").addEventListener("change", (e) => setOut({ forYou: (e.target as HTMLInputElement).value }));
     $("go-out").addEventListener("click", () => {

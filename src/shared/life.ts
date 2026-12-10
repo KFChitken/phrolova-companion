@@ -58,11 +58,18 @@ export interface LifeSettings {
     actions: ActionSettings;
 }
 
-/** Models she can browse with (her thoughts on what she read always use the chat model) */
-export type OutingModel = "claude-sonnet-5-5" | "claude-haiku-5-5";
-export const OUTING_MODELS: { id: OutingModel; label: string; note: string }[] = [
+/** Models she can browse with on Claude (her thoughts on what she read always use the chat model) */
+export type ClaudeOutingModel = "claude-sonnet-5-5" | "claude-haiku-5-5";
+/** …and on 阿里云百炼 (kept in the chat settings, with the other 百炼 models) */
+export type BailianOutingModel = "qwen3.7-plus" | "qwen3.7-flash";
+export type OutingModel = ClaudeOutingModel | BailianOutingModel;
+export const OUTING_MODELS: { id: ClaudeOutingModel; label: string; note: string }[] = [
     { id: "claude-sonnet-5-5", label: "Sonnet 5.5（推荐）", note: "挑得细，一次约 0.25–0.45 美元" },
     { id: "claude-haiku-5-5", label: "Haiku 5.5", note: "便宜，一次约 0.07 美元，挑得粗一些" }
+];
+export const BAILIAN_OUTING_MODELS: { id: BailianOutingModel; label: string; note: string }[] = [
+    { id: "qwen3.7-plus", label: "Qwen3.7-Plus（推荐）", note: "一次约 0.05–0.1 美元（大半是搜索费）" },
+    { id: "qwen3.7-flash", label: "Qwen3.7-Flash", note: "更便宜，一次约 0.05 美元，挑得粗一些" }
 ];
 
 export interface OutingSettings {
@@ -73,6 +80,7 @@ export interface OutingSettings {
     when: "away" | "fixed";
     /** The set times ("HH:MM"), for `when: "fixed"`; the first `perDay` of them are used */
     times: string[];
+    /** On Claude (on 百炼 the chat settings' `bailian.outingModel` is used instead) */
     model: OutingModel;
     /** Outings stop for the day once they have cost this much (USD) */
     dailyCapUsd: number;

@@ -52,6 +52,8 @@ export interface CoreDeps {
     mood?: () => string | null;
     /** What a turn that carried a picture cost (pictures have their own daily cap) */
     onImageCost?: (usd: number) => void;
+    /** Whose models answer now, for error messages ("Claude", "阿里云百炼") */
+    providerName?: () => string;
     now?: () => Date;
     log?: (message: string) => void;
 }
@@ -88,12 +90,13 @@ export const LINES = {
     empty: "……"
 };
 
+/** `{p}` is whose models answer now (Claude, 阿里云百炼) */
 const ERRORS: Record<ChatErrorKind | "no_key", { message: string; line: string }> = {
-    no_key: { message: "还没有填 API 密钥（右键 →「对话设置」）", line: "……我好像听不见你。去右键菜单的「对话设置」里填上密钥吧。" },
-    auth: { message: "API 密钥无效或没有权限（右键 →「对话设置」检查）", line: "……这把钥匙打不开门。去「对话设置」看看密钥吧。" },
-    credit: { message: "API 额度不足（去 Claude Console 查看余额）", line: "……今天的乐章只能到这里了。" },
-    network: { message: "连不上 Claude（网络问题）", line: "……信号断了。等一下再和我说吧。" },
-    busy: { message: "Claude 现在很忙（限流或过载），稍后再试", line: "……外面太吵了。稍等片刻再说。" },
+    no_key: { message: "还没有填{p}的 API 密钥（右键 →「对话设置」）", line: "……我好像听不见你。去右键菜单的「对话设置」里填上密钥吧。" },
+    auth: { message: "{p}的 API 密钥无效或没有权限（右键 →「对话设置」检查）", line: "……这把钥匙打不开门。去「对话设置」看看密钥吧。" },
+    credit: { message: "{p}的 API 额度不足或欠费（去控制台查看余额）", line: "……今天的乐章只能到这里了。" },
+    network: { message: "连不上{p}（网络问题）", line: "……信号断了。等一下再和我说吧。" },
+    busy: { message: "{p}现在很忙（限流或过载），稍后再试", line: "……外面太吵了。稍等片刻再说。" },
     bad_request: { message: "请求出错", line: "……嗯？刚才走神了。再说一遍？" },
     other: { message: "出错了", line: "……嗯？刚才走神了。再说一遍？" },
     aborted: { message: "已取消", line: "……" }
@@ -354,7 +357,7 @@ export class ChatCore {
         const spent = this.deps.ledger.todayUsd();
         if (spent >= settings.dailyBudgetUsd) {
             this.popUser();
-            this.writeLog({ t: this.now().toISOString(), role: "event", text: `今天的花费已到上限（$${settings.dailyBudgetUsd}），没有调用 Claude` });
+            this.writeLog({ t: this.now().toISOString(), role: "event", text: `今天的花费已到上限（$${settings.dailyBudgetUsd}），没有调用${this.providerName()}` });
             this.localLine(turn, LINES.budget);
             this.finishTurn(turn);
             emit({ type: "end", turnId: turn.id, reason: "budget" });
@@ -483,7 +486,7 @@ export class ChatCore {
     /** Error: show her fallback line; keep what she already said, otherwise forget the unanswered message */
     private fail(turn: Turn, kind: ChatErrorKind | "no_key", detail?: string): void {
         turn.generating = false;
-        const info = ERRORS[kind];
+        const info = { ...ERRORS[kind], message: ERRORS[kind].message.replace("{p}", this.providerName()) };
         if (turn.sentences.length > 0) {
             this.settle(turn, true, true);
         } else {
@@ -624,6 +627,14 @@ export class ChatCore {
     }
 
     // ---------- helpers ----------
+
+    private providerName(): string {
+        try {
+            return this.deps.providerName?.() ?? "Claude";
+        } catch {
+            return "Claude";
+        }
+    }
 
     private contextFor(text: string, userEmotion: string | undefined, source: ChatSource | null, cue: ProactiveCue | null, extraLines: string[] = []): string {
         const now = this.now();
