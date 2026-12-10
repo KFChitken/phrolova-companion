@@ -39,6 +39,7 @@ interface Health {
     stt?: string;
     sttError?: string | null;
     speaker?: string;
+    speakerError?: string | null;
     voiceprint?: boolean;
     emotion2?: string;
     emotion2Error?: string | null;
@@ -69,8 +70,12 @@ export class VoiceService extends EventEmitter {
     private message: string | undefined;
     private stt: SttState = "off";
     private speaker: SttState = "off";
+    /** Why the voiceprint model failed, as the service put it */
+    private speakerError: string | undefined;
     private emotion2: SttState = "off";
     private generation = 0;
+    /** The generation whose health is being watched (-1: none), so a retry doesn't start a second watcher */
+    private watchingGen = -1;
     private crashes: number[] = [];
     private log: WriteStream | null = null;
     private lastLines: string[] = [];
@@ -90,6 +95,7 @@ export class VoiceService extends EventEmitter {
             message: this.message,
             stt: this.proc ? this.stt : "off",
             speaker: this.proc ? this.speaker : "off",
+            speakerError: this.proc && this.speaker === "error" ? this.speakerError : undefined,
             emotion2: this.proc ? this.emotion2 : "off",
             endpoint: this.state === "ready" && this.endpoint ? this.endpoint : undefined,
             settings: this.opts.settings()
@@ -109,6 +115,8 @@ export class VoiceService extends EventEmitter {
         if (next.stt === this.stt && next.speaker === this.speaker && next.emotion2 === this.emotion2) return;
         if (next.stt === "error" && this.stt !== "error") this.writeLog(`[stt] ${health.sttError ?? "failed"}\n`);
         if (next.emotion2 === "error" && this.emotion2 !== "error") this.writeLog(`[emotion2] ${health.emotion2Error ?? "failed"}\n`);
+        if (next.speaker === "error" && this.speaker !== "error") this.writeLog(`[voiceprint] ${health.speakerError ?? "failed"}\n`);
+        this.speakerError = next.speaker === "error" ? (health.speakerError ?? undefined) : undefined;
         this.stt = next.stt;
         this.speaker = next.speaker;
         this.emotion2 = next.emotion2;
@@ -131,6 +139,27 @@ export class VoiceService extends EventEmitter {
         } catch {
             return false;
         }
+    }
+
+    /** After the voiceprint model failed to download or load: try again, and watch until it settles */
+    async retrySpeaker(): Promise<boolean> {
+        const ep = this.endpoint;
+        if (!ep || !this.proc || this.speaker !== "error") return false;
+        try {
+            const res = await fetch(`${ep.url}/speaker/retry`, {
+                method: "POST",
+                headers: { "X-Voice-Token": ep.token },
+                signal: AbortSignal.timeout(5000)
+            });
+            if (!res.ok) return false;
+        } catch {
+            return false;
+        }
+        this.speaker = "downloading";
+        this.speakerError = undefined;
+        this.emit("status", this.status());
+        void this.watchHealth(this.generation);
+        return true;
     }
 
     /** One sentence of his voice turned into voiceprint numbers (recording his voiceprint) */
@@ -215,6 +244,16 @@ export class VoiceService extends EventEmitter {
     }
 
     private async watchHealth(gen: number): Promise<void> {
+        if (this.watchingGen === gen) return;
+        this.watchingGen = gen;
+        try {
+            await this.watchHealthLoop(gen);
+        } finally {
+            if (this.watchingGen === gen) this.watchingGen = -1;
+        }
+    }
+
+    private async watchHealthLoop(gen: number): Promise<void> {
         const t0 = Date.now();
         let loadingSince = 0;
         while (gen === this.generation && this.proc) {
