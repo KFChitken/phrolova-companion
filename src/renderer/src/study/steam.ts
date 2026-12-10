@@ -3,7 +3,7 @@
 // the mirror and the shadows; here she is drawn alone into a small picture of her own, and the glass's stand-ins
 // (磨砂…) lay that picture over the room's, blurred a long way (never less than a set minimum, whatever the window
 // size), its colours muted toward the glass's own milky light. On the glass too: the mist that comes up on it as the
-// room steams up (no water drawn falling or running: her shower is heard, not seen).
+// room steams up, and a few still drops (no water drawn falling or running: her shower is heard, not seen).
 // The room's steamed-up pictures (a lighting's steam twin, see study.ts) are laid over the plain ones by how steamy
 // the room is, on a layer of their own: the steam comes up over a couple of minutes and clears slowly.
 import { Color4 } from "@babylonjs/core/Maths/math.color";
@@ -58,6 +58,7 @@ uniform float lod;
 uniform float blur;
 uniform float show;
 uniform float steam;
+uniform float wet;
 uniform vec2 size;
 uniform vec3 tint;
 
@@ -104,15 +105,31 @@ void main(void) {
     float film = steam * (0.22 + 0.06 * noise(q * 0.9));
     over(P, A, vec3(0.93, 0.94, 0.94), film);
 
+    // a few drops on the glass: little still beads (a cell of ~3 cm, a bead in some), more as the glass gets wet;
+    // none run down it
+    if (wet > 0.001) {
+        vec2 cell = q / 0.4;
+        vec2 id = floor(cell);
+        if (hash(id) > 0.7 && hash(id + 5.5) < wet) {
+            vec2 c = vec2(0.5 + 0.35 * (hash(id + 3.1) - 0.5), 0.5 + 0.35 * (hash(id + 7.7) - 0.5));
+            vec2 d = fract(cell) - c;
+            float r = 0.1 + 0.1 * hash(id + 1.3);
+            float bead = smoothstep(r, r * 0.5, length(d * vec2(1.0, 0.8)));
+            float glint = smoothstep(r * 0.45, 0.0, length(d - vec2(-0.25, 0.25) * r));
+            over(P, A, vec3(0.45, 0.47, 0.48), bead * 0.3);
+            over(P, A, vec3(1.0), glint * 0.7);
+        }
+    }
     gl_FragColor = A > 0.0001 ? vec4(P / A, A) : vec4(0.0);
 }`;
 
 export interface Frosted {
     readonly count: number;
     /**
-     * Each frame: whether she is behind the glass (her picture drawn and laid over it), how steamy it is (0..1)
+     * Each frame: whether she is behind the glass (her picture drawn and laid over it), how steamy it is (0..1), how
+     * wet the glass is (0..1: how many drops are on it)
      */
-    update(state: { her: boolean; steam: number }): void;
+    update(state: { her: boolean; steam: number; wet: number }): void;
     /** The window's size changed: her small picture follows it */
     resize(): void;
 }
@@ -152,7 +169,7 @@ export function setupFrosted(scene: Scene, panes: AbstractMesh[], her: () => Abs
             { vertex: "studyFrosted", fragment: "studyFrosted" },
             {
                 attributes: ["position"],
-                uniforms: ["world", "viewProjection", "origin", "axisU", "axisV", "size", "aspect", "lod", "blur", "show", "steam", "tint"],
+                uniforms: ["world", "viewProjection", "origin", "axisU", "axisV", "size", "aspect", "lod", "blur", "show", "steam", "wet", "tint"],
                 samplers: ["her"],
                 needAlphaBlending: true
             }
@@ -202,7 +219,8 @@ export function setupFrosted(scene: Scene, panes: AbstractMesh[], her: () => Abs
                 m.setFloat("blur", BLUR);
                 m.setFloat("show", rendering ? 1 : 0);
                 m.setFloat("steam", st.steam);
-                it.mesh.setEnabled(rendering || st.steam > 0.001);
+                m.setFloat("wet", st.wet);
+                it.mesh.setEnabled(rendering || st.steam > 0.001 || st.wet > 0.001);
             }
         },
         resize() {
