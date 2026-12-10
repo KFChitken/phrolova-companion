@@ -201,14 +201,12 @@ P("rug", (2.2, 2.6, 0.012), (BED_X + 0.2, BED_LO.y + 0.5, 0.006))
 # the bed: the bedding as one slab to its top, the headboard behind it
 P("bed_mattress", (BED_HI.x - BED_LO.x - 0.12, BED_HI.y - BED_LO.y - 0.22, MATTRESS_Z), (BED_X, (BED_LO.y + BED_HI.y) / 2 - 0.02, MATTRESS_Z / 2))
 P("bed_head", (BED_HI.x - BED_LO.x, 0.10, BED_HI.z), (BED_X, BED_HI.y - 0.05, BED_HI.z / 2))
-# the footboard and its two posts, so they hide her feet from the door the way they do in the pictures
+# the footboard, so it hides her feet from the door the way it does in the pictures (only to its top rail: the
+# posts above it are thin spires, and a box for them hides a strip of her where the picture shows the bed)
 foot = [q for q in pts if q.y < BED_LO.y + 0.12]
 FOOT_Z = max((q.z for q in foot if BED_LO.x + 0.15 < q.x < BED_HI.x - 0.15), default=MATTRESS_Z + 0.25)
-POST_Z = max((q.z for q in foot), default=FOOT_Z)
-P("bed_foot", (BED_HI.x - BED_LO.x - 0.16, 0.07, FOOT_Z), (BED_X, BED_LO.y + 0.05, FOOT_Z / 2))
-for i, x in enumerate((BED_LO.x + 0.045, BED_HI.x - 0.045)):
-    P(f"bed_post{i}", (0.09, 0.09, POST_Z), (x, BED_LO.y + 0.045, POST_Z / 2))
-print(f"[卧室] 床尾板 {FOOT_Z:.3f}，床柱 {POST_Z:.3f}")
+P("bed_foot", (BED_HI.x - BED_LO.x, 0.08, FOOT_Z), (BED_X, BED_LO.y + 0.05, FOOT_Z / 2))
+print(f"[卧室] 床尾板 {FOOT_Z:.3f}")
 for n, (a, b) in (("nightstand_l", (NL_LO, NL_HI)), ("nightstand_r", (NR_LO, NR_HI))):
     P(n, tuple(b - a), tuple((a + b) / 2))
 # the mirror's glass, for her reflection (drawn live in it by the app): the mirror's own glass when its material
