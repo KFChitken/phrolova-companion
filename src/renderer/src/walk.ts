@@ -30,8 +30,10 @@ export interface WalkerOptions {
     armPose: () => ArmPose;
     /** Carried or falling: she can't set off */
     held: () => boolean;
-    /** Talking, the input bar open, turned away from you: she doesn't set off on her own */
+    /** Talking, the input bar open, turned away from you: she doesn't set off on her own (and stops a walk of her own) */
     busy: () => boolean;
+    /** The input bar is open: you want to talk to her, so any walk stops */
+    inputOpen: () => boolean;
 }
 
 /** She turns this long (ms) before the window starts to move */
@@ -43,6 +45,10 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
     const api = window.companion;
     let walking = false;
     let turning = false;
+    /** This walk was asked for (the menus, bedtime): only the input bar stops it, not her talking */
+    let askedWalk = false;
+    /** Asked the main process to stop this walk (once) */
+    let halting = false;
     /** The way she faced before setting off (degrees) */
     let faced = 0;
     let current = 0;
@@ -68,6 +74,8 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
         current = id;
         walking = true;
         turning = true;
+        askedWalk = asked;
+        halting = false;
         opts.motion.rotateTo(dir * WALK_YAW);
         const t0 = performance.now();
         void (opts.idle ? opts.idle.startWalk() : Promise.resolve(null)).then((step) => {
@@ -104,6 +112,12 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
     };
     api.walk.onStop(stopped);
 
+    function halt(): void {
+        if (!walking || halting) return;
+        halting = true;
+        api.walk.halt();
+    }
+
     return {
         get walking(): boolean {
             return walking;
@@ -112,6 +126,8 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
             return turning;
         },
         poseLayer(ctx: PoseContext): void {
+            // you opened the input bar, or (on a walk of her own) she started talking: she stops where she is
+            if (walking && (opts.inputOpen() || (!askedWalk && opts.busy()))) halt();
             if (!poser) return;
             builtIn += (builtInTarget - builtIn) * Math.min(1, ctx.dt * 8);
             if (builtInTarget === 0 && builtIn < 0.01) {
@@ -134,8 +150,6 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
             }
             if (aside.feed(performance.now(), p, { width: window.innerWidth, height: window.innerHeight }, onHer)) api.walk.aside();
         },
-        halt(): void {
-            if (walking) api.walk.halt();
-        }
+        halt
     };
 }

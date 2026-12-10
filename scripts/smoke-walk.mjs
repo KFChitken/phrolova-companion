@@ -110,6 +110,13 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await standStill();
         walking = h("return h.walk.to(a)", area.x + area.width);
         await waitFor(async () => (await walkState()).phase === "moving", 3000, 50);
+        await sleep(300);
+        await p("p.chatUi.input.open()");
+        check((await walking) === false && !(await walkState()).walking, "opening the input bar stops her too");
+        await p("p.chatUi.input.close()");
+        await standStill();
+        walking = h("return h.walk.to(a)", area.x + area.width);
+        await waitFor(async () => (await walkState()).phase === "moving", 3000, 50);
         await h("h.hide()");
         check((await walking) === false, "hiding her stops the walk");
         await sleep(2000);
