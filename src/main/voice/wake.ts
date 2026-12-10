@@ -35,6 +35,8 @@ export class WakeEars {
     private micError: string | null = null;
     /** Her windows where you are talking to her (the mic button, the shortcut, recording your voiceprint) */
     private readonly talking = new Set<number>();
+    /** Her windows where her voice is playing */
+    private readonly speaking = new Set<number>();
     private readonly watched = new Set<number>();
     private sent: string | null = null;
     private readonly handlers: [string, (e: IpcMainEvent, ...args: never[]) => void][];
@@ -46,7 +48,8 @@ export class WakeEars {
             ["wake:phase", (e, phase: string) => this.fromPage(e) && this.onPhase(phase)],
             ["wake:result", (e, r: WakeResult) => this.fromPage(e) && this.onResult(r)],
             ["wake:mic-error", (e, message: string) => this.fromPage(e) && this.onMicError(message)],
-            ["voice:listening", (e, on: boolean) => this.setTalking(e.sender, on === true)]
+            ["voice:listening", (e, on: boolean) => this.track(this.talking, e.sender, on === true)],
+            ["voice:speaking", (e, on: boolean) => this.track(this.speaking, e.sender, on === true)]
         ];
         for (const [ch, h] of this.handlers) ipcMain.on(ch, h as (e: IpcMainEvent, ...args: unknown[]) => void);
     }
@@ -62,7 +65,7 @@ export class WakeEars {
     }
 
     private pause(): string | null {
-        return earsPause({ ...this.deps.quiet(), listening: this.talking.size > 0 });
+        return earsPause({ ...this.deps.quiet(), listening: this.talking.size > 0, speaking: this.speaking.size > 0 });
     }
 
     status(): EarsStatus {
@@ -152,21 +155,22 @@ export class WakeEars {
         if (pausedChanged) this.report();
     }
 
-    private setTalking(sender: Electron.WebContents, on: boolean): void {
+    private track(set: Set<number>, sender: Electron.WebContents, on: boolean): void {
         const id = sender.id;
-        if (on === this.talking.has(id)) return;
+        if (on === set.has(id)) return;
         if (on) {
-            this.talking.add(id);
+            set.add(id);
             // a window closed mid-sentence must not keep it paused
             if (!this.watched.has(id)) {
                 this.watched.add(id);
                 sender.once("destroyed", () => {
                     this.watched.delete(id);
-                    if (this.talking.delete(id)) this.configure();
+                    const was = this.talking.delete(id);
+                    if (this.speaking.delete(id) || was) this.configure();
                 });
             }
         } else {
-            this.talking.delete(id);
+            set.delete(id);
         }
         this.configure();
     }

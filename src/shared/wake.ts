@@ -47,8 +47,10 @@ export interface EarsQuiet {
     working?: boolean;
     /** You are talking to her already (the mic button or the shortcut) */
     listening: boolean;
-    /** She is answering or speaking */
+    /** She is answering (a chat turn) */
     busy: boolean;
+    /** Her voice is playing in one of her windows (an answer, a pre-made line) */
+    speaking?: boolean;
 }
 
 /** Why it isn't listening right now, with the microphone kept open (null: it is) */
@@ -58,7 +60,7 @@ export function earsPause(q: EarsQuiet): string | null {
     if (q.meeting) return "你在开会";
     if (q.working) return "她在帮你操作电脑";
     if (q.listening) return "你正在跟她说话";
-    if (q.busy) return "她在说话";
+    if (q.busy || q.speaking) return "她在说话";
     return null;
 }
 

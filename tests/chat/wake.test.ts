@@ -56,6 +56,7 @@ describe("「常开耳朵」 settings", () => {
         const none = { locked: false, call: false, meeting: false, listening: false, busy: false };
         expect(earsPause(none)).toBeNull();
         expect(earsPause({ ...none, busy: true })).toMatch(/她在说话/);
+        expect(earsPause({ ...none, speaking: true })).toMatch(/她在说话/);
         expect(earsPause({ ...none, listening: true })).toMatch(/你正在/);
         expect(earsPause({ ...none, meeting: true })).toMatch(/开会/);
         expect(earsPause({ ...none, call: true })).toMatch(/通话/);

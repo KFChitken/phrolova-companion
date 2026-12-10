@@ -43,7 +43,7 @@ import { createStage, loadModel, toLocalUrl } from "../stage";
 import { attachChatVoice } from "../voice/chatVoice";
 import { setupEars } from "../voice/ears";
 import { attachMouth } from "../voice/mouth";
-import { VoicePlayer } from "../voice/player";
+import { reportSpeaking, VoicePlayer } from "../voice/player";
 import { attachPresets } from "../voice/presets";
 import { TouchBody, zoneAt } from "../touch";
 import type { Happening, HeldItem } from "../../../shared/presets";
@@ -309,6 +309,7 @@ async function boot(): Promise<void> {
 
     // ---------- talking ----------
     const voice = new VoicePlayer();
+    reportSpeaking(voice, (on) => api.voice.speaking(on));
     const applyVoice = (status: VoiceStatus): void => {
         voice.setVolume(status.settings.volume);
         voice.setEndpoint(status.state === "ready" && status.settings.enabled ? (status.endpoint ?? null) : null);

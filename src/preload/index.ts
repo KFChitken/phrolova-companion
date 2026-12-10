@@ -485,6 +485,8 @@ const api = {
         },
         /** You are talking to her in this window (the mic button or the shortcut): her name isn't listened for meanwhile */
         listening: (on: boolean): void => ipcRenderer.send("voice:listening", on),
+        /** Her voice is playing in this window: her name isn't listened for meanwhile (she might say it) */
+        speaking: (on: boolean): void => ipcRenderer.send("voice:speaking", on),
         /** 「常开耳朵」: she heard her name ("hearing", "thinking"), and what came of it */
         onCalled: (cb: (e: CalledEvent) => void): void => {
             ipcRenderer.on("voice:called", (_e, e: CalledEvent) => cb(e));
