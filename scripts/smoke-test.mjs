@@ -1878,7 +1878,17 @@ try {
     const notPic = await history.evaluate((p) => window.companion.sense.give({ path: p }), join(work, "a.pmx"));
     check(notPic.ok === false && notPic.why.includes("图片和视频"), `a file that is neither is refused (${notPic.why})`);
 
-    // a video put in the chat window: she watches it by herself; what you wrote with it comes once she has started
+    // a video put in the chat window: she watches it by herself; what you wrote with it comes once she has started.
+    // Her memory is folded in first: the pictures above made her history long enough to be cut, and a fold that starts
+    // on its own while she watches would take the answer scripted for her note.
+    await eyes.evaluate((script) => window.companion.life.testOuting(script), {
+        json: [{ profile: "", relationship: "", thoughts: "", hobbies: "", diaries: [], signature: "", avatar_wish: "", mood: "", outing_wish: "" }]
+    });
+    // (twice: the first may only wait for a fold already under way, which had nothing scripted)
+    await history.evaluate(async () => {
+        await window.companion.chat.consolidate();
+        await window.companion.chat.consolidate();
+    });
     await eyes.evaluate((script) => window.companion.life.testOuting(script), { json: [{ note: "还是红变蓝。", moment: "" }] });
     await mainHooks(`h.chat.script(["〔平静〕好，我看看。", "〔思考〕……又是红的变蓝的。"])`);
     // (a test can't hand the page a file with a path on disk: one without a path is turned away, with a reason)
@@ -1897,7 +1907,7 @@ try {
         if (fileView && !["starting", "watching", "writing"].includes(fileView.state)) break;
         await sleep(100);
     }
-    check(fileView?.state === "done" && existsSync(clipPath), `she watches it to the end, and your file stays where it was (${fileView?.state})`);
+    check(fileView?.state === "done" && existsSync(clipPath), `she watches it to the end, and your file stays where it was (${fileView?.state}${fileView?.note ? `: ${fileView.note}` : ""})`);
     await sleep(1500);
 
     if (shots) {

@@ -200,10 +200,15 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await phone.waitForFunction(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => null);
     check(await phone.evaluate(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0)), "she answers on the phone, and the picture shows in your message");
     await shot(phone, "picture");
-    const picTurn = (await hooks("return h.chat.requests()")).filter((r) => r.model !== "claude-haiku-5-5").at(-1)?.messages.at(-1);
+    // (the turn with the picture in it: a memory fold may come after it, with only the picture's name)
+    const allReqs = await hooks("return h.chat.requests()");
+    const picTurn = allReqs
+        .map((r) => r.messages.at(-1))
+        .filter((m) => m?.image && String(m.content).includes("「海边.png」"))
+        .at(-1);
     check(
         picTurn?.image?.mediaType === "image/jpeg" && picTurn.content.includes("对方发来一张图片「海边.png」") && picTurn.content.trim().endsWith("今天去了海边") && picTurn.content.includes("用手机发给你的"),
-        "the picture goes to her with what was written, from the phone"
+        `the picture goes to her with what was written, from the phone (${picTurn ? String(picTurn.content).slice(-40).replace(/\n/g, " / ") : `none; last: ${allReqs.at(-1)?.model}`})`
     );
     check(Buffer.from(picTurn?.image?.data ?? "", "base64").length < 600_000, `the phone shrank it before sending (${Math.round(((picTurn?.image?.data ?? "").length * 3) / 4 / 1024)} KB)`);
     const picLog = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
