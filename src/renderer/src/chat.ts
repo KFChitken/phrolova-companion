@@ -20,12 +20,14 @@ import {
     shortModelName,
     SPEND_PURPOSES
 } from "../../shared/chat";
+import { fileKind } from "../../shared/sense";
 import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
 import type { PresetGenerate, PresetStatus } from "../../shared/presets";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
 import { setupEyes } from "./eyes";
 import { setupHearing } from "./hearing";
+import { shrinkPicture } from "./picture";
 import { setupRights, setupSnooze, showAvatar } from "./rights";
 
 declare global {
@@ -137,17 +139,42 @@ function setupHistory(): void {
         log.scrollTop = log.scrollHeight;
     };
 
-    function addMessage(role: "user" | "her", text: string, meta: string): HTMLElement {
+    /** `picture`: the name of a picture that came with it; `url`: the picture itself, when it was sent from here */
+    function addMessage(role: "user" | "her", text: string, meta: string, picture?: string, url?: string): HTMLElement {
         log.querySelector(".empty")?.remove();
         const el = document.createElement("div");
         el.className = `msg ${role}`;
-        const t = document.createElement("div");
-        t.className = "text";
-        t.textContent = text;
+        if (picture !== undefined) {
+            if (url) {
+                const box = document.createElement("div");
+                box.className = "pic";
+                const img = document.createElement("img");
+                img.alt = picture;
+                img.src = url;
+                img.addEventListener("load", () => {
+                    if (atBottom() || log.scrollHeight - log.scrollTop - log.clientHeight < img.height + 60) scrollDown();
+                });
+                box.appendChild(img);
+                el.appendChild(box);
+            } else {
+                // the picture itself is not kept: only its name
+                const tag = document.createElement("div");
+                tag.className = "pic-tag";
+                tag.textContent = `🖼 ${picture || "图片"}`;
+                tag.title = "给她看过的图片（图没有保存）";
+                el.appendChild(tag);
+            }
+        }
         const m = document.createElement("div");
         m.className = "meta";
         m.textContent = meta;
-        el.append(t, m);
+        if (text || picture === undefined) {
+            const t = document.createElement("div");
+            t.className = "text";
+            t.textContent = text;
+            el.appendChild(t);
+        }
+        el.appendChild(m);
         log.appendChild(el);
         return el;
     }
@@ -161,7 +188,7 @@ function setupHistory(): void {
     }
 
     function renderEntry(e: LogEntry): void {
-        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source));
+        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source), e.picture);
         else if (e.role === "assistant") {
             const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : ""].filter(Boolean);
             const el = addMessage("her", e.text, notes.join(" · "));
@@ -218,8 +245,12 @@ function setupHistory(): void {
         if (daySelect.value !== today) return;
         const follow = atBottom();
         const now = new Date().toISOString();
-        if (e.type === "user") addMessage("user", e.text, clock(now) + sourceNote(e.source));
-        else if (e.type === "start") {
+        if (e.type === "user") {
+            // the picture you just sent from this window shows as itself (it is gone once the window closes)
+            const url = e.picture !== undefined && sentPicture && sentPicture.name === e.picture ? sentPicture.url : undefined;
+            if (url) sentPicture = null;
+            addMessage("user", e.text, clock(now) + sourceNote(e.source), e.picture, url);
+        } else if (e.type === "start") {
             // A "typing" bubble until her first sentence arrives
             const el = addMessage("her", "…", clock(now) + (e.proactive ? " · 她主动说的" : ""));
             el.classList.add("typing");
@@ -251,12 +282,122 @@ function setupHistory(): void {
     });
 
     const input = $<HTMLInputElement>("text");
+    const sense = window.companion.sense;
+
+    // ---- a picture or a video for her: dropped in, pasted, or chosen; it goes with the next message ----
+    let attached: { kind: "picture" | "video"; file: File; path: string; url: string | null } | null = null;
+    /** The picture just sent from here, to show in its bubble when the message comes back */
+    let sentPicture: { name: string; url: string } | null = null;
+
+    function detach(): void {
+        if (attached?.url && sentPicture?.url !== attached.url) URL.revokeObjectURL(attached.url);
+        attached = null;
+        $("attach").hidden = true;
+    }
+
+    function attach(file: File): void {
+        const path = sense.pathOf(file);
+        const kind = fileKind(file.name || path) ?? (file.type.startsWith("image/") ? "picture" : file.type.startsWith("video/") ? "video" : null);
+        if (!kind) return addEvent(`她看得了图片和视频，「${file.name || "这个文件"}」她打不开`);
+        if (kind === "video" && !path) return addEvent("这个视频要先存成文件，再拖进来");
+        detach();
+        const url = kind === "picture" ? URL.createObjectURL(file) : null;
+        attached = { kind, file, path, url };
+        const thumb = $("att-thumb");
+        thumb.textContent = "";
+        if (url) {
+            const img = document.createElement("img");
+            img.alt = "";
+            img.src = url;
+            thumb.appendChild(img);
+        } else thumb.textContent = "▶";
+        $("att-name").textContent = file.name || (kind === "picture" ? "粘贴的图片" : "视频");
+        $("att-note").textContent =
+            kind === "picture" ? "发送后她会看这张图，说几句（约一两美分，图不保存）" : "发送后她自己在后台看完，再跟你说（按视频长短花费，算在看视频的上限里）";
+        $("attach").hidden = false;
+        input.focus();
+    }
+
+    async function sendAttached(a: NonNullable<typeof attached>, text: string): Promise<void> {
+        const name = a.file.name || (a.kind === "picture" ? "粘贴的图片" : "视频");
+        if (a.kind === "picture") {
+            const shrunk = await shrinkPicture(a.file);
+            if (a.url) sentPicture = { name, url: a.url };
+            const r = await sense.give(shrunk ? { data: shrunk.data, name, text } : { path: a.path, name, text });
+            if (!r.ok) {
+                sentPicture = null;
+                if (a.url) URL.revokeObjectURL(a.url);
+                addEvent(`${clock(new Date().toISOString())} 图片没给她：${r.why}`);
+                if (text && !input.value) input.value = text;
+            }
+            return;
+        }
+        addEvent(`${clock(new Date().toISOString())} 把「${name}」给她看……`);
+        const r = await sense.give({ path: a.path, name, text });
+        if (r.ok && r.kind === "video") addEvent(`她开始看「${name}」了，大约 ${r.minutes} 分钟看完，看完会跟你说`);
+        else if (!r.ok) {
+            addEvent(`她没看「${name}」：${r.why}`);
+            if (text && !input.value) input.value = text;
+        }
+        if (atBottom()) scrollDown();
+    }
+
+    $("att-btn").addEventListener("click", () => $<HTMLInputElement>("att-file").click());
+    $<HTMLInputElement>("att-file").addEventListener("change", (e) => {
+        const el = e.target as HTMLInputElement;
+        const file = el.files?.[0];
+        if (file) attach(file);
+        el.value = "";
+    });
+    $("att-x").addEventListener("click", () => {
+        detach();
+        input.focus();
+    });
+    // dropped anywhere on the window (never opened in it)
+    const veil = $("drop-veil");
+    let dragDepth = 0;
+    const hasFiles = (e: DragEvent): boolean => !!e.dataTransfer?.types.includes("Files");
+    document.addEventListener("dragenter", (e) => {
+        if (!hasFiles(e)) return;
+        dragDepth++;
+        veil.hidden = false;
+    });
+    document.addEventListener("dragleave", () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (!dragDepth) veil.hidden = true;
+    });
+    document.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = hasFiles(e) ? "copy" : "none";
+    });
+    document.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dragDepth = 0;
+        veil.hidden = true;
+        const file = e.dataTransfer?.files[0];
+        if (file) attach(file);
+    });
+    // a screenshot on the clipboard (⌘⇧⌃4), pasted
+    document.addEventListener("paste", (e) => {
+        const file = Array.from(e.clipboardData?.files ?? []).find((f) => f.type.startsWith("image/"));
+        if (!file) return;
+        e.preventDefault();
+        attach(file);
+    });
+
     $<HTMLFormElement>("send").addEventListener("submit", (e) => {
         e.preventDefault();
         const text = input.value.trim();
-        if (!text) return;
+        const a = attached;
+        if (!text && !a) return;
         input.value = "";
         if (daySelect.value !== today) void loadDays(today);
+        if (a) {
+            attached = null;
+            $("attach").hidden = true;
+            void sendAttached(a, text);
+            return;
+        }
         void chat.send(text, "pet");
     });
     input.addEventListener("keydown", (e) => {

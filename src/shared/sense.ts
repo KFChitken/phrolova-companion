@@ -253,3 +253,33 @@ export interface FileWatchView {
 
 /** Video files she can watch (what Chromium plays) */
 export const VIDEO_EXTENSIONS = ["mp4", "m4v", "mov", "webm", "mkv", "ogv"];
+
+/** Pictures she can look at (the page shrinks what Chromium decodes; macOS reads the rest, HEIC included) */
+export const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "heic", "heif", "tif", "tiff"];
+
+/** The longest side of a picture you give her, in pixels (about 1,600 tokens at most) */
+export const PICTURE_SIDE = 1280;
+/** A picture's bytes, after shrinking, at most */
+export const PICTURE_MAX_BYTES = 4 * 1024 * 1024;
+/** A video sent from the phone, at most */
+export const VIDEO_UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+/** What a file is to her, by its name */
+export function fileKind(name: string): "picture" | "video" | null {
+    const ext = /\.([^./\\]+)$/.exec(name)?.[1]?.toLowerCase() ?? "";
+    if (IMAGE_EXTENSIONS.includes(ext)) return "picture";
+    if (VIDEO_EXTENSIONS.includes(ext)) return "video";
+    return null;
+}
+
+/** Something you hand her from a window: a file (its path) or a picture's bytes, and what you wrote with it */
+export interface GiveInput {
+    path?: string;
+    /** A picture already shrunk by the page (JPEG or PNG) */
+    data?: Uint8Array;
+    name?: string;
+    text?: string;
+}
+
+/** What came of it: she looks at a picture (her reply's turn) or starts on a video (about how long it takes her) */
+export type GiveResult = { ok: true; kind: "picture"; turnId: number | null } | { ok: true; kind: "video"; minutes: number } | { ok: false; why: string };

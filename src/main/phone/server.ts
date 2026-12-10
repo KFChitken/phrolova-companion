@@ -7,7 +7,10 @@
 //   GET  /api/status                  PhoneStatus
 //   GET  /api/history                 {days, today}
 //   GET  /api/history/YYYY-MM-DD      {day, entries}
-//   POST /api/send    {text, userEmotion?, voice?}  {turnId}
+//   POST /api/send    {text, userEmotion?, voice?, picture?: {data, name}}  {turnId} (with a picture she can't
+//                                     take: {ok: false, why})
+//   POST /api/video/check {name, size}   {ok} or {ok: false, why}: whether she could take a video now
+//   POST /api/video?name=NAME         the video's bytes (Content-Length needed) → {ok, kind, minutes} or {ok: false, why}
 //   POST /api/interrupt
 //   GET  /api/events                  text/event-stream of PhoneEvent (status first, then every chat event)
 //   POST /api/voice/tts/stream        passed on to the voice service (her voice, NDJSON)
@@ -23,15 +26,18 @@
 //
 // Every /api call except ping and pair needs the phone's token: `Authorization: Bearer <token>`, or
 // `X-Voice-Token: <token>` under /api/voice (so the Mac's own voice player and listener code work unchanged).
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream, existsSync, rmSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 import { validDistance } from "../../shared/call";
 import type { ChatEvent, LogEntry, SendMeta } from "../../shared/chat";
 import { dayKey } from "../chat/memory";
 import { type PairRequest, type PhoneEvent, type PhoneStatus, pictureFor } from "../../shared/phone";
+import { fileKind, type GiveResult, PICTURE_MAX_BYTES, VIDEO_UPLOAD_MAX_BYTES } from "../../shared/sense";
 import type { CallBackend } from "./call";
 import type { Device, DeviceStore, Pairing } from "./devices";
 
@@ -50,6 +56,14 @@ export interface PhoneBackend {
     avatarKey?: () => string | null;
     /** PNG of her avatar as it is, or a home-screen icon of that size made from it; null: the page's own file */
     picture?: (what: "avatar" | number) => Buffer | null;
+    /** A picture sent with a message (shrunk on the phone), and what was written with it */
+    givePicture?: (data: Uint8Array, name: string, text: string) => Promise<GiveResult>;
+    /** Videos sent from the phone: whether she could take one now, the folder they go in, and handing one to her */
+    video?: {
+        check: (name: string, size: number) => { ok: true } | { ok: false; why: string };
+        dir: () => string;
+        give: (path: string, name: string) => Promise<GiveResult>;
+    };
 }
 
 export interface PhoneServerOptions {
@@ -91,6 +105,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 const JSON_LIMIT = 64 * 1024;
+/** A message with a picture: the picture in base64 and a little more */
+const SEND_LIMIT = Math.ceil((PICTURE_MAX_BYTES * 4) / 3) + JSON_LIMIT;
 /** A voice message: 55 s of 16 kHz 16-bit audio is 1.8 MB */
 const AUDIO_LIMIT = 4 * 1024 * 1024;
 const HEARTBEAT_MS = 15_000;
@@ -120,6 +136,8 @@ export class PhoneServer {
     private server: Server | null = null;
     private streams = new Set<ServerResponse>();
     private pairAttempts: number[] = [];
+    /** A video from the phone is coming in (one at a time) */
+    private uploading = false;
 
     constructor(private readonly o: PhoneServerOptions) {}
 
@@ -197,7 +215,8 @@ export class PhoneServer {
             device: device.name,
             avatar: this.o.backend.avatarKey?.() ?? null,
             canCall: !!this.o.call && (this.o.canCall?.() ?? true),
-            inCall: !!this.o.call?.active()
+            inCall: !!this.o.call?.active(),
+            canGive: !!this.o.backend.givePicture
         };
     }
 
@@ -241,8 +260,9 @@ export class PhoneServer {
         const day = /^\/api\/history\/(\d{4}-\d{2}-\d{2})$/.exec(path)?.[1];
         if (day && method === "GET") return this.json(res, 200, { day, entries: this.o.backend.historyDay(day) });
         if (path === "/api/send" && method === "POST") {
-            const body = (await this.readJson(req)) as { text?: unknown; userEmotion?: unknown; via?: unknown; voice?: unknown };
+            const body = (await this.readJson(req, SEND_LIMIT)) as { text?: unknown; userEmotion?: unknown; via?: unknown; voice?: unknown; picture?: unknown };
             const text = typeof body.text === "string" ? body.text.trim().slice(0, 4000) : "";
+            if (body.picture !== undefined) return this.sendPicture(res, body.picture, text);
             if (!text) throw new HttpError(400, "empty");
             // checked field by field by the chat (cleanMeta)
             const meta: SendMeta = {
@@ -252,6 +272,13 @@ export class PhoneServer {
             const via = body.via === "call" && this.o.call?.active() ? "call" : "phone";
             return this.json(res, 200, { turnId: this.o.backend.send(text, meta, via) });
         }
+        if (path === "/api/video/check" && method === "POST") {
+            const v = this.o.backend.video;
+            if (!v) throw new HttpError(404, "not-found");
+            const body = (await this.readJson(req)) as { name?: unknown; size?: unknown };
+            return this.json(res, 200, this.videoCheck(v, String(body.name ?? ""), Number(body.size)));
+        }
+        if (path === "/api/video" && method === "POST") return this.receiveVideo(req, res, url);
         if (path.startsWith("/api/call/")) return this.call(req, res, path.slice("/api/call/".length), method);
         if (path === "/api/interrupt" && method === "POST") {
             this.o.backend.interrupt();
@@ -503,8 +530,71 @@ export class PhoneServer {
         });
     }
 
-    private async readJson(req: IncomingMessage): Promise<unknown> {
-        const buf = await this.readBody(req, JSON_LIMIT);
+    // ---- pictures and videos from the phone ----
+
+    private async sendPicture(res: ServerResponse, picture: unknown, text: string): Promise<void> {
+        const give = this.o.backend.givePicture;
+        if (!give) throw new HttpError(404, "not-found");
+        const p = picture && typeof picture === "object" ? (picture as Record<string, unknown>) : {};
+        const data = typeof p["data"] === "string" ? Buffer.from(p["data"], "base64") : Buffer.alloc(0);
+        if (!data.length) throw new HttpError(400, "empty");
+        if (data.length > PICTURE_MAX_BYTES) return this.json(res, 200, { ok: false, why: "这张图片太大了" });
+        const name = typeof p["name"] === "string" ? p["name"].slice(0, 120) : "";
+        const r = await give(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), name, text);
+        return this.json(res, 200, r.ok ? { turnId: r.kind === "picture" ? r.turnId : null } : { ok: false, why: r.why });
+    }
+
+    private videoCheck(v: NonNullable<PhoneBackend["video"]>, name: string, size: number): { ok: true } | { ok: false; why: string } {
+        if (this.uploading) return { ok: false, why: "上一个视频还在传" };
+        if (fileKind(name) !== "video") return { ok: false, why: "她只看得了视频文件（mp4、mov、webm…）" };
+        if (!Number.isFinite(size) || size <= 0) return { ok: false, why: "这个视频是空的" };
+        if (size > VIDEO_UPLOAD_MAX_BYTES) return { ok: false, why: `视频太大了（最多 ${VIDEO_UPLOAD_MAX_BYTES / 1024 ** 3} GB）` };
+        return v.check(name, size);
+    }
+
+    /** A video sent from the phone: kept in her folder while she watches it (she removes it when she is done) */
+    private async receiveVideo(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+        const v = this.o.backend.video;
+        if (!v) throw new HttpError(404, "not-found");
+        const name = (url.searchParams.get("name") ?? "").replace(/[\\/]/g, "_").slice(0, 120);
+        const size = Number(req.headers["content-length"]);
+        const ok = this.videoCheck(v, name, size);
+        if (!ok.ok) {
+            // the bytes still coming are not wanted: answer and close the connection
+            res.setHeader("Connection", "close");
+            this.json(res, 200, ok);
+            req.destroy();
+            return;
+        }
+        this.uploading = true;
+        const ext = /\.[A-Za-z0-9]{1,8}$/.exec(name)?.[0]?.toLowerCase() ?? ".mp4";
+        const file = join(v.dir(), `phone-${randomUUID()}${ext}`);
+        let got = 0;
+        const counter = new Transform({
+            transform(chunk: Buffer, _enc, done) {
+                got += chunk.length;
+                // more than it said it would send
+                done(got > size ? new HttpError(413, "too-big") : null, chunk);
+            }
+        });
+        try {
+            await pipeline(req, counter, createWriteStream(file));
+            if (got !== size) throw new HttpError(400, "incomplete");
+        } catch (err) {
+            this.uploading = false;
+            rmSync(file, { force: true });
+            if (req.destroyed || res.destroyed) return; // the phone gave up (or went away)
+            throw err instanceof HttpError ? err : new HttpError(400, "incomplete");
+        }
+        this.uploading = false;
+        this.o.log?.(`[手机] 收到一个视频：${name}（${(size / 1024 / 1024).toFixed(1)} MB）`);
+        // from here she owns the file: it is removed when she is done with it, or right away if she can't watch it
+        const r = await v.give(file, name);
+        return this.json(res, 200, r.ok ? { ok: true, kind: r.kind, minutes: r.kind === "video" ? r.minutes : 0 } : { ok: false, why: r.why });
+    }
+
+    private async readJson(req: IncomingMessage, limit = JSON_LIMIT): Promise<unknown> {
+        const buf = await this.readBody(req, limit);
         if (!buf.length) return {};
         try {
             const v = JSON.parse(buf.toString("utf8")) as unknown;
