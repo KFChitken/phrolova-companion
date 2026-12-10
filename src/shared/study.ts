@@ -7,6 +7,7 @@
 // Pure (no Babylon), so the tests can check it.
 // .ts extensions: the Node test runner loads these files directly
 import { METERS_TO_MMD, yawToward } from "./home.ts";
+import { SKY_PHASES, type SkyPhase } from "./sky.ts";
 
 export { STUDY_FILE } from "./home.ts";
 export const STUDY_VERSION = 1;
@@ -73,6 +74,11 @@ export interface StudyPlate {
      */
     share: string | null;
     shareLight: string | null;
+    /**
+     * The night lights of this view in this lighting, one picture per group, on black (relative): the app adds
+     * them over the plate as far as each group is on (the roof terrace's town lights). Empty: none.
+     */
+    lights: string[];
 }
 
 export interface StudyView {
@@ -83,6 +89,8 @@ export interface StudyView {
     width: number;
     height: number;
     plates: StudyPlate[];
+    /** A picture of what is where (relative): red the sea, green the sky, blue anything far off; null = none */
+    mask: string | null;
 }
 
 export interface StudyVariant {
@@ -104,6 +112,13 @@ export interface StudyVariant {
      * of the night's own lighting). null = by the hours.
      */
     when: VariantWhen | null;
+    /**
+     * Outdoors: which light of day it is (dawn, day, golden hour, blue hour, night). A room whose lightings say it
+     * picks one by where the sun really is, not by the clock. null = by the hours.
+     */
+    phase?: SkyPhase | null;
+    /** "rain": shown while it rains (in its phase); null = dry weather */
+    weather?: "rain" | null;
 }
 
 export const VARIANT_WHEN = ["asleep"] as const;
@@ -133,12 +148,17 @@ export interface StudyAnchor {
     matrix: M4;
 }
 
-/** What kind of room: her study (书房), her bedroom (卧室: a dressing table as her desk, and her bed) */
-export type RoomKind = "study" | "bedroom";
+/**
+ * What kind of room: her study (书房), her bedroom (卧室: a dressing table as her desk, and her bed), her roof
+ * terrace (观景台: a bench and a little table as her desk, the balustrade she leans on, the sea and the town)
+ */
+export type RoomKind = "study" | "bedroom" | "deck";
 export const ROOM_KINDS: Record<RoomKind, { label: string; desk: string }> = {
     study: { label: "书房", desk: "书桌" },
-    bedroom: { label: "卧室", desk: "梳妆台" }
+    bedroom: { label: "卧室", desk: "梳妆台" },
+    deck: { label: "观景台", desk: "长椅" }
 };
+const isKind = (v: unknown): v is RoomKind => v === "study" || v === "bedroom" || v === "deck";
 
 export interface StudyScene {
     version: number;
@@ -190,7 +210,11 @@ export const ANCHORS = {
     /** The middle of the pillow, where her head rests */
     pillow: ["枕头", "pillow"],
     /** Sitting on the edge of the bed, facing the empty's -Y */
-    bedside: ["床边", "bedside"]
+    bedside: ["床边", "bedside"],
+    /** Where she stands at a balustrade (on the floor), facing out down the empty's -Y */
+    rail: ["栏杆", "rail"],
+    /** The top of the balustrade in front of her there (her forearms rest on it) */
+    railTop: ["扶手", "railing"]
 } as const;
 export type AnchorName = keyof typeof ANCHORS;
 
@@ -200,6 +224,13 @@ export function anchorOf(scene: Pick<StudyScene, "anchors">, name: AnchorName): 
         if (a) return a;
     }
     return null;
+}
+
+/** What can be seen from the room, marked "景_<name>" (the lighthouse, the bell tower …): name and where (app space) */
+export function sightsOf(scene: Pick<StudyScene, "anchors">): { name: string; pos: V3 }[] {
+    return Object.entries(scene.anchors)
+        .filter(([n]) => n.startsWith("景_") && n.length > 2)
+        .map(([n, a]) => ({ name: n.slice(2), pos: blenderPoint(matPoint(a.matrix, [0, 0, 0])) }));
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -244,7 +275,9 @@ export function parseStudy(raw: unknown): StudyParse {
             const sounds: Record<string, number> = {};
             if (isObj(v["sounds"])) for (const [k, x] of Object.entries(v["sounds"])) if (typeof x === "number" && Number.isFinite(x) && x > 0) sounds[k] = Math.min(1, x);
             const when = (VARIANT_WHEN as readonly string[]).includes(v["when"] as string) ? (v["when"] as VariantWhen) : null;
-            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when });
+            const phase = (SKY_PHASES as readonly string[]).includes(v["phase"] as string) ? (v["phase"] as SkyPhase) : null;
+            const weather = v["weather"] === "rain" ? "rain" : null;
+            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when, phase, weather });
         }
     }
 
@@ -265,7 +298,8 @@ export function parseStudy(raw: unknown): StudyParse {
                     const variant = str(p["variant"]) ?? variants[0]?.id ?? "default";
                     const share = relFile(p["share"]);
                     const shareLight = share ? str(p["shareLight"]) : null;
-                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file, share: shareLight ? share : null, shareLight });
+                    const lights = Array.isArray(p["lights"]) ? p["lights"].map(relFile).filter((f): f is string => !!f) : [];
+                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file, share: shareLight ? share : null, shareLight, lights });
                 }
             }
             if (!plates.length) {
@@ -284,7 +318,8 @@ export function parseStudy(raw: unknown): StudyParse {
                 },
                 width: Math.round(num(v["width"], 1920, 16, 16384)),
                 height: Math.round(num(v["height"], 1080, 16, 16384)),
-                plates
+                plates,
+                mask: relFile(v["mask"])
             });
         }
     }
@@ -328,8 +363,9 @@ export function parseStudy(raw: unknown): StudyParse {
     if (!anchorOf({ anchors }, "seat")) return { error: "书房文件里没有标她的座位（Blender 里放一个叫「座位」的空物体）。" };
     if (!anchorOf({ anchors }, "desk")) warnings.push("没有标书桌（叫「书桌」的空物体），按座位前面 45 厘米、75 厘米高来算。");
 
-    const kind: RoomKind = raw["kind"] === "bedroom" || raw["kind"] === "study" ? raw["kind"] : anchorOf({ anchors }, "bed") ? "bedroom" : "study";
+    const kind: RoomKind = isKind(raw["kind"]) ? raw["kind"] : anchorOf({ anchors }, "bed") ? "bedroom" : anchorOf({ anchors }, "rail") ? "deck" : "study";
     if (kind === "bedroom" && !anchorOf({ anchors }, "bed")) warnings.push("卧室文件里没有标床（叫「床」的空物体），她只会在梳妆台前。");
+    if (kind === "deck" && !anchorOf({ anchors }, "rail")) warnings.push("观景台文件里没有标栏杆（叫「栏杆」的空物体），她只会坐在长椅上。");
     return {
         scene: {
             version: version || STUDY_VERSION,
@@ -551,13 +587,50 @@ const nightHour = (hour: number): boolean => hour >= 20 || hour < 6;
  * The lighting for this hour: the first whose hours include it, else one for any time, else the first. Asleep at
  * night: the room's lamps-out lighting, when it has one (a nap in the day keeps the daylight).
  */
-export function variantFor(variants: StudyVariant[], hour: number, asleep = false): StudyVariant | null {
+export function variantFor(variants: StudyVariant[], hour: number, asleep = false, sky: SkyNow | null = null): StudyVariant | null {
     if (asleep && nightHour(hour)) {
         const dark = variants.find((x) => x.when === "asleep");
         if (dark) return dark;
     }
-    const byHour = variants.filter((v) => !v.when);
+    // outdoors: the light of day where you are, and rain when it rains
+    if (sky && variants.some((v) => v.phase)) {
+        const byPhase = variantForSky(variants, sky);
+        if (byPhase) return byPhase;
+    }
+    const byHour = variants.filter((v) => !v.when && !v.weather);
     return byHour.find((x) => x.hours && inHours(x.hours, hour)) ?? byHour.find((x) => !x.hours) ?? byHour[0] ?? variants[0] ?? null;
+}
+
+/** The light of day now and whether it rains */
+export interface SkyNow {
+    phase: SkyPhase;
+    rain: boolean;
+}
+
+/** How light each phase is: the nearest one stands in for a missing one (a dawn or a golden hour in the rain is a day's rain) */
+const LIGHTNESS: Record<SkyPhase, number> = { night: 0, blue: 1, dawn: 2.6, golden: 2.7, day: 4 };
+
+function variantForSky(variants: StudyVariant[], sky: SkyNow): StudyVariant | null {
+    const near = (list: StudyVariant[]): StudyVariant | null => {
+        const want = LIGHTNESS[sky.phase];
+        let best: StudyVariant | null = null;
+        let gap = Infinity;
+        for (const v of list) {
+            if (!v.phase) continue;
+            const d = Math.abs(LIGHTNESS[v.phase] - want);
+            if (d < gap) {
+                gap = d;
+                best = v;
+            }
+        }
+        return best;
+    };
+    const dry = variants.filter((v) => !v.when && !v.weather);
+    if (sky.rain) {
+        const wet = near(variants.filter((v) => v.weather === "rain"));
+        if (wet) return wet;
+    }
+    return near(dry);
 }
 
 /**
@@ -673,14 +746,28 @@ export const BED_ACTIVITIES: Record<BedActivity, { label: string; doing: string;
 };
 export const BED_ACTIVITY_NAMES = Object.keys(BED_ACTIVITIES) as BedActivity[];
 
-/** Anything she does in one of her rooms */
-export type RoomActivity = DeskActivity | BedActivity;
-export const ROOM_ACTIVITY_NAMES: RoomActivity[] = [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES];
+// ---------- what she does at a balustrade (the roof terrace) ----------
 
-/** Where she does it: at her desk (the dressing table in the bedroom) or in bed */
-export type Spot = "desk" | "bed";
+export type RailActivity = "gaze" | "lean" | "point" | "breeze" | "stars";
+
+export const RAIL_ACTIVITIES: Record<RailActivity, { label: string; doing: string; seconds: [number, number] }> = {
+    gaze: { label: "远眺", doing: "手臂搭在栏杆上，望着远处的海", seconds: [45, 120] },
+    lean: { label: "托腮看海", doing: "手肘撑在栏杆上，托着腮看海", seconds: [30, 70] },
+    point: { label: "指远处", doing: "指着远处给你看", seconds: [9, 14] },
+    breeze: { label: "吹风", doing: "扶着栏杆，闭着眼吹海风", seconds: [15, 30] },
+    stars: { label: "看星星", doing: "靠着栏杆，仰头看星星", seconds: [25, 60] }
+};
+export const RAIL_ACTIVITY_NAMES = Object.keys(RAIL_ACTIVITIES) as RailActivity[];
+
+/** Anything she does in one of her rooms */
+export type RoomActivity = DeskActivity | BedActivity | RailActivity;
+export const ROOM_ACTIVITY_NAMES: RoomActivity[] = [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES, ...RAIL_ACTIVITY_NAMES];
+
+/** Where she does it: at her desk (the dressing table in the bedroom, the bench on the terrace), in bed, at the balustrade */
+export type Spot = "desk" | "bed" | "rail";
 export const isBedActivity = (a: unknown): a is BedActivity => typeof a === "string" && Object.hasOwn(BED_ACTIVITIES, a);
-export const spotOf = (a: RoomActivity): Spot => (isBedActivity(a) ? "bed" : "desk");
+export const isRailActivity = (a: unknown): a is RailActivity => typeof a === "string" && Object.hasOwn(RAIL_ACTIVITIES, a);
+export const spotOf = (a: RoomActivity): Spot => (isBedActivity(a) ? "bed" : isRailActivity(a) ? "rail" : "desk");
 
 /** The same things said the bedroom's way: her diary at the dressing table, the gramophone's music */
 const BEDROOM_WORDS: Partial<Record<RoomActivity, { label: string; doing: string }>> = {
@@ -690,10 +777,20 @@ const BEDROOM_WORDS: Partial<Record<RoomActivity, { label: string; doing: string
     nap: { label: "打盹", doing: "趴在梳妆台上打盹" }
 };
 
+/** On the roof terrace her desk is a bench with a little table */
+const DECK_WORDS: Partial<Record<RoomActivity, { label: string; doing: string }>> = {
+    read: { label: "看书", doing: "坐在长椅上看书" },
+    tea: { label: "喝茶", doing: "坐在长椅上，端起茶杯喝茶" },
+    chin: { label: "托腮发呆", doing: "坐在长椅上托着腮发呆" },
+    window: { label: "看海", doing: "坐在长椅上，转头望着海" },
+    stretch: { label: "伸懒腰", doing: "在长椅上伸了个懒腰" },
+    tap: { label: "打拍子", doing: "手指在小桌上轻轻打着拍子" }
+};
+
 /** What an activity is called and how long it lasts, in a kind of room */
 export function activityInfo(a: RoomActivity, kind: RoomKind = "study"): { label: string; doing: string; seconds: [number, number] } {
-    const base = isBedActivity(a) ? BED_ACTIVITIES[a] : DESK_ACTIVITIES[a];
-    const words = kind === "bedroom" ? BEDROOM_WORDS[a] : undefined;
+    const base = isBedActivity(a) ? BED_ACTIVITIES[a] : isRailActivity(a) ? RAIL_ACTIVITIES[a] : DESK_ACTIVITIES[a];
+    const words = kind === "bedroom" ? BEDROOM_WORDS[a] : kind === "deck" ? DECK_WORDS[a] : undefined;
     return words ? { ...base, ...words } : base;
 }
 
@@ -709,6 +806,19 @@ const lateHour = (hour: number): boolean => hour >= 23 || hour < 6;
 export function activityWeight(a: RoomActivity, hour: number, mode: StudyMode, kind: RoomKind = "study"): number {
     const late = lateHour(hour);
     const col = mode === "free" ? 0 : mode === "focus" ? 1 : 2;
+    if (isRailActivity(a)) {
+        if (kind !== "deck") return 0;
+        const dark = hour >= 20 || hour < 5;
+        const w: Record<RailActivity, [number, number, number]> = {
+            // free, focus, break: on the terrace she is mostly at the balustrade, looking out
+            gaze: [3, 1.2, 3],
+            lean: [1.6, 0.6, 1.6],
+            point: [0.7, 0, 0.8],
+            breeze: [0.9, 0.2, 1.2],
+            stars: [dark ? 1.6 : 0, dark ? 0.4 : 0, dark ? 1.6 : 0]
+        };
+        return w[a][col];
+    }
     if (isBedActivity(a)) {
         if (kind !== "bedroom") return 0;
         const evening = hour >= 20 || hour < 6;
@@ -738,9 +848,11 @@ export function activityWeight(a: RoomActivity, hour: number, mode: StudyMode, k
     };
     // in the bedroom her desk things are fewer and lighter: a diary, a cup of tea, a record
     const bedroom: Partial<Record<DeskActivity, number>> = { write: 0.5, read: 0.4, nap: 0, stretch: 0.6 };
+    // on the terrace's bench: tea and a book (no diary out there), now and then a look out to sea
+    const deck: Partial<Record<DeskActivity, number>> = { write: 0, nap: 0, read: 0.7, tea: 1.2, chin: 0.5, window: 0.8, stretch: 0.5, tap: 0.4 };
     const dressingTable = a === "hair" || a === "comb" || a === "flowers";
     if (dressingTable && kind !== "bedroom") return 0;
-    return w[a][col] * (kind === "bedroom" ? (bedroom[a] ?? 1) : 1);
+    return w[a][col] * (kind === "bedroom" ? (bedroom[a] ?? 1) : kind === "deck" ? (deck[a] ?? 1) : 1);
 }
 
 /** The next thing she does: never the same twice running, less of what she did lately */
@@ -752,7 +864,7 @@ export function pickActivity<A extends RoomActivity = DeskActivity>(
     rand: () => number = Math.random,
     kind: RoomKind = "study"
 ): A {
-    const names = (kind === "bedroom" ? ROOM_ACTIVITY_NAMES : DESK_ACTIVITY_NAMES) as A[];
+    const names = (kind === "bedroom" ? [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES] : kind === "deck" ? [...DESK_ACTIVITY_NAMES, ...RAIL_ACTIVITY_NAMES] : DESK_ACTIVITY_NAMES) as A[];
     const last = recent[recent.length - 1];
     const lately = recent.slice(-3);
     // asleep, she sleeps on (once woken she does something else)
@@ -809,7 +921,7 @@ export interface StudyVisit {
 }
 
 export const isDeskActivity = (a: unknown): a is DeskActivity => typeof a === "string" && Object.hasOwn(DESK_ACTIVITIES, a);
-export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a);
+export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a) || isRailActivity(a);
 
 export function startVisit(path: string, name: string, now: number, kind: RoomKind = "study"): StudyVisit {
     return { path, name, kind, startedAt: now, activeMs: 0, since: now, logged: false, current: null, spent: {} };
@@ -850,7 +962,16 @@ const minutesOf = (ms: number): number => Math.max(1, Math.round(ms / 60_000));
 
 export function visitStartText(v: StudyVisit): string {
     const k = ROOM_KINDS[v.kind ?? "study"];
-    const where = v.current && isBedActivity(v.current.activity) ? (v.current.activity === "sleep" ? "你在床上睡着" : "你在床上") : `你在${k.desk}前`;
+    const where =
+        v.current && isBedActivity(v.current.activity)
+            ? v.current.activity === "sleep"
+                ? "你在床上睡着"
+                : "你在床上"
+            : v.current && isRailActivity(v.current.activity)
+              ? "你在栏杆边"
+              : v.kind === "deck"
+                ? `你坐在${k.desk}上`
+                : `你在${k.desk}前`;
     return `对方打开了${k.label}「${v.name}」，${where}。`;
 }
 
