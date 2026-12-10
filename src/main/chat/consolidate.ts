@@ -208,7 +208,9 @@ export async function consolidate(
         system: req.system,
         messages: [{ role: "user", content: req.user }],
         schema: CONSOLIDATION_SCHEMA as unknown as Record<string, unknown>,
-        signal
+        signal,
+        // careful work: a model whose thinking can be switched off (Qwen) thinks for this one
+        deep: true
     });
     applyConsolidation(memory, value, req.days);
     memory.markConsolidated(upTo);

@@ -152,6 +152,8 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     await page.locator("#timer-btn").click();
     await page.waitForFunction(() => window.__study.clock().mode === "free", null, { timeout: 10_000 }).catch(() => undefined);
     check((await page.evaluate(() => window.__study.clock().mode)) === "free", "结束 ends it");
+    sounds = await heard();
+    check(sounds.includes("chime"), `a bell rings as the focus starts (${[...new Set(sounds)].slice(-4).join(", ")})`);
 
     // studying together, you go to another desktop: she stays at her desk (no pet), the time still counts; once the
     // focus ends while you are away, she follows you out as the pet; back, the pet goes again
@@ -162,12 +164,72 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     const pickOpen = await page.evaluate(() => getComputedStyle(document.getElementById("timer-pick")).display !== "none");
     await page.locator("#pick-focus-presets button", { hasText: "25" }).click();
     await sleep(300);
-    const picked = await page.evaluate(() => ({ minutes: window.__study.prefs().focusMinutes, shown: document.getElementById("timer-time").textContent }));
+    const prefsNow = () => page.evaluate(() => ({ ...window.__study.prefs(), shown: document.getElementById("timer-time").textContent }));
+    const picked = await prefsNow();
+    // the wheels: three seconds more, on the seconds wheel (arrow keys move it a row at a time)
+    const wheels = await page.evaluate(() => Array.from(document.querySelectorAll("#pick-focus-wheels .item.sel")).map((e) => e.textContent).join(":"));
+    await page.locator("#pick-focus-wheels .wheel:nth-child(3) .track").focus();
+    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowDown");
+    await sleep(900);
+    const turned = await prefsNow();
     await page.locator("#pick-focus-presets button", { hasText: "50" }).click();
+    // counting up
+    await page.locator('#pick-mode button[data-mode="up"]').click();
+    await sleep(200);
+    const up = await prefsNow();
+    await page.locator('#pick-mode button[data-mode="down"]').click();
+    const record = await page.evaluate(() => ({ today: document.getElementById("rec-today").textContent, bars: document.querySelectorAll("#rec-bars .bar").length }));
     await page.keyboard.press("Escape");
     await sleep(300);
     const pickShut = await page.evaluate(() => getComputedStyle(document.getElementById("timer-pick")).display === "none" && !!window.__study);
-    check(pickOpen && picked.minutes === 25 && picked.shown.includes("25") && pickShut, `clicking the timer's time picks how long (25 → ${picked.shown}), Esc closes the picker only`);
+    check(
+        pickOpen && picked.focusSeconds === 1500 && picked.shown === "25 分钟" && wheels === "0:25:00" && pickShut,
+        `clicking the timer's time picks how long (25 → ${picked.shown}; wheels ${wheels}), Esc closes the picker only`
+    );
+    check(turned.focusSeconds === 1503 && turned.shown === "25:03", `the seconds wheel turns it to the second (${turned.shown})`);
+    check(up.countUp === true && up.shown === "正计时", `it can count up instead (${up.shown})`);
+    check(record.bars === 7 && /^\d+ (分|时)/.test(record.today ?? ""), `the picker shows what you studied: today ${record.today}, a bar for each of seven days`);
+
+    // counting up: from nothing, ended by hand, and the time goes into the record
+    await page.evaluate(() => window.companion.life.focus(0, true));
+    await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
+    await sleep(2500);
+    const counting = await page.evaluate(() => ({ label: document.getElementById("timer-label").textContent, time: document.getElementById("timer-time").textContent }));
+    const before = (await page.evaluate(() => window.companion.life.status())).studied.today;
+    await page.locator("#timer-btn").click();
+    await page.waitForFunction(() => window.__study.clock().mode === "free", null, { timeout: 10_000 }).catch(() => undefined);
+    const after = (await page.evaluate(() => window.companion.life.status())).studied.today;
+    check(counting.label === "正计时" && /^0:0[1-9]$/.test(counting.time) && after > before, `counting up shows the time so far (${counting.label} ${counting.time}) and goes into the record (${before} → ${after} s)`);
+
+    // the mixer: each of the room's sounds on its own, following the time of day until you move it
+    await page.locator("#btn-mixer").click();
+    await sleep(300);
+    const mix = await page.evaluate(() => ({
+        open: getComputedStyle(document.getElementById("mixer-panel")).display !== "none",
+        rows: Array.from(document.querySelectorAll("#mix-room .mix-row")).map((r) => `${r.querySelector(".name").textContent}:${r.querySelector("button.auto").textContent}`)
+    }));
+    await page.evaluate(() => {
+        const rain = Array.from(document.querySelectorAll("#mix-room .mix-row")).find((r) => r.querySelector(".name").textContent === "雨");
+        const input = rain.querySelector("input");
+        input.value = "0";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await sleep(600);
+    const rainOff = await page.evaluate(() => {
+        const log = (window.__study.sound.log ?? []).filter((e) => e.kind === "room");
+        return Object.keys(log[log.length - 1]?.levels ?? {}).sort().join("+");
+    });
+    await page.locator("#mix-room-reset").click();
+    await sleep(600);
+    const rainBack = await page.evaluate(() => {
+        const log = (window.__study.sound.log ?? []).filter((e) => e.kind === "room");
+        return Object.keys(log[log.length - 1]?.levels ?? {}).sort().join("+");
+    });
+    await page.locator("#mixer-close").click();
+    check(
+        mix.open && mix.rows.includes("雨:跟着时段") && rainOff === "clock" && rainBack === "clock+rain",
+        `the mixer has each room sound (${mix.rows.join(", ")}); rain pulled down stops it (${rainOff}), 全部跟着时段 brings it back (${rainBack})`
+    );
     await page.locator("#timer-btn").click();
     await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
     const miniOpened = run.app.waitForEvent("window", { timeout: 20_000 }).catch(() => null);
@@ -267,7 +329,9 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
         return false;
     };
     if (mini2) {
-        await mini2.waitForFunction(() => !!window.__study, null, { timeout: 90_000 }).catch(() => undefined);
+        // the loading screen lies over everything until it is done (a little after the page is ready): a click
+        // before then lands on it, not on ×
+        await mini2.waitForFunction(() => !!window.__study && document.getElementById("loading").classList.contains("done"), null, { timeout: 90_000 }).catch(() => undefined);
         await mini2.locator("#mini-close").click({ force: true });
     }
     const closedByYou = !!mini2 && (await miniIs(false));

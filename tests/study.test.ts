@@ -9,6 +9,7 @@ import {
     blenderPoint,
     cameraPose,
     clockText,
+    lengthText,
     cornerCrop,
     coverFit,
     cropFit,
@@ -292,13 +293,62 @@ test("clock text and settings", () => {
     assert.equal(clockText(50 * 60_000), "50:00");
     assert.equal(clockText(61_500), "1:02");
     assert.equal(clockText(-5), "0:00");
-    const p = normalizeStudyPrefs({ brightness: 9, warmth: -3, film: false, focusMinutes: 2, view: "desk" });
+    assert.equal(clockText(85 * 60_000 + 30_000), "1:25:30");
+    assert.equal(clockText(1_999, true), "0:01");
+    assert.equal(clockText(1_001), "0:02");
+    assert.equal(lengthText(50 * 60), "50 分钟");
+    assert.equal(lengthText(25 * 60 + 30), "25:30");
+    assert.equal(lengthText(90 * 60), "1:30:00");
+    // older settings were whole minutes
+    const p = normalizeStudyPrefs({ brightness: 9, warmth: -3, film: false, focusMinutes: 25, breakMinutes: 0, view: "desk" });
     assert.equal(p.brightness, 1.8);
     assert.equal(p.warmth, -1);
     assert.equal(p.film, false);
-    assert.equal(p.focusMinutes, 5);
+    assert.equal(p.focusSeconds, 25 * 60);
+    assert.equal(p.breakSeconds, 0);
     assert.equal(p.view, "desk");
-    assert.equal(normalizeStudyPrefs(null).breakMinutes, 10);
+    const d = normalizeStudyPrefs(null);
+    assert.deepEqual([d.focusSeconds, d.breakSeconds, d.countUp, d.bells], [50 * 60, 10 * 60, false, true]);
+    // to the second, a minute at least, four hours at most
+    assert.equal(normalizeStudyPrefs({ focusSeconds: 1530.4 }).focusSeconds, 1530);
+    assert.equal(normalizeStudyPrefs({ focusSeconds: 10 }).focusSeconds, 60);
+    assert.equal(normalizeStudyPrefs({ focusSeconds: 99_999, breakSeconds: 99_999 }).focusSeconds, 4 * 3600);
+    assert.equal(normalizeStudyPrefs({ breakSeconds: 99_999 }).breakSeconds, 3600);
+    assert.equal(normalizeStudyPrefs({ countUp: true, bells: false }).countUp, true);
+    assert.equal(normalizeStudyPrefs({ countUp: true, bells: false }).bells, false);
+});
+
+test("study record: today, the last seven days, days in a row; durations in words", async () => {
+    const { addStudied, studyRecord, durationText, studiedText, dayKey } = await import("../src/shared/life.ts");
+    const day = (d: number, h = 15): Date => new Date(2026, 11, d, h);
+    let days = {};
+    days = addStudied(days, day(3), 1800);
+    days = addStudied(days, day(7), 600);
+    days = addStudied(days, day(8), 3000);
+    days = addStudied(days, day(9, 9), 1200);
+    days = addStudied(days, day(9, 22), 1500);
+    days = addStudied(days, day(9), 0);
+    assert.equal(dayKey(day(9)), "2026-12-09");
+    const r = studyRecord(days, day(9, 23));
+    assert.equal(r.today, 2700);
+    assert.equal(r.week, 600 + 3000 + 2700 + 1800);
+    assert.deepEqual(r.days, [1800, 0, 0, 0, 600, 3000, 2700]);
+    assert.equal(r.streak, 3);
+    // today not studied yet does not break it
+    assert.equal(studyRecord(days, day(10, 8)).streak, 3);
+    assert.equal(studyRecord(days, day(10, 8)).today, 0);
+    assert.equal(studyRecord(days, day(12)).streak, 0);
+    assert.equal(durationText(25), "25 分钟");
+    assert.equal(durationText(25.5), "25 分 30 秒");
+    assert.equal(durationText(65), "1 小时 5 分钟");
+    assert.equal(durationText(120), "2 小时");
+    assert.equal(durationText(85.5), "1 小时 25 分 30 秒");
+    assert.equal(studiedText(30), "不到 1 分钟");
+    assert.equal(studiedText(4810), "1 小时 20 分钟");
+    // only about a year is kept
+    let many = {};
+    for (let i = 0; i < 420; i++) many = addStudied(many, new Date(2025, 0, 1 + i, 12), 60);
+    assert.equal(Object.keys(many).length, 400);
 });
 
 test("video files are served in parts (byte ranges), so a moving background can loop", async () => {
@@ -457,7 +507,7 @@ test("the corner window and the study's sounds are remembered; nonsense is put r
     });
     assert.equal(h.studyCorner, false);
     assert.deepEqual(h.studyCornerBounds, { x: 1200, y: 700, width: 720, height: 150 });
-    assert.deepEqual(h.studySounds, { on: false, room: 1, her: 0, music: 0.2, musicOn: false });
+    assert.deepEqual(h.studySounds, { on: false, room: 1, her: 0, music: 0.2, musicOn: false, mix: {} });
     assert.equal(h.studyMusicFolder, "/Users/x/Music/lofi");
     assert.equal(normalizeHome({ studyCornerBounds: { x: "a", y: 1, width: 300, height: 200 } }).studyCornerBounds, null);
 });
@@ -573,4 +623,29 @@ test("the view follows her to where she is: kept when it shows her well, else th
     assert.equal(viewFor(views, deskAt, desk)!.id, "desk");
     // nothing shows her: stay
     assert.equal(viewFor(views, blenderPoint([0, -20, 1]), bedside)!.id, "bedside");
+});
+
+test("the mixer: the room's sounds have names, your own levels are kept, a soundtrack's mp3 and flac are one piece each", async () => {
+    const { pickAudio, audioName, normalizeHome } = await import("../src/shared/home.ts");
+    assert.deepEqual(
+        pickAudio([
+            "/m/Soundtrack/mp3/02 Petrichor.mp3",
+            "/m/Soundtrack/flac/02 Petrichor.flac",
+            "/m/Soundtrack/mp3/10 Night Walk.mp3",
+            "/m/Soundtrack/mp3/1 Opening.mp3",
+            "/m/Soundtrack/cover.jpg"
+        ]),
+        ["/m/Soundtrack/mp3/1 Opening.mp3", "/m/Soundtrack/flac/02 Petrichor.flac", "/m/Soundtrack/mp3/10 Night Walk.mp3"]
+    );
+    assert.equal(audioName("C:\\声音\\壁炉.wav"), "壁炉");
+    const h = normalizeHome({ studySoundFolder: "/声音", studySounds: { mix: { "room:rain": 2, "mine:壁炉": 0.4, junk: 1, "room:sea": "x" } } });
+    assert.equal(h.studySoundFolder, "/声音");
+    assert.deepEqual(h.studySounds.mix, { "room:rain": 1, "mine:壁炉": 0.4 });
+    assert.deepEqual(normalizeHome({}).studySounds.mix, {});
+    const parsed = parseStudy(minimal({ sounds: { room: { rain: "sounds/rain.ogg", fire: { file: "f.ogg", label: "小火炉" }, hum: "h.ogg" } } }));
+    assert.ok("scene" in parsed);
+    assert.deepEqual(
+        Object.values(parsed.scene.sounds?.room ?? {}).map((s) => s.label),
+        ["雨", "小火炉", "hum"]
+    );
 });

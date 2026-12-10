@@ -1129,6 +1129,35 @@ try {
     check(readConfig().chat?.proactiveJudge === "off", "thinking it over first can be switched off, and is saved");
     await settingsWin.locator("#judge-model").selectOption("claude-haiku-5-5");
     await sleep(400);
+    // 「我在香港」: everything goes to 阿里云百炼, Claude can't be picked, the lists are 百炼's; off again, Claude is back
+    check(readConfig().chat?.provider === "claude" && (await settingsWin.locator("#in-hk").isChecked()) === false, "Claude is used by default, 「我在香港」 off");
+    await settingsWin.locator("label:has(#in-hk)").click();
+    await sleep(400);
+    check(readConfig().chat?.inHongKong === true, "「我在香港」 is saved to config.json");
+    check(await settingsWin.locator('#providers input[value="claude"]').isDisabled(), "in Hong Kong Claude can't be chosen");
+    check(await settingsWin.locator('#providers input[value="bailian"]').isChecked(), "in Hong Kong 阿里云百炼 is the one used");
+    const hkModels = await settingsWin.locator("#models").innerText();
+    check(hkModels.includes("Qwen3.7-Plus") && !hkModels.includes("Claude"), `the chat models listed are 百炼's (${hkModels.replace(/\s+/g, " ").slice(0, 60)})`);
+    await settingsWin.locator("#memory-model").selectOption("qwen3.7-plus");
+    await sleep(400);
+    check(readConfig().chat?.bailian?.memoryModel === "qwen3.7-plus" && readConfig().chat?.memoryModel === "claude-fable-5-2", "百炼's memory model is saved apart from Claude's");
+    await settingsWin.locator("#memory-model").selectOption("kimi-k3.1-pro");
+    await sleep(300);
+    if (shots) {
+        // the whole window, so the models offered in Hong Kong show too; then back to its size
+        const size = await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === "对话设置 · 弗洛洛")?.getContentSize());
+        const tall = await settingsWin.evaluate(() => document.body.scrollHeight);
+        const resize = (w, h) =>
+            run.app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find((x) => x.getTitle() === "对话设置 · 弗洛洛")?.setContentSize(w, h), [w, h]);
+        await resize(400, tall);
+        await sleep(300);
+        await settingsWin.screenshot({ path: join(shots, "chat-settings-hk.png") });
+        if (size) await resize(size[0], size[1]);
+        await sleep(200);
+    }
+    await settingsWin.locator("label:has(#in-hk)").click();
+    await sleep(400);
+    check(readConfig().chat?.inHongKong === false && (await settingsWin.locator("#models").innerText()).includes("Claude Sonnet 5.5"), "「我在香港」 off: Claude's models are back as they were");
     const spendRows = await settingsWin.locator("#spend-detail tr").allInnerTexts();
     check(spendRows.some((r) => r.includes("回你的话") && /\d+ 次/.test(r) && r.includes("Sonnet 5.5") && r.includes("$")), `today's spending is shown by purpose (${spendRows.join(" | ").replace(/\s+/g, " ")})`);
     check(!JSON.stringify(readConfig()).includes("sk-ant"), "no API key in config.json");
@@ -1277,6 +1306,51 @@ try {
     await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("不跟你计较"), null, { timeout: 10_000 });
     await rights.waitForFunction(() => document.getElementById("mood-note")?.textContent?.includes("心情平常"), null, { timeout: 5000 }).catch(() => undefined);
     check((await rights.locator("#mood-note").innerText()).includes("心情平常"), "she lets her mood go when she says so");
+
+    // her hands: music on Spotify and the small things she may do (a fake Mac writes down what it is asked)
+    check(sys0.includes("# 你能在对方电脑上动手的事") && sys0.includes("放歌=歌名 - 歌手") && sys0.includes("先问一句要不要听"), "her rules list what she may do on the Mac, and that she asks before playing music on her own");
+    await mainHooks(`h.chat.script(["〔微笑·放歌=晴天 - 周杰伦〕听这个吧。", "〔平静·打开=微信〕我去开。"])`);
+    await history.locator("#text").fill("放首歌吧");
+    await history.locator("#text").press("Enter");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("听这个吧"), null, { timeout: 10_000 });
+    check(!(await history.locator("#log").innerText()).includes("放歌="), "her music tag never shows in the chat");
+    let hands = null;
+    for (let i = 0; i < 50 && !hands?.calls?.some((c) => c.startsWith("play ")); i++) {
+        hands = await rights.evaluate(() => window.companion.life.testHands());
+        if (!hands?.calls?.some((c) => c.startsWith("play "))) await sleep(100);
+    }
+    check(!!hands?.calls?.some((c) => /^play spotify:track:\w+/.test(c)), `the song she named is looked up and played on Spotify (${JSON.stringify(hands?.calls)})`);
+    await rights.waitForFunction(() => document.getElementById("act-log")?.textContent?.includes("晴天"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#act-log").innerText()).includes("放了《晴天》"), "the rights page lists what she did today");
+    const handsBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("再帮我开一下微信");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= handsBefore; i++) await sleep(100);
+    const handsUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
+    check(handsUser.includes("你刚才动手的结果：放了《晴天》"), `the next message tells her how it went (${handsUser.slice(0, 300).replace(/\n/g, " / ")})`);
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("我去开"), null, { timeout: 10_000 });
+    await rights.waitForFunction(() => document.getElementById("act-log")?.textContent?.includes("微信"), null, { timeout: 5000 }).catch(() => undefined);
+    hands = await rights.evaluate(() => window.companion.life.testHands());
+    check(!hands.calls.some((c) => c.includes("微信")) && (await rights.locator("#act-log").innerText()).includes("没做成：打开「微信」"), "an app you didn't list isn't opened; she asks you instead");
+    await rights.locator("#act-own").selectOption("play");
+    await sleep(300);
+    check(readConfig().life?.actions?.ownMusic === "play" && (await rights.locator("#act-own-note").innerText()).includes("每天最多 2 次"), "how she may play music on her own is saved and says what it means");
+    await rights.locator("#act-own").selectOption("ask");
+    await rights.evaluate(() => document.getElementById("act-music").click());
+    await sleep(300);
+    check(readConfig().life?.actions?.music === false && (await rights.locator("#act-own").isHidden()), "music can be switched off, and its details fold away");
+    await rights.evaluate(() => document.getElementById("act-music").click());
+    await sleep(300);
+    check(readConfig().life?.actions?.music === true, "and back on");
+    if (shots) {
+        for (const theme of ["light", "dark"]) {
+            await rights.emulateMedia({ colorScheme: theme });
+            await rights.locator("#act-music").scrollIntoViewIfNeeded().catch(() => undefined);
+            await sleep(300);
+            await rights.screenshot({ path: join(shots, `rights-actions${theme === "dark" ? "-dark" : ""}.png`) });
+        }
+        await rights.emulateMedia({ colorScheme: null });
+    }
 
     // the dimmer and the snooze bar
     await mainHooks("h.life.dim(0.3)");

@@ -76,6 +76,8 @@ export interface SenseDeps {
     changed: () => void;
     /** Who macOS asks about permissions */
     launcher: string | null;
+    /** Spotify was read (null: nothing playing, or it couldn't be read): 「我们听过的歌」 counts from here */
+    onSpotify?: (track: SpotifyTrack | null) => void;
     log?: (m: string) => void;
     now?: () => Date;
 }
@@ -402,6 +404,11 @@ export class SenseWatcher {
         this.spotifyFail = r.value ? null : { state: "idle", note: "Spotify 没在放" };
         this.spotify = r.value ? { track: r.value, at: nowMs } : null;
         if (r.value && s.lyrics) this.fetchLyrics(r.value);
+        try {
+            this.deps.onSpotify?.(r.value);
+        } catch (err) {
+            this.deps.log?.(`[眼睛] 记听过的歌出错：${(err as Error).message}`);
+        }
     }
 
     private fetchLyrics(t: SpotifyTrack): void {

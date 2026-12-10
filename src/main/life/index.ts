@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, Notification, powerMonitor, screen, shell } from "electron";
+import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, net, Notification, powerMonitor, screen, shell } from "electron";
 
 import type { ChatEvent, ChatSettings, TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
@@ -15,6 +15,10 @@ import type { MemoryStore } from "../chat/memory";
 import type { ProactiveCue } from "../chat/prompt";
 import type { ChatProvider } from "../chat/provider";
 import type { UsageLedger } from "../chat/usage";
+import { fakeFindSong, findSong } from "../actions/find";
+import { fakeHands, type FakeHandsState, macHands } from "../actions/hands";
+import { ActionKeeper, isActionCommand } from "../actions/keeper";
+import { MusicLibrary } from "../actions/library";
 import { AVATAR_DIR, AvatarKeeper } from "./avatar";
 import { LifeEngine } from "./engine";
 import { electronFetcher, electronImages, fakeFetcher } from "./images";
@@ -52,6 +56,7 @@ export interface LifeHost {
     memory: MemoryStore;
     ledger: UsageLedger;
     getProvider: () => ChatProvider | null;
+    /** The chat settings in use (the active provider's models: see effectiveChatSettings) */
     chatSettings: () => ChatSettings;
     /** Tests: no network (pictures are drawn) */
     fakeWeb: boolean;
@@ -62,8 +67,9 @@ export interface LifeHost {
 
 export interface LifeFeature {
     /** Lines for the <context> block (`cue`: why she speaks first, or null when you wrote; `viaPhone`: you wrote
-     *  from the phone, so what is on the Mac's screen is not yours right now) */
-    context: (cue: ProactiveCue | null, viaPhone?: boolean) => string[];
+     *  from the phone, so what is on the Mac's screen is not yours right now; `talk`: what you said and her last
+     *  reply, so the songs you listened to come along when you talk about music) */
+    context: (cue: ProactiveCue | null, viaPhone?: boolean, talk?: { text: string; lastReply: string } | null) => string[];
     /** A new song or video she may bring up herself (「她能看到的」, when you let her) */
     senseCue: () => SenseCue | null;
     /** She was given it */
@@ -74,7 +80,8 @@ export interface LifeFeature {
     shotFor: (text: string) => Promise<Shot | null>;
     /** What a turn with a picture cost (pictures have their own daily cap) */
     addVisionCost: (usd: number) => void;
-    onCommands: (commands: LifeCommand[]) => void;
+    /** The commands in a reply's tags (`turnId`: the reply, so she acts only as far as who asked allows) */
+    onCommands: (commands: LifeCommand[], turnId?: number | null) => void;
     onChatEvent: (e: ChatEvent) => void;
     /** She has something from today's outing to tell you */
     shareReady: () => boolean;
@@ -306,7 +313,12 @@ export function setupLife(host: LifeHost): LifeFeature {
         ledger: host.ledger,
         getProvider: host.getProvider,
         chatSettings: host.chatSettings,
-        settings: () => settings().outings,
+        // on 阿里云百炼 she browses with its model (host.chatSettings() is already the one in use: see effectiveChatSettings)
+        settings: () => {
+            const chat = host.chatSettings();
+            const outings = settings().outings;
+            return chat.provider === "bailian" ? { ...outings, model: chat.bailian.outingModel } : outings;
+        },
         statePath: join(host.userData, "outings-state.json"),
         logEvent: host.logEvent,
         changed: broadcast,
@@ -394,18 +406,27 @@ export function setupLife(host: LifeHost): LifeFeature {
 
     // ---------- IPC (the rights page and the snooze bar) ----------
 
-    const status = (): LifeStatus => ({ ...engine.status(new Date()), outings: outings.status() });
+    const status = (): LifeStatus => ({ ...engine.status(new Date()), outings: outings.status(), actions: actions.status() });
     ipcMain.handle("life:status", () => status());
-    ipcMain.handle("life:set-settings", (_e, patch: Partial<LifeSettings> & { bedtime?: Partial<LifeSettings["bedtime"]>; outings?: Partial<LifeSettings["outings"]> }) => {
-        const cur = settings();
-        const p = patch ?? {};
-        host.getConfig().life = normalizeLife({ ...cur, ...p, bedtime: { ...cur.bedtime, ...(p.bedtime ?? {}) }, outings: { ...cur.outings, ...(p.outings ?? {}) } });
-        host.saveConfig();
-        engine.settingsChanged();
-        if (cur.avatarLocked !== settings().avatarLocked) changedProfile();
-        void tick();
-        return status();
-    });
+    ipcMain.handle(
+        "life:set-settings",
+        (_e, patch: Partial<LifeSettings> & { bedtime?: Partial<LifeSettings["bedtime"]>; outings?: Partial<LifeSettings["outings"]>; actions?: Partial<LifeSettings["actions"]> }) => {
+            const cur = settings();
+            const p = patch ?? {};
+            host.getConfig().life = normalizeLife({
+                ...cur,
+                ...p,
+                bedtime: { ...cur.bedtime, ...(p.bedtime ?? {}) },
+                outings: { ...cur.outings, ...(p.outings ?? {}) },
+                actions: { ...cur.actions, ...(p.actions ?? {}) }
+            });
+            host.saveConfig();
+            engine.settingsChanged();
+            if (cur.avatarLocked !== settings().avatarLocked) changedProfile();
+            void tick();
+            return status();
+        }
+    );
     ipcMain.handle("life:snooze", () => {
         const ok = engine.snooze(new Date());
         return ok;
@@ -414,9 +435,10 @@ export function setupLife(host: LifeHost): LifeFeature {
         engine.setSkipTonight(skip !== false, new Date());
         return status();
     });
-    ipcMain.handle("life:focus", (_e, minutes: number) => {
+    ipcMain.handle("life:focus", (_e, minutes: number, open?: boolean) => {
         const m = Number(minutes);
-        if (Number.isFinite(m) && m > 0) engine.startFocus(m, new Date());
+        if (open === true) engine.startFocus(0, new Date(), true);
+        else if (Number.isFinite(m) && m > 0) engine.startFocus(m, new Date());
         else engine.endFocus();
         return status();
     });
@@ -435,6 +457,17 @@ export function setupLife(host: LifeHost): LifeFeature {
         void tick();
         return status();
     });
+    ipcMain.handle("life:clear-songs", () => {
+        actions.clearLibrary();
+        return status();
+    });
+    // tests only: what the fake Mac has been asked to do, and setting up its Spotify
+    ipcMain.handle("life:test-hands", async (_e, patch?: Partial<FakeHandsState>) => {
+        if (!fakeMac) return null;
+        if (patch) Object.assign(fakeMac.state, patch);
+        await actions.settle();
+        return fakeMac.state;
+    });
     ipcMain.on("life:open-rights", () => host.openRights());
     ipcMain.handle("life:go-out", () => outings.goNow());
     ipcMain.handle("life:profile", () => avatar.view());
@@ -452,6 +485,40 @@ export function setupLife(host: LifeHost): LifeFeature {
         void shell.openPath(target);
     });
 
+    // ---------- 「她能动手的」: music on Spotify and the small things she may do on the Mac ----------
+
+    const actionsOn = process.platform === "darwin" || host.fakeWeb;
+    const fakeMac = host.fakeWeb ? fakeHands() : null;
+    const UA = "PhrolovaCompanion/0.3 (personal desktop companion app)";
+    const library = new MusicLibrary(join(host.memoryDir, "听过的歌.json"), undefined, (m) => console.log(m));
+    const actions: ActionKeeper = new ActionKeeper({
+        settings: () => settings().actions,
+        sense: () => settings().sense,
+        hands: fakeMac?.hands ?? macHands((url) => shell.openExternal(url)),
+        find: host.fakeWeb
+            ? fakeFindSong
+            : (q) =>
+                  findSong(
+                      q,
+                      async (url) => {
+                          const res = await net.fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(10_000) });
+                          return { status: res.status, json: () => res.json() as Promise<unknown> };
+                      },
+                      (m) => console.log(m)
+                  ),
+        library,
+        statePath: join(host.userData, "actions-state.json"),
+        supported: actionsOn,
+        meeting: () => lastMeeting,
+        voiceBusy: host.busy,
+        notice: notify,
+        mark: (kind) => sense.flash(kind),
+        changed: broadcast,
+        logEvent: host.logEvent,
+        log: (m) => console.log(m),
+        ...(host.fakeWeb ? { pollMs: 50, checkMs: 50 } : {})
+    });
+
     // ---------- 「她能看到的」 ----------
 
     const sense = setupSense({
@@ -465,17 +532,19 @@ export function setupLife(host: LifeHost): LifeFeature {
         speak: host.speak,
         interrupt: host.interrupt,
         busy: host.busy,
-        mark: host.mark
+        mark: host.mark,
+        onSpotify: (t) => actions.observe(t ? { id: t.id, title: t.title, artist: t.artist, playing: t.playing, positionSec: t.positionSec, durationSec: t.durationSec } : null)
     });
 
     return {
-        context: (cue, viaPhone = false) => {
+        context: (cue, viaPhone = false, talk = null) => {
             const now = new Date();
             return [
                 ...engine.context(now),
                 ...(settings().outings.perDay > 0 || cue?.reason === "share" ? outings.context(cue, now) : []),
                 ...outings.lookUpContext(),
                 ...avatar.context(),
+                ...actions.contextLines(talk),
                 ...sense.contextLines(viaPhone)
             ];
         },
@@ -484,16 +553,19 @@ export function setupLife(host: LifeHost): LifeFeature {
         listened: () => sense.listened(),
         shotFor: (text) => sense.shotFor(text),
         addVisionCost: (usd) => sense.addVisionCost(usd),
-        onCommands: (commands) => {
+        onCommands: (commands, turnId = null) => {
             if (commands.some((c) => c.kind === "new_avatar") && avatar.request()) void avatar.pick("asked");
             for (const c of commands) if (c.kind === "look_up") lookUp(c.topic);
-            engine.onCommands(
-                commands.filter((c) => c.kind !== "new_avatar" && c.kind !== "look_up"),
+            actions.onCommands(commands, turnId);
+            const added = engine.onCommands(
+                commands.filter((c) => c.kind !== "new_avatar" && c.kind !== "look_up" && !isActionCommand(c)),
                 new Date()
             );
+            for (const r of added) void actions.syncReminder(r);
         },
         onChatEvent: (e) => {
             engine.onChatEvent(e);
+            actions.onChatEvent(e);
             sense.onChatEvent(e);
             if (e.type === "start") turnText.set(e.turnId, "");
             else if (e.type === "sentence") turnText.set(e.turnId, (turnText.get(e.turnId) ?? "") + e.display);
@@ -535,16 +607,20 @@ export function setupLife(host: LifeHost): LifeFeature {
         menuItems: () => {
             const now = new Date();
             const st = engine.status(now);
-            const focusLeft = st.focusUntil ? Math.max(1, Math.round((Date.parse(st.focusUntil) - now.getTime()) / 60_000)) : 0;
+            const leftMs = st.focusUntil ? Date.parse(st.focusUntil) - now.getTime() : 0;
+            const focusLeft = Math.max(1, Math.round(leftMs / 60_000));
+            // counting up: how long so far
+            const focusDone = st.focusTotal !== null ? Math.floor((st.focusTotal - leftMs) / 60_000) : 0;
+            const when = st.focusOpen ? `已经 ${focusDone} 分钟` : `还剩 ${focusLeft} 分钟`;
             const items: MenuItemConstructorOptions[] = [
                 {
-                    label: st.focusPausedLeft !== null ? `专注暂停中（还剩 ${focusLeft} 分钟）` : st.focusUntil ? `专注中（还剩 ${focusLeft} 分钟）` : "专注陪伴",
+                    label: st.focusPausedLeft !== null ? `专注暂停中（${when}）` : st.focusUntil ? `专注中（${when}）` : "专注陪伴",
                     submenu: st.focusUntil
                         ? [
                               st.focusPausedLeft !== null
                                   ? { label: "继续", click: () => engine.controlFocus("resume", new Date()) }
                                   : { label: "暂停", click: () => engine.controlFocus("pause", new Date()) },
-                              { label: "加 5 分钟", click: () => engine.controlFocus("extend", new Date(), 5) },
+                              ...(st.focusOpen ? [] : [{ label: "加 5 分钟", click: () => engine.controlFocus("extend", new Date(), 5) }]),
                               { label: "结束专注", click: () => engine.endFocus() }
                           ]
                         : [25, 50, 90].map((m) => ({ label: `专注 ${m} 分钟`, click: () => engine.startFocus(m, new Date()) }))
@@ -564,6 +640,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         test: {
             dim: (level) => applyDim(level),
             settle: async () => {
+                await actions.settle();
                 await outings.current;
                 await outings.currentLookUp;
                 await avatar.current;

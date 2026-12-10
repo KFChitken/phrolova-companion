@@ -2,7 +2,8 @@
 // keeps notes, and may tell you about one of them.
 //
 // One outing is two calls:
-//   1. browse: Claude with Anthropic's web search and page reading. It sees her hobbies, the titles she read lately
+//   1. browse: the model with web search and page reading (Anthropic's servers do both on Claude; on 阿里云百炼 the app
+//      searches through 百炼 and reads the pages itself, see chat/bailian.ts). It sees her hobbies, the titles she read lately
 //      and (only if you wrote any) what you allow her to look out for on your behalf; nothing else about you, no
 //      chat, no diary. It can only search and read, and it hands back fixed-format notes through a tool. Links are
 //      kept only if a search or read actually returned them.
@@ -39,7 +40,7 @@ const RETRY_MS = 60 * MIN;
 export const MAX_SEARCHES = 6;
 export const MAX_FETCHES = 4;
 const MAX_PAGE_TOKENS = 5000;
-/** Web search costs this much per search, on top of tokens */
+/** Web search costs this much per search, on top of tokens (Claude and 百炼's international site alike) */
 export const SEARCH_USD = 0.01;
 /** Notes kept from one outing */
 const MAX_ITEMS = 5;
@@ -57,7 +58,7 @@ const LOOKUP_ESTIMATE_USD = 0.2;
 const LOOKUP_LINK_MS = 30 * MIN;
 
 /**
- * Sites she never visits: adult, gambling, piracy. Anthropic's search has its own safety filtering; this list
+ * Sites she never visits: adult, gambling, piracy. The search services have their own safety filtering; this list
  * and the instructions are a second fence. Bare domains (subdomains are included).
  */
 export const BLOCKED_DOMAINS = [
@@ -151,7 +152,7 @@ export function dueSlot(
 
 /** What an outing is likely to cost at most, by model (to decide whether there is room for one today) */
 export function outingEstimate(model: OutingSettings["model"]): number {
-    return model === "claude-haiku-5-5" ? 0.12 : 0.45;
+    return { "claude-haiku-5-5": 0.12, "claude-sonnet-5-5": 0.45, "qwen3.7-plus": 0.15, "qwen3.7-flash": 0.1 }[model];
 }
 
 // ---------- the browse call ----------
@@ -831,7 +832,7 @@ export class Outings {
     }
 }
 
-/** What the browse call cost: tokens at the model's price, plus each search */
-export function browseCost(model: OutingSettings["model"], spent: { usage: TokenUsage; searches: number }): number {
-    return costOf(model, spent.usage) + spent.searches * SEARCH_USD;
+/** What the browse call cost: tokens at the model's price, plus each search (and on 百炼 the small model behind it) */
+export function browseCost(model: OutingSettings["model"], spent: { usage: TokenUsage; searches: number; extraUsd?: number }): number {
+    return costOf(model, spent.usage) + spent.searches * SEARCH_USD + (spent.extraUsd ?? 0);
 }

@@ -5,13 +5,14 @@ import type {
     BubbleState,
     ChatContext,
     ChatEvent,
-    ChatSettings,
+    ChatSettingsPatch,
     ChatSource,
     ChatStatus,
     HeadAnchor,
     InterruptReason,
     LogEntry,
     Playback,
+    ProviderId,
     SendMeta
 } from "../shared/chat";
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
@@ -75,10 +76,11 @@ const chat = {
     onStatus: (cb: (s: ChatStatus) => void): void => {
         ipcRenderer.on("chat:status", (_e, s: ChatStatus) => cb(s));
     },
-    setSettings: (patch: Partial<ChatSettings>): Promise<ChatStatus> => ipcRenderer.invoke("chat:set-settings", patch),
+    setSettings: (patch: ChatSettingsPatch): Promise<ChatStatus> => ipcRenderer.invoke("chat:set-settings", patch),
     /** Checks the key with Claude (free) and saves it encrypted */
-    setKey: (key: string): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke("chat:set-key", key),
-    clearKey: (): Promise<ChatStatus> => ipcRenderer.invoke("chat:clear-key"),
+    /** Saves a key for Claude (default) or 阿里云百炼, after checking it with the smallest call there is */
+    setKey: (key: string, provider: ProviderId = "claude"): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke("chat:set-key", key, provider),
+    clearKey: (provider: ProviderId = "claude"): Promise<ChatStatus> => ipcRenderer.invoke("chat:clear-key", provider),
     historyDays: (): Promise<string[]> => ipcRenderer.invoke("chat:history-days"),
     historyDay: (day: string): Promise<LogEntry[]> => ipcRenderer.invoke("chat:history-day", day),
     openMemory: (): void => ipcRenderer.send("chat:open-memory"),
@@ -95,13 +97,19 @@ const life = {
         return () => ipcRenderer.off("life:status", listener);
     },
     setSettings: (
-        patch: Partial<Omit<LifeSettings, "bedtime" | "outings">> & { bedtime?: Partial<LifeSettings["bedtime"]>; outings?: Partial<LifeSettings["outings"]> }
+        patch: Partial<Omit<LifeSettings, "bedtime" | "outings" | "actions">> & {
+            bedtime?: Partial<LifeSettings["bedtime"]>;
+            outings?: Partial<LifeSettings["outings"]>;
+            actions?: Partial<LifeSettings["actions"]>;
+        }
     ): Promise<LifeStatus> => ipcRenderer.invoke("life:set-settings", patch),
+    /** Forget 「我们听过的歌」 */
+    clearSongs: (): Promise<LifeStatus> => ipcRenderer.invoke("life:clear-songs"),
     /** "再给我 15 分钟": false when no snoozes are left */
     snooze: (): Promise<boolean> => ipcRenderer.invoke("life:snooze"),
     skipTonight: (skip: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:skip-tonight", skip),
-    /** Start focus time for this many minutes; 0 ends it */
-    focus: (minutes: number): Promise<LifeStatus> => ipcRenderer.invoke("life:focus", minutes),
+    /** Start focus time for this many minutes (a fraction = seconds), or counting up (`open`); 0 ends it */
+    focus: (minutes: number, open?: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:focus", minutes, open === true),
     /** The focus time that runs: pause, go on, start the round again, or add minutes (extend) */
     focusControl: (action: "pause" | "resume" | "restart" | "extend", minutes?: number): Promise<LifeStatus> =>
         ipcRenderer.invoke("life:focus-control", action, minutes),
@@ -127,7 +135,9 @@ const life = {
     /** Open 我的爱好.md, the 她看到的 folder or the 头像 folder */
     open: (what: "hobbies" | "seen" | "avatars"): void => ipcRenderer.send("life:open", what),
     /** Tests (fake chat only): what her next outing "finds", and her thoughts on it */
-    testOuting: (script: { browse?: unknown[]; json?: unknown[] }): Promise<boolean> => ipcRenderer.invoke("life:test-outing", script)
+    testOuting: (script: { browse?: unknown[]; json?: unknown[] }): Promise<boolean> => ipcRenderer.invoke("life:test-outing", script),
+    /** Tests (fake Mac only): what her hands were asked to do; a patch sets up the fake Spotify first */
+    testHands: (patch?: Record<string, unknown>): Promise<{ calls: string[]; spotify: unknown; systemVolume: number } | null> => ipcRenderer.invoke("life:test-hands", patch)
 };
 
 /** 「她能看到的」: what she may see of what you are doing on the Mac */

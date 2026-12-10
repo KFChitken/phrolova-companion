@@ -36,6 +36,8 @@ export interface HomeSettings {
     studySounds: StudySoundLevels;
     /** Folder with music to play quietly in the study; null = none */
     studyMusicFolder: string | null;
+    /** Folder with sounds of your own for the study (a fire, wind, a café…): each loops, as loud as you set it */
+    studySoundFolder: string | null;
 }
 
 export interface CornerBounds {
@@ -52,9 +54,14 @@ export interface StudySoundLevels {
     music: number;
     /** Your music plays (when there is a folder) */
     musicOn: boolean;
+    /**
+     * Each sound on its own, 0..1: "room:<id>" one of the room's (left out = as loud as the time of day has it),
+     * "mine:<file name>" one of your own sounds (left out = not playing)
+     */
+    mix: Record<string, number>;
 }
 
-export const DEFAULT_STUDY_SOUNDS: StudySoundLevels = { on: true, room: 0.6, her: 0.7, music: 0.35, musicOn: true };
+export const DEFAULT_STUDY_SOUNDS: StudySoundLevels = { on: true, room: 0.6, her: 0.7, music: 0.35, musicOn: true, mix: {} };
 
 export const DEFAULT_HOME: HomeSettings = {
     rooms: [],
@@ -69,7 +76,8 @@ export const DEFAULT_HOME: HomeSettings = {
     studyCorner: true,
     studyCornerBounds: null,
     studySounds: DEFAULT_STUDY_SOUNDS,
-    studyMusicFolder: null
+    studyMusicFolder: null,
+    studySoundFolder: null
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -105,7 +113,8 @@ export function normalizeHome(raw: unknown): HomeSettings {
         studyCorner: r["studyCorner"] !== false,
         studyCornerBounds: cornerBounds(r["studyCornerBounds"]),
         studySounds: soundLevels(r["studySounds"]),
-        studyMusicFolder: str(r["studyMusicFolder"])
+        studyMusicFolder: str(r["studyMusicFolder"]),
+        studySoundFolder: str(r["studySoundFolder"])
     };
 }
 
@@ -126,8 +135,18 @@ function soundLevels(v: unknown): StudySoundLevels {
         room: num(r["room"], d.room, 0, 1),
         her: num(r["her"], d.her, 0, 1),
         music: num(r["music"], d.music, 0, 1),
-        musicOn: r["musicOn"] !== false
+        musicOn: r["musicOn"] !== false,
+        mix: mixLevels(r["mix"])
     };
+}
+
+function mixLevels(v: unknown): Record<string, number> {
+    const out: Record<string, number> = {};
+    if (!isObj(v)) return out;
+    for (const [k, x] of Object.entries(v).slice(0, 300)) {
+        if (/^(room|mine):./.test(k) && typeof x === "number" && Number.isFinite(x)) out[k] = Math.max(0, Math.min(1, x));
+    }
+    return out;
 }
 
 /** The corner window: 4:3, from small to about a quarter of a laptop screen */
@@ -140,6 +159,27 @@ export const ROOM_FILE = /\.(pmx|glb|gltf)$/i;
 /** A study (书房): a room rendered ahead of time in Blender, described by tools/blender/study_export.py */
 export const STUDY_FILE = /\.study\.json$/i;
 export const MUSIC_FILE = /\.(mp3|m4a|aac|wav|ogg|flac)$/i;
+
+/** Better copies first, when a folder holds the same piece twice (a soundtrack's mp3 and flac folders) */
+const AUDIO_RANK = ["flac", "wav", "m4a", "aac", "ogg", "mp3"];
+
+/** Audio files found in a folder (and the folders in it): one of each piece, the best copy, in name order */
+export function pickAudio(paths: string[]): string[] {
+    const best = new Map<string, string>();
+    const rank = (p: string): number => AUDIO_RANK.indexOf(p.split(".").pop()!.toLowerCase());
+    for (const p of paths) {
+        if (!MUSIC_FILE.test(p)) continue;
+        const key = audioName(p).toLowerCase();
+        const had = best.get(key);
+        if (!had || rank(p) < rank(had)) best.set(key, p);
+    }
+    return [...best.values()].sort((a, b) => audioName(a).localeCompare(audioName(b), "zh-Hans-CN", { numeric: true }));
+}
+
+/** "01 Petrichor" from ".../flac/01 Petrichor.flac" */
+export function audioName(path: string): string {
+    return (path.split(/[\\/]/).pop() ?? path).replace(/\.[^.]+$/, "");
+}
 
 /** Music for the violin is named so; everything else in the music folder is piano music */
 const VIOLIN_MUSIC = /小提琴|violin|viola|fiddle|ヴァイオリン|バイオリン/i;

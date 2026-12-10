@@ -13,9 +13,21 @@ const FOCUS_END_WAIT_MS = 10 * MIN;
 export interface Focus {
     startedAt: number;
     until: number;
+    /** How long it is, to the second (minutes with a fraction); counting up: the most it can run */
     minutes: number;
     /** Paused at (ms): the time left stays as it was until it goes on */
     pausedAt?: number | null;
+    /** Counting up: no set length, you end it when you are done (it stops itself after MAX_FOCUS_MINUTES) */
+    open?: boolean;
+}
+
+/** The longest focus time, and how long one counting up can run */
+export const MAX_FOCUS_MINUTES = 240;
+
+/** How long a focus has run so far (ms), pauses left out */
+export function focusedMs(f: Focus, now: number): number {
+    const left = Math.max(0, f.until - (f.pausedAt ?? now));
+    return Math.max(0, f.minutes * MIN - left);
 }
 
 /** What you can do with focus time while it runs */
@@ -89,7 +101,7 @@ export class BreakPlanner {
                 return true;
             case "extend": {
                 const m = Math.max(1, Math.min(60, Math.round(minutes)));
-                if (f.minutes + m > 240) return false;
+                if (f.open || f.minutes + m > MAX_FOCUS_MINUTES) return false;
                 f.until += m * MIN;
                 f.minutes += m;
                 return true;
@@ -97,10 +109,11 @@ export class BreakPlanner {
         }
     }
 
-    startFocus(minutes: number, now: Date): Focus {
-        minutes = Math.max(5, Math.min(240, Math.round(minutes)));
+    /** For this many minutes (to the second), or counting up (`open`) */
+    startFocus(minutes: number, now: Date, open = false): Focus {
+        minutes = open ? MAX_FOCUS_MINUTES : Math.max(1, Math.min(MAX_FOCUS_MINUTES, Math.round(minutes * 60) / 60));
         const t = now.getTime();
-        this.state.focus = { startedAt: t, until: t + minutes * MIN, minutes };
+        this.state.focus = open ? { startedAt: t, until: t + minutes * MIN, minutes, open: true } : { startedAt: t, until: t + minutes * MIN, minutes };
         this.state.focusEnded = null;
         return this.state.focus;
     }

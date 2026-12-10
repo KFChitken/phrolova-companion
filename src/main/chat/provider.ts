@@ -1,5 +1,5 @@
-// The only place that talks to a model. ChatCore depends on the ChatProvider interface, so another
-// provider (or the fake one used by tests and screenshots) can be swapped in.
+// Talking to Claude. ChatCore depends on the ChatProvider interface, so another provider (阿里云百炼, see bailian.ts,
+// or the fake one used by tests and screenshots) can be swapped in.
 import Anthropic, {
     APIConnectionError,
     APIError,
@@ -10,7 +10,7 @@ import Anthropic, {
     RateLimitError
 } from "@anthropic-ai/sdk";
 
-import type { ModelId } from "../../shared/chat";
+import { type JudgeModelId, type ModelId, providerOf } from "../../shared/chat";
 import type { SystemBlock } from "./prompt";
 import type { TokenUsage } from "./usage";
 
@@ -64,11 +64,13 @@ export interface JsonRequest {
     schema: Record<string, unknown>;
     /** Stops the request (quitting while memory is being reorganised); the tokens used so far come with the error */
     signal?: AbortSignal;
+    /** Slow, careful work (reorganising memory): models whose thinking can be switched off think for this one */
+    deep?: boolean;
 }
 
 /** A quick decision by a small model, as her: a short JSON answer, little thinking */
 export interface DecideRequest {
-    model: "claude-haiku-5-5" | "claude-sonnet-5-5";
+    model: Exclude<JudgeModelId, "off">;
     system: SystemBlock[];
     messages: JsonMessage[];
     schema: Record<string, unknown>;
@@ -79,6 +81,8 @@ export interface BrowseSpend {
     usage: TokenUsage;
     searches: number;
     fetches: number;
+    /** Money spent on the side, beyond the browsing model's tokens and the searches (the model behind a 百炼 search) */
+    extraUsd?: number;
 }
 
 /** One outing on the web: search and read pages, then hand back notes through the `submit` tool */
@@ -138,24 +142,24 @@ export interface ChatProvider {
     json<T>(req: JsonRequest): Promise<{ value: T; usage: TokenUsage }>;
     /** A short JSON answer from a small model, quickly (whether she wants to speak first) */
     decide<T>(req: DecideRequest): Promise<{ value: T; usage: TokenUsage }>;
-    /** An outing on the web (web search + reading pages, both run by Anthropic's servers) */
+    /** An outing on the web: search and read pages (run by Anthropic's servers on Claude, by the app on 百炼) */
     browse(req: BrowseRequest): Promise<BrowseResult>;
 }
 
-const EMPTY_USAGE: TokenUsage = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
+export const EMPTY_USAGE: TokenUsage = { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
 
-interface RawUsage {
+export interface RawUsage {
     input_tokens?: number | null;
     cache_creation_input_tokens?: number | null;
     cache_read_input_tokens?: number | null;
     output_tokens?: number | null;
 }
 
-function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
     return { input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output };
 }
 
-function toUsage(u: RawUsage | undefined, prev: TokenUsage = EMPTY_USAGE): TokenUsage {
+export function toUsage(u: RawUsage | undefined, prev: TokenUsage = EMPTY_USAGE): TokenUsage {
     if (!u) return prev;
     return {
         input: u.input_tokens ?? prev.input,
@@ -180,7 +184,14 @@ function modelOptions(model: ModelId): Record<string, unknown> {
         case "claude-fable-5-2":
             // Memory only: thinking is always on, so it is far too slow to start talking
             return { max_tokens: 16000, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
+        default:
+            throw new ChatError("bad_request", `${model} is not a Claude model`);
     }
+}
+
+/** Claude is only asked with Claude's models (a 百炼 model reaching here would mean the wrong provider was picked) */
+function assertClaude(model: ModelId): void {
+    if (providerOf(model) !== "claude") throw new ChatError("bad_request", `${model} is not a Claude model`);
 }
 
 /** The parts of a reply the outing loop reads (so tests can feed it plain objects) */
@@ -190,7 +201,7 @@ export interface BrowseReply {
     usage?: (RawUsage & { server_tool_use?: { web_search_requests?: number | null; web_fetch_requests?: number | null } | null }) | null;
 }
 
-const NUDGE = "（请现在调用 submit_notes 工具交回笔记，不要再搜索或读网页。没找到值得记的，就交一个空的 items 列表。）";
+export const NUDGE = "（请现在调用 submit_notes 工具交回笔记，不要再搜索或读网页。没找到值得记的，就交一个空的 items 列表。）";
 /** Requests in one outing: the first, resumes after a pause, and one reminder to hand the notes in */
 const MAX_BROWSE_REQUESTS = 5;
 
@@ -260,8 +271,8 @@ export function classifyError(err: unknown): ChatError {
     if (err instanceof APIConnectionError) return new ChatError("network", err.message);
     if (err instanceof RateLimitError) return new ChatError("busy", err.message);
     if (err instanceof BadRequestError) {
-        // Running out of credit comes back as a 400 that says so
-        return /credit|balance|billing/i.test(err.message) ? new ChatError("credit", err.message) : new ChatError("bad_request", err.message);
+        // Running out of credit comes back as a 400 that says so (百炼: "Arrearage", the account isn't in good standing)
+        return /credit|balance|billing|arrearage|overdue|good standing/i.test(err.message) ? new ChatError("credit", err.message) : new ChatError("bad_request", err.message);
     }
     if (err instanceof APIError && (err.status === 529 || (err.status ?? 0) >= 500)) return new ChatError("busy", err.message);
     if (err instanceof APIError && err.status === 402) return new ChatError("credit", err.message);
@@ -276,6 +287,7 @@ export class AnthropicProvider implements ChatProvider {
     }
 
     async stream(req: ChatRequest, onText: (text: string) => void, signal: AbortSignal): Promise<StreamResult> {
+        assertClaude(req.model);
         let usage = EMPTY_USAGE;
         try {
             const stream = this.client.beta.messages.stream(
@@ -303,6 +315,7 @@ export class AnthropicProvider implements ChatProvider {
     }
 
     async json<T>(req: JsonRequest): Promise<{ value: T; usage: TokenUsage }> {
+        assertClaude(req.model);
         let usage = EMPTY_USAGE;
         try {
             const options = modelOptions(req.model);
@@ -340,6 +353,7 @@ export class AnthropicProvider implements ChatProvider {
     }
 
     async decide<T>(req: DecideRequest): Promise<{ value: T; usage: TokenUsage }> {
+        assertClaude(req.model);
         try {
             const final = await this.client.beta.messages.create(
                 {
@@ -368,6 +382,7 @@ export class AnthropicProvider implements ChatProvider {
     }
 
     async browse(req: BrowseRequest): Promise<BrowseResult> {
+        assertClaude(req.model);
         // Dynamic filtering is off ("direct"): search and read results then come back as plain result blocks,
         // so the links in her notes can be checked against them, and max_uses holds for the whole turn.
         const web = { allowed_callers: ["direct"], blocked_domains: req.blockedDomains };

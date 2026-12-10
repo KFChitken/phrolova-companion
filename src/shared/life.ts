@@ -2,6 +2,7 @@
 // her outings on the web and the avatar and signature she picks for herself. Plain data shared by the main
 // process, the settings window and the tests.
 
+import { type ActionSettings, type ActionsStatus, DEFAULT_ACTIONS, normalizeActions } from "./actions.ts";
 import type { Emotion } from "./chat.ts";
 import { DEFAULT_SENSE, normalizeSense, type SenseSettings } from "./sense.ts";
 
@@ -53,13 +54,22 @@ export interface LifeSettings {
     avatarLocked: boolean;
     /** What she may see of what you are doing (「她能看到的」) */
     sense: SenseSettings;
+    /** What she may do on your Mac (「她能动手的」) */
+    actions: ActionSettings;
 }
 
-/** Models she can browse with (her thoughts on what she read always use the chat model) */
-export type OutingModel = "claude-sonnet-5-5" | "claude-haiku-5-5";
-export const OUTING_MODELS: { id: OutingModel; label: string; note: string }[] = [
+/** Models she can browse with on Claude (her thoughts on what she read always use the chat model) */
+export type ClaudeOutingModel = "claude-sonnet-5-5" | "claude-haiku-5-5";
+/** …and on 阿里云百炼 (kept in the chat settings, with the other 百炼 models) */
+export type BailianOutingModel = "qwen3.7-plus" | "qwen3.7-flash";
+export type OutingModel = ClaudeOutingModel | BailianOutingModel;
+export const OUTING_MODELS: { id: ClaudeOutingModel; label: string; note: string }[] = [
     { id: "claude-sonnet-5-5", label: "Sonnet 5.5（推荐）", note: "挑得细，一次约 0.25–0.45 美元" },
     { id: "claude-haiku-5-5", label: "Haiku 5.5", note: "便宜，一次约 0.07 美元，挑得粗一些" }
+];
+export const BAILIAN_OUTING_MODELS: { id: BailianOutingModel; label: string; note: string }[] = [
+    { id: "qwen3.7-plus", label: "Qwen3.7-Plus（推荐）", note: "一次约 0.05–0.1 美元（大半是搜索费）" },
+    { id: "qwen3.7-flash", label: "Qwen3.7-Flash", note: "更便宜，一次约 0.05 美元，挑得粗一些" }
 ];
 
 export interface OutingSettings {
@@ -70,6 +80,7 @@ export interface OutingSettings {
     when: "away" | "fixed";
     /** The set times ("HH:MM"), for `when: "fixed"`; the first `perDay` of them are used */
     times: string[];
+    /** On Claude (on 百炼 the chat settings' `bailian.outingModel` is used instead) */
     model: OutingModel;
     /** Outings stop for the day once they have cost this much (USD) */
     dailyCapUsd: number;
@@ -95,7 +106,8 @@ export const DEFAULT_LIFE: LifeSettings = {
     temper: "free",
     outings: { perDay: 1, when: "away", times: ["18:00", "12:00"], model: "claude-sonnet-5-5", dailyCapUsd: 0.6, forYou: "", lookUps: true },
     avatarLocked: false,
-    sense: DEFAULT_SENSE
+    sense: DEFAULT_SENSE,
+    actions: DEFAULT_ACTIONS
 };
 
 export const SIT_CHOICES = [0, 60, 90, 120];
@@ -148,7 +160,8 @@ export function normalizeLife(raw: unknown): LifeSettings {
             lookUps: o["lookUps"] !== false
         },
         avatarLocked: r["avatarLocked"] === true,
-        sense: normalizeSense(r["sense"])
+        sense: normalizeSense(r["sense"]),
+        actions: normalizeActions(r["actions"])
     };
 }
 
@@ -183,6 +196,12 @@ export interface LifeStatus {
     focusUntil: string | null;
     /** Focus time paused: how much is left (ms); null when it runs or there is none */
     focusPausedLeft: number | null;
+    /** How long the focus time is (ms; counting up: the most it can run), or null */
+    focusTotal: number | null;
+    /** The focus time counts up: no set length, you end it when you are done */
+    focusOpen: boolean;
+    /** The time you have studied (focus time, pauses left out) */
+    studied: StudyRecord;
     /** "今晚别管我" is on for tonight */
     skipTonight: boolean;
     /** Tonight's bedtime ("HH:MM") when bedtime is on */
@@ -194,6 +213,7 @@ export interface LifeStatus {
     /** Her mood right now, or null when she is just herself */
     mood: MoodView | null;
     outings: OutingStatus;
+    actions: ActionsStatus;
 }
 
 /** A mood she set for herself, as the rights page and the pet see it */
@@ -286,7 +306,25 @@ export type LifeCommand =
     /** Her mood passed (〔心情=平常〕) */
     | { kind: "mood_clear" }
     /** She goes to look something up on the web, from the chat (〔思考·去查=网上怎么说我的强度〕) */
-    | { kind: "look_up"; topic: string };
+    | { kind: "look_up"; topic: string }
+    /** Play a song (「放歌=晴天 - 周杰伦」, or a Spotify link) */
+    | { kind: "play"; what: string }
+    /** Play one of your playlists, by its mood (「歌单=安静」) */
+    | { kind: "playlist"; mood: string }
+    /** Spotify's buttons (「暂停」「继续放」「下一首」「上一首」「随机=开」「循环=关」) */
+    | { kind: "player"; op: PlayerOp }
+    /** Jump to a point in the song (「跳到=1:30」) */
+    | { kind: "seek"; sec: number }
+    /** Spotify's volume or the Mac's (「音量=40」「音量=+10」「电脑音量=30」) */
+    | { kind: "volume"; target: "spotify" | "system"; value: number; relative: boolean }
+    /** Open a web page or an app (「打开=https://…」「打开=备忘录」) */
+    | { kind: "open"; what: string }
+    /** Do Not Disturb, through your shortcut (「勿扰」「勿扰=关」) */
+    | { kind: "dnd"; on: boolean }
+    /** An event in Calendar (「日历=2026-12-10 15:00 看牙」, an hour unless it says 「，90分钟」) */
+    | { kind: "calendar"; at: string; minutes: number; text: string };
+
+export type PlayerOp = "pause" | "resume" | "next" | "previous" | "shuffle_on" | "shuffle_off" | "repeat_on" | "repeat_off";
 
 /** Words that mean her mood has passed */
 const MOOD_GONE = /^(平常|平静|正常|没事了?|消气了?|气消了|好了|无)$/;
@@ -339,7 +377,7 @@ export function prettyAt(at: string): string {
 
 /** Something she tells you outside the chat bubble. The desktop acts on the level (say = the bubble is enough,
  *  notify = a system notification too, dim / screen_off = the bedtime steps); the phone listens to the same stream */
-export type NoticeKind = "bedtime" | "reminder" | "break" | "share" | "avatar";
+export type NoticeKind = "bedtime" | "reminder" | "break" | "share" | "avatar" | "action";
 export type NoticeLevel = "say" | "notify" | "dim" | "screen_off";
 export interface LifeNotice {
     kind: NoticeKind;
@@ -350,4 +388,66 @@ export interface LifeNotice {
     turnId?: number;
     /** What clicking it opens: her rights page (to confirm a bedtime she suggested), or the snooze bar */
     action?: "rights" | "snooze";
+}
+
+// ---------- the time you study ----------
+
+/** Seconds of focus time each day ("YYYY-MM-DD", your own time zone) */
+export type StudyDays = Record<string, number>;
+
+export interface StudyRecord {
+    /** Seconds today */
+    today: number;
+    /** Seconds in the last seven days, today included */
+    week: number;
+    /** Days in a row with some focus time, up to today (or up to yesterday, when today has none yet) */
+    streak: number;
+    /** Seconds each of the last seven days, the oldest first, today last */
+    days: number[];
+}
+
+/** "2026-12-09" for a date, in your own time zone */
+export function dayKey(d: Date): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The days kept: about a year and a month */
+const KEEP_DAYS = 400;
+
+/** Add focus time to a day (the record keeps the last KEEP_DAYS days) */
+export function addStudied(days: StudyDays, at: Date, seconds: number): StudyDays {
+    if (!(seconds > 0)) return days;
+    const key = dayKey(at);
+    const out: StudyDays = { ...days, [key]: Math.round((days[key] ?? 0) + seconds) };
+    const keys = Object.keys(out).sort();
+    for (const k of keys.slice(0, Math.max(0, keys.length - KEEP_DAYS))) delete out[k];
+    return out;
+}
+
+export function studyRecord(days: StudyDays, now: Date): StudyRecord {
+    const back = (n: number): Date => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n, 12);
+    const week = Array.from({ length: 7 }, (_, i) => days[dayKey(back(6 - i))] ?? 0);
+    let streak = 0;
+    // today not studied yet does not break the streak
+    for (let i = (days[dayKey(now)] ?? 0) > 0 ? 0 : 1; i < KEEP_DAYS && (days[dayKey(back(i))] ?? 0) > 0; i++) streak++;
+    return { today: week[6]!, week: week.reduce((a, b) => a + b, 0), streak, days: week };
+}
+
+export const EMPTY_STUDY_RECORD: StudyRecord = { today: 0, week: 0, streak: 0, days: [0, 0, 0, 0, 0, 0, 0] };
+
+/** "25 分钟", "1 小时 5 分钟", "25 分 30 秒", "1 小时 5 分 30 秒" (from minutes with a fraction) */
+export function durationText(minutes: number): string {
+    const total = Math.max(0, Math.round(minutes * 60));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (s) return h ? `${h} 小时 ${m} 分 ${s} 秒` : m ? `${m} 分 ${s} 秒` : `${s} 秒`;
+    if (h) return m ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
+    return `${m} 分钟`;
+}
+
+/** "1 小时 20 分钟", "45 分钟", "不到 1 分钟" (from seconds, to the minute: for what you studied) */
+export function studiedText(seconds: number): string {
+    const m = Math.floor(seconds / 60);
+    return m < 1 ? "不到 1 分钟" : durationText(m);
 }

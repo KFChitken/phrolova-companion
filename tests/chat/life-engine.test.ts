@@ -206,6 +206,37 @@ describe("focus and getting up, through her", () => {
         expect(mute.notices).toEqual([]);
     });
 
+    it("focus to the second, or counting up; what you studied goes into the record, and survives a restart", () => {
+        const dir = mkdtempSync(join(tmpdir(), "phrolova-life-studied-"));
+        const t = setup({ files: dir });
+        // 25 minutes 30 seconds, run in full
+        t.engine.startFocus(25.5, new Date("2026-12-07T10:00:00"));
+        expect(t.events).toEqual(["对方开始专注 25 分 30 秒，你陪着，不打扰。"]);
+        expect(t.engine.status(new Date("2026-12-07T10:00:00")).focusTotal).toBe(25.5 * 60_000);
+        t.tick("2026-12-07T10:25:30");
+        expect(t.events[1]).toBe("对方专注满了 25 分 30 秒。");
+        expect(t.engine.status(new Date("2026-12-07T10:26:00")).studied.today).toBe(1530);
+        // counting up: no set length, ended by hand, the pause left out
+        t.engine.startFocus(0, new Date("2026-12-07T11:00:00"), true);
+        expect(t.events[2]).toBe("对方开始专注（不定时，学完自己结束），你陪着，不打扰。");
+        const st = t.engine.status(new Date("2026-12-07T11:00:00"));
+        expect([st.focusOpen, st.focusTotal]).toEqual([true, 240 * 60_000]);
+        t.engine.controlFocus("pause", new Date("2026-12-07T11:30:00"));
+        t.engine.controlFocus("resume", new Date("2026-12-07T11:40:00"));
+        // nothing to add to a focus that counts up
+        t.engine.controlFocus("extend", new Date("2026-12-07T11:41:00"), 5);
+        expect(t.engine.status(new Date("2026-12-07T11:41:00")).focusTotal).toBe(240 * 60_000);
+        expect(t.engine.context(new Date("2026-12-07T11:50:00"))).toContain("对方正在专注做事（不定时，已经 40 分钟）。对方不找你时，不要打扰。");
+        t.engine.endFocus(new Date("2026-12-07T12:15:00"));
+        expect(t.events[3]).toBe("对方结束了专注，一共专注了 1 小时 5 分钟。");
+        // ended early: only the time it ran
+        t.engine.startFocus(50, new Date("2026-12-08T09:00:00"));
+        t.engine.endFocus(new Date("2026-12-08T09:20:00"));
+        expect(t.events[5]).toBe("对方提前结束了专注：原定 50 分钟，专注了 20 分钟。");
+        const after = setup({ files: dir }).engine.status(new Date("2026-12-08T10:00:00")).studied;
+        expect(after).toEqual({ today: 1200, week: 1530 + 3900 + 1200, streak: 2, days: [0, 0, 0, 0, 0, 1530 + 3900, 1200] });
+    });
+
     it("remembers focus time, tonight and her promises across a restart", () => {
         const dir = mkdtempSync(join(tmpdir(), "phrolova-life-restart-"));
         const a = setup({ files: dir, bedtime: { enabled: true } });

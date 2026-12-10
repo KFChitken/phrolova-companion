@@ -10,8 +10,8 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { CompanionApi } from "../../../preload/index";
 import { armPoseFor, chestFor, partChoiceFor } from "../../../shared/config";
 import type { Action, Emotion } from "../../../shared/chat";
-import type { LifeStatus } from "../../../shared/life";
-import { actionAllowed, METERS_TO_MMD, type HomeSettings, type StudySoundLevels } from "../../../shared/home";
+import { EMPTY_STUDY_RECORD, type LifeStatus, type StudyRecord, studiedText } from "../../../shared/life";
+import { actionAllowed, audioName, METERS_TO_MMD, type HomeSettings, type StudySoundLevels } from "../../../shared/home";
 import {
     activityInfo,
     activitySeconds,
@@ -23,6 +23,7 @@ import {
     type DeskActivity,
     IDLE_CLOCK,
     isBedActivity,
+    lengthText,
     pickActivity,
     type RoomActivity,
     type Spot,
@@ -55,6 +56,7 @@ import { attachProps, findProps, makePen, prepareProp, type Prop } from "./props
 import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
 import { isMirror, setupMirrors } from "./mirror";
 import { createSoundscape } from "./sounds";
+import { makeWheel } from "./wheel";
 
 declare global {
     interface Window {
@@ -81,6 +83,8 @@ const POKE_FOCUS = ["嘘……专心。", "……先做完这一段。", "我在
 const FOCUS_START = ["嗯，开始吧。我也写我的。", "好，我陪着你。", "那就安静一会儿。"];
 const FOCUS_END = ["时间到了。休息一下吧。", "辛苦了。起来走走，喝口水。", "……到点了。歇一会儿。"];
 const FOCUS_STOP = ["不学了？也好。", "嗯，先到这里。"];
+/** You ended a focus that counted up: done, not given up */
+const OPEN_DONE = ["学完了？辛苦了。", "嗯，今天就到这里。歇一歇吧。", "辛苦了。……我也写得差不多了。"];
 const BREAK_END = ["休息够了吗？……那继续吧。", "该回来了。"];
 const LEAVE_LINES = ["去吧。我在这儿。", "灯不关了，等你回来。"];
 // in bed: waiting up for you, poked, woken
@@ -539,6 +543,13 @@ async function boot(): Promise<void> {
     // ---------- studying together ----------
     let focusUntil: number | null = null;
     let pausedLeft: number | null = null;
+    /** The focus time's whole length (ms; counting up: the most it can run) */
+    let focusTotal: number | null = null;
+    let focusOpen = false;
+    let runningOpen = false;
+    let studied: StudyRecord = EMPTY_STUDY_RECORD;
+    /** Draws what you have studied in the picker (set up with the picker, below) */
+    let showRecord = (): void => undefined;
     const timer = $("timer");
     const timerPause = $<HTMLButtonElement>("timer-pause");
     const timerLabel = $("timer-label");
@@ -548,21 +559,32 @@ async function boot(): Promise<void> {
     const miniTime = $("mini-time");
     const onClock = (event: ClockEvent): void => {
         if (!event) return;
+        // a bell from the study you are in or studying in (not from the corner window too)
+        const ring = prefs.bells && !mini && (present || staying);
         if (event === "focus-start") {
             speak(pick(FOCUS_START));
+            if (ring) sound.bell("start");
             // she gets on with her own work (asleep she sleeps on)
             if (spot === "bed") {
                 if (doing !== "sleep") bed!.wrapUp();
             } else if (poser.activity !== "write" && poser.activity !== "read") poser.wrapUp();
         } else if (event === "focus-end") {
             speak(pick(FOCUS_END));
+            if (ring) sound.bell("end");
             if (spot === "desk") poser.wrapUp();
-        } else if (event === "focus-stopped") speak(pick(FOCUS_STOP));
-        else if (event === "break-end") speak(pick(BREAK_END));
+        } else if (event === "focus-stopped") speak(pick(runningOpen ? OPEN_DONE : FOCUS_STOP));
+        else if (event === "break-end") {
+            speak(pick(BREAK_END));
+            if (ring) sound.bell("break-end");
+        }
+        // what you have studied today, once a focus is over
+        if ((event === "focus-end" || event === "focus-stopped") && present && !mini) {
+            window.setTimeout(() => void api.life.status().then((st) => st.studied.today >= 60 && toast(`今天一起学了 ${studiedText(st.studied.today)}`, 3200)), 1500);
+        }
         updateContext();
     };
     const tickClock = (): void => {
-        const next = stepClock(clock, focusUntil, Date.now(), prefs.breakMinutes, pausedLeft);
+        const next = stepClock(clock, focusUntil, Date.now(), prefs.breakSeconds / 60, pausedLeft);
         clock = next.clock;
         onClock(next.event);
         const now = Date.now();
@@ -574,9 +596,12 @@ async function boot(): Promise<void> {
         timerPause.hidden = clock.mode !== "focus";
         timerPause.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
         timerPause.title = paused ? "继续" : "暂停";
+        // counting up: how long so far; otherwise how long is left
+        const focusText = (): string =>
+            focusOpen && focusTotal !== null ? clockText(focusTotal - (clock.focusUntil! - now), true) : clockText(clock.focusUntil! - now);
         if (clock.mode === "focus" && clock.focusUntil) {
-            timerLabel.textContent = paused ? "暂停" : "专注";
-            timerTime.textContent = clockText(clock.focusUntil - now);
+            timerLabel.textContent = paused ? "暂停" : focusOpen ? "正计时" : "专注";
+            timerTime.textContent = focusText();
             timerBtn.textContent = "结束";
         } else if (clock.mode === "break" && clock.breakUntil) {
             timerLabel.textContent = "休息";
@@ -584,17 +609,20 @@ async function boot(): Promise<void> {
             timerBtn.textContent = "再来一轮";
         } else {
             timerLabel.textContent = "一起学习";
-            timerTime.textContent = `${prefs.focusMinutes} 分钟`;
+            timerTime.textContent = prefs.countUp ? "正计时" : lengthText(prefs.focusSeconds);
             timerBtn.textContent = "开始";
         }
         if (mini) {
             const until = clock.mode === "focus" ? clock.focusUntil : clock.mode === "break" ? clock.breakUntil : null;
             miniTime.classList.toggle("break", clock.mode === "break");
             miniTime.classList.toggle("paused", paused);
-            miniTime.innerHTML = until ? `<span class="label">${paused ? "暂停" : clock.mode === "focus" ? "专注" : "休息"}</span>${clockText(until - now)}` : "";
+            const label = paused ? "暂停" : clock.mode === "focus" ? (focusOpen ? "正计时" : "专注") : "休息";
+            miniTime.innerHTML = until ? `<span class="label">${label}</span>${clock.mode === "focus" ? focusText() : clockText(until - now)}` : "";
             miniPause.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
             miniPause.title = paused ? "继续" : "暂停";
             for (const b of [miniPause, miniRestart, miniMore]) b.hidden = clock.mode !== "focus";
+            // counting up has no set length to add to
+            if (focusOpen) miniMore.hidden = true;
         }
     };
     const miniPause = $<HTMLButtonElement>("mini-pause");
@@ -603,7 +631,13 @@ async function boot(): Promise<void> {
     const applyLife = (st: LifeStatus): void => {
         focusUntil = st.focusUntil ? Date.parse(st.focusUntil) : null;
         pausedLeft = st.focusPausedLeft;
+        focusTotal = st.focusTotal ?? null;
+        focusOpen = !!st.focusOpen;
+        // the kind of the focus that ran, for when it is over
+        if (st.focusUntil) runningOpen = focusOpen;
+        studied = st.studied ?? EMPTY_STUDY_RECORD;
         tickClock();
+        if ($("timer-pick").classList.contains("show")) showRecord();
     };
     api.life.onStatus(applyLife);
     void api.life.status().then(applyLife);
@@ -619,7 +653,8 @@ async function boot(): Promise<void> {
     const toggleFocus = (): void => {
         noteInput();
         if (clock.mode === "focus") void api.life.focus(0);
-        else void api.life.focus(prefs.focusMinutes);
+        else if (prefs.countUp) void api.life.focus(0, true);
+        else void api.life.focus(prefs.focusSeconds / 60);
     };
     timerBtn.addEventListener("click", toggleFocus);
     focusBtn.addEventListener("click", toggleFocus);
@@ -640,6 +675,8 @@ async function boot(): Promise<void> {
         if (next?.id === variant?.id) return;
         variant = next;
         sound.setVariant(next, ms);
+        // the mixer shows the new time of day's levels
+        if ($("mixer-panel").classList.contains("show")) $("mixer-panel").dispatchEvent(new Event("study:variant"));
         // her light turns over halfway through the room's fade, not with a jump after it
         window.setTimeout(relight, ms / 2);
         void showView(view, ms);
@@ -669,54 +706,128 @@ async function boot(): Promise<void> {
         savePrefs({ film: filmBox.checked });
         film.setOn(filmBox.checked);
     });
-    const numberBox = (id: string, key: "focusMinutes" | "breakMinutes"): void => {
-        const input = $<HTMLInputElement>(id);
-        input.value = String(prefs[key]);
-        input.addEventListener("change", () => {
-            const v = Math.round(Number(input.value));
-            if (Number.isFinite(v)) savePrefs({ [key]: v } as Partial<StudyPrefs>);
-            input.value = String(prefs[key]);
-            tickClock();
-        });
-    };
-    numberBox("set-focus", "focusMinutes");
-    numberBox("set-break", "breakMinutes");
-
     // ---------- how long: click the time on the timer ----------
+    // counting down (hours, minutes, seconds on wheels, or one of the usual lengths) or counting up; the break; a
+    // bell; and what you have studied
     const timerPick = $("timer-pick");
-    const pickRow = (key: "focusMinutes" | "breakMinutes", presets: number[], inputId: string, settingsId: string, label: (m: number) => string): (() => void) => {
-        const box = $(key === "focusMinutes" ? "pick-focus-presets" : "pick-break-presets");
-        const input = $<HTMLInputElement>(inputId);
-        const set = (v: number): void => {
-            if (Number.isFinite(v)) savePrefs({ [key]: Math.round(v) } as Partial<StudyPrefs>);
-            show();
-            $<HTMLInputElement>(settingsId).value = String(prefs[key]);
-            tickClock();
-        };
-        const buttons = presets.map((m) => {
+    const focusWheels = {
+        h: makeWheel(4, "时", () => fromWheels(), 1),
+        m: makeWheel(59, "分", () => fromWheels()),
+        s: makeWheel(59, "秒", () => fromWheels())
+    };
+    const breakWheels = {
+        m: makeWheel(60, "分", () => fromBreakWheels()),
+        s: makeWheel(59, "秒", () => fromBreakWheels())
+    };
+    $("pick-focus-wheels").append(focusWheels.h.el, focusWheels.m.el, focusWheels.s.el);
+    $("pick-break-wheels").append(breakWheels.m.el, breakWheels.s.el);
+    const setFocusLength = (seconds: number, wheels = true): void => {
+        // a minute at least, four hours at most
+        savePrefs({ focusSeconds: Math.max(60, Math.min(4 * 3600, Math.round(seconds))) });
+        showPick(wheels);
+        tickClock();
+    };
+    const setBreakLength = (seconds: number, wheels = true): void => {
+        savePrefs({ breakSeconds: Math.max(0, Math.min(3600, Math.round(seconds))) });
+        showPick(wheels);
+        tickClock();
+    };
+    function fromWheels(): void {
+        setFocusLength(focusWheels.h.get() * 3600 + focusWheels.m.get() * 60 + focusWheels.s.get(), false);
+        // past what a wheel can say (4 hours and more, or under a minute): show what it became
+        const t = prefs.focusSeconds;
+        if (focusWheels.h.get() * 3600 + focusWheels.m.get() * 60 + focusWheels.s.get() !== t) setWheels(true);
+    }
+    function fromBreakWheels(): void {
+        setBreakLength(breakWheels.m.get() * 60 + breakWheels.s.get(), false);
+        if (breakWheels.m.get() * 60 + breakWheels.s.get() !== prefs.breakSeconds) setWheels(true);
+    }
+    const setWheels = (smooth = false): void => {
+        const f = prefs.focusSeconds;
+        focusWheels.h.set(Math.floor(f / 3600), smooth);
+        focusWheels.m.set(Math.floor((f % 3600) / 60), smooth);
+        focusWheels.s.set(f % 60, smooth);
+        breakWheels.m.set(Math.floor(prefs.breakSeconds / 60), smooth);
+        breakWheels.s.set(prefs.breakSeconds % 60, smooth);
+    };
+    const presetRow = (box: string, minutes: number[], label: (m: number) => string, set: (s: number) => void, now: () => number): (() => void) => {
+        const buttons = minutes.map((m) => {
             const b = document.createElement("button");
             b.type = "button";
             b.textContent = label(m);
-            b.addEventListener("click", () => set(m));
-            box.appendChild(b);
+            b.addEventListener("click", () => set(m * 60));
+            $(box).appendChild(b);
             return { b, m };
         });
-        input.addEventListener("change", () => set(Number(input.value)));
-        const show = (): void => {
-            for (const { b, m } of buttons) b.classList.toggle("on", prefs[key] === m);
-            input.value = String(prefs[key]);
+        return () => {
+            for (const { b, m } of buttons) b.classList.toggle("on", now() === m * 60);
         };
-        return show;
     };
-    const showFocusPick = pickRow("focusMinutes", [25, 45, 50, 90], "pick-focus", "set-focus", (m) => String(m));
-    const showBreakPick = pickRow("breakMinutes", [0, 5, 10, 15], "pick-break", "set-break", (m) => (m ? String(m) : "不休息"));
+    const showFocusPresets = presetRow("pick-focus-presets", [25, 45, 50, 90], String, (v) => setFocusLength(v), () => prefs.focusSeconds);
+    const showBreakPresets = presetRow("pick-break-presets", [0, 5, 10, 15], (m) => (m ? String(m) : "不休息"), (v) => setBreakLength(v), () => prefs.breakSeconds);
+    const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("#pick-mode button"));
+    for (const b of modeButtons) {
+        b.addEventListener("click", () => {
+            savePrefs({ countUp: b.dataset["mode"] === "up" });
+            showPick(true);
+            tickClock();
+        });
+    }
+    const bellsBox = $<HTMLInputElement>("pick-bells");
+    bellsBox.addEventListener("change", () => {
+        savePrefs({ bells: bellsBox.checked });
+        // so you know what it sounds like
+        if (bellsBox.checked) sound.bell("start");
+    });
+    const recBars = $("rec-bars");
+    showRecord = (): void => {
+        const r = studied;
+        $("rec-today").textContent = shortStudied(r.today);
+        $("rec-week").textContent = shortStudied(r.week);
+        $("rec-streak").textContent = `${r.streak} 天`;
+        const most = Math.max(...r.days, 1);
+        const names = ["日", "一", "二", "三", "四", "五", "六"];
+        recBars.innerHTML = "";
+        r.days.forEach((secs, i) => {
+            const day = new Date();
+            day.setDate(day.getDate() - (6 - i));
+            const bar = document.createElement("div");
+            bar.className = `bar${secs ? "" : " empty"}${i === 6 ? " today" : ""}`;
+            bar.title = `${i === 6 ? "今天" : `${day.getMonth() + 1} 月 ${day.getDate()} 日`}：${secs ? studiedText(secs) : "没有学"}`;
+            const fill = document.createElement("i");
+            fill.style.height = `${secs ? Math.max(6, (secs / most) * 100) : 4}%`;
+            const name = document.createElement("span");
+            name.textContent = i === 6 ? "今" : names[day.getDay()]!;
+            bar.append(fill, name);
+            recBars.appendChild(bar);
+        });
+    };
+    /** "1 时 20 分" for an hour and twenty minutes, "45 分" under an hour */
+    const shortStudied = (secs: number): string => {
+        const m = Math.floor(secs / 60);
+        return m >= 60 ? `${Math.floor(m / 60)} 时${m % 60 ? ` ${m % 60} 分` : ""}` : `${m} 分`;
+    };
+    function showPick(wheels = true): void {
+        timerPick.classList.toggle("up", prefs.countUp);
+        for (const b of modeButtons) b.classList.toggle("on", (b.dataset["mode"] === "up") === prefs.countUp);
+        showFocusPresets();
+        showBreakPresets();
+        bellsBox.checked = prefs.bells;
+        if (wheels) setWheels();
+        $("set-study-length").textContent = prefs.countUp
+            ? "正计时，学完了自己点结束"
+            : `专注 ${lengthText(prefs.focusSeconds)}，之后${prefs.breakSeconds ? `休息 ${lengthText(prefs.breakSeconds)}` : "不休息"}`;
+    }
     const togglePick = (open = !timerPick.classList.contains("show")): void => {
-        if (open) {
-            showFocusPick();
-            showBreakPick();
-        }
         timerPick.classList.toggle("show", open);
+        // the wheels can only be scrolled to their values once they are on screen
+        if (open) {
+            showPick();
+            showRecord();
+            void api.life.status().then(applyLife);
+        }
     };
+    showPick(false);
     timerTime.addEventListener("click", (e) => {
         e.stopPropagation();
         noteInput();
@@ -744,10 +855,24 @@ async function boot(): Promise<void> {
     cornerBox.addEventListener("change", async () => {
         home = await api.home.setSettings({ studyCorner: cornerBox.checked });
     });
+    // the sliders' brass fill up to the knob (the track is drawn by the page's style, from --fill)
+    const paintRange = (el: HTMLInputElement): void => {
+        const min = Number(el.min || 0);
+        const max = Number(el.max || 100);
+        el.style.setProperty("--fill", `${(((Number(el.value) - min) / (max - min || 1)) * 100).toFixed(1)}%`);
+    };
+    // ---------- the mixer: the study's sounds on the whole, each of them, your own, your music ----------
+    const mixer = $("mixer-panel");
     const saveSound = async (patch: Partial<StudySoundLevels>): Promise<void> => {
         soundLevels = { ...soundLevels, ...patch };
         sound.setLevels(soundLevels);
         home = await api.home.setSettings({ studySounds: soundLevels });
+    };
+    const setMix = (key: string, v: number | null): void => {
+        const mix = { ...soundLevels.mix };
+        if (v === null) delete mix[key];
+        else mix[key] = v;
+        void saveSound({ mix });
     };
     const soundBox = $<HTMLInputElement>("set-sound");
     soundBox.checked = soundLevels.on;
@@ -765,13 +890,126 @@ async function boot(): Promise<void> {
     soundSlider("set-sound-room", "room");
     soundSlider("set-sound-her", "her");
     soundSlider("set-sound-music", "music");
+    const pct = (v: number): string => `${Math.round(v * 100)}%`;
+    const folderName = (dir: string): string => dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || dir;
+    const mixRow = (name: string, title: string): { row: HTMLElement; input: HTMLInputElement; side: HTMLElement } => {
+        const row = document.createElement("div");
+        row.className = "mix-row";
+        const label = document.createElement("span");
+        label.className = "name";
+        label.textContent = name;
+        label.title = title;
+        const input = document.createElement("input");
+        input.type = "range";
+        input.min = "0";
+        input.max = "1";
+        input.step = "0.01";
+        const side = document.createElement("span");
+        row.append(label, input, side);
+        return { row, input, side };
+    };
+    // the room's own: as loud as the time of day has it, until you move one
+    const roomRows: (() => void)[] = [];
+    for (const [id, s] of Object.entries(scene.sounds?.room ?? {})) {
+        const { row, input, side } = mixRow(s.label, s.label);
+        const auto = document.createElement("button");
+        auto.type = "button";
+        auto.className = "auto";
+        side.replaceWith(auto);
+        const show = (): void => {
+            const mine = soundLevels.mix[`room:${id}`];
+            const following = mine === undefined;
+            const v = following ? sound.autoLevel(id) : mine;
+            input.value = String(v);
+            paintRange(input);
+            row.classList.toggle("following", following);
+            row.classList.toggle("off", v <= 0);
+            // the ones you set yourself stand out
+            auto.classList.toggle("on", !following);
+            auto.textContent = following ? "跟着时段" : "一直";
+            auto.title = following ? "现在跟着时段变；点一下就一直按现在这么响" : "现在一直这么响；点一下改回跟着时段";
+        };
+        input.addEventListener("input", () => {
+            setMix(`room:${id}`, Number(input.value));
+            show();
+        });
+        auto.addEventListener("click", () => {
+            const following = soundLevels.mix[`room:${id}`] === undefined;
+            setMix(`room:${id}`, following ? sound.autoLevel(id) : null);
+            show();
+        });
+        roomRows.push(show);
+        $("mix-room").appendChild(row);
+    }
+    if (!roomRows.length) {
+        $("mix-room").textContent = "这个书房没有带声音。";
+        $("mix-room-foot").hidden = true;
+    }
+    const showRoomMix = (): void => roomRows.forEach((f) => f());
+    mixer.addEventListener("study:variant", showRoomMix);
+    $("mix-room-reset").addEventListener("click", () => {
+        const mix = Object.fromEntries(Object.entries(soundLevels.mix).filter(([k]) => !k.startsWith("room:")));
+        void saveSound({ mix });
+        showRoomMix();
+    });
+    // your own sounds: each loops as loud as you set it (not at all, to begin with)
+    const showMine = (files: string[], folder: string | null): void => {
+        const box = $("mix-mine");
+        box.innerHTML = "";
+        for (const file of files) {
+            const key = `mine:${audioName(file)}`;
+            const { row, input, side } = mixRow(audioName(file), file);
+            side.className = "v";
+            const show = (): void => {
+                const v = soundLevels.mix[key] ?? 0;
+                input.value = String(v);
+                paintRange(input);
+                side.textContent = v > 0 ? pct(v) : "不放";
+                row.classList.toggle("off", v <= 0);
+            };
+            input.addEventListener("input", () => {
+                const v = Number(input.value);
+                setMix(key, v > 0.005 ? v : null);
+                show();
+            });
+            show();
+            box.appendChild(row);
+        }
+        $("mix-mine-status").title = folder ?? "";
+        $("mix-mine-status").textContent = folder
+            ? files.length
+                ? `「${folderName(folder)}」里 ${files.length} 个声音。拉起来的会一直循环着放。`
+                : "这个文件夹里没有声音文件。"
+            : "放进一个文件夹的声音（壁炉、风、咖啡馆……），每个都能单独调大小，一直循环着放。";
+    };
+    showMine(state.mine, home.studySoundFolder);
+    sound.setMine(mini ? [] : state.mine);
+    $("set-sound-folder").addEventListener("click", async () => {
+        const folder = await api.home.pick("study-sound-folder");
+        if (!folder) return;
+        const fresh = await api.home.getStudy();
+        home = fresh?.config.home ?? home;
+        const files = fresh?.mine ?? [];
+        showMine(files, folder);
+        sound.setMine(files);
+    });
+    // your music
     const musicBox = $<HTMLInputElement>("set-music-on");
     musicBox.checked = soundLevels.musicOn;
     musicBox.addEventListener("change", () => void saveSound({ musicOn: musicBox.checked }));
     const musicStatus = (folder: string | null, count: number): void => {
-        $("set-music-status").textContent = folder ? `${folder}\n${count} 首` : "还没选音乐文件夹（mp3、m4a、wav、flac 都行）。";
+        const status = $("set-music-status");
+        status.textContent = folder ? `「${folderName(folder)}」里 ${count} 首` : "还没选音乐文件夹（mp3、m4a、wav、flac 都行，里面分了文件夹也行）。";
+        status.title = folder ?? "";
+        $<HTMLButtonElement>("music-skip").disabled = count < 2;
     };
     musicStatus(home.studyMusicFolder, state.music.length);
+    const nowPlaying = (name: string | null): void => {
+        $("music-now").textContent = name ? `♪ ${name}` : "";
+    };
+    sound.onPiece(nowPlaying);
+    nowPlaying(sound.piece);
+    $("music-skip").addEventListener("click", () => sound.skip());
     $("set-music-folder").addEventListener("click", async () => {
         const folder = await api.home.pick("study-music-folder");
         if (!folder) return;
@@ -781,24 +1019,38 @@ async function boot(): Promise<void> {
         musicStatus(folder, files.length);
         sound.setMusic(files);
     });
-    if (!scene.sounds) $("set-sound").parentElement!.append(" （这个书房没有带声音，只有音乐）");
     $("settings-note").textContent = [`${scene.name} · ${scene.views.length} 个机位 · ${scene.variants.length} 种灯光`, lights.key ? `她的主光：${lights.key}` : "", ...state.warnings].filter(Boolean).join("\n");
-    // the sliders' brass fill up to the knob (the track is drawn by the page's style, from --fill)
-    const paintRange = (el: HTMLInputElement): void => {
-        const min = Number(el.min || 0);
-        const max = Number(el.max || 100);
-        el.style.setProperty("--fill", `${(((Number(el.value) - min) / (max - min || 1)) * 100).toFixed(1)}%`);
-    };
-    panel.addEventListener("input", (e) => {
-        if (e.target instanceof HTMLInputElement && e.target.type === "range") paintRange(e.target);
-    });
+    for (const p of [panel, mixer]) {
+        p.addEventListener("input", (e) => {
+            if (e.target instanceof HTMLInputElement && e.target.type === "range") paintRange(e.target);
+        });
+    }
     const toggleSettings = (on = !panel.classList.contains("show")): void => {
-        if (on) panel.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach(paintRange);
+        if (on) {
+            toggleMixer(false);
+            panel.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach(paintRange);
+        }
         panel.classList.toggle("show", on);
         $("btn-settings").classList.toggle("on", on);
     };
+    function toggleMixer(on = !mixer.classList.contains("show")): void {
+        if (on) {
+            toggleSettings(false);
+            showRoomMix();
+            mixer.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach(paintRange);
+        }
+        mixer.classList.toggle("show", on);
+        $("btn-mixer").classList.toggle("on", on);
+    }
     $("btn-settings").addEventListener("click", () => toggleSettings());
     $("settings-close").addEventListener("click", () => toggleSettings(false));
+    $("btn-mixer").addEventListener("click", () => toggleMixer());
+    $("mixer-close").addEventListener("click", () => toggleMixer(false));
+    $("set-study-pick").addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleSettings(false);
+        togglePick(true);
+    });
 
     // ---------- buttons and keys ----------
     const viewBtn = $("btn-view");
@@ -814,6 +1066,7 @@ async function boot(): Promise<void> {
         if (leaving) return;
         leaving = true;
         toggleSettings(false);
+        toggleMixer(false);
         if (!chatUi.talking()) chatUi.say(pick(LEAVE_LINES), 1800);
         sound.setParts({ room: false, her: false }, 1400);
         window.setTimeout(() => {
@@ -832,6 +1085,7 @@ async function boot(): Promise<void> {
         if (document.activeElement === $("chat-text")) return;
         if (timerPick.classList.contains("show")) togglePick(false);
         else if (panel.classList.contains("show")) toggleSettings(false);
+        else if (mixer.classList.contains("show")) toggleMixer(false);
         else goOut();
     });
     api.home.onLeave(goOut);

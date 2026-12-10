@@ -170,6 +170,18 @@ describe("focus and getting up", () => {
         expect(new BreakPlanner().controlFocus("pause", new Date("2026-12-07T10:00:00"))).toBe(false);
     });
 
+    it("focus is set to the second, from a minute to four hours; counting up runs until it is ended", () => {
+        const b = new BreakPlanner();
+        expect(b.startFocus(25.508, new Date("2026-12-07T10:00:00")).minutes).toBeCloseTo(25.5, 6);
+        expect(b.startFocus(0.2, new Date("2026-12-07T10:00:00")).minutes).toBe(1);
+        expect(b.startFocus(999, new Date("2026-12-07T10:00:00")).minutes).toBe(240);
+        const up = b.startFocus(0, new Date("2026-12-07T10:00:00"), true);
+        expect(up).toMatchObject({ open: true, minutes: 240 });
+        expect(b.controlFocus("extend", new Date("2026-12-07T10:10:00"), 5)).toBe(false);
+        expect(tick(b, "2026-12-07T13:59:30").focusEnded).toBeNull();
+        expect(b.focusing(new Date("2026-12-07T13:59:30"))).not.toBeNull();
+    });
+
     it("ending focus by hand says nothing", () => {
         const b = new BreakPlanner();
         b.startFocus(50, new Date("2026-12-07T10:00:00"));
