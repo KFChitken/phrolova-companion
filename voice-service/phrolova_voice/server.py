@@ -15,6 +15,7 @@ the app generated when it started this process.
                           is set; emotion2 = emotion2vec+'s guess when that model is on; each null when not known)
     POST /stt/warm        someone started talking: load the recogniser now (204)
     POST /speaker/embed?rate=16000  raw PCM -> {"embedding": [192 floats], "speech": seconds} (enrolment)
+    POST /speaker/retry                 try the voiceprint model again after it failed (204)
     POST /speaker/profile {"embedding": [...] | null, "you"?, "other"?} his voiceprint, kept in memory only (204)
 
 Closing the connection cancels synthesis; the app does that to interrupt her.
@@ -124,6 +125,7 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
             "stt": stt.state if stt else "off",
             "sttError": stt.error if stt else None,
             "speaker": speaker.state if speaker else "off",
+            "speakerError": speaker.model.error if speaker and speaker.model else None,
             "voiceprint": bool(speaker and speaker.profile),
             "emotion2": emotion.state if emotion else "off",
             "emotion2Error": emotion.error if emotion else None,
@@ -144,6 +146,13 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
             speaker.set_profile(req.embedding, req.you, req.other)
         except ValueError as err:
             raise HTTPException(status_code=400, detail=str(err)) from err
+
+    @app.post("/speaker/retry", status_code=204)
+    def retry_speaker() -> None:
+        """After the voiceprint model failed to download or load: try again (no-op otherwise)"""
+        model = speaker.model if speaker else None
+        if model is not None and hasattr(model, "retry"):
+            model.retry()
 
     @app.post("/speaker/embed")
     async def embed(request: Request, rate: int = 16000):

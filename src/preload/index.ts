@@ -450,6 +450,8 @@ const api = {
         /** Recording his voiceprint: start, one sentence (16 kHz 16-bit PCM), finish (saves it) or cancel */
         enrol: (step: EnrolStep): Promise<EnrolReply> => ipcRenderer.invoke("voice:enrol", step),
         clearVoiceprint: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:voiceprint-clear"),
+        /** The voiceprint model failed to download or load: try again */
+        retryVoiceprintModel: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:voiceprint-retry"),
         /** Forget how he usually sounds (start learning again) */
         forgetHearing: (): Promise<VoiceStatus> => ipcRenderer.invoke("voice:hearing-forget"),
         /** The listening shortcut was pressed: start listening in this window */
