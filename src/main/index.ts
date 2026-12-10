@@ -645,7 +645,8 @@ function applyFit(): void {
     // room for a dance doesn't move her (an arm may go past the edge for a moment)
     let x = Math.round(footX - fit.width / 2);
     if (fit.width <= workArea.width && !idle?.extent()) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
-    pet.setBounds({ x, y: Math.round(footY - fit.height * footRatioOf(petFrame)), width: fit.width, height: fit.height });
+    // `|| 0`: never -0 (setBounds refuses it)
+    pet.setBounds({ x: x || 0, y: Math.round(footY - fit.height * footRatioOf(petFrame)) || 0, width: fit.width, height: fit.height });
 }
 
 /** The pet measured the model she wears (posed, with what is hidden left out) */
@@ -722,9 +723,12 @@ let recentFalls: number[] = [];
 
 /** Move the pet window and tell it where it is now (it replays the movement in the scene for the physics) */
 function movePet(x: number, y: number): void {
-    if (!pet) return;
-    pet.setPosition(Math.round(x), Math.round(y));
-    pet.webContents.send("pet:pos", { x: Math.round(x), y: Math.round(y) });
+    if (!pet || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    // `|| 0`: just left of 0 rounds to -0, which setPosition refuses (an uncaught error in the main process)
+    const ix = Math.round(x) || 0;
+    const iy = Math.round(y) || 0;
+    pet.setPosition(ix, iy);
+    pet.webContents.send("pet:pos", { x: ix, y: iy });
 }
 /** Same gravity as the physics in the scene (98 units/s²), converted to screen pixels */
 const gravityPx = (): number => 98 / Math.max(0.005, metrics.worldPerPx);
@@ -732,7 +736,7 @@ const footOffset = (): number => (pet ? pet.getBounds().height * metrics.footRat
 
 function displayUnderPet(): Electron.Display {
     const b = pet!.getBounds();
-    return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) });
+    return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2) || 0, y: Math.round(b.y + b.height / 2) || 0 });
 }
 
 /**
