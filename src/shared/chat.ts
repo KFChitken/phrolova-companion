@@ -65,38 +65,88 @@ export type ChatEvent =
     | { type: "end"; turnId: number; reason: EndReason }
     | { type: "error"; turnId: number; message: string; fallbackLine: string };
 
-export type ChatModelId = "claude-sonnet-5-5" | "claude-opus-5-5" | "claude-haiku-5-5";
-/** Models that can fold conversations into memory: the chat models, plus Fable (too slow to start talking) */
-export type MemoryModelId = ChatModelId | "claude-fable-5-2";
-export type ModelId = MemoryModelId;
+/**
+ * Whose models she talks with. Claude can't be used while you are in Hong Kong or mainland China (Anthropic doesn't
+ * serve those regions, through any channel): 阿里云百炼 (Alibaba Cloud Model Studio, international site, Singapore) can.
+ */
+export type ProviderId = "claude" | "bailian";
 
-export const CHAT_MODELS: { id: ChatModelId; label: string; note: string }[] = [
+export const PROVIDERS: { id: ProviderId; label: string; note: string }[] = [
+    { id: "claude", label: "Claude", note: "Anthropic 的模型。人在香港、中国大陆时不能用" },
+    { id: "bailian", label: "阿里云百炼", note: "国际站新加坡区：Qwen 聊天、看图、上网，Kimi 整理记忆。香港、大陆、美国都能用" }
+];
+
+export type ClaudeChatModelId = "claude-sonnet-5-5" | "claude-opus-5-5" | "claude-haiku-5-5";
+export type BailianChatModelId = "qwen3.7-plus" | "kimi-k3.1-pro";
+export type ChatModelId = ClaudeChatModelId | BailianChatModelId;
+/** Models that can fold conversations into memory: the chat models, plus Fable (too slow to start talking) */
+export type ClaudeMemoryModelId = ClaudeChatModelId | "claude-fable-5-2";
+export type BailianMemoryModelId = "kimi-k3.1-pro" | "qwen3.7-plus";
+export type MemoryModelId = ClaudeMemoryModelId | BailianMemoryModelId;
+/** Every model the app calls; qwen3.7-flash only works behind the scenes (deciding whether to speak, web searches) */
+export type ModelId = MemoryModelId | "qwen3.7-flash";
+
+/** Whose model this is */
+export function providerOf(model: ModelId): ProviderId {
+    return model.startsWith("claude-") ? "claude" : "bailian";
+}
+
+export const CHAT_MODELS: { id: ClaudeChatModelId; label: string; note: string }[] = [
     { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5（推荐）", note: "开口最快，中文角色扮演够好" },
     { id: "claude-opus-5-5", label: "Claude Opus 5.5", note: "更细腻，开口慢一些，费用约 2 倍" },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", note: "最便宜，角色味道弱" }
 ];
 
-export const MEMORY_MODELS: { id: MemoryModelId; label: string; note: string }[] = [
+export const BAILIAN_CHAT_MODELS: { id: BailianChatModelId; label: string; note: string }[] = [
+    { id: "qwen3.7-plus", label: "Qwen3.7-Plus（推荐）", note: "开口快，能看图，约是 Opus 的十分之一价" },
+    { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", note: "写作分最高，但每句都先想一想，开口慢，约是 Qwen 的 5 倍价" }
+];
+
+export const MEMORY_MODELS: { id: ClaudeMemoryModelId; label: string; note: string }[] = [
     { id: "claude-opus-5-5", label: "Claude Opus 5.5（推荐）", note: "Opus：细腻，整理一次约 0.1–0.2 美元。" },
     { id: "claude-fable-5-2", label: "Claude Fable 5.2", note: "Fable：推测和日记最细腻，整理一次约 0.3–0.55 美元，是 Opus 的 2–3 倍。" },
     { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", note: "Sonnet：便宜一半，推测和日记粗一些。" },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", note: "Haiku：最便宜，不推荐，记忆会很简略。" }
 ];
 
+export const BAILIAN_MEMORY_MODELS: { id: BailianMemoryModelId; label: string; note: string }[] = [
+    { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro（推荐）", note: "Kimi：写日记最细腻，整理一次约 0.05–0.1 美元。" },
+    { id: "qwen3.7-plus", label: "Qwen3.7-Plus", note: "Qwen：便宜五分之四，推测和日记粗一些。" }
+];
+
 /**
  * Before she speaks first on her own (startup, you coming back, late at night, something she noticed, 陪你看), a cheaper
  * model thinks it over as her: does she want to say anything? Only a "yes" calls the chat model. "off" = no such step.
  */
-export type JudgeModelId = "off" | "claude-haiku-5-5" | "claude-sonnet-5-5";
+export type ClaudeJudgeModelId = "off" | "claude-haiku-5-5" | "claude-sonnet-5-5";
+export type BailianJudgeModelId = "off" | "qwen3.7-flash" | "qwen3.7-plus";
+export type JudgeModelId = ClaudeJudgeModelId | BailianJudgeModelId;
 
-export const JUDGE_MODELS: { id: JudgeModelId; label: string; note: string }[] = [
+export const JUDGE_MODELS: { id: ClaudeJudgeModelId; label: string; note: string }[] = [
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5（推荐）", note: "想一次不到 1 美分。" },
     { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", note: "判断更像她，想一次约 3–5 美分。" },
     { id: "off", label: "不先想，直接用聊天模型", note: "每个时机都直接问聊天模型，她不想说也照样花钱。" }
 ];
 
+export const BAILIAN_JUDGE_MODELS: { id: BailianJudgeModelId; label: string; note: string }[] = [
+    { id: "qwen3.7-flash", label: "Qwen3.7-Flash（推荐）", note: "想一次不到 0.1 美分。" },
+    { id: "qwen3.7-plus", label: "Qwen3.7-Plus", note: "判断更像她，想一次约 0.5 美分。" },
+    { id: "off", label: "不先想，直接用聊天模型", note: "每个时机都直接问聊天模型，她不想说也照样花钱。" }
+];
+
+/** The models used while on 阿里云百炼 (the Claude ones stay as they were, for when you switch back) */
+export interface BailianModels {
+    model: BailianChatModelId;
+    memoryModel: BailianMemoryModelId;
+    judge: BailianJudgeModelId;
+    /** Her outings on the web (her thoughts on what she read use the chat model) */
+    outingModel: "qwen3.7-plus" | "qwen3.7-flash";
+}
+
+export const DEFAULT_BAILIAN_MODELS: BailianModels = { model: "qwen3.7-plus", memoryModel: "kimi-k3.1-pro", judge: "qwen3.7-flash", outingModel: "qwen3.7-plus" };
+
 export interface ChatSettings {
-    /** Model for talking */
+    /** Model for talking (on Claude; see `bailian` for the other) */
     model: ChatModelId;
     /** Model for folding conversations into memory (one call per conversation, so a slower, finer model is fine) */
     memoryModel: MemoryModelId;
@@ -104,11 +154,20 @@ export interface ChatSettings {
     proactive: boolean;
     /** Global shortcut that opens the input bar (Electron accelerator syntax) */
     hotkey: string;
-    /** Stop calling Claude for the rest of the day once this much (USD) has been spent */
+    /** Stop calling the models for the rest of the day once this much (USD) has been spent */
     dailyBudgetUsd: number;
     /** Which model first decides, as her, whether she wants to speak first (see JudgeModelId) */
     proactiveJudge: JudgeModelId;
+    /** Whose models she talks with */
+    provider: ProviderId;
+    /** You are in Hong Kong (or mainland China): Claude is never called, whatever `provider` says */
+    inHongKong: boolean;
+    /** The models used on 阿里云百炼 */
+    bailian: BailianModels;
 }
+
+/** A change to the chat settings: the 百炼 models can be changed one at a time */
+export type ChatSettingsPatch = Partial<Omit<ChatSettings, "bailian">> & { bailian?: Partial<BailianModels> };
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
     model: "claude-sonnet-5-5",
@@ -116,8 +175,47 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
     proactive: true,
     hotkey: "Alt+Space",
     dailyBudgetUsd: 5,
-    proactiveJudge: "claude-haiku-5-5"
+    proactiveJudge: "claude-haiku-5-5",
+    provider: "claude",
+    inHongKong: false,
+    bailian: { ...DEFAULT_BAILIAN_MODELS }
 };
+
+/** Whose models are used now: 阿里云百炼 whenever you are in Hong Kong */
+export function activeProvider(s: Pick<ChatSettings, "provider" | "inHongKong">): ProviderId {
+    return s.inHongKong ? "bailian" : s.provider;
+}
+
+/** Claude may be called now (things only Claude can do, like using the computer by itself, are off otherwise) */
+export function claudeAllowed(s: Pick<ChatSettings, "provider" | "inHongKong">): boolean {
+    return activeProvider(s) === "claude";
+}
+
+/**
+ * The settings as the chat uses them: `model`, `memoryModel` and `proactiveJudge` are the active provider's, and
+ * `provider` is the one actually used (so nothing downstream has to know about the Hong Kong switch)
+ */
+export function effectiveChatSettings(s: ChatSettings): ChatSettings {
+    const provider = activeProvider(s);
+    if (provider === "claude") return { ...s, provider };
+    return { ...s, provider, model: s.bailian.model, memoryModel: s.bailian.memoryModel, proactiveJudge: s.bailian.judge };
+}
+
+/** A small, cheap model of the active provider for quick notes (Haiku on Claude, Qwen3.7-Flash on 百炼) */
+export function noteModel(s: Pick<ChatSettings, "provider" | "inHongKong">): "claude-haiku-5-5" | "qwen3.7-flash" {
+    return activeProvider(s) === "claude" ? "claude-haiku-5-5" : "qwen3.7-flash";
+}
+
+/** A model's short name: "Opus 5.5", "Qwen3.7-Plus", "Kimi K3.1 Pro" */
+export function shortModelName(id: string): string {
+    const m = /^claude-(\w+)-(\d+)-(\d+)$/.exec(id);
+    if (m) return `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}.${m[3]}`;
+    const q = /^qwen([\d.]+)-(\w+)$/.exec(id);
+    if (q) return `Qwen${q[1]}-${q[2]![0]!.toUpperCase()}${q[2]!.slice(1)}`;
+    const k = /^kimi-k([\d.]+)(?:-(\w+))?$/.exec(id);
+    if (k) return `Kimi K${k[1]}${k[2] ? ` ${k[2][0]!.toUpperCase()}${k[2].slice(1)}` : ""}`;
+    return id;
+}
 
 /** One line in a day's chat log (聊天记录/YYYY-MM-DD.jsonl) */
 export interface LogEntry {
@@ -178,10 +276,22 @@ export interface SpendLine {
     tokens: { input: number; cacheWrite: number; cacheRead: number; output: number };
 }
 
+/** Whether a provider's key is there, and where it comes from */
+export interface KeyInfo {
+    has: boolean;
+    source: "saved" | "env" | null;
+}
+
 export interface ChatStatus {
+    /** The active provider has a key (or this is the test mode) */
     hasKey: boolean;
-    /** Where the key comes from */
+    /** Where the active provider's key comes from */
     keySource: "saved" | "env" | "fake" | null;
+    /** Whose models are used now (阿里云百炼 whenever 「我在香港」 is on) */
+    provider: ProviderId;
+    /** Each provider's key */
+    keys: Record<ProviderId, KeyInfo>;
+    /** As saved (the Claude models stay in `model` etc. while on 百炼; see effectiveChatSettings) */
     settings: ChatSettings;
     todayUsd: number;
     monthUsd: number;

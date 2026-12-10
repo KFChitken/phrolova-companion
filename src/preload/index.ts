@@ -5,13 +5,14 @@ import type {
     BubbleState,
     ChatContext,
     ChatEvent,
-    ChatSettings,
+    ChatSettingsPatch,
     ChatSource,
     ChatStatus,
     HeadAnchor,
     InterruptReason,
     LogEntry,
     Playback,
+    ProviderId,
     SendMeta
 } from "../shared/chat";
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
@@ -75,10 +76,11 @@ const chat = {
     onStatus: (cb: (s: ChatStatus) => void): void => {
         ipcRenderer.on("chat:status", (_e, s: ChatStatus) => cb(s));
     },
-    setSettings: (patch: Partial<ChatSettings>): Promise<ChatStatus> => ipcRenderer.invoke("chat:set-settings", patch),
+    setSettings: (patch: ChatSettingsPatch): Promise<ChatStatus> => ipcRenderer.invoke("chat:set-settings", patch),
     /** Checks the key with Claude (free) and saves it encrypted */
-    setKey: (key: string): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke("chat:set-key", key),
-    clearKey: (): Promise<ChatStatus> => ipcRenderer.invoke("chat:clear-key"),
+    /** Saves a key for Claude (default) or 阿里云百炼, after checking it with the smallest call there is */
+    setKey: (key: string, provider: ProviderId = "claude"): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke("chat:set-key", key, provider),
+    clearKey: (provider: ProviderId = "claude"): Promise<ChatStatus> => ipcRenderer.invoke("chat:clear-key", provider),
     historyDays: (): Promise<string[]> => ipcRenderer.invoke("chat:history-days"),
     historyDay: (day: string): Promise<LogEntry[]> => ipcRenderer.invoke("chat:history-day", day),
     openMemory: (): void => ipcRenderer.send("chat:open-memory"),

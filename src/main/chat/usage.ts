@@ -4,12 +4,32 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 import { type ModelId, SPEND_PURPOSES, type SpendLine, type SpendPurpose } from "../../shared/chat";
 
-/** USD per million tokens (prompts of 100K tokens or fewer, which is always the case here) */
-export const PRICES: Record<ModelId, { input: number; cacheWrite: number; cacheRead: number; output: number }> = {
+interface Price {
+    input: number;
+    cacheWrite: number;
+    cacheRead: number;
+    output: number;
+}
+
+/**
+ * USD per million tokens (prompts of 100K tokens or fewer, which is always the case here). 阿里云百炼: the international
+ * site's Singapore prices (2026-12); writing the cache costs 125% of input there and reading it 10%. Qwen3.7-Flash is
+ * dearer once a prompt passes 32K tokens: `above` holds that price.
+ */
+export const PRICES: Record<ModelId, Price & { above?: Price & { tokens: number } }> = {
     "claude-sonnet-5-5": { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
     "claude-opus-5-5": { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
     "claude-haiku-5-5": { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 },
-    "claude-fable-5-2": { input: 8, cacheWrite: 10, cacheRead: 0.2, output: 40 }
+    "claude-fable-5-2": { input: 8, cacheWrite: 10, cacheRead: 0.2, output: 40 },
+    "qwen3.7-plus": { input: 0.4, cacheWrite: 0.5, cacheRead: 0.04, output: 1.6 },
+    "qwen3.7-flash": {
+        input: 0.03,
+        cacheWrite: 0.0375,
+        cacheRead: 0.003,
+        output: 0.13,
+        above: { tokens: 32_000, input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.4 }
+    },
+    "kimi-k3.1-pro": { input: 2, cacheWrite: 2, cacheRead: 0.2, output: 10 }
 };
 
 export interface TokenUsage {
@@ -20,7 +40,9 @@ export interface TokenUsage {
 }
 
 export function costOf(model: ModelId, u: TokenUsage): number {
-    const p = PRICES[model];
+    const base = PRICES[model];
+    // usage summed over several requests counts as one big prompt here: a little high, never low
+    const p = base.above && u.input + u.cacheWrite + u.cacheRead > base.above.tokens ? base.above : base;
     return (u.input * p.input + u.cacheWrite * p.cacheWrite + u.cacheRead * p.cacheRead + u.output * p.output) / 1_000_000;
 }
 
