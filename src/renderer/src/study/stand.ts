@@ -220,7 +220,8 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         const wrist = restPos(find(side + "手首", side + "手腕"));
         const index = restPos(find(fingerBones(names, side, "人指")[0] ?? ""));
         const little = restPos(find(fingerBones(names, side, "小指")[0] ?? ""));
-        const middle = restPos(find(fingerBones(names, side, "中指")[0] ?? ""));
+        // the first joint of the middle finger clear of the wrist (a model may start its fingers at the wrist)
+        const middle = wrist ? (fingerBones(names, side, "中指").map((n) => restPos(find(n))).find((p) => !!p && Vector3.Distance(p, wrist) > 0.05 * s) ?? null) : null;
         if (!wrist || !index || !little || !middle) return null;
         const alongRaw = middle.subtract(wrist);
         const across = index.subtract(little).normalize();

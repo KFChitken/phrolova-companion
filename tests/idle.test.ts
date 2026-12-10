@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
     AUTO_BIG_MAX_SEC,
     BIG_AFTER_IDLE_SEC,
+    CLOCK_GAP_MS,
     clipForAction,
     CONDUCT,
     CONDUCT_SHORT,
@@ -247,6 +248,40 @@ test("looping gestures last 6–10 seconds; standing loops change every few minu
     const one = new IdlePlanner(idleClipsFrom(["站着/a.vmd"]), { ...DEFAULT_IDLE, big: "manual" }, 0);
     assert.equal(one.stand?.name, "a");
     assert.ok(!run(one, 0, 1800).length);
+});
+
+test("waking the Mac (the clock jumps hours ahead): she doesn't do everything that came due at once", () => {
+    const p = new IdlePlanner(clips, DEFAULT_IDLE, 0, seq(0.5));
+    run(p, 0, 300, { userIdleSec: 5 });
+    // a gesture still playing when the lid closes
+    assert.equal(p.request(byName("行礼"), 300_500, { asked: false })?.type, "play");
+    // eight hours later, with you "away" all that time: every plan of hers came due long ago
+    const wake = 300_750 + 8 * 3600_000;
+    assert.deepEqual(p.tick(env(wake, { userIdleSec: 8 * 3600 })), [{ type: "stop" }], "what she was doing is over, nothing else starts");
+    assert.equal(p.action, null);
+    let firstBig = -1;
+    let firstGesture = -1;
+    for (let ms = 250; ms <= 40 * 60_000 && firstBig < 0; ms += 250) {
+        for (const c of plays(p.tick(env(wake + ms, { userIdleSec: 8 * 3600 })))) {
+            if (c.clip.kind === "big" && firstBig < 0) firstBig = ms;
+            if (c.clip.kind === "gesture" && firstGesture < 0) firstGesture = ms;
+        }
+    }
+    assert.ok(firstBig >= PACE.normal.big[0] * 60_000, `her first big piece waits a whole pace after waking (${(firstBig / 60_000).toFixed(1)} min)`);
+    assert.ok(firstGesture >= 3000 && firstGesture <= PACE.normal.gesture[1] * 500 + 250, `a gesture comes back soon, as when she first appears (${firstGesture / 1000} s)`);
+
+    // the clock set back by hours: the same
+    const back = new IdlePlanner(clips, DEFAULT_IDLE, 10 * 3600_000, seq(0.5));
+    back.tick(env(10 * 3600_000));
+    assert.equal(plays(back.tick(env(3600_000))).length, 0);
+
+    // a pause shorter than CLOCK_GAP_MS (a slow frame, a busy moment) changes nothing: what came due happens
+    const short = new IdlePlanner(clips, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.5));
+    short.tick(env(0));
+    assert.equal(plays(short.tick(env(CLOCK_GAP_MS - 1000))).length, 1, "the gesture that came due meanwhile plays");
+    const long = new IdlePlanner(clips, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.5));
+    long.tick(env(0));
+    assert.equal(plays(long.tick(env(CLOCK_GAP_MS + 1000))).length, 0, "after a longer one it doesn't");
 });
 
 test("new motions or settings take effect without starting over", () => {

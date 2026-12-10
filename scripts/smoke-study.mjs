@@ -20,10 +20,14 @@
 //   out; the lighting follows the light of day (held here: night, then day): at night the town's lights are added
 //   over the picture, by day they go; the wind blows her hair; she points at the lighthouse; to the bench for tea:
 //   the view cuts to it and she sits; the chat knows where she is and what the sky is like
+// A washroom (washroomSmoke): a .study.json with a basin and a shower and no seat. She stands at the basin; her
+//   toothbrush comes up into her hand; she goes into the shower: nothing of her is drawn (only a blur on the frosted
+//   glass), the water runs and the room starts to steam up, the chat knows she is showering, dressed, you outside;
+//   steamed up, the misted mirror can be wiped with the mouse; her memory says it was the washroom
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { makeTestBedroom, makeTestDeck, makeTestStudy, TEST_BEDROOM, TEST_DECK, TEST_STUDY } from "./make-test-study.mjs";
+import { makeTestBedroom, makeTestDeck, makeTestStudy, makeTestWashroom, TEST_BEDROOM, TEST_DECK, TEST_STUDY, TEST_WASHROOM } from "./make-test-study.mjs";
 
 export async function studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, shots, userData }) {
     const studyPath = makeTestStudy(join(work, "study"));
@@ -671,6 +675,153 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     const closed = page.waitForEvent("close", { timeout: 40_000 });
     await page.locator("#btn-out").click();
     await closed;
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+}
+
+export async function washroomSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, userData }) {
+    const roomPath = makeTestWashroom(join(work, "washroom"));
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "测试模型（有腿）", path: modelPath }], currentModel: modelPath, home: { rooms: [{ name: "测试洗漱间", path: roomPath }], currentRoom: roomPath } }, null, 2)
+    );
+    const run = await launch({ PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STUDY_VISIT_MS: "2000", TZ: zoneAt(21) });
+    const hooks = (fn) => run.app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
+    const opened = run.app.waitForEvent("window");
+    await hooks("h.home.open()");
+    const page = await opened;
+    run.watch(page, "washroom");
+    await page.waitForFunction(() => !!window.__study || document.getElementById("message")?.style.display === "block", null, { timeout: 90_000 });
+    const msg = await page.evaluate(() => (window.__study ? null : document.getElementById("message").innerText));
+    check(!msg, `a .study.json with a basin and no seat opens as a washroom${msg ? `: ${msg}` : ""}`);
+    if (msg) {
+        await run.app.close();
+        return;
+    }
+    await sleep(1500);
+    await page.evaluate(() => window.__study.freeze(true));
+    const run_ = (seconds, dt = 0.25) =>
+        page.evaluate(
+            async ([s, d]) => {
+                for (let t = 0; t < s; t += d) {
+                    window.__study.step(d);
+                    await new Promise((r) => requestAnimationFrame(() => r()));
+                }
+            },
+            [seconds, dt]
+        );
+    // a cut to another place (the room goes dark and comes back) runs on the real clock
+    const cut = async () => {
+        await page.evaluate(() => window.__study.freeze(false));
+        await sleep(2500);
+        await page.evaluate(() => window.__study.freeze(true));
+    };
+    const state = () =>
+        page.evaluate(() => {
+            const S = window.__study;
+            const bone = (name) => S.stage.model.runtimeBones.find((x) => x.name === name);
+            const world = (b) => {
+                const m = b.worldMatrix;
+                const v = new S.stage.camera.position.constructor(m[12], m[13], m[14]);
+                return v.constructor.TransformCoordinates(v, S.stage.mesh.getWorldMatrix()).asArray();
+            };
+            const brush = S.stage.scene.meshes.find((m) => /牙刷/.test(m.name) || /牙刷/.test(m.parent?.name ?? ""));
+            const her = [S.stage.mesh, ...S.stage.mesh.getChildMeshes()];
+            const steamPic = S.stage.scene.layers.find((l) => l.name === "study-steam");
+            return {
+                kind: S.scene.kind,
+                spot: S.spot(),
+                doing: S.doing(),
+                view: S.view(),
+                context: S.context(),
+                body: S.body.position.asArray(),
+                head: world(bone("頭")),
+                hip: world(bone("左足")),
+                wrist: world(bone("右手首")),
+                brush: brush ? brush.getBoundingInfo().boundingBox.centerWorld.asArray() : null,
+                // 0x10000000: a layer no camera of the room draws (only the frosted glass's picture of her)
+                hidden: her.every((m) => m.layerMask === 0x10000000),
+                shown: her.every((m) => m.layerMask === 0x0fffffff),
+                frosted: S.frosted?.count ?? 0,
+                steam: S.steam(),
+                steamPic: steamPic ? { on: steamPic.isEnabled, level: S.steamLayer.level } : null
+            };
+        });
+    const U = 12.5;
+    // Blender (x, y, z) → the app's (-x, z, -y), in MMD units
+    const app = (p) => [-p[0] * U, p[2] * U, -p[1] * U];
+    const sink = app(TEST_WASHROOM.sink);
+    const counter = 0.84 * U;
+    await run_(1);
+    let st = await state();
+    check(st.kind === "washroom" && st.spot === "sink" && st.view === "洗手台前", `she stands at the basin (${st.kind}, ${st.spot}, ${st.view})`);
+    const off = Math.hypot(st.body[0] - sink[0], st.body[2] - sink[2]);
+    check(off < 3 && st.hip[1] > 0.4 * (st.head[1] - st.body[1]), `on her feet where the basin's mark is (${off.toFixed(1)} from it; hips ${st.hip[1].toFixed(1)}, head ${st.head[1].toFixed(1)})`);
+    check(st.context.includes("洗漱间"), `the chat knows she is in her washroom (${st.context})`);
+
+    await page.evaluate(() => window.__study.start("brush", 40));
+    await run_(5);
+    st = await state();
+    const inHand = st.brush ? Math.hypot(...st.brush.map((v, i) => v - st.wrist[i])) : 99;
+    check(st.doing === "brush" && st.brush && inHand < 4 && st.brush[1] > counter + 3, `brushing her teeth: the toothbrush in her hand, up off the counter (${inHand.toFixed(1)} from her wrist, ${st.brush ? (st.brush[1] - counter).toFixed(1) : "-"} above the counter)`);
+    check(st.context.includes("刷牙"), `the chat knows she is brushing her teeth (${st.context})`);
+
+    await page.evaluate(() => window.__study.start("shower", 300));
+    await cut();
+    await run_(10);
+    st = await state();
+    check(st.spot === "shower" && st.doing === "shower", `into the shower (${st.spot}, ${st.doing})`);
+    check(st.hidden && st.frosted === 1, `behind the frosted glass: nothing of her drawn in the room, only her blur on the glass (hidden ${st.hidden}, ${st.frosted} pane)`);
+    check(st.steam.flow > 0.5 && st.steam.steam > 0, `the water runs, the room starts to steam up (water ${st.steam.flow.toFixed(2)}, steam ${st.steam.steam.toFixed(3)})`);
+    check(st.context.includes("淋浴") && st.context.includes("穿着衣服") && st.context.includes("不暧昧"), `the chat knows she is in the shower, dressed, you outside (${st.context})`);
+
+    // out of the shower, the room steamed up: the misted mirror, wiped with the mouse
+    await page.evaluate(() => window.__study.setSteam(0.9));
+    await page.evaluate(() => window.__study.start("mirror", 30));
+    await cut();
+    await run_(2);
+    st = await state();
+    check(st.spot === "sink" && st.shown, `back at the basin, drawn again (${st.spot}, shown ${st.shown})`);
+    check(st.steamPic?.on && st.steamPic.level > 0.9, `the steamed-up picture over the room (${JSON.stringify(st.steamPic)})`);
+    // a point on the mirror's right side (she stands between you and its left)
+    const glass = await page.evaluate(([x, y, z]) => {
+        const S = window.__study;
+        const at = S.screenOf([x, y, z]);
+        const canvas = S.stage.scene.getEngine().getRenderingCanvas();
+        const k = S.stage.scene.getEngine().getRenderWidth() / canvas.clientWidth;
+        const r = canvas.getBoundingClientRect();
+        return { x: at.x + r.left, y: at.y + r.top, hit: !!S.mirrors.glassAt(at.x * k, at.y * k) };
+    }, app([TEST_WASHROOM.mirror[0] + 0.2, TEST_WASHROOM.mirror[1], TEST_WASHROOM.mirror[2]]));
+    check(glass.hit, `the mouse finds the misted mirror (at ${glass.x.toFixed(0)}, ${glass.y.toFixed(0)})`);
+    await page.mouse.move(glass.x - 20, glass.y);
+    await page.mouse.down();
+    for (let i = 0; i <= 8; i++) await page.mouse.move(glass.x - 20 + 5 * i, glass.y + (i % 2 ? 6 : -6));
+    await page.mouse.up();
+    await run_(0.5);
+
+    await page.evaluate(() => {
+        window.__study.setSteam(null);
+        window.__study.freeze(false);
+    });
+    const closed = page.waitForEvent("close", { timeout: 40_000 });
+    await page.locator("#btn-out").click();
+    await closed;
+    if (userData) {
+        await sleep(500);
+        const logDir = join(userData, "弗洛洛的记忆", "聊天记录");
+        const visits = (existsSync(logDir) ? readdirSync(logDir) : [])
+            .filter((f) => f.endsWith(".jsonl"))
+            .flatMap((f) => readFileSync(join(logDir, f), "utf8").split("\n"))
+            .filter((l) => l.trim())
+            .map((l) => JSON.parse(l))
+            .filter((e) => e.role === "event" && e.together === "study")
+            .sort((a, b) => new Date(a.t).getTime() - new Date(b.t).getTime())
+            .slice(-2);
+        check(
+            visits.length === 2 && visits[0].text.startsWith("对方打开了洗漱间") && visits[1].text.startsWith("对方离开了洗漱间"),
+            `her memory: the visit was to the washroom (${visits.map((e) => e.text).join(" / ")})`
+        );
+    }
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 }

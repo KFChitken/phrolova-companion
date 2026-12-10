@@ -207,6 +207,12 @@ export const AUTO_BIG_MAX_SEC = 60;
 export const BIG_AFTER_IDLE_SEC = 60;
 /** After she was busy (carried, talking, clicked) nothing new starts for this long (ms) */
 const RESUME_MS = 3000;
+/**
+ * Ticks come a few times a second while she is drawn. A gap longer than this (ms) means the clock jumped: the Mac
+ * slept, or she was hidden and nothing was drawn. Whatever was due meanwhile is not all done at once on waking (a
+ * dance the moment you open the lid): her plans start over from then, as when she first appeared.
+ */
+export const CLOCK_GAP_MS = 60_000;
 
 /** Late at night and early in the morning she keeps to quiet gestures */
 export const isNight = (hour: number): boolean => hour >= 23 || hour < 7;
@@ -241,6 +247,8 @@ export class IdlePlanner {
     private nextBig: number;
     private nextStand: number;
     private pausedUntil = 0;
+    /** When tick() last ran (ms), to notice the clock jumping */
+    private lastTick: number | null = null;
     private lastGesture: string | null = null;
     private lastBig: string | null = null;
     private readonly seconds = new Map<string, number>();
@@ -252,12 +260,18 @@ export class IdlePlanner {
         this.clips = clips;
         this.settings = settings;
         this.random = random;
-        const pace = PACE[settings.pace];
-        // the first gesture comes a bit sooner than the rest
-        this.nextGesture = now + between(random, pace.gesture) * 500;
-        this.nextBig = now + between(random, pace.big) * 60_000;
-        this.nextStand = now + between(random, STAND_CHANGE) * 1000;
+        this.nextGesture = this.nextBig = this.nextStand = now;
+        this.plan(now);
         this.stand = this.pick(this.of("stand"), null);
+    }
+
+    /** When she next changes her stance, does a gesture and a big piece, counted from now */
+    private plan(now: number): void {
+        const pace = PACE[this.settings.pace];
+        // the first gesture comes a bit sooner than the rest
+        this.nextGesture = now + between(this.random, pace.gesture) * 500;
+        this.nextBig = now + between(this.random, pace.big) * 60_000;
+        this.nextStand = now + between(this.random, STAND_CHANGE) * 1000;
     }
 
     /** How long a motion lasts, once it is loaded (seconds); the one playing now ends at its real end */
@@ -322,6 +336,18 @@ export class IdlePlanner {
     tick(env: IdleEnv): IdleCommand[] {
         const out: IdleCommand[] = [];
         const { now } = env;
+        const gap = this.lastTick === null ? 0 : now - this.lastTick;
+        this.lastTick = now;
+        if (gap > CLOCK_GAP_MS || gap < -CLOCK_GAP_MS) {
+            // the clock jumped (asleep, hidden, or set back): what she was doing is over, and she starts afresh
+            if (this.action) {
+                this.action = null;
+                out.push({ type: "stop" });
+            }
+            this.plan(now);
+            this.pausedUntil = now + RESUME_MS;
+            return out;
+        }
         if (this.action && now >= this.action.until) {
             this.action = null;
             out.push({ type: "stop" });
