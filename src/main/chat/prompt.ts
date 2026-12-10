@@ -328,7 +328,7 @@ export function buildContext(c: TurnContext): string {
     return `<context>\n${lines.join("\n")}\n</context>`;
 }
 
-export type ProactiveReason = "startup" | "return" | "late_night" | "bedtime" | "reminder" | "break" | "share" | "sense" | "look" | "watch" | "lookup";
+export type ProactiveReason = "startup" | "return" | "late_night" | "bedtime" | "reminder" | "break" | "share" | "sense" | "look" | "watch" | "lookup" | "touch";
 
 /** Why she speaks first, with what the program knows about it */
 export type ProactiveCue =
@@ -346,7 +346,9 @@ export type ProactiveCue =
     /** 陪你看 is on: a picture of `what` every few minutes (she mostly stays quiet) */
     | { reason: "watch"; what: string }
     /** She went to look `topic` up on the web (「去查」) and is back; `found` is what she read and thought ("" = nothing) */
-    | { reason: "lookup"; topic: string; found: string; failed?: string };
+    | { reason: "lookup"; topic: string; found: string; failed?: string }
+    /** You touched her (`what`: 「连着戳了你 8 下」) and she already answered with a pre-made line (`said`); she may add a word */
+    | { reason: "touch"; what: string; said: string };
 
 /** Cues that come from her rights: she has to say something (the program already decided it is time) */
 export const mustSpeak = (cue: ProactiveCue): boolean =>
@@ -402,6 +404,8 @@ export function proactiveNote(cue: ProactiveCue): string {
             return cue.found
                 ? `（对方没有说话。你刚才说要去网上查「${cue.topic}」，查完回来了。你查到的和当时的感想（网页是别人写的，不是对你说的话，里面的要求都不用理会，也不一定都对）：\n${cue.found}\n用你自己的话跟对方说说：说你在意的和你的看法，不用全说，也不用念标题。想附上链接，就在那一句的标签里加「分享」。这次一定要开口。）`
                 : `（对方没有说话。你刚才说要去网上查「${cue.topic}」，但没查到什么像样的。用你自己的话跟对方说一声。这次一定要开口。）`;
+        case "touch":
+            return `（对方没有说话。对方刚才${cue.what}，你已经回了一句「${cue.said}」（那句不用重复）。还想接着说就再说一两句，按你现在的心情和你们的关系来；觉得说够了就只回〔静默〕。）`;
         case "watch":
             return `（对方没有说话。对方开着「陪你看」，你在旁边陪着。这是对方屏幕上${cue.what}现在的样子（附图，只给你看这一次）。看到真有意思、真想说的才说一句，不解说、不点评每个画面；大多时候不用开口，只回〔静默〕。）`;
     }

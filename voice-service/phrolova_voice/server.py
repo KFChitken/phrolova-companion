@@ -11,6 +11,10 @@ the app generated when it started this process.
     POST /stt?rate=16000  raw 16-bit mono PCM -> {"text", "emotion", "event", "lang", "seconds", "ms", "raw"}
                           (names from words.txt spelt right in "text"; "raw" is what was recognised, if different)
     POST /stt/warm        someone started talking: load the recogniser now (204)
+    POST /presets/make    {"stem", "text", "emotion"?, "attempts"?, "check"?} -> {"seconds", "attempts", "heard",
+                          "score", "ok", "checked"}: says a pre-made line, listens to it (when the recogniser is
+                          ready and "check" is on), tries again if it came out wrong, and writes the best take to
+                          <voice dir>/presets/<stem>.flac (lossless, 32 kHz mono). Closing the connection stops it.
 
 Closing the connection cancels synthesis; the app does that to interrupt her.
 """
@@ -19,12 +23,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import hmac
 import json
 import logging
+import os
+import re
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -47,6 +55,37 @@ class SpeakRequest(BaseModel):
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
+class MakeRequest(BaseModel):
+    stem: str = Field(pattern=r"^[0-9a-f]{12}$")
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
+    emotion: str | None = Field(default=None, max_length=16)
+    attempts: int = Field(default=3, ge=1, le=6)
+    check: bool = True
+
+
+# A take passes when the recogniser hears at least this much of the line
+PASS_SCORE = 0.8
+_PLAIN = re.compile(r"[^0-9A-Za-z\u3400-\u9fff]")
+
+
+def plain(text: str) -> str:
+    """Chinese characters, letters and digits only: what is compared between the line and what was heard"""
+    return _PLAIN.sub("", text or "")
+
+
+def score(text: str, heard: str) -> float:
+    a, b = plain(text), plain(heard)
+    if not a:
+        return 1.0
+    return round(difflib.SequenceMatcher(None, a, b).ratio(), 3)
+
+
+def length_ok(text: str, seconds: float) -> bool:
+    """Not cut off, and not trailing on (a take that runs past three times its length went wrong)"""
+    chars = len(plain(text))
+    return 0.4 <= seconds <= 3 * (0.25 * chars + 0.6)
+
+
 def _line(obj: dict) -> bytes:
     return (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
@@ -55,7 +94,8 @@ def _line(obj: dict) -> bytes:
 _NO_FILE = TermsFile(None)
 
 
-def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsFile | None = None) -> FastAPI:
+def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsFile | None = None,
+               presets_dir: Path | None = None) -> FastAPI:
     if not token:
         raise ValueError("a token is required")
     app = FastAPI(title="phrolova-voice", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
@@ -173,5 +213,82 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
                 worker.add_done_callback(lambda f: f.exception())  # never leave it unobserved
 
         return StreamingResponse(body(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+    @app.post("/presets/make")
+    async def presets_make(req: MakeRequest, request: Request):
+        if presets_dir is None:
+            raise HTTPException(status_code=501, detail="no folder for pre-made lines")
+        if engine.state != "ready":
+            raise HTTPException(status_code=503, detail=f"voice is {engine.state}")
+        try:
+            import numpy as np
+            import soundfile as sf
+        except ImportError as err:
+            raise HTTPException(status_code=501, detail=f"cannot write FLAC: {err}") from err
+
+        cancel = threading.Event()
+        checking = req.check and stt is not None and stt.state == "ready"
+
+        def take() -> tuple[bytes, int]:
+            pcm = bytearray()
+            rate = 32000
+            for chunk in engine.stream(req.text, emotion=req.emotion, speed=1.0, cancel=cancel):
+                if cancel.is_set():
+                    break
+                pcm += chunk.pcm
+                rate = chunk.sample_rate
+            return bytes(pcm), rate
+
+        def work() -> dict | None:
+            best: dict | None = None
+            tries = 0
+            for _ in range(req.attempts):
+                if cancel.is_set():
+                    return None
+                tries += 1
+                pcm, rate = take()
+                if cancel.is_set():
+                    return None
+                seconds = len(pcm) / 2 / rate
+                heard = ""
+                if checking:
+                    try:
+                        heard = stt.transcribe(pcm, rate).text
+                    except Exception:  # can't listen to it: judge it by its length only
+                        log.exception("checking a pre-made line failed")
+                s = score(req.text, heard) if checking else 1.0
+                good = length_ok(req.text, seconds) and s >= PASS_SCORE
+                rank = (good, s, -abs(seconds - 0.25 * len(plain(req.text))))
+                if best is None or rank > best["rank"]:
+                    best = {"rank": rank, "pcm": pcm, "rate": rate, "seconds": seconds, "heard": heard, "score": s, "ok": good}
+                if good:
+                    break
+            if best is None or not best["pcm"]:
+                raise RuntimeError("nothing was said")
+            presets_dir.mkdir(parents=True, exist_ok=True)
+            final = presets_dir / f"{req.stem}.flac"
+            tmp = presets_dir / f".{req.stem}.flac.tmp"
+            samples = np.frombuffer(best["pcm"], dtype="<i2")
+            sf.write(str(tmp), samples, best["rate"], format="FLAC", subtype="PCM_16")
+            os.replace(tmp, final)
+            return {"seconds": round(best["seconds"], 3), "attempts": tries, "heard": best["heard"],
+                    "score": best["score"], "ok": best["ok"], "checked": checking}
+
+        loop = asyncio.get_running_loop()
+        job = loop.run_in_executor(None, work)
+        try:
+            while not job.done():
+                await asyncio.wait({job}, timeout=0.2)
+                if not job.done() and await request.is_disconnected():
+                    cancel.set()
+            result = job.result()
+        except Exception as err:
+            log.exception("making a pre-made line failed")
+            raise HTTPException(status_code=500, detail=f"{type(err).__name__}: {err}") from err
+        finally:
+            cancel.set()
+        if result is None:
+            raise HTTPException(status_code=499, detail="cancelled")
+        return result
 
     return app

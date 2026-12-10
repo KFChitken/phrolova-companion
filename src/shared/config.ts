@@ -19,6 +19,7 @@ import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
 import { DEFAULT_IDLE, type IdleSettings } from "./idle.ts";
 import { DEFAULT_LIFE, type LifeSettings } from "./life.ts";
 import { DEFAULT_PHONE, type PhoneSettings } from "./phone.ts";
+import { DEFAULT_PRESETS, type PresetSettings } from "./presets.ts";
 import { DEFAULT_VOICE, type VoiceSettings } from "./voice.ts";
 
 export type SizePreset = "S" | "M" | "L";
@@ -81,6 +82,8 @@ export interface AppConfig {
     life: LifeSettings;
     /** Talking with her from the phone (paired phones are kept in phone-devices.json, not here) */
     phone: PhoneSettings;
+    /** Her pre-made lines: on/off, when the missing recordings are made, a word of her own after some */
+    presets: PresetSettings;
 }
 
 
@@ -193,7 +196,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     voice: { ...DEFAULT_VOICE },
     home: { ...DEFAULT_HOME, rooms: [] },
     life: { ...DEFAULT_LIFE, bedtime: { ...DEFAULT_LIFE.bedtime, quietApps: [...DEFAULT_LIFE.bedtime.quietApps] } },
-    phone: { ...DEFAULT_PHONE }
+    phone: { ...DEFAULT_PHONE },
+    presets: { ...DEFAULT_PRESETS }
 };
 
 /** Fills in missing chat settings and drops values that are not allowed */

@@ -25,7 +25,8 @@ import { type LifeFeature, setupLife } from "../life";
 import { BAILIAN_HOST, BailianProvider, testBailianKey } from "./bailian";
 import { setupBubble } from "./bubble";
 import { ChatCore } from "./core";
-import { MemoryStore } from "./memory";
+import { dayKey, MemoryStore } from "./memory";
+import type { ProactiveCue } from "./prompt";
 import defaultHobbies from "../life/hobbies-default.md?raw";
 import defaultPersona from "./persona-default.md?raw";
 import { ProactiveScheduler } from "./proactive";
@@ -52,6 +53,10 @@ export interface ChatHost {
     preload: string;
     /** Loads a renderer page (e.g. "chat.html") with a hash into a window */
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
+    /** Where you touched her lately and what she said back (her pre-made lines), and today's count */
+    touches?: () => string[];
+    /** The touches since her memory was last reorganised (`upTo`), for her diary */
+    touchSummary?: (upTo: string | null) => string;
 }
 
 /** What the phone page may do with the conversation (see src/main/phone) */
@@ -78,6 +83,14 @@ export interface ChatFeature {
     shutdown: () => Promise<void>;
     /** Her rights: bedtime, promises, focus time (the phone listens to `life.onNotice`) */
     life: LifeFeature;
+    /** She speaks first (her pre-made lines' follow-ups); the turn's id, or null when she can't now */
+    speakFirst: (cue: ProactiveCue) => number | null;
+    /** A reply is being written or spoken */
+    talking: () => boolean;
+    /** How close she thinks you are (null: she hasn't said yet) */
+    stage: () => string | null;
+    /** Her day (from 4 AM) for a moment */
+    dayOf: (t: number) => string;
     /**
      * A line in the chat log that her memory picks up. `together`: time you two spent together (kept even when
      * nothing was said); `ended`: that time is over. It is folded into her memory with everything else at the next
@@ -200,6 +213,8 @@ export function setupChat(host: ChatHost): ChatFeature {
         onConsolidated: (extras) => life?.onConsolidated(extras),
         signature: () => life?.signature() ?? null,
         mood: () => life?.moodText() ?? null,
+        touches: () => host.touches?.() ?? [],
+        touchSummary: () => host.touchSummary?.(memory.consolidatedUpTo()) ?? "",
         onImageCost: (usd) => life?.addVisionCost(usd),
         log: (m) => console.log(m)
     });
@@ -487,6 +502,10 @@ export function setupChat(host: ChatHost): ChatFeature {
         bridge,
         life,
         logEvent,
+        speakFirst: (cue) => (host.isHidden() ? null : core.proactive(cue, { count: false })),
+        talking: () => core.busy(),
+        stage: () => memory.stage(),
+        dayOf: (t) => dayKey(new Date(t)),
         test: {
             script: (replies) => void fakeProvider?.replies.splice(0, fakeProvider.replies.length, ...replies),
             requests: () => fakeProvider?.requests ?? [],

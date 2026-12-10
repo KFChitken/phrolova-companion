@@ -26,7 +26,7 @@ import {
     yawToward
 } from "../../../shared/home";
 import type { Goal } from "../../../shared/homeActivity";
-import { revealedLength, type VoiceStatus } from "../../../shared/voice";
+import type { VoiceStatus } from "../../../shared/voice";
 import { setupChatUi } from "../chatUi";
 import { attachParts } from "../modelParts";
 import { applySnowbreakStyle } from "../renderStyle";
@@ -35,6 +35,8 @@ import { attachChatVoice } from "../voice/chatVoice";
 import { setupEars } from "../voice/ears";
 import { attachMouth } from "../voice/mouth";
 import { VoicePlayer } from "../voice/player";
+import { attachPresets } from "../voice/presets";
+import { TouchBody, zoneAt } from "../touch";
 import { setupCamera } from "./camera";
 import { createHer, type Her } from "./her";
 import { setupLayout } from "./layout";
@@ -58,13 +60,10 @@ const bubble = $("bubble");
 const loading = $("loading");
 const fade = $("fade");
 
-const ARRIVE_LINES = ["……你来了。", "欢迎回来。", "门没锁，进来吧。"];
-const POKE_LINES = ["……嗯？", "在家里也要戳我吗。", "别闹，我在听。", "这里很安静，对吧。"];
-const LEAVE_LINES = ["我送你。", "走吧，我跟着你。"];
+// what she says when you arrive, poke her, leave or send her somewhere she can't go: her pre-made lines (main process)
 const UNREACHABLE = "那里走不过去。";
 const VIOLIN_NO_MOTION = "还没有拉小提琴的动作：到「设置 → 她」点「选择动作文件夹…」，选放着 举起小提琴 / 拉小提琴 / 放下小提琴.vmd 的文件夹。";
 const VIOLIN_NO_INSTRUMENT = "这个点没放在小提琴上，她拿不到琴：到「布置」里选中小提琴，点「在它上面加交互点」，类型选「拉小提琴」。";
-const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
 
 let toastTimer: number | undefined;
 function toast(text: string, ms = 2200): void {
@@ -279,19 +278,17 @@ async function boot(): Promise<void> {
             clickFloor(pos) {
                 noteInput();
                 const spot = nav ? nav.closest(pos, 4) : pos;
-                if (!spot) return toast(UNREACHABLE);
+                if (!spot) return cantGo();
                 goingOnHerOwn = false;
                 her.goTo({ type: "spot", pos: spot, yaw: null, tag: null });
             },
-            clickHer() {
+            clickHer(x, y) {
                 noteInput();
                 if (her.activity.at) {
                     her.leave();
                     return;
                 }
-                her.behavior.poke();
-                api.chat.notePoke();
-                speak(pick(POKE_LINES));
+                void presets.react({ kind: "poke", zone: zoneAt(stage, touchBody, x, y, cam.camera) });
             },
             doubleClickHer() {
                 noteInput();
@@ -378,16 +375,27 @@ async function boot(): Promise<void> {
     $<HTMLInputElement>("chat-text").addEventListener("focus", noteInput);
     $<HTMLInputElement>("chat-text").addEventListener("keydown", noteInput);
 
-    function speak(text: string): void {
-        if (chatUi.talking()) return;
-        const ok = voice.speak(text, {
-            onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
-            onEnd: (reason) => {
-                if (reason === "done") chatUi.sayPart(text, 1600);
-                else if (reason === "error") chatUi.say(text);
-            }
+    // her pre-made lines (arriving, a poke, leaving): chosen by the main process, played from their recordings
+    const touchBody = TouchBody.of(stage.model);
+    const presets = attachPresets({
+        api,
+        voice,
+        place: "home",
+        say: (text) => chatUi.say(text),
+        sayPart: (text, hold) => chatUi.sayPart(text, hold),
+        talking: () => chatUi.talking(),
+        face: (e) => her.behavior.setEmotion(e),
+        rest: () => her.behavior.setEmotion("平静"),
+        action: (a) => actor.doAction(a),
+        tilt: () => her.behavior.poke(),
+        // she turns her face away (she stays where she is in her home)
+        turnAway: () => actor.doAction("别过脸")
+    });
+    /** She can't walk there: she says so (or, without a line, a note on screen) */
+    function cantGo(): void {
+        void presets.react({ kind: "unreachable" }).then((r) => {
+            if (!r || r.kind !== "line") toast(UNREACHABLE);
         });
-        if (!ok) chatUi.say(text);
     }
 
     // what she is doing, for the conversation; she goes where a reply sends her
@@ -480,7 +488,7 @@ async function boot(): Promise<void> {
         layoutMode.toggle(false);
         settings.toggle(false);
         playMusic(false);
-        if (!chatUi.talking()) chatUi.say(pick(LEAVE_LINES), 1800);
+        void presets.react({ kind: "leave" });
         const door = layout.door;
         const spot = door ? (nav?.closest(door.pos, 10) ?? door.pos) : null;
         const finish = (): void => {
@@ -511,7 +519,7 @@ async function boot(): Promise<void> {
         fade.classList.remove("on");
         walkIn();
         updateContext(true);
-        window.setTimeout(() => speak(pick(ARRIVE_LINES)), 900);
+        window.setTimeout(() => void presets.react({ kind: "arrive" }), 900);
     });
     api.home.onReloadModel(() => location.reload());
 
@@ -559,7 +567,7 @@ async function boot(): Promise<void> {
         if (e.type === "arrived" && e.goal.type === "point" && e.goal.point.kind === "piano") playMusic(true, "piano");
         if (e.type === "phase" && e.phase === "hold" && kind === "violin") playMusic(true, "violin");
         if (e.type === "phase" && e.phase === "exit" && (kind === "piano" || kind === "violin")) playMusic(false);
-        if (e.type === "unreachable" && !goingOnHerOwn) toast(UNREACHABLE);
+        if (e.type === "unreachable" && !goingOnHerOwn) cantGo();
     });
     window.setInterval(() => {
         // the toolbar fades a little when you leave the mouse alone
@@ -623,7 +631,7 @@ async function boot(): Promise<void> {
     window.setTimeout(() => loading.classList.add("done"), 250);
     const greeted = layout.points.length === 0;
     window.setTimeout(() => {
-        speak(pick(ARRIVE_LINES));
+        void presets.react({ kind: "arrive" });
         if (greeted) toast("点右上角「布置」告诉她哪里是沙发、钢琴和床。", 5000);
     }, 1100);
     if (stage.model && !stage.hasIdleMotion) stage.model.initializePhysics();
@@ -653,7 +661,8 @@ async function boot(): Promise<void> {
                 if (p) sendTo(p);
             },
             goOut,
-            speak,
+            presets,
+            zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y, cam.camera),
             context: () => (lastContext ? JSON.parse(lastContext) : null),
             room: roomObj,
             /** Where a point in the room is on the screen (CSS pixels), for clicking it in tests */

@@ -20,6 +20,7 @@ import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { IdleRoom, IdleState } from "../shared/idle";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
+import type { PresetSettings, PresetStatus, ReactRequest, Reaction } from "../shared/presets";
 import type { SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState, StudyState } from "../main/home";
 import type { StudyPrefs } from "../shared/study";
@@ -86,6 +87,29 @@ const chat = {
     openMemory: (): void => ipcRenderer.send("chat:open-memory"),
     openWindow: (kind: "history" | "settings" | "rights" | "eyes"): void => ipcRenderer.send("chat:open-window", kind),
     consolidate: (): Promise<void> => ipcRenderer.invoke("chat:consolidate")
+};
+
+/** Her pre-made lines: what she does about a poke, a drag, being hidden…; their recordings; the settings part */
+const presets = {
+    react: (req: ReactRequest): Promise<Reaction> => ipcRenderer.invoke("presets:react", req),
+    /** The FLAC bytes of a recording (null: not there or not to be played) */
+    audio: (stem: string): Promise<Uint8Array | null> => ipcRenderer.invoke("presets:audio", stem),
+    /** The line is over: she may add a word of her own (true when she does) */
+    followUp: (id: string): Promise<boolean> => ipcRenderer.invoke("presets:follow-up", id),
+    status: (): Promise<PresetStatus> => ipcRenderer.invoke("presets:status"),
+    onStatus: (cb: (s: PresetStatus) => void): (() => void) => {
+        const listener = (_e: unknown, s: PresetStatus): void => cb(s);
+        ipcRenderer.on("presets:status", listener);
+        return () => ipcRenderer.off("presets:status", listener);
+    },
+    set: (patch: Partial<PresetSettings>): Promise<PresetStatus> => ipcRenderer.invoke("presets:set", patch),
+    /** 开始 / 暂停 making the missing recordings */
+    make: (what: "start" | "pause"): Promise<PresetStatus> => ipcRenderer.invoke("presets:make", what),
+    /** Read the folder again (recordings copied in by hand) */
+    reload: (): Promise<PresetStatus> => ipcRenderer.invoke("presets:reload"),
+    openFolder: (): void => ipcRenderer.send("presets:open-folder"),
+    /** 「刚才那句没念好」 */
+    bad: (): Promise<boolean> => ipcRenderer.invoke("presets:bad")
 };
 
 /** Her rights: bedtime, the promises she keeps, focus time (the 「她的权利」 page, the snooze bar, "home") */
@@ -336,6 +360,8 @@ const api = {
 
     // ---- pet window ----
     getConfig: (): Promise<AppConfig> => ipcRenderer.invoke("config:get"),
+    /** You just dressed her in another outfit (asked once by the reloaded pet) */
+    outfitChanged: (): Promise<boolean> => ipcRenderer.invoke("pet:outfit-changed"),
     setIgnoreMouse: (ignore: boolean): void => ipcRenderer.send("mouse:ignore", ignore),
     showMenu: (): void => ipcRenderer.send("menu:show"),
     pickModel: (): void => ipcRenderer.send("model:pick"),
@@ -378,15 +404,17 @@ const api = {
     onAir: (cb: (on: boolean) => void): void => {
         ipcRenderer.on("pet:air", (_e, on: boolean) => cb(on));
     },
-    onLand: (cb: (speed: number) => void): void => {
-        ipcRenderer.on("pet:land", (_e, speed: number) => cb(speed));
+    /** She landed: how fast, on a window or the bottom of the screen, and why she fell */
+    onLand: (cb: (speed: number, where: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" }) => void): void => {
+        ipcRenderer.on("pet:land", (_e, speed: number, where?: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" }) => cb(speed, where ?? { on: "ground", cause: "settle" }));
     },
     /** `quiet`: she went home, so she fades out without a goodbye line */
     onHide: (cb: (opts: { quiet: boolean }) => void): void => {
         ipcRenderer.on("pet:hide", (_e, opts?: { quiet?: boolean }) => cb({ quiet: !!opts?.quiet }));
     },
-    onShow: (cb: () => void): void => {
-        ipcRenderer.on("pet:show", () => cb());
+    /** She is shown again after `awayMs` hidden */
+    onShow: (cb: (info: { awayMs: number }) => void): void => {
+        ipcRenderer.on("pet:show", (_e, info?: { awayMs?: number }) => cb({ awayMs: Number(info?.awayMs) || 0 }));
     },
     openPanel: (): void => ipcRenderer.send("panel:open"),
     /** After loading a model: the parts that can be hidden */
@@ -399,6 +427,7 @@ const api = {
     },
 
     idle,
+    presets,
 
     // ---- her voice and her ears (pet, home, chat settings) ----
     voice: {

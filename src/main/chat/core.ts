@@ -50,6 +50,13 @@ export interface CoreDeps {
     signature?: () => string | null;
     /** Her mood now, in a line (she looks at it again when reorganising memory) */
     mood?: () => string | null;
+    /**
+     * Where you touched her since the last message and what she said back (her pre-made lines), and today's count,
+     * for the <context> block; the recent touches are taken (each is told once)
+     */
+    touches?: () => string[];
+    /** The touches since her memory was last reorganised, in words, for her diary */
+    touchSummary?: () => string;
     /** What a turn that carried a picture cost (pictures have their own daily cap) */
     onImageCost?: (usd: number) => void;
     /** Whose models answer now, for error messages ("Claude", "阿里云百炼") */
@@ -266,7 +273,13 @@ export class ChatCore {
             this.deps.log?.(`[记忆] 读心情出错：${(err as Error).message}`);
         }
         const abort = new AbortController();
-        const done = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened, mood, abort.signal)
+        let touches = "";
+        try {
+            touches = this.deps.touchSummary?.() ?? "";
+        } catch (err) {
+            this.deps.log?.(`[记忆] 读被碰的次数出错：${(err as Error).message}`);
+        }
+        const done = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened, mood, abort.signal, touches)
             .then((result) => {
                 if (result) {
                     this.deps.ledger.charge("memory", model, result.usage);
@@ -661,12 +674,21 @@ export class ChatCore {
             oldDiaries,
             pastEntries,
             teased: this.teasedRecently(),
-            life: [...this.lifeLines(cue, source === "phone" || source === "call", text ? { text, lastReply } : null), ...this.togetherLines(), ...extraLines],
+            life: [...this.lifeLines(cue, source === "phone" || source === "call", text ? { text, lastReply } : null), ...this.togetherLines(), ...this.touchLines(), ...extraLines],
             seen
         });
         this.pokes = 0;
         this.wasInterrupted = false;
         return ctx;
+    }
+
+    private touchLines(): string[] {
+        try {
+            return this.deps.touches?.() ?? [];
+        } catch (err) {
+            this.deps.log?.(`[对话] 读被碰的记录出错：${(err as Error).message}`);
+            return [];
+        }
     }
 
     /**
