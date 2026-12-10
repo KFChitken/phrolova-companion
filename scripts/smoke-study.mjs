@@ -187,6 +187,16 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     const up = await prefsNow();
     await page.locator('#pick-mode button[data-mode="down"]').click();
     const record = await page.evaluate(() => ({ today: document.getElementById("rec-today").textContent, bars: document.querySelectorAll("#rec-bars .bar").length }));
+    // the room's own bells: picking one rings it
+    const lastBell = () => page.evaluate(() => (window.__study.sound.log ?? []).filter((e) => e.kind === "her" && e.sound === "chime").pop()?.file ?? "");
+    const bellChoices = await page.evaluate(() => Array.from(document.querySelectorAll("#pick-bell-kinds button")).map((b) => `${b.textContent}${b.classList.contains("on") ? "*" : ""}`).join(" "));
+    await page.locator("#pick-bell-kinds button", { hasText: "钟声" }).click();
+    await sleep(700);
+    const clockRang = await lastBell();
+    await page.locator("#pick-bell-kinds button", { hasText: "叮" }).click();
+    await sleep(700);
+    const ownRang = await lastBell();
+    const bellPref = await page.evaluate(() => window.__study.prefs().bell);
     await page.keyboard.press("Escape");
     await sleep(300);
     const pickShut = await page.evaluate(() => getComputedStyle(document.getElementById("timer-pick")).display === "none" && !!window.__study);
@@ -196,6 +206,10 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     );
     check(turned.focusSeconds === 1503 && turned.shown === "25:03", `the seconds wheel turns it to the second (${turned.shown})`);
     check(up.countUp === true && up.shown === "正计时", `it can count up instead (${up.shown})`);
+    check(
+        bellChoices === "叮* 钟声" && clockRang.endsWith("chime.wav") && ownRang.endsWith("bell-start.wav") && bellPref === "叮",
+        `the room's own bells can be picked and each rings as you pick it (${bellChoices}; ${clockRang.split("/").pop()}, ${ownRang.split("/").pop()})`
+    );
     check(record.bars === 7 && /^\d+ (分|时)/.test(record.today ?? ""), `the picker shows what you studied: today ${record.today}, a bar for each of seven days`);
 
     // counting up: from nothing, ended by hand, and the time goes into the record

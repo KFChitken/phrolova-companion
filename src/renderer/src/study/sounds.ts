@@ -4,7 +4,7 @@
 // The room's recordings and hers are short files decoded once (each looped room sound is made seamless here, so
 // any recording loops without a click); your music streams. Everything is quieter while she talks.
 import { audioName, type StudySoundLevels } from "../../../shared/home";
-import { BELL_MIX, type HerSound, herMixKey, roomSoundLevels, type StudySounds, type StudyVariant } from "../../../shared/study";
+import { BELL_MIX, bellOf, type HerSound, herMixKey, roomSoundLevels, type StudySounds, type StudyVariant } from "../../../shared/study";
 import { toLocalUrl } from "../stage";
 import type { DeskSound } from "./desk";
 
@@ -33,6 +33,8 @@ export interface Soundscape {
     autoLevel(id: string): number;
     /** A bell: a focus starts, it ends (twice), the break ends */
     bell(kind: BellKind): void;
+    /** Which bell rings: one of the room's sets of bells, or CLOCK_BELL (null = the room's first) */
+    setBell(name: string | null): void;
     /** Let one of hers (or the bell) be heard once as loud as the mixer has it now, wherever she is */
     preview(kind: HerSound | "bell"): void;
     /** The piece of your music playing (its file name), or null */
@@ -290,8 +292,28 @@ export function createSoundscape(
         }
         window.setTimeout(() => g.disconnect(), (at - ctx.currentTime + 3.5) * 1000);
     };
+    let bellName: string | null = null;
     const ring = (kind: BellKind): void => {
         if (!lv.on || disposed || bellLevel() <= 0) return;
+        // a set of bells of the room's own: its recording, once, as it is
+        const set = sounds?.bells[bellOf(sounds, bellName)];
+        if (set) {
+            const own = kind === "end" ? (set.end ?? set.start) : set.start;
+            ringingUntil = performance.now() + 8000;
+            if (ctx.state === "suspended") void ctx.resume();
+            const t = now();
+            void load(own, false).then((buf) => {
+                if (!buf || disposed) return;
+                const src = ctx.createBufferSource();
+                src.buffer = buf;
+                src.connect(bellBus);
+                src.start(ctx.currentTime + 0.05);
+                src.onended = () => src.disconnect();
+                ringingUntil = Math.max(ringingUntil, performance.now() + 1000 * (buf.duration + 1));
+                log?.push({ t, kind: "her", sound: "chime", file: own, gain: bellLevel(), rate: 1 });
+            });
+            return;
+        }
         const strokes = kind === "end" ? 2 : 1;
         // the start and the end of the break a little higher and lighter than the end of the focus
         const rate = kind === "end" ? 1 : 1.12;
@@ -493,6 +515,9 @@ export function createSoundscape(
         },
         bell(kind) {
             ring(kind);
+        },
+        setBell(name) {
+            bellName = name;
         },
         preview(kind) {
             if (kind === "bell") return ring("start");
