@@ -136,7 +136,7 @@
       .switch input:checked + span::after { transform: translateX(16px); }
       #hotkey, #listen-hotkey, #look-hotkey { width: 120px; text-align: center; cursor: pointer; caret-color: transparent; font-family: var(--mono); }
       .money { display: flex; align-items: center; gap: 4px; font-family: var(--mono); }
-      #budget { width: 70px; font-family: var(--mono); text-align: right; }
+      #budget, #presets-per-day { width: 70px; font-family: var(--mono); text-align: right; }
       .stat { font: 12px/1.5 var(--mono); }
       #judge-model { max-width: 150px; }
       .spend-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
@@ -162,6 +162,8 @@
       .model.locked { cursor: default; opacity: 0.5; }
       .provider-badge { font: 11px/1.4 var(--mono); color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0 7px; margin-left: 6px; white-space: nowrap; }
       .msgline:empty { display: none; }
+      #presets-groups td.num { color: var(--dim); }
+      #presets-groups tr.short td { color: var(--warn, #d9a441); }
 
       /* ---- her rights ---- */
       #rights { padding: 0 0 18px; }
@@ -387,6 +389,39 @@
             <div class="label stat" id="ears-status"></div>
           </div>
         </div>
+
+        <div class="section-title">预设语音</div>
+        <div class="group" id="presets-group">
+          <div class="row">
+            <div class="label">点她、拎她、藏起叫回时说录好的台词<span class="note">按她的心情、你们的关系、连着碰了几次挑一句，最近 20 句不重样；不花钱。关掉以后只有表情和小动作</span></div>
+            <label class="switch"><input type="checkbox" id="presets-on" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">说完偶尔自己再接一句<span class="note">连着戳她 8 下、第三次碰她说了别碰的地方、隔了几个小时又点她时，她可能用聊天模型再说一两句；每次花一次聊天的钱</span></div>
+            <label class="switch"><input type="checkbox" id="presets-follow" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">每天最多接几句<span class="note">1 到 20；到了就只说录好的那句，第二天（凌晨 4 点）重新算</span></div>
+            <input class="field" id="presets-per-day" type="number" min="1" max="20" step="1" />
+          </div>
+          <div class="row stack">
+            <div class="label">录好的<span class="note" id="presets-count"></span></div>
+            <table class="spend-table" id="presets-groups"></table>
+          </div>
+          <div class="row">
+            <div class="label">缺的录音什么时候补<span class="note" id="presets-making"></span></div>
+            <select class="field" id="presets-generate">
+              <option value="ask">还没选（先不补）</option>
+              <option value="idle">插着电、5 分钟没人用时</option>
+              <option value="manual">只在我按「开始」时</option>
+            </select>
+          </div>
+          <div class="row">
+            <button class="btn" id="presets-start">开始补</button>
+            <button class="btn" id="presets-folder">打开文件夹</button>
+          </div>
+        </div>
+        <div class="footnote">录音只存在这台 Mac 的 voice/presets 文件夹里，不上传，也不进代码仓库。补的时候用她的语音服务一条条念、自己听一遍，你一碰电脑就停。哪句念得不好：她刚说完时右键她，点「刚才那句没念好」，之后就不再播它，下次补的时候重做。</div>
 
         <div class="section-title">花费</div>
         <div class="group">

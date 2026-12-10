@@ -3,6 +3,7 @@
 // She is asked to judge as a person would: what she is sure of, what she guesses, what she doubts.
 // She may also change her signature, say she wants a new avatar (the program decides when), and look again at her mood.
 import { type LogEntry, type ModelId, worthRemembering } from "../../shared/chat";
+import { isRelStage } from "../../shared/presets";
 import { dayKey, type MemoryStore } from "./memory";
 import { characterText, formatTime, type SystemBlock } from "./prompt";
 import type { ChatProvider } from "./provider";
@@ -22,6 +23,8 @@ export interface ConsolidationResult {
     mood?: string;
     /** What she wants to look at on her next outing, or "" */
     outing_wish?: string;
+    /** How close you two are now (初识/熟悉/亲近/很亲近), or "" to leave it */
+    stage?: string;
 }
 
 /** What the program does with beyond the memory files: her signature and avatar */
@@ -32,6 +35,8 @@ export interface ConsolidationExtras {
     mood: string;
     /** "" = no new wish for her next outing */
     outingWish: string;
+    /** The stage she settled on, or "" when it stayed the same */
+    stage: string;
 }
 
 export const CONSOLIDATION_SCHEMA = {
@@ -45,6 +50,7 @@ export const CONSOLIDATION_SCHEMA = {
         avatar_wish: { type: "string", description: "想换头像的理由；不想换就留空" },
         mood: { type: "string", description: "回想之后你现在的心情：「词，强弱，原因」或「平常」；不变就留空" },
         outing_wish: { type: "string", description: "下次出门上网最想看的，一句话；没有就留空" },
+        stage: { type: "string", enum: ["", "初识", "熟悉", "亲近", "很亲近"], description: "你们现在到了哪一步；不变就留空" },
         diaries: {
             type: "array",
             items: {
@@ -58,7 +64,7 @@ export const CONSOLIDATION_SCHEMA = {
             }
         }
     },
-    required: ["profile", "relationship", "thoughts", "hobbies", "diaries", "signature", "avatar_wish", "mood", "outing_wish"],
+    required: ["profile", "relationship", "thoughts", "hobbies", "diaries", "signature", "avatar_wish", "mood", "outing_wish", "stage"],
     additionalProperties: false
 } as const;
 
@@ -93,6 +99,7 @@ const INSTRUCTIONS = `# 现在要做的事：整理记忆
 7. avatar_wish：你想换头像时，写一句为什么（心情变了、关系变了、看腻了）；程序会找几张图给你挑。多数时候留空。
 8. mood：回想完这段对话，你现在的心情（现在的见 <current_mood>）。还是那样就留空。变了就用自己的话写「词，强弱 1 到 3，原因」，例如「懒得理他，2，答应早睡又没做到」「有点得意，1，他夸我的曲子」；过去了就写「平常」。生不生气、气多久、消不消气，都由你自己按性格决定，不用因为对方道歉或讨好就消气，也不用硬找理由生气。
 9. outing_wish：下次出门上网你最想看的，一句话（爱好里的、聊天里起了好奇的、或者网上的人怎么说你，都行），例如「玩家怎么评价我的新皮肤」。不写对方的名字、住址、学校、公司这些隐私。没有特别想看的就留空。
+10. stage：照你刚写的「我们的关系」，你们现在到了哪一步，四选一：初识（刚认识，还有距离）、熟悉（处得来，能开玩笑）、亲近（彼此在意，有点依赖）、很亲近（非常信任，几乎什么都能说）。现在的见 <current_stage>。和「我们的关系」一样变得慢，多数时候留空，表示不变。
 
 对话里没有新信息时，profile、relationship、thoughts 和 hobbies 原样返回即可。`;
 
@@ -117,7 +124,8 @@ export function buildConsolidationRequest(
     entries: LogEntry[],
     signature: string | null = null,
     listened: string[] = [],
-    mood: string | null = null
+    mood: string | null = null,
+    touches = ""
 ): { system: SystemBlock[]; user: string; days: string[] } {
     const days = daysOf(entries);
     const diaries = days
@@ -145,6 +153,17 @@ export function buildConsolidationRequest(
         "<current_mood>",
         mood?.trim() || "平常，没有特别的心情。",
         "</current_mood>",
+        "<current_stage>",
+        memory.stage() ?? "初识（还没定过）",
+        "</current_stage>",
+        ...(touches.trim()
+            ? [
+                  "<touched>",
+                  "这段时间对方用鼠标碰过你（程序记的次数，不是对方说的话）。可以写进日记、算进关系，在不在意由你：",
+                  touches.trim(),
+                  "</touched>"
+              ]
+            : []),
         ...(listened.length
             ? [
                   "<music_heard>",
@@ -192,7 +211,9 @@ export async function consolidate(
     signature: string | null = null,
     listened: string[] = [],
     mood: string | null = null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** The touches since last time, in words (「12-10：摸头 12 次、牵手 3 次」) */
+    touches = ""
 ): Promise<{ usage: TokenUsage; extras: ConsolidationExtras } | null> {
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
@@ -202,7 +223,7 @@ export async function consolidate(
         memory.markConsolidated(upTo);
         return null;
     }
-    const req = buildConsolidationRequest(memory, entries, signature, listened, mood);
+    const req = buildConsolidationRequest(memory, entries, signature, listened, mood, touches);
     const { value, usage } = await provider.json<ConsolidationResult>({
         model,
         system: req.system,
@@ -213,10 +234,12 @@ export async function consolidate(
         deep: true
     });
     applyConsolidation(memory, value, req.days);
+    const stage = isRelStage(value.stage) ? value.stage : "";
+    if (stage) memory.setStage(stage);
     memory.markConsolidated(upTo);
     const one = (v: unknown, n: number): string => (typeof v === "string" ? Array.from(v.replace(/\s+/g, " ").trim()).slice(0, n).join("") : "");
     return {
         usage,
-        extras: { signature: one(value.signature, 24), avatarWish: one(value.avatar_wish, 80), mood: one(value.mood, 60), outingWish: one(value.outing_wish, 60) }
+        extras: { signature: one(value.signature, 24), avatarWish: one(value.avatar_wish, 80), mood: one(value.mood, 60), outingWish: one(value.outing_wish, 60), stage }
     };
 }

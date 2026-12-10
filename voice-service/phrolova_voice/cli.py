@@ -183,8 +183,10 @@ def cmd_serve(args) -> int:
         engine.start_loading()
     from .terms import TermsFile
 
-    app = create_app(engine, token, _make_stt(args), TermsFile(Layout.at(args.voice_dir).stt_words),
-                     speaker=_make_speaker(args), emotion=_make_emotion(args), wake=_make_wake(args))
+    layout = Layout.at(args.voice_dir)
+    app = create_app(engine, token, _make_stt(args), TermsFile(layout.stt_words),
+                     speaker=_make_speaker(args), emotion=_make_emotion(args), wake=_make_wake(args),
+                     presets_dir=layout.root / "presets")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
     return 0
 

@@ -46,7 +46,9 @@ class Utterance {
         readonly opts: SpeakOptions,
         readonly gain: GainNode,
         /** Seconds to take without sound (voice off or failed); null = synthesise */
-        public silentSeconds: number | null
+        public silentSeconds: number | null,
+        /** A recording already in hand (her pre-made lines): played as it is, nothing is synthesised */
+        readonly recorded: Line | null = null
     ) {}
 }
 
@@ -143,16 +145,25 @@ export class VoicePlayer {
         return true;
     }
 
+    /**
+     * Say a recorded line now (her pre-made lines), stopping whatever she was saying. `units` time the bubble and her
+     * lips. Needs no voice service.
+     */
+    speakRecorded(text: string, clip: { sampleRate: number; samples: Float32Array<ArrayBuffer> }, units: SpokenUnit[], opts: SpeakOptions = {}): void {
+        this.stop("interrupted");
+        this.add(text, opts, null, { clips: [clip], units });
+    }
+
     /** Take a line's place in the queue without sound (voice off): progress and end still fire, on a timer */
     enqueueSilent(text: string, seconds: number, opts: SpeakOptions = {}): void {
         this.add(text, opts, Math.max(0.1, seconds));
     }
 
-    private add(text: string, opts: SpeakOptions, silentSeconds: number | null): void {
+    private add(text: string, opts: SpeakOptions, silentSeconds: number | null, recorded: Line | null = null): void {
         const ctx = this.audio();
         const gain = ctx.createGain();
         gain.connect(this.analyser!);
-        this.queue.push(new Utterance(text, opts, gain, silentSeconds));
+        this.queue.push(new Utterance(text, opts, gain, silentSeconds, recorded));
         this.prewarmAbort?.abort();
         this.startTicker();
         this.pump();
@@ -276,6 +287,12 @@ export class VoicePlayer {
 
     private begin(u: Utterance): void {
         if (u.silentSeconds !== null) return this.layOutSilently(u, u.silentSeconds);
+        if (u.recorded) {
+            for (const clip of u.recorded.clips) this.schedule(u, clip);
+            u.units.push(...u.recorded.units);
+            u.streamDone = true;
+            return;
+        }
         const key = cacheKey(u.text, u.opts.emotion);
         const cached = this.cache.get(key);
         if (cached) {
