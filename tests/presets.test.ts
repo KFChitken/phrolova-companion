@@ -259,8 +259,14 @@ test("the day's tally in words, the most first", () => {
 
 test("settings: defaults and cleaning", () => {
     assert.deepEqual(normalizePresets(undefined), DEFAULT_PRESETS);
-    assert.deepEqual(normalizePresets({ enabled: false, generate: "idle", followUps: false }), { enabled: false, generate: "idle", followUps: false });
+    assert.deepEqual(normalizePresets({ enabled: false, generate: "idle", followUps: false }), { enabled: false, generate: "idle", followUps: false, followUpsPerDay: 3 });
     assert.equal(normalizePresets({ generate: "always" }).generate, "ask");
+    // words of her own a day: 1 to 20, whole numbers
+    assert.equal(normalizePresets({ followUpsPerDay: 7 }).followUpsPerDay, 7);
+    assert.equal(normalizePresets({ followUpsPerDay: 0 }).followUpsPerDay, 1);
+    assert.equal(normalizePresets({ followUpsPerDay: 99 }).followUpsPerDay, 20);
+    assert.equal(normalizePresets({ followUpsPerDay: 2.6 }).followUpsPerDay, 3);
+    assert.equal(normalizePresets({ followUpsPerDay: "5" }).followUpsPerDay, 3);
 });
 
 test("lip timing from a recording: characters spread over the parts with sound, punctuation silent", () => {
