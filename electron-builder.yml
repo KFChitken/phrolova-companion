@@ -1,0 +1,37 @@
+# 弗洛洛.app, built on this Mac for this Mac only (`npm run app`, see README「打包成独立 App」).
+# It is never published: her models stay outside it, read from your own folders as before.
+appId: com.kfchitken.phrolova
+productName: 弗洛洛
+copyright: 个人自用
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - package.json
+# the voice service (Python, run with uv; its environment and models live in userData/voice, not here)
+# and the source of the small Swift helper that hears what videos play (compiled on first use)
+extraResources:
+  - from: voice-service
+    to: voice-service
+    filter:
+      - "**/*"
+      - "!.venv/**"
+      - "!tests/**"
+      - "!bench/**"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+  - from: tools/mac-sense
+    to: mac-sense
+npmRebuild: false
+mac:
+  target: dir
+  # signed by scripts/package-mac.mjs afterwards: with your own certificate if you made one, else ad hoc
+  identity: null
+  hardenedRuntime: false
+  category: public.app-category.entertainment
+  icon: build/icon.png
+  extendInfo:
+    NSMicrophoneUsageDescription: 弗洛洛用麦克风听你说话；声音只在这台 Mac 上转成文字，不上传。
+    NSAudioCaptureUsageDescription: 弗洛洛听你在浏览器、剪映里放的视频声音，陪你一起看；声音只在这台 Mac 上转成文字。
+    NSAppleEventsUsageDescription: 弗洛洛看你在听什么、帮你放歌和调音量、暂停网页视频，用的是这些 App 自带的自动化接口。
