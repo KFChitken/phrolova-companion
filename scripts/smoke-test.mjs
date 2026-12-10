@@ -4,7 +4,8 @@
 //   3. dragging a slider moves the arm live and is saved as this model's own setting
 //   4. presets, "apply to all models" and "back to the shared setting" do what they say
 //   5. the Snowbreak render style loads and classifies the face / hair / clothes materials
-//   6. a saved position on a screen that is gone is brought back; she drops onto the bottom of the screen
+//   6. a saved position on a screen that is gone is brought back; she drops onto the bottom of the screen; screen
+//      changes in a row (logging in, waking) don't make her flinch; the run log (userData/logs/main.log)
 //   7. turning: trackpad swipe and the "转身" presets, saved to the config
 //   7b. the mouse, for real: hovering is found from the cursor position main reports; a click makes her react;
 //       press-and-drag moves her window, lifts her, and she falls back down when let go
@@ -15,7 +16,8 @@
 //       and shrinks back when the wings are hidden
 //  9c. what she does on her own: her standing loop, a gesture from the menu, a click stops it, 抱臂 / 抬手指挥 in a
 //       reply, a dance that would walk out of the window kept in place with its song and room for her arms, conducting
-//       on her own only when you are away and it isn't quiet, looking at the mouse only when it comes near
+//       on her own only when you are away and it isn't quiet, not the moment the Mac wakes, looking at the mouse only
+//       when it comes near
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -596,6 +598,22 @@ try {
         check(own.startsWith("act:big") || own === "act:builtin:conduct", `you have been away a while: she conducts or dances on her own (${own})`);
         check((await idle("return i.debug.music()")) === null, "without music when she does it on her own");
         await idle("i.interrupt()");
+
+        // the Mac slept: the wall clock jumps hours ahead. You were "away" all night and a dance came due long ago,
+        // but she doesn't start it the moment you open the lid
+        await sleep(3500); // past the pause after the click
+        await idle("i.debug.planner.nextBig = 0");
+        await run.pet.evaluate(() => {
+            const real = Date.now.bind(Date);
+            window.__realNow = real;
+            Date.now = () => real() + 8 * 3600_000;
+        });
+        await sleep(2500);
+        const woke = await playing();
+        check(woke.startsWith("stand:") && !(await idle("return i.acting")), `after the Mac wakes she doesn't start dancing at once (${woke})`);
+        await run.pet.evaluate(() => {
+            Date.now = window.__realNow;
+        });
         await h("h.idle.setEnv(a)", null);
 
         // a new file dropped into the folder shows up without restarting
@@ -672,6 +690,29 @@ try {
     );
     check(st.perch?.kind === "ground" && Math.abs(footGap(st)) <= 2, `she stands on the bottom of the screen (gap ${footGap(st).toFixed(1)} px)`);
     check(st.tray, "menu bar icon created");
+
+    // logging in or waking, macOS reports screen changes many times in a row: standing on the ground, she must not
+    // flinch at each one (she used to lift her arms and draw her feet up every time, like a twitch)
+    {
+        await run.pet.evaluate(() => {
+            window.__flinch = { air: 0 };
+            window.__flinchTimer = setInterval(() => (window.__flinch.air = Math.max(window.__flinch.air, window.__phrolova.motion.air)), 10);
+        });
+        for (let i = 0; i < 8; i++) {
+            await run.app.evaluate(({ screen }) => screen.emit("display-metrics-changed", {}, screen.getPrimaryDisplay(), ["workArea"]));
+            await sleep(250);
+        }
+        await sleep(2800); // the screens are quiet again: she looks once
+        const flinch = await run.pet.evaluate(() => (clearInterval(window.__flinchTimer), window.__flinch));
+        const after = await state();
+        check(flinch.air < 0.02 && after.perch?.kind === "ground" && Math.abs(footGap(after)) <= 2, `8 screen changes in a row: she stays standing, no falling pose (air ${flinch.air.toFixed(3)})`);
+        const logPath = join(userData, "logs", "main.log");
+        const logText = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+        check(
+            (logText.match(/\[screens\] display changed:/g) ?? []).length >= 8 && !logText.slice(logText.lastIndexOf("[screens]")).includes("falling from"),
+            "the run log (userData/logs/main.log) has the screen changes, and no fall after them"
+        );
+    }
     console.log(`  info  global shortcut: ${st.shortcut ?? "not registered on this system"}`);
 
     // Hovering is detected from the cursor position the main process reports, not only from mouse-move events

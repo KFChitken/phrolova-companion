@@ -273,6 +273,7 @@ npm run app
 | --- | --- |
 | `src/main/index.ts` | 主进程：窗口、鼠标穿透、拖动、落下、藏起来、菜单栏图标、快捷键、右键菜单、配置、本地文件协议 |
 | `src/main/windowWatcher.ts` | 读其他软件窗口的位置（macOS），用来落在窗口顶上 |
+| `src/main/runLog.ts` | 运行日志 `logs/main.log`：主进程的输出、桌宠的警告和待机动作，带本地时间 |
 | `src/main/trayIcon.ts` | 菜单栏的小音符图标（用代码画的，没有图片文件） |
 | `src/shared/geometry.ts` | 落点、跟着窗口走、屏幕拔掉后的位置修正（纯计算，有单元测试） |
 | `src/renderer/src/motion.ts` | 转身、被拎着时的摆动、下落和落地；把窗口的移动放进 3D 场景，让物理感觉得到 |
@@ -310,5 +311,7 @@ npm run app
 | `tests/phone/`、`scripts/smoke-phone.mjs` | 手机服务的单元测试；用 iPhone 大小的浏览器页面走一遍配对、聊天、语音、断开重连、解除配对 |
 
 测试：`npm run typecheck` 检查类型；`npm test` 跑单元测试（包括 `tests/chat/` 里对话核心的测试）；`npm run test:voice` 跑语音服务的测试（需要 uv，不下载模型）；`npm run smoke` 构建后跑一遍完整的启动测试（包括用假回复聊天、聊天记录窗口和对话设置窗口，以及用假引擎发音的声音测试和用假麦克风的听写测试；需要 Playwright，云端环境自带；Linux 没有显示器时自动用 xvfb）。每个改动合并到 main 之前都要通过。
+
+运行日志：主进程说的话（落下、屏幕变化、睡眠/唤醒/锁屏、待机动作、出错）都会写进 `~/Library/Application Support/phrolova-companion/logs/main.log`（超过 2 MB 换新，上一份留作 `main.log.1`），弗洛洛.app 开机自己启动时也有。右键 →「打开运行日志」能找到它；她有怪动作时，记下大概几点，把那段日志发给我。
 
 调试：`PHROLOVA_DEBUG=1 npm run dev` 会把渲染进程日志打到终端；`PHROLOVA_VOICE_FAKE=1` 用「嘀嘀」声代替她的声音（不需要模型），语音识别也换成假的：听到声音就当你说了「我回来了。」（`PHROLOVA_STT_FAKE_TEXT` 可以改）；没有显卡的环境加 `PHROLOVA_SOFTWARE_GL=1`。再加 `PHROLOVA_SNAPSHOT=/tmp/x.png` 会在 8 秒后截图，`PHROLOVA_DEBUG_VIEW=face` 只拍脸，`PHROLOVA_DEBUG_CURSOR=170,1400` 把鼠标固定在窗口里的某一点（比如让她低头）。
