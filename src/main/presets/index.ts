@@ -10,11 +10,8 @@ import type { AppConfig } from "../../shared/config";
 import type { MoodView } from "../../shared/life";
 import { normalizePresets, type PresetLine, type PresetSettings, type PresetStatus, type ReactRequest, type Reaction, type RelStage, isRelStage } from "../../shared/presets";
 import type { ProactiveCue } from "../chat/prompt";
-import { catalog, PresetBrain, presetFileSize, STEM } from "./brain";
-import step1 from "./lines-step1.json";
-
-/** Every line written so far (more batches join this list) */
-export const PRESET_LINES: PresetLine[] = [...catalog(step1)];
+import { PresetBrain, presetFileSize, STEM } from "./brain";
+import { PRESET_LINES } from "./lines";
 
 export interface PresetsHost {
     getConfig: () => AppConfig;
@@ -46,7 +43,7 @@ export interface PresetsFeature {
     menuItems: () => MenuItemConstructorOptions[];
     shutdown: () => void;
     /** Tests: what happened and what she did about it, latest last; the settings window's status */
-    test: { reactions: () => { what: ReactRequest; reaction: Reaction }[]; status: () => PresetStatus; make: (only?: (line: PresetLine) => boolean) => Promise<number> };
+    test: { reactions: () => { n: number; what: ReactRequest; reaction: Reaction }[]; status: () => PresetStatus; make: (only?: (line: PresetLine) => boolean) => Promise<number> };
 }
 
 /** Left alone this long, the Mac may make recordings (when that is allowed) */
@@ -148,7 +145,10 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
     }
 
     let failures = 0;
+    /** The tests make recordings on their own (test.make): the idle rules neither start nor stop anything meanwhile */
+    let forced = false;
     async function tick(): Promise<void> {
+        if (forced) return;
         if (running) {
             // someone is at the Mac again (or she has to talk): stop this one, it is made again later
             const why = blocked();
@@ -194,11 +194,13 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
 
     // ---------- IPC ----------
 
-    const reactions: { what: ReactRequest; reaction: Reaction }[] = [];
+    /** The last 50 reactions, numbered from the start (for the tests) */
+    const reactions: { n: number; what: ReactRequest; reaction: Reaction }[] = [];
+    let reacted = 0;
     ipcMain.handle("presets:react", (_e, req: ReactRequest): Reaction => {
         try {
             const reaction = brain.react(req);
-            reactions.push({ what: req, reaction });
+            reactions.push({ n: ++reacted, what: req, reaction });
             if (reactions.length > 50) reactions.shift();
             return reaction;
         } catch (err) {
@@ -276,7 +278,13 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
             make: async (only) => {
                 const stems = only ? new Set(PRESET_LINES.filter(only).map((l) => l.audio)) : null;
                 const before = done;
-                for (const item of brain.toMake()) if (!stems || stems.has(item.stem)) await makeOne(item);
+                forced = true;
+                try {
+                    while (running) await new Promise((r) => setTimeout(r, 100));
+                    for (const item of brain.toMake()) if (!stems || stems.has(item.stem)) await makeOne(item);
+                } finally {
+                    forced = false;
+                }
                 return done - before;
             }
         }

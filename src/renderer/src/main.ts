@@ -537,7 +537,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), turnedAway: () => turnedAway };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway };
 }
 
 void boot();

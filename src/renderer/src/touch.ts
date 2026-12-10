@@ -50,7 +50,8 @@ export class TouchBody {
             neck = bone("首"),
             chest = bone("上半身2") ?? bone("上半身"),
             waist = bone("上半身"),
-            hip = bone("下半身"),
+            // a model without a lower body bone: the hips hang on センター (or move with the waist)
+            hip = bone("下半身") ?? bone("センター") ?? waist,
             lf = bone("左足"),
             rf = bone("右足");
         this.feet = lf && rf ? [lf, rf] : null;
