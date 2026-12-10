@@ -118,8 +118,9 @@ function loudness(pcm: Buffer): number {
     return Math.sqrt(sum / n);
 }
 
-/** Who macOS will ask about permissions: the terminal she was started from, while she runs from npm */
+/** Who macOS will ask about permissions: 弗洛洛.app herself, or the terminal she was started from (npm run dev) */
 function launcherName(): string | null {
+    if (app.isPackaged) return "弗洛洛";
     const term = process.env["TERM_PROGRAM"];
     const names: Record<string, string> = { Apple_Terminal: "终端", "iTerm.app": "iTerm", vscode: "Visual Studio Code", WarpTerminal: "Warp", ghostty: "Ghostty" };
     if (term) return names[term] ?? term;
