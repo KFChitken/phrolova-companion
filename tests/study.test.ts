@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+    activityInfo,
     activityWeight,
     anchorPose,
     blenderDir,
@@ -13,20 +14,28 @@ import {
     coverFit,
     cropFit,
     DESK_ACTIVITY_NAMES,
+    FLOWER_DAYS,
+    flowerOfDay,
     herLevel,
     IDLE_CLOCK,
+    isBedActivity,
     keyLight,
     lightsFor,
     normalizeStudyPrefs,
     parseStudy,
     pickActivity,
+    roomModel,
     plateUv,
     roomSoundLevels,
+    spotOf,
     stepClock,
+    studyPlaceText,
     toHerSpace,
     variantFor,
     verticalFov,
+    viewFor,
     type DeskActivity,
+    type RoomActivity,
     type M4,
     type StudyLight,
     type V3
@@ -107,7 +116,7 @@ test("the lighting follows the clock, also across midnight", () => {
     assert.equal(variantFor(variants, 3)!.id, "night");
     assert.equal(variantFor(variants, 6)!.id, "day");
     assert.equal(variantFor(variants, 18)!.id, "day");
-    assert.equal(variantFor([{ id: "only", name: "only", hours: null, ambient: [0, 0, 0], grey: null, sounds: {} }], 12)!.id, "only");
+    assert.equal(variantFor([{ id: "only", name: "only", hours: null, ambient: [0, 0, 0], grey: null, sounds: {}, when: null }], 12)!.id, "only");
     assert.equal(variantFor([], 12), null);
 });
 
@@ -506,6 +515,129 @@ test("the corner window and the study's sounds are remembered; nonsense is put r
     assert.equal(normalizeHome({ studyCornerBounds: { x: "a", y: 1, width: 300, height: 200 } }).studyCornerBounds, null);
 });
 
+test("a bedroom: a file with a bed is one; its lamps-out lighting is for when she sleeps at night", async () => {
+    const { BED_ACTIVITY_NAMES, ROOM_KINDS } = await import("../src/shared/study.ts");
+    const bedroom = (extra: Record<string, unknown> = {}): Record<string, unknown> =>
+        minimal({
+            name: undefined,
+            variants: [
+                { id: "night", name: "夜里", hours: [19, 6], ambient: [0.02, 0.03, 0.05] },
+                { id: "day", name: "白天", hours: [6, 19], ambient: [0.3, 0.3, 0.3] },
+                { id: "dark", name: "熄灯", hours: [0, 24], when: "asleep", ambient: [0.01, 0.01, 0.02] }
+            ],
+            anchors: { 座位: { matrix: T(0.1, 0.2, 0.46) }, 床: { matrix: T(-1, 1, 0.6) }, 枕头: { matrix: T(-1, 1.7, 0.7) } },
+            ...extra
+        });
+    const parsed = parseStudy(bedroom());
+    assert.ok("scene" in parsed);
+    const scene = parsed.scene;
+    assert.equal(scene.kind, "bedroom");
+    assert.equal(scene.name, ROOM_KINDS.bedroom.label);
+    const dark = scene.variants.find((v) => v.id === "dark")!;
+    assert.equal(dark.when, "asleep");
+    assert.equal(dark.hours, null, "a lighting for a moment has no hours");
+    // by the clock it is never picked; asleep at night it is, asleep in the day it is not
+    assert.equal(variantFor(scene.variants, 23)!.id, "night");
+    assert.equal(variantFor(scene.variants, 23, true)!.id, "dark");
+    assert.equal(variantFor(scene.variants, 3, true)!.id, "dark");
+    assert.equal(variantFor(scene.variants, 14, true)!.id, "day");
+    // a room without that lighting stays in the night's
+    const plain = parseStudy(minimal());
+    assert.ok("scene" in plain);
+    assert.equal(plain.scene.kind, "study");
+    assert.equal(variantFor(plain.scene.variants, 23, true)!.id, "night");
+    // said outright in the file, and a bedroom without a bed says so
+    const said = parseStudy(minimal({ kind: "bedroom" }));
+    assert.ok("scene" in said);
+    assert.equal(said.scene.kind, "bedroom");
+    assert.ok(said.warnings.some((w) => w.includes("床")));
+    const study = parseStudy(bedroom({ kind: "study" }));
+    assert.ok("scene" in study);
+    assert.equal(study.scene.kind, "study");
+    assert.deepEqual(BED_ACTIVITY_NAMES, ["sleep", "lie"]);
+});
+
+test("in her bedroom she goes to bed late at night and sleeps on; in the study never", () => {
+    let seed = 7;
+    const rand = (): number => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const count = (hour: number, kind: "study" | "bedroom", n = 400): Record<string, number> => {
+        const out: Record<string, number> = {};
+        const recent: string[] = [];
+        for (let i = 0; i < n; i++) {
+            const a = pickActivity<RoomActivity>(hour, "free", recent as RoomActivity[], () => true, rand, kind);
+            out[a] = (out[a] ?? 0) + 1;
+            recent.push(a);
+        }
+        return out;
+    };
+    const study = count(1, "study");
+    assert.equal(study["sleep"] ?? 0, 0);
+    assert.equal(study["lie"] ?? 0, 0);
+    // past midnight: mostly asleep (and asleep she may sleep on: the same twice running)
+    const night = count(1, "bedroom");
+    assert.ok((night["sleep"] ?? 0) > 200, JSON.stringify(night));
+    assert.ok(pickActivity<RoomActivity>(1, "free", ["sleep"], (a) => a === "sleep" || a === "write", () => 0.99, "bedroom") === "sleep");
+    // in the morning she is up: no sleeping, her diary at the dressing table now and then
+    const morning = count(10, "bedroom");
+    assert.equal(morning["sleep"] ?? 0, 0);
+    assert.ok((morning["write"] ?? 0) > 0);
+    // where she cannot go (no bed marked) she does not
+    for (let i = 0; i < 100; i++) assert.ok(!isBedActivity(pickActivity<RoomActivity>(1, "free", [], (a) => !isBedActivity(a), rand, "bedroom")));
+    // said the bedroom's way, for the chat and her memory
+    assert.equal(activityInfo("write", "bedroom").doing, "在梳妆台前改谱子");
+    assert.equal(activityInfo("write", "study").label, "写谱子");
+    assert.equal(spotOf("sleep"), "bed");
+    assert.equal(spotOf("tea"), "desk");
+    assert.ok(studyPlaceText("卧室", "sleep", "free", "bedroom").includes("睡着了"));
+    assert.equal(studyPlaceText("", "lie", "free", "bedroom"), "卧室，躺在床上望着天花板发呆");
+});
+
+test("a visit to the bedroom is remembered the bedroom's way", async () => {
+    const { noteVisitActivity, startVisit, visitEndText, visitStartText, isRoomActivity } = await import("../src/shared/study.ts");
+    const MIN = 60_000;
+    const t0 = Date.parse("2026-12-09T04:00:00Z");
+    const v = startVisit("/a/卧室.study.json", "弗洛洛的卧室", t0, "bedroom");
+    assert.equal(visitStartText(v), "对方打开了卧室「弗洛洛的卧室」，你在梳妆台前。");
+    noteVisitActivity(v, "lie", t0);
+    assert.equal(visitStartText(v), "对方打开了卧室「弗洛洛的卧室」，你在床上。");
+    noteVisitActivity(v, "sleep", t0 + 5 * MIN);
+    assert.equal(visitEndText(v, t0 + 45 * MIN), "对方离开了卧室「弗洛洛的卧室」，在卧室陪你待了 45 分钟。你在卧室里：睡觉约 40 分钟、躺着发呆约 5 分钟。");
+    assert.equal(isRoomActivity("sleep"), true);
+    assert.equal(isRoomActivity("write"), true);
+    assert.equal(isRoomActivity("bedread"), false);
+});
+
+test("the view follows her to where she is: kept when it shows her well, else the nearest that does", () => {
+    const view = (id: string, x: number, y: number, z: number) => ({
+        id,
+        camera: { matrix: lookAlongY(x, y, z), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" as const },
+        width: 1920,
+        height: 1080
+    });
+    // all three look along Blender +Y (the app's -Z): the door far back, one near the bed, one near the desk
+    const door = view("door", 0, -6, 1.3);
+    const bedside = view("bedside", -1, -0.5, 1.2);
+    const desk = view("desk", 1.5, -1, 1.2);
+    const bedAt = blenderPoint([-1, 1, 0.8]);
+    const deskAt = blenderPoint([1.5, 1, 1]);
+    const views = [door, bedside, desk];
+    assert.equal(viewFor(views, bedAt, door)!.id, "bedside", "the door is too far: cut to the bed");
+    assert.equal(viewFor(views, deskAt, bedside)!.id, "desk", "the bedside camera does not show the desk");
+    assert.equal(viewFor(views, deskAt, desk)!.id, "desk");
+    // nothing shows her: stay
+    assert.equal(viewFor(views, blenderPoint([0, -20, 1]), bedside)!.id, "bedside");
+    // at the edge of a near view: her chest is in it, half of her is not
+    const near = view("near", 0, -2, 1.3);
+    const side = view("side", 0.9, -1.5, 1.2);
+    const chest = blenderPoint([0.9, 0, 1]);
+    const body = [chest, blenderPoint([1.2, 0, 1]), blenderPoint([0.6, 0, 1]), blenderPoint([0.9, 0, 1.2])];
+    assert.equal(viewFor([near, side], chest, near)!.id, "near", "one point: in the picture");
+    assert.equal(viewFor([near, side], body, near)!.id, "side", "her whole body: the near view would cut her in half");
+    assert.equal(viewFor([near, side], body, side)!.id, "side");
+    // a close view: her side nearest the camera is below its picture, which is fine (left to right she is in it)
+    assert.equal(viewFor([side], [chest, blenderPoint([0.9, -1.2, 0.2])], side)!.id, "side");
+});
+
 test("the mixer: the room's sounds have names, your own levels are kept, a soundtrack's mp3 and flac are one piece each", async () => {
     const { pickAudio, audioName, normalizeHome } = await import("../src/shared/home.ts");
     assert.deepEqual(
@@ -555,4 +687,41 @@ test("every sound on its own: hers and the bell in the mix, and folders the room
     const none = parseStudy(minimal({ sounds: {} }));
     assert.ok("scene" in none);
     assert.equal(none.scene.sounds, null);
+});
+
+test("at a dressing table: her hair at the mirror, combing it (mostly before bed) and her flowers; never at a study desk", () => {
+    for (const a of ["hair", "comb", "flowers"] as const) {
+        assert.equal(activityWeight(a, 22, "free", "study"), 0);
+        assert.ok(activityWeight(a, 22, "free", "bedroom") > 0);
+    }
+    assert.ok(activityWeight("comb", 22, "free", "bedroom") > activityWeight("comb", 14, "free", "bedroom"));
+    assert.equal(activityInfo("write", "bedroom").label, "改谱子");
+});
+
+test("her flowers: the same bunch all day and for a few days, then the next one", () => {
+    const day = (d: number, h = 12): Date => new Date(2026, 11, d, h);
+    assert.equal(flowerOfDay(0, day(1)), -1);
+    assert.equal(flowerOfDay(1, day(1)), 0);
+    assert.equal(flowerOfDay(2, day(10, 1)), flowerOfDay(2, day(10, 23)));
+    const seen = new Set<number>();
+    const runs: number[] = [];
+    let last = -1;
+    for (let d = 1; d <= 30; d++) {
+        const f = flowerOfDay(2, day(d));
+        seen.add(f);
+        if (f === last) runs[runs.length - 1]!++;
+        else runs.push(1);
+        last = f;
+    }
+    assert.deepEqual([...seen].sort(), [0, 1]);
+    assert.ok(runs.slice(1, -1).every((n) => n === FLOWER_DAYS));
+});
+
+test("what she wears in a room: its own model while that is in the wardrobe, otherwise the pet's", () => {
+    const models = [{ path: "/a/原皮.pmx" }, { path: "/a/睡衣.pmx" }];
+    assert.equal(roomModel(normalizeStudyPrefs({}), models, "/a/原皮.pmx"), "/a/原皮.pmx");
+    assert.equal(roomModel(normalizeStudyPrefs({ model: "/a/睡衣.pmx" }), models, "/a/原皮.pmx"), "/a/睡衣.pmx");
+    // taken out of the wardrobe since: back to the pet's
+    assert.equal(roomModel(normalizeStudyPrefs({ model: "/a/旧的.pmx" }), models, "/a/原皮.pmx"), "/a/原皮.pmx");
+    assert.equal(normalizeStudyPrefs({ model: 3 }).model, null);
 });

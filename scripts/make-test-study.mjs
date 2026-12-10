@@ -3,7 +3,7 @@
 // one camera, one lighting with a desk lamp, and her seat and desk marked. Blender space: metres, Z up; she sits at
 // the origin facing +X (the empty's -Y turned by 90°); the camera looks at her from her left, a little in front.
 // Its sounds are made up too (noise and clicks as WAV): the room's rain and clock, and hers (pen, page, cup…).
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 
@@ -252,6 +252,63 @@ export function makeTestStudy(dir) {
         floor: 0
     };
     const path = join(dir, "测试书房.study.json");
+    writeFileSync(path, JSON.stringify(study, null, 1));
+    return path;
+}
+
+export const TEST_BEDROOM = {
+    // the bed beside the desk, its head against the wall at +Y; she lies with her hips here, feet toward -Y
+    bed: [-1.2, 0.2, 0.55],
+    pillow: [-1.2, 0.95, 0.65]
+};
+
+/**
+ * The test study made a bedroom (into the same folder): a bed with a pillow marked, a second camera looking down at
+ * it, and a lamps-out lighting for when she sleeps. Returns the .study.json path.
+ */
+export function makeTestBedroom(dir) {
+    const study = JSON.parse(readFileSync(makeTestStudy(dir), "utf8"));
+    const { bed, pillow } = TEST_BEDROOM;
+    const plate = (name, base) =>
+        writeFileSync(
+            join(dir, "plates", name),
+            png(320, 180, (x, y) => {
+                const k = y / 180;
+                return base.map((c) => Math.round(c * (0.5 + k)));
+            })
+        );
+    plate("书桌旁-熄灯.png", [20, 20, 40]);
+    plate("床边-夜里.png", [90, 60, 70]);
+    plate("床边-熄灯.png", [25, 25, 50]);
+    writeFileSync(
+        join(dir, "proxies.glb"),
+        glb([
+            { name: "OCC_desk_top", boxes: [[[0.3, -0.6, 0.73], [0.9, 0.6, 0.75]]] },
+            { name: "OCC_chair_seat", boxes: [[[-0.2, -0.2, 0.42], [0.2, 0.2, 0.46]]] },
+            { name: "bed_mattress", boxes: [[[-1.7, -0.9, 0], [-0.7, 1.1, 0.55]]] },
+            // a mirror on the wall beside her desk: her reflection is drawn in it
+            { name: "镜面", boxes: [[[0.2, 0.8, 0.9], [0.8, 0.805, 1.4]]] },
+            { name: "floor", boxes: [[[-3, -3, -0.02], [3, 3, 0]]] }
+        ])
+    );
+    study.name = "测试卧室";
+    study.kind = "bedroom";
+    study.views[0].plates.push({ variant: "熄灯", file: "plates/书桌旁-熄灯.png" });
+    study.views.push({
+        id: "床边",
+        name: "床边",
+        camera: { matrix: lookAt([-0.3, -0.2, 1.35], [bed[0], 0.55, 0.6]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+        width: 320,
+        height: 180,
+        plates: [
+            { variant: "夜里", file: "plates/床边-夜里.png" },
+            { variant: "熄灯", file: "plates/床边-熄灯.png" }
+        ]
+    });
+    study.variants.push({ id: "熄灯", name: "熄灯", hours: null, when: "asleep", ambient: [0.01, 0.01, 0.02], sounds: { rain: 0.6 } });
+    study.anchors["床"] = { matrix: trs(bed) };
+    study.anchors["枕头"] = { matrix: trs(pillow) };
+    const path = join(dir, "测试卧室.study.json");
     writeFileSync(path, JSON.stringify(study, null, 1));
     return path;
 }
