@@ -1880,6 +1880,137 @@ try {
         "the hidden window is gone once she has watched it"
     );
     await sleep(800);
+
+    // a picture you give her: dropped on her, she looks and says something; in the chat window it goes with what
+    // you wrote, and shows in your bubble; a video put in the chat window is watched like one dropped on her
+    const pngB64 = await history.evaluate(async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1800;
+        canvas.height = 1200;
+        const ctx = canvas.getContext("2d");
+        // a transparent strip: it must come out white, not black
+        ctx.fillStyle = "#3a6";
+        ctx.fillRect(0, 0, 1500, 1200);
+        ctx.fillStyle = "#fff";
+        ctx.font = "120px sans-serif";
+        ctx.fillText("猫", 600, 600);
+        const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        return btoa(bin);
+    });
+    const dropFile = (page, target, name, b64, type) =>
+        page.evaluate(
+            ({ target, name, b64, type }) => {
+                const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+                const dt = new DataTransfer();
+                dt.items.add(new File([bytes], name, { type }));
+                (target === "window" ? window : document).dispatchEvent(new DragEvent("drop", { dataTransfer: dt, cancelable: true, bubbles: true }));
+            },
+            { target, name, b64, type }
+        );
+    const chatTurns = async (after) => (await mainHooks("return h.chat.requests()")).slice(after).filter((r) => r.model !== NOTE_MODEL);
+    await mainHooks(`h.chat.script(["〔轻笑〕……这只猫，在发呆。", "〔思考〕窗外？嗯，要下雨了。"])`);
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await dropFile(run.pet, "window", "发呆的猫.png", pngB64, "image/png");
+    for (let i = 0; i < 100 && !(await chatTurns(reqBefore)).length; i++) await sleep(100);
+    let picAsk = (await chatTurns(reqBefore))[0]?.messages.at(-1);
+    check(
+        picAsk?.image?.mediaType === "image/jpeg" && picAsk.content.includes("对方发来一张图片「发呆的猫.png」") && picAsk.content.includes("对方没说话，只把这张图给你看"),
+        `a picture dropped on her goes to her, and she is asked for her reaction (${(picAsk?.content ?? "").slice(-60).replace(/\n/g, " / ")})`
+    );
+    // a JPEG's size and a pixel's brightness, from its bytes (the page decodes it)
+    const picInfo = await history.evaluate(async (b64) => {
+        const img = new Image();
+        img.src = `data:image/jpeg;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        const corner = ctx.getImageData(c.width - 5, 5, 1, 1).data;
+        return { w: c.width, h: c.height, corner: Array.from(corner.slice(0, 3)) };
+    }, picAsk?.image?.data ?? "");
+    check(picInfo.w === 1280 && picInfo.h === 853, `it is shrunk to 1280 on its longest side first (${picInfo.w}×${picInfo.h})`);
+    check(picInfo.corner.every((v) => v > 235), `its transparent part comes out white (${picInfo.corner.join(",")})`);
+    await history.waitForFunction(() => [...document.querySelectorAll(".msg.user .pic-tag")].some((t) => t.textContent.includes("发呆的猫.png")), null, { timeout: 10_000 });
+    check(true, "the chat window shows that a picture was given (its name: the picture isn't kept)");
+    const lookedAfter = (await eyes.evaluate(() => window.companion.sense.status())).vision;
+    check(lookedAfter.spentUsd > 0, `it counts toward the day's cap on pictures ($${lookedAfter.spentUsd.toFixed(4)} of $${lookedAfter.capUsd})`);
+    await sleep(800);
+
+    // in the chat window: dropped in, it waits above the input until you send it with what you wrote
+    await dropFile(history, "document", "窗外.png", pngB64, "image/png");
+    await history.waitForSelector("#attach:not([hidden])", { timeout: 5000 });
+    await history.waitForFunction(() => (document.querySelector("#att-thumb img")?.naturalWidth ?? 0) > 0, null, { timeout: 5000 }).catch(() => null);
+    check(
+        (await history.locator("#att-name").innerText()) === "窗外.png" && (await history.evaluate(() => document.querySelector("#att-thumb img")?.naturalWidth ?? 0)) > 0,
+        "a picture dropped in the chat window waits above the input, with a preview"
+    );
+    if (shots) await history.screenshot({ path: join(shots, "chat-attach.png") });
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    await history.locator("#text").fill("你看窗外");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && !(await chatTurns(reqBefore)).length; i++) await sleep(100);
+    picAsk = (await chatTurns(reqBefore))[0]?.messages.at(-1);
+    check(!!picAsk?.image && picAsk.content.includes("对方发来一张图片「窗外.png」") && picAsk.content.trim().endsWith("你看窗外"), "sent, it goes to her with what you wrote");
+    await history.waitForFunction(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => null);
+    check(
+        (await history.locator("#attach").isHidden()) && (await history.evaluate(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0))),
+        "and shows in your message, as itself"
+    );
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("要下雨了"), null, { timeout: 10_000 });
+    if (shots) await history.screenshot({ path: join(shots, "chat-picture.png") });
+    const picLog = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n");
+    check(/"text":"你看窗外","source":"pet","picture":"窗外.png"/.test(picLog) && /"text":"","source":"pet","picture":"发呆的猫.png"/.test(picLog), "the chat log keeps each picture's name with the message");
+    check(!picLog.includes('"data":"/9j/') && !picLog.includes("iVBORw0KGgo"), "and never the picture");
+
+    // ×: not sent after all
+    await dropFile(history, "document", "算了.png", pngB64, "image/png");
+    await history.waitForSelector("#attach:not([hidden])", { timeout: 5000 });
+    await history.locator("#att-x").click();
+    check(await history.locator("#attach").isHidden(), "× takes it away again");
+    // something she can't look at
+    const notPic = await history.evaluate((p) => window.companion.sense.give({ path: p }), join(work, "a.pmx"));
+    check(notPic.ok === false && notPic.why.includes("图片和视频"), `a file that is neither is refused (${notPic.why})`);
+
+    // a video put in the chat window: she watches it by herself; what you wrote with it comes once she has started.
+    // Her memory is folded in first: the pictures above made her history long enough to be cut, and a fold that starts
+    // on its own while she watches would take the answer scripted for her note.
+    await eyes.evaluate((script) => window.companion.life.testOuting(script), {
+        json: [{ profile: "", relationship: "", thoughts: "", hobbies: "", diaries: [], signature: "", avatar_wish: "", mood: "", outing_wish: "" }]
+    });
+    // (twice: the first may only wait for a fold already under way, which had nothing scripted)
+    await history.evaluate(async () => {
+        await window.companion.chat.consolidate();
+        await window.companion.chat.consolidate();
+    });
+    await eyes.evaluate((script) => window.companion.life.testOuting(script), { json: [{ note: "还是红变蓝。", moment: "" }] });
+    await mainHooks(`h.chat.script(["〔平静〕好，我看看。", "〔思考〕……又是红的变蓝的。"])`);
+    // (a test can't hand the page a file with a path on disk: one without a path is turned away, with a reason)
+    await dropFile(history, "document", "没存的视频.webm", clipB64.slice(0, 4000), "video/webm");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("这个视频要先存成文件"), null, { timeout: 5000 });
+    check(await history.locator("#attach").isHidden(), "a video that isn't a file on the Mac is turned away, with a reason");
+    reqBefore = (await mainHooks("return h.chat.requests()")).length;
+    const fromChat = await history.evaluate((p) => window.companion.sense.give({ path: p, name: "雨天 短片.webm", text: "这个你也看看" }), clipPath);
+    check(fromChat.ok === true && fromChat.kind === "video" && fromChat.minutes >= 1, `a video from the chat window: she starts watching it, and says about how long (${JSON.stringify(fromChat)})`);
+    for (let i = 0; i < 100 && !(await chatTurns(reqBefore)).length; i++) await sleep(100);
+    const withVideo = (await chatTurns(reqBefore))[0]?.messages.at(-1)?.content ?? "";
+    check(
+        withVideo.includes("这个你也看看") && withVideo.includes("你刚开始自己看对方给你的视频「雨天 短片.webm」"),
+        `what you wrote comes after, and she knows she has just started on it (${withVideo.match(/<watching>[^]*?<\/watching>/)?.[0].replace(/\n/g, " / ") ?? "no <watching>"})`
+    );
+    fileView = null;
+    for (let i = 0; i < 300; i++) {
+        fileView = await eyes.evaluate(() => window.companion.sense.status().then((s) => s.file));
+        if (fileView && !["starting", "watching", "writing"].includes(fileView.state)) break;
+        await sleep(100);
+    }
+    check(fileView?.state === "done" && existsSync(clipPath), `she watches it to the end, and your file stays where it was (${fileView?.state}${fileView?.note ? `: ${fileView.note}` : ""})`);
+    await sleep(1500);
+
     if (shots) {
         const eyesHeight = await eyes.evaluate(() => document.body.scrollHeight);
         await run.app.evaluate(({ BrowserWindow }, h) => {

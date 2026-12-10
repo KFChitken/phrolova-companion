@@ -22,6 +22,7 @@ import {
     worthRemembering
 } from "../../shared/chat";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
+import type { GiveResult } from "../../shared/sense";
 import { type LifeFeature, setupLife } from "../life";
 import { readVoice } from "../../shared/listen";
 import { BAILIAN_HOST, BailianProvider, testBailianKey } from "./bailian";
@@ -78,6 +79,10 @@ export interface ChatHost {
 export interface ChatBridge {
     /** A message typed on the phone, or said in a video call */
     send: (text: string, meta?: SendMeta, via?: "phone" | "call") => number | null;
+    /** A picture sent from the phone (already shrunk there), with what you wrote */
+    givePicture: (data: Uint8Array, name: string, text: string) => Promise<GiveResult>;
+    /** A video sent from the phone: whether she can take one now, where it goes, and handing it to her */
+    phoneVideo: LifeFeature["phoneVideo"];
     /** While set, the call's window gets every chat event and the pet and her home none (null: back to normal) */
     setCallWindow: (win: BrowserWindow | null) => void;
     interrupt: () => void;
@@ -265,6 +270,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             if (host.isHidden()) return null;
             return core.proactive(cue, opts);
         },
+        send: (text, source, shot) => core.send(text, source, {}, shot ? { shot } : {}),
         busy: () => core.busy(),
         interrupt: () => core.interrupt("manual"),
         voice: () => host.voice?.() ?? null,
@@ -509,8 +515,11 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     registerHotkey();
 
+    const lifeNow = life;
     const bridge: ChatBridge = {
         send: (text, meta, via = "phone") => core.send(String(text ?? ""), via, cleanMeta(meta)),
+        givePicture: (data, name, text) => lifeNow.give({ data, name, text }, "phone"),
+        phoneVideo: lifeNow.phoneVideo,
         setCallWindow: (win) => {
             callWindow = win;
         },

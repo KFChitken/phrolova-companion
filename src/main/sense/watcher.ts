@@ -689,6 +689,11 @@ export class SenseWatcher {
         this.recordSent(`看了一眼：${what}（截图只在这一句里用，看完就丢了）`);
     }
 
+    /** You gave her a picture: it goes in the list of what was sent too */
+    notePicture(what: string): void {
+        this.recordSent(`看了你给的${what}（图片只在这一句里用，看完就丢了）`);
+    }
+
     /** What a turn with a picture cost */
     addVision(usd: number): void {
         this.rollDay();

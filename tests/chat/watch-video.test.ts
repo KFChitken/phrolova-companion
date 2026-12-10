@@ -1,6 +1,6 @@
 // Watching a whole video: which pictures are kept, the stretches and notes, and a video file she watches by herself
 // (the hidden page is played by hand here: what it would send comes straight to the handlers).
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -203,6 +203,8 @@ describe("a video file she watches by herself", () => {
         t.send("viewing:meta", { duration: 600 });
         expect(t.files.view()).toMatchObject({ name: "雨 1.mp4", state: "watching", duration: 600 });
         expect(t.notices[0]).toBe("弗洛洛开始看「雨 1.mp4」了，大约 7 分钟看完，看完会跟你说。");
+        // before her first note she already knows what she is watching (what you wrote with it comes now)
+        expect(t.files.contextLines().join("\n")).toContain("你刚开始自己看对方给你的视频「雨 1.mp4」（大约 10 分钟）");
 
         // only the hidden page is listened to
         h.handlers.get("viewing:frame")!({ sender: {} }, 0, "data:image/jpeg;base64,EVIL");
@@ -266,6 +268,45 @@ describe("a video file she watches by herself", () => {
         expect(poor.notices.pop()).toContain("剩下的钱不够看完它");
         const broke = setup({ room: NOTE_EST_USD });
         expect(broke.files.start(broke.path)).toEqual({ ok: false, why: "今天看视频的花费到上限了" });
+    });
+
+    it("a copy sent from the phone: called by its own name, ready() says how long, and the copy goes when she is done", async () => {
+        const t = setup();
+        const copy = join(t.dir, "phone-1234.mov");
+        writeFileSync(copy, "a video from the phone");
+        expect(t.files.canStart("雨天.MOV")).toEqual({ ok: true });
+        expect(t.files.canStart("说明.pdf").ok).toBe(false);
+        expect(t.files.start(copy, { name: "雨天.MOV", temp: true })).toEqual({ ok: true });
+        expect(t.files.canStart("b.mp4")).toEqual({ ok: false, why: "她还在看「雨天.MOV」" });
+        const ready = t.files.ready();
+        t.send("viewing:meta", { duration: 600 });
+        expect(await ready).toEqual({ ok: true, minutes: 7 });
+        expect(t.notices[0]).toContain("「雨天.MOV」");
+        expect(existsSync(copy)).toBe(true);
+        t.send("viewing:frame", 0, "data:image/jpeg;base64,AAAA");
+        t.send("viewing:done");
+        await vi.waitFor(() => expect(t.files.view()!.state).toBe("done"));
+        // the page is gone and so is the copy; the memory names the video as you called it
+        expect(existsSync(copy)).toBe(false);
+        expect(t.events[0]![0]).toContain("「雨天.MOV」");
+
+        // one that can't be played: ready() says why, and the copy goes
+        writeFileSync(copy, "broken");
+        expect(t.files.start(copy, { name: "坏了.mp4", temp: true }).ok).toBe(true);
+        const broken = t.files.ready();
+        t.send("viewing:error", "MEDIA_ERR_SRC_NOT_SUPPORTED");
+        expect(await broken).toEqual({ ok: false, why: expect.stringContaining("放不了这个视频") });
+        expect(existsSync(copy)).toBe(false);
+
+        // one she can't take at all is removed at once; a file of yours is never removed
+        writeFileSync(copy, "again");
+        const busy = setup();
+        expect(busy.files.start(busy.path).ok).toBe(true);
+        expect(busy.files.start(copy, { temp: true }).ok).toBe(false);
+        expect(existsSync(copy)).toBe(false);
+        busy.files.stop("你让她别看了");
+        expect(existsSync(busy.path)).toBe(true);
+        expect(await busy.files.ready()).toEqual({ ok: false, why: "你让她别看了" });
     });
 
     it("without her voice service she watches the pictures only", async () => {

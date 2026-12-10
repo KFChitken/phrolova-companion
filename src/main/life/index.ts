@@ -9,9 +9,10 @@ import { join } from "node:path";
 import { BrowserWindow, globalShortcut, ipcMain, type MenuItemConstructorOptions, net, Notification, powerMonitor, screen, shell, systemPreferences } from "electron";
 
 import type { ComputerStatus } from "../../shared/actions";
-import { type ChatEvent, type ChatSettings, claudeAllowed, noteModel, type TogetherKind } from "../../shared/chat";
+import { type ChatEvent, type ChatSettings, type ChatSource, claudeAllowed, noteModel, type TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
 import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, type MoodView, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
+import type { GiveInput, GiveResult } from "../../shared/sense";
 import type { MemoryStore } from "../chat/memory";
 import type { ProactiveCue } from "../chat/prompt";
 import { type ActReply, type ChatProvider, FakeProvider } from "../chat/provider";
@@ -29,7 +30,7 @@ import { AVATAR_DIR, AvatarKeeper } from "./avatar";
 import { LifeEngine } from "./engine";
 import { electronFetcher, electronImages, fakeFetcher } from "./images";
 import { Outings } from "./outings";
-import { type EyeMark, setupSense } from "../sense";
+import { type EyeMark, type SenseFeature, setupSense } from "../sense";
 import type { Shot } from "../sense/vision";
 import type { SenseCue } from "../sense/watcher";
 
@@ -39,6 +40,8 @@ export interface LifeHost {
     getPet: () => BrowserWindow | null;
     /** She speaks first through the chat (with a picture for 让她看一眼 / 陪你看); null when she can't */
     speak: (cue: ProactiveCue, opts: { count: boolean; shot?: Shot }) => number | null;
+    /** A message from you, maybe with a picture you gave her; her reply's turn */
+    send: (text: string, source: ChatSource, shot?: Shot) => number | null;
     /** Stops what she is saying */
     interrupt: () => void;
     /** Her voice service (its recogniser turns what she hears from videos into text) */
@@ -94,6 +97,10 @@ export interface LifeFeature {
     addVisionCost: (usd: number) => void;
     /** The video file she is watching by herself, or null (the local file protocol may read it while she does) */
     watchingFile: () => string | null;
+    /** A picture or a video file you hand her (see SenseFeature.give) */
+    give: (input: GiveInput, source: ChatSource, notify?: boolean) => Promise<GiveResult>;
+    /** Videos sent from the phone */
+    phoneVideo: SenseFeature["phoneVideo"];
     /** The commands in a reply's tags (`turnId`: the reply, so she acts only as far as who asked allows) */
     onCommands: (commands: LifeCommand[], turnId?: number | null) => void;
     onChatEvent: (e: ChatEvent) => void;
@@ -551,6 +558,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         quietApps: () => settings().bedtime.quietApps,
         voice: host.voice,
         speak: host.speak,
+        send: host.send,
         interrupt: host.interrupt,
         busy: host.busy,
         mark: host.mark,
@@ -705,6 +713,8 @@ export function setupLife(host: LifeHost): LifeFeature {
         shotFor: (text) => sense.shotFor(text),
         addVisionCost: (usd) => sense.addVisionCost(usd),
         watchingFile: () => sense.watchingFile(),
+        give: (input, source, notify) => sense.give(input, source, notify),
+        phoneVideo: sense.phoneVideo,
         onCommands: (commands, turnId = null) => {
             if (commands.some((c) => c.kind === "new_avatar") && avatar.request()) void avatar.pick("asked");
             for (const c of commands) if (c.kind === "look_up") lookUp(c.topic);

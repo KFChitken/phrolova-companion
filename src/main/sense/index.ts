@@ -2,21 +2,35 @@
 // the panel; right-click: pause), the panel's IPC, and the lyrics lookups. Also listening (the recording helper and
 // the voice service's recogniser), 「让她看一眼」 (a shortcut, the menus, 「你看这个」 in a message) and 陪你看. Her life
 // feature owns it and hands its lines to the chat.
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { release } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, type NativeImage, net, Notification, powerMonitor, shell, Tray } from "electron";
 
-import type { ChatEvent, TogetherKind } from "../../shared/chat";
+import type { ChatEvent, ChatSource, TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
 import { FRAME_SIDE, PROBE_MS } from "../../shared/frames";
-import { normalizeSense, type SenseSettings, type SenseStatus, VIDEO_EXTENSIONS, type WatchView } from "../../shared/sense";
+import {
+    fileKind,
+    type GiveInput,
+    type GiveResult,
+    IMAGE_EXTENSIONS,
+    normalizeSense,
+    PICTURE_MAX_BYTES,
+    type SenseSettings,
+    type SenseStatus,
+    VIDEO_EXTENSIONS,
+    VIDEO_UPLOAD_MAX_BYTES,
+    type WatchView
+} from "../../shared/sense";
 import type { ProactiveCue } from "../chat/prompt";
 import { FileWatch } from "./fileview";
 import { Hearing, type Recognised, RATE } from "./hear";
 import { fakeHearHelper, macHearHelper } from "./hearHelper";
 import { type Capture, captureWindow, fakeCapture, screenPermission } from "./look";
 import { findLyrics, type Lyrics, type SongQuery } from "./lyrics";
+import { pictureFromBytes, pictureFromPath } from "./picture";
 import { type FakeSenseState, fakeProbes, macProbes, type SpotifyTrack } from "./probes";
 import { FramePicker, NOTE_EST_USD, type NoteDeps, notesForHer, NoteWriter, Viewing } from "./viewing";
 import { asksToLook, LOOK_EST_USD, type Shot, WatchTalk } from "./vision";
@@ -38,6 +52,8 @@ export interface SenseHost {
     voice: () => { url: string; token: string } | null;
     /** She speaks first with a picture; null when she can't right now */
     speak: (cue: ProactiveCue, opts: { count: boolean; shot?: Shot }) => number | null;
+    /** What you wrote, as if typed, maybe with a picture you gave her: her reply's turn */
+    send: (text: string, source: ChatSource, shot?: Shot) => number | null;
     /** Stops what she is saying (you pressed 「让她看一眼」 while she was talking) */
     interrupt: () => void;
     busy: () => boolean;
@@ -73,6 +89,17 @@ export interface SenseFeature {
     privacyBlock: (bundleId: string) => Promise<string | null>;
     /** The video file she is watching by herself (the local file protocol lets the hidden page read it), or null */
     watchingFile: () => string | null;
+    /**
+     * Something you hand her: a picture she looks at and answers (it counts toward the day's cap on pictures), or a
+     * video file she watches by herself. `notify`: say why not in a notification (nowhere else shows it)
+     */
+    give: (input: GiveInput, source: ChatSource, notify?: boolean) => Promise<GiveResult>;
+    /** Videos sent from the phone: whether she could take one now, where it is put, and handing it to her */
+    phoneVideo: {
+        check: (name: string, size: number) => { ok: true } | { ok: false; why: string };
+        dir: () => string;
+        give: (path: string, name: string) => Promise<GiveResult>;
+    };
     onChatEvent: (e: ChatEvent) => void;
     status: () => SenseStatus;
     menuItems: () => MenuItemConstructorOptions[];
@@ -157,6 +184,26 @@ function lyricsFetcher(fake: boolean): (q: SongQuery) => Promise<Lyrics | null> 
             const res = await net.fetch(url, { headers: { "User-Agent": UA, "Lrclib-Client": UA }, signal: AbortSignal.timeout(8000) });
             return { status: res.status, json: () => res.json() as Promise<unknown> };
         });
+}
+
+/** A file's name as she is told it: no folders, no line breaks, not too long */
+function cleanName(name: string): string {
+    return basename(String(name ?? "").replace(/\\/g, "/"))
+        .replace(/[\u0000-\u001f\u007f]/g, " ")
+        .trim()
+        .slice(0, 80);
+}
+
+/** What a page handed over, checked field by field */
+function readGive(input: unknown): GiveInput {
+    const m = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+    const out: GiveInput = {};
+    if (typeof m["path"] === "string" && m["path"]) out.path = m["path"];
+    if (m["data"] instanceof Uint8Array) out.data = m["data"];
+    else if (m["data"] instanceof ArrayBuffer) out.data = new Uint8Array(m["data"]);
+    if (typeof m["name"] === "string") out.name = m["name"];
+    if (typeof m["text"] === "string") out.text = m["text"].slice(0, 500);
+    return out;
 }
 
 export function setupSense(host: SenseHost): SenseFeature {
@@ -501,12 +548,68 @@ export function setupSense(host: SenseHost): SenseFeature {
         log: (m) => console.log(m)
     });
 
-    async function pickVideo(parent: BrowserWindow | null): Promise<string | null> {
+    // videos sent from the phone wait here while she watches them (each is removed when she is done with it);
+    // anything left from last time (the app quit midway) goes now
+    const phoneVideos = join(host.userData, "phone-videos");
+    try {
+        for (const f of readdirSync(phoneVideos)) rmSync(join(phoneVideos, f), { force: true });
+    } catch {
+        // no folder yet
+    }
+
+    // ---- something you hand her: a picture she looks at right away, or a video file she watches by herself ----
+
+    async function givePicture(input: GiveInput, source: ChatSource): Promise<GiveResult> {
+        if (watcher.visionRoom() < LOOK_EST_USD) return { ok: false, why: `今天看图片和画面的花费到上限了（$${settings().visionCapUsd}）` };
+        const name = cleanName(input.name ?? (input.path ? basename(input.path) : ""));
+        let shot: Shot | null = null;
+        try {
+            if (input.data && input.data.byteLength) shot = pictureFromBytes(input.data, name);
+            else if (input.path) shot = await pictureFromPath(input.path, name);
+        } catch (err) {
+            console.warn(`[眼睛] 读图片出错：${(err as Error).message}`);
+        }
+        if (!shot) return { ok: false, why: input.data && input.data.byteLength > PICTURE_MAX_BYTES ? "这张图片太大了" : "这张图片打不开（格式不支持，或者文件坏了）" };
+        flash();
+        watcher.notePicture(shot.what);
+        return { ok: true, kind: "picture", turnId: host.send(String(input.text ?? ""), source, shot) };
+    }
+
+    async function giveVideo(path: string, opts: { name?: string; temp?: boolean; text?: string; source: ChatSource; notify: boolean }): Promise<GiveResult> {
+        const r = files.start(path, { name: opts.name, temp: opts.temp });
+        if (!r.ok) {
+            if (opts.notify) host.notice(`弗洛洛没看：${r.why}`);
+            return r;
+        }
+        // (a video that can't be played tells you itself, in a notification)
+        const ready = await files.ready();
+        if (!ready.ok) return ready;
+        // what you wrote with it comes after: by then she knows she is watching it
+        if (opts.text?.trim()) host.send(opts.text, opts.source);
+        return { ok: true, kind: "video", minutes: ready.minutes };
+    }
+
+    async function give(input: GiveInput, source: ChatSource, notify = false): Promise<GiveResult> {
+        const path = typeof input.path === "string" ? input.path : "";
+        const kind = input.data && input.data.byteLength ? "picture" : path ? fileKind(path) : null;
+        let r: GiveResult;
+        if (kind === "picture") r = await givePicture(input, source);
+        else if (kind === "video") return giveVideo(path, { text: input.text, source, notify });
+        else r = { ok: false, why: path ? "她看得了图片和视频，这个文件她打不开" : "没拿到文件" };
+        if (!r.ok && notify) host.notice(`弗洛洛没看：${r.why}`);
+        return r;
+    }
+
+    async function pickFile(parent: BrowserWindow | null): Promise<string | null> {
         const opts: Electron.OpenDialogOptions = {
-            title: "给她看个视频",
+            title: "给她看图片或视频",
             buttonLabel: "给她看",
             properties: ["openFile"],
-            filters: [{ name: "视频", extensions: VIDEO_EXTENSIONS }]
+            filters: [
+                { name: "图片和视频", extensions: [...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS] },
+                { name: "图片", extensions: IMAGE_EXTENSIONS },
+                { name: "视频", extensions: VIDEO_EXTENSIONS }
+            ]
         };
         const r = parent && !parent.isDestroyed() ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts);
         return r.canceled ? null : (r.filePaths[0] ?? null);
@@ -517,10 +620,10 @@ export function setupSense(host: SenseHost): SenseFeature {
         if (files.active() && v) return [{ label: `别看「${v.name}」了`, click: () => files.stop("你让她别看了") }];
         return [
             {
-                label: "给她看个视频…",
+                label: "给她看图片或视频…",
                 click: () =>
-                    void pickVideo(null).then((p) => {
-                        if (p) startFile(p);
+                    void pickFile(null).then((p) => {
+                        if (p) void give({ path: p }, "pet", true);
                     })
             }
         ];
@@ -622,9 +725,12 @@ export function setupSense(host: SenseHost): SenseFeature {
     };
     ipcMain.handle("sense:watch-file", (_e, path: unknown) => (typeof path === "string" && path ? startFile(path) : { ok: false, why: "没拿到文件" }));
     ipcMain.handle("sense:pick-file", async (e) => {
-        const r = await pickVideo(BrowserWindow.fromWebContents(e.sender));
-        return r ? startFile(r) : null;
+        const r = await pickFile(BrowserWindow.fromWebContents(e.sender));
+        return r ? give({ path: r }, "pet", true) : null;
     });
+    // a picture or a video handed to her in a window: dropped on her (`notify`: nothing there can show why not),
+    // or put in the chat window with what you wrote
+    ipcMain.handle("sense:give", (_e, input: unknown, opts?: { notify?: boolean }) => give(readGive(input), "pet", !!opts?.notify));
     ipcMain.handle("sense:stop-file", () => {
         files.stop("你让她别看了");
         return status();
@@ -687,6 +793,19 @@ export function setupSense(host: SenseHost): SenseFeature {
         addVisionCost: (usd) => watcher.addVision(usd),
         flash: (kind) => flash(kind),
         watchingFile: () => files.path(),
+        give,
+        phoneVideo: {
+            check: (name, size) => {
+                if (!(size > 0)) return { ok: false, why: "这个视频是空的" };
+                if (size > VIDEO_UPLOAD_MAX_BYTES) return { ok: false, why: `视频太大了（最多 ${VIDEO_UPLOAD_MAX_BYTES / 1024 ** 3} GB）` };
+                return files.canStart(name);
+            },
+            dir: () => {
+                mkdirSync(phoneVideos, { recursive: true });
+                return phoneVideos;
+            },
+            give: (path, name) => giveVideo(path, { name: cleanName(name), temp: true, source: "phone", notify: false })
+        },
         recentBrowser: () => watcher.recentBrowser(),
         privacyBlock: (bundleId) => watcher.privacyBlock(bundleId),
         onChatEvent: (e) => {
@@ -709,7 +828,7 @@ export function setupSense(host: SenseHost): SenseFeature {
             if (hotkey.accel && hotkey.ok) globalShortcut.unregister(hotkey.accel);
             powerMonitor.off("lock-screen", stopWatching);
             powerMonitor.off("suspend", stopWatching);
-            for (const ch of ["sense:status", "sense:set-settings", "sense:pause", "sense:look", "sense:watch", "sense:test-set", "sense:test-hear", "sense:test-watch-now", "sense:watch-file", "sense:pick-file", "sense:stop-file"]) ipcMain.removeHandler(ch);
+            for (const ch of ["sense:status", "sense:set-settings", "sense:pause", "sense:look", "sense:watch", "sense:test-set", "sense:test-hear", "sense:test-watch-now", "sense:watch-file", "sense:pick-file", "sense:stop-file", "sense:give"]) ipcMain.removeHandler(ch);
             ipcMain.removeAllListeners("sense:open-privacy");
             ipcMain.removeAllListeners("sense:open-panel");
             if (tray && !tray.isDestroyed()) tray.destroy();

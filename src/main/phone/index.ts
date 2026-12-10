@@ -129,7 +129,9 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
             voice: host.voice,
             sttReady: host.sttReady,
             avatarKey: avatar.key,
-            picture: avatar.picture
+            picture: avatar.picture,
+            givePicture: (data, name, text) => host.chat.givePicture(data, name, text),
+            video: host.chat.phoneVideo
         },
         devices,
         pairing,

@@ -448,7 +448,9 @@ describe("an outing where the app searches and reads", () => {
 describe("when something goes wrong on 百炼", () => {
     it("the message names 阿里云百炼, not Claude", async () => {
         const dir = mkdtempSync(join(tmpdir(), "phrolova-bailian-"));
-        const memory = new MemoryStore(dir, "# 人设卡\n", () => new Date("2026-12-09T20:00:00"));
+        // one fixed clock for the memory and the core: the log entry must land in the day the test reads back
+        const now = () => new Date("2026-12-09T20:00:00");
+        const memory = new MemoryStore(dir, "# 人设卡\n", now);
         const provider = new FakeProvider();
         provider.failWith = new ChatError("network", "socket hang up");
         const events: ChatEvent[] = [];
@@ -458,7 +460,8 @@ describe("when something goes wrong on 百炼", () => {
             getProvider: () => provider,
             getSettings: () => effectiveChatSettings({ ...DEFAULT_CHAT_SETTINGS, inHongKong: true }),
             providerName: () => "阿里云百炼",
-            emit: (e) => events.push(e)
+            emit: (e) => events.push(e),
+            now
         });
         core.init();
         core.send("在吗", "pet");
