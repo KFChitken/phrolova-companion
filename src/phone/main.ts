@@ -6,9 +6,11 @@ import "./style.css";
 import type { ChatEvent, LogEntry } from "../shared/chat";
 import { cleanHeard, type EndBy, heardVoice, type HeardVoice, inSpokenLanguage, userEmotionFrom } from "../shared/listen";
 import { deviceNameFrom, type HistoryDayResponse, type HistoryResponse, type PairResponse, type PhoneStatus } from "../shared/phone";
+import { fileKind, type GiveResult } from "../shared/sense";
 import { toSpeakText } from "../main/chat/text";
 import { Listener, type ListenOutcome, type ListenPhase } from "../renderer/src/voice/listen";
 import { VoicePlayer } from "../renderer/src/voice/player";
+import { shrinkPicture, toBase64 } from "../renderer/src/picture";
 import { api, ApiError, auth, readEvents } from "./api";
 import { callPause, callSharpness, PhoneCall, setCallPause, setCallSharpness } from "./call";
 import { microphoneOn, preferPlayback } from "./session";
@@ -227,19 +229,41 @@ function setupChat(): { start: () => void; stop: () => void } {
         log.scrollTop = log.scrollHeight;
     };
 
-    function addMessage(role: "user" | "her", text: string, meta: string): HTMLElement {
+    /** `picture`: the name of a picture that came with it; `url`: the picture itself, when it was sent from this phone */
+    function addMessage(role: "user" | "her", text: string, meta: string, picture?: string, url?: string): HTMLElement {
         log.querySelector(".empty")?.remove();
         const el = document.createElement("div");
         el.className = `msg ${role}`;
-        const t = document.createElement("div");
-        t.className = "text";
-        t.textContent = text;
+        if (picture !== undefined) {
+            if (url) {
+                const box = document.createElement("div");
+                box.className = "pic";
+                const img = document.createElement("img");
+                img.alt = picture;
+                img.src = url;
+                img.addEventListener("load", () => scrollDown());
+                box.appendChild(img);
+                el.appendChild(box);
+            } else {
+                // the picture itself is not kept: only its name
+                const tag = document.createElement("div");
+                tag.className = "pic-tag";
+                tag.textContent = `🖼 ${picture || "图片"}`;
+                el.appendChild(tag);
+            }
+        }
         const m = document.createElement("div");
         m.className = "meta";
         const time = document.createElement("span");
         time.textContent = meta;
         m.appendChild(time);
-        el.append(t, m);
+        if (text || picture === undefined) {
+            const t = document.createElement("div");
+            t.className = "text";
+            t.textContent = text;
+            el.appendChild(t);
+        }
+        el.appendChild(m);
         log.appendChild(el);
         if (role === "user") lastRenderedUser = { text, at: Date.now() };
         return el;
@@ -254,7 +278,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     }
 
     function renderEntry(e: LogEntry): void {
-        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source));
+        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source), e.picture);
         else if (e.role === "assistant") {
             const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : ""].filter(Boolean);
             const el = addMessage("her", e.text, notes.join(" · "));
@@ -297,7 +321,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     function rememberForLater(e: ChatEvent): void {
         const t = new Date().toISOString();
         if (e.type === "user") {
-            saveCache([...todayEntries, { t, role: "user", text: e.text, source: e.source }]);
+            saveCache([...todayEntries, { t, role: "user", text: e.text, source: e.source, ...(e.picture !== undefined ? { picture: e.picture } : {}) }]);
         } else if (e.type === "start") {
             replies.set(e.turnId, { text: "", proactive: e.proactive });
         } else if (e.type === "sentence") {
@@ -411,8 +435,12 @@ function setupChat(): { start: () => void; stop: () => void } {
 
         const follow = atBottom();
         const now = new Date().toISOString();
-        if (e.type === "user") addMessage("user", e.text, clock(now) + sourceNote(e.source));
-        else if (e.type === "start") {
+        if (e.type === "user") {
+            // the picture just sent from this phone shows as itself
+            const url = e.picture !== undefined && sentPicture?.name === e.picture ? sentPicture.url : undefined;
+            if (url) sentPicture = null;
+            addMessage("user", e.text, clock(now) + sourceNote(e.source), e.picture, url);
+        } else if (e.type === "start") {
             const el = addMessage("her", "…", clock(now) + (e.proactive ? " · 她主动说的" : ""));
             el.classList.add("typing");
             live.set(e.turnId, { el, speak: "", emotion: undefined });
@@ -496,6 +524,7 @@ function setupChat(): { start: () => void; stop: () => void } {
         readBtn.hidden = !hasVoice;
         $("read-row").hidden = !hasVoice;
         mic.hidden = !(online && status?.stt);
+        attBtn.hidden = !(online && status?.canGive);
         callBtn.hidden = !(online && status?.canCall);
         $("cost").textContent = status ? `$${status.todayUsd.toFixed(2)}（每天上限 $${status.dailyBudgetUsd.toFixed(2)}，和 Mac 上共用）` : "—";
         $("device-name").textContent = status?.device || auth.device() || "这台手机";
@@ -505,7 +534,7 @@ function setupChat(): { start: () => void; stop: () => void } {
     }
 
     function updateSendButton(): void {
-        const stopping = activeTurn !== null && !input.value.trim() && !listener.active;
+        const stopping = activeTurn !== null && !input.value.trim() && !listener.active && !attached;
         sendBtn.classList.toggle("stopping", stopping);
         sendBtn.title = stopping ? "让她停下" : "发送";
         sendBtn.disabled = !online;
@@ -537,10 +566,169 @@ function setupChat(): { start: () => void; stop: () => void } {
         }
     }
 
+    // ---- a picture or a video for her: chosen with the button, it goes with the next message ----
+    const attBtn = $<HTMLButtonElement>("att-btn");
+    const attFile = $<HTMLInputElement>("att-file");
+    let attached: { kind: "picture" | "video"; file: File; url: string | null } | null = null;
+    /** The picture just sent, to show in its bubble when the message comes back from the Mac */
+    let sentPicture: { name: string; url: string } | null = null;
+    /** A video on its way to the Mac */
+    let uploading: XMLHttpRequest | null = null;
+
+    function showAttach(a: NonNullable<typeof attached>, note: string, progress: number | null = null): void {
+        const thumb = $("att-thumb");
+        thumb.textContent = "";
+        if (a.url) {
+            const img = document.createElement("img");
+            img.alt = "";
+            img.src = a.url;
+            thumb.appendChild(img);
+        } else thumb.textContent = "▶";
+        $("att-name").textContent = a.file.name || (a.kind === "picture" ? "图片" : "视频");
+        $("att-note").textContent = note;
+        $("att-bar").hidden = progress === null;
+        $("att-progress").style.width = `${Math.round((progress ?? 0) * 100)}%`;
+        $("attach").hidden = false;
+    }
+
+    function detach(): void {
+        if (attached?.url && sentPicture?.url !== attached.url) URL.revokeObjectURL(attached.url);
+        attached = null;
+        $("attach").hidden = true;
+        updateSendButton();
+    }
+
+    const megabytes = (n: number): string => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.max(0.1, n / 1024 ** 2).toFixed(1)} MB`);
+
+    attBtn.addEventListener("click", () => {
+        if (uploading) return toast("上一个视频还在传");
+        attFile.click();
+    });
+    attFile.addEventListener("change", () => {
+        const file = attFile.files?.[0];
+        attFile.value = "";
+        if (!file) return;
+        const kind = fileKind(file.name) ?? (file.type.startsWith("image/") ? "picture" : file.type.startsWith("video/") ? "video" : null);
+        if (!kind) return toast("她看得了图片和视频，这个文件她打不开");
+        detach();
+        attached = { kind, file, url: kind === "picture" ? URL.createObjectURL(file) : null };
+        showAttach(
+            attached,
+            kind === "picture"
+                ? "发送后她会看这张图，说几句"
+                : `发送后传到 Mac（${megabytes(file.size)}${file.size > 200 * 1024 ** 2 ? "，用流量的话有点大" : ""}），她自己看完再跟你说`
+        );
+        updateSendButton();
+    });
+    $("att-x").addEventListener("click", () => {
+        if (uploading) {
+            uploading.abort();
+            return;
+        }
+        detach();
+    });
+
+    async function sendPicture(a: NonNullable<typeof attached>, text: string): Promise<void> {
+        showAttach(a, "正在给她……");
+        const shrunk = await shrinkPicture(a.file);
+        if (!shrunk) {
+            detach();
+            if (text && !input.value) input.value = text;
+            return toast("这张图片打不开，换一张试试？");
+        }
+        const name = a.file.name || "图片";
+        if (a.url) sentPicture = { name, url: a.url };
+        attached = null;
+        $("attach").hidden = true;
+        updateSendButton();
+        try {
+            const r = await api<{ turnId?: number | null; ok?: false; why?: string }>("/api/send", { text, picture: { data: toBase64(shrunk.data), name } });
+            if (r.ok === false) throw new Error(r.why ?? "");
+        } catch (err) {
+            sentPicture = null;
+            if (a.url) URL.revokeObjectURL(a.url);
+            if (err instanceof ApiError && err.status === 401) return unpaired();
+            if (text && !input.value) input.value = text;
+            const why = err instanceof ApiError ? "" : (err as Error).message;
+            toast(why ? `图片没给她：${why}` : "没发出去，再试一次？", 4000);
+        }
+    }
+
+    function uploadVideo(file: File, onProgress: (f: number) => void): Promise<GiveResult | "cancelled" | "unpaired"> {
+        return new Promise((resolve) => {
+            const xhr = new XMLHttpRequest();
+            uploading = xhr;
+            xhr.open("POST", `/api/video?name=${encodeURIComponent(file.name)}`);
+            xhr.setRequestHeader("Authorization", `Bearer ${auth.token() ?? ""}`);
+            xhr.setRequestHeader("Content-Type", "application/octet-stream");
+            xhr.upload.onprogress = (e) => {
+                if (e.lengthComputable && e.total) onProgress(e.loaded / e.total);
+            };
+            const done = (r: GiveResult | "cancelled" | "unpaired"): void => {
+                uploading = null;
+                resolve(r);
+            };
+            xhr.onload = () => {
+                if (xhr.status === 401) return done("unpaired");
+                try {
+                    const r = JSON.parse(xhr.responseText) as GiveResult;
+                    if (r && typeof r === "object" && "ok" in r) return done(r);
+                } catch {
+                    // not an answer from the Mac
+                }
+                done({ ok: false, why: xhr.status === 413 ? "视频太大了" : "Mac 那边没收好" });
+            };
+            xhr.onerror = () => done({ ok: false, why: "传到一半断了" });
+            xhr.onabort = () => done("cancelled");
+            xhr.send(file);
+        });
+    }
+
+    async function sendVideo(a: NonNullable<typeof attached>, text: string): Promise<void> {
+        const name = a.file.name || "视频.mp4";
+        try {
+            const check = await api<{ ok: boolean; why?: string }>("/api/video/check", { name, size: a.file.size });
+            if (!check.ok) {
+                if (text && !input.value) input.value = text;
+                return toast(`她现在看不了：${check.why ?? ""}`, 4000);
+            }
+        } catch (err) {
+            if (err instanceof ApiError && err.status === 401) return unpaired();
+            return toast(err instanceof ApiError && err.status === 404 ? "Mac 上的 App 还不能收视频，更新一下" : "连不上 Mac，等她回来再发");
+        }
+        showAttach(a, `正在传到 Mac… 0%`, 0);
+        updateSendButton();
+        const r = await uploadVideo(a.file, (f) => showAttach(a, `正在传到 Mac… ${Math.round(f * 100)}%${f >= 1 ? "，等她打开" : ""}`, f));
+        detach();
+        if (r === "unpaired") return unpaired();
+        if (r === "cancelled") {
+            if (text && !input.value) input.value = text;
+            return toast("不传了");
+        }
+        if (!r.ok) {
+            if (text && !input.value) input.value = text;
+            return toast(`她没看「${name}」：${r.why}`, 5000);
+        }
+        toast(`她开始看「${name}」了${r.kind === "video" ? `，大约 ${r.minutes} 分钟看完` : ""}，看完会跟你说`, 5000);
+        if (text) void send(text);
+    }
+
     form.addEventListener("submit", (e) => {
         e.preventDefault();
         unlock();
         const text = input.value.trim();
+        if (attached && !uploading) {
+            if (!online) return toast("连不上 Mac，等她回来再发");
+            const a = attached;
+            input.value = "";
+            voice.stop();
+            if (viewing) {
+                viewing = "";
+                void loadToday();
+            }
+            void (a.kind === "picture" ? sendPicture(a, text) : sendVideo(a, text));
+            return;
+        }
         if (!text) {
             if (activeTurn !== null) {
                 voice.stop();
