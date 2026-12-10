@@ -80,6 +80,8 @@ export function serviceEnv(base: NodeJS.ProcessEnv, voiceDir: string, token: str
         ...base,
         PHROLOVA_VOICE_TOKEN: token,
         UV_PROJECT_ENVIRONMENT: join(voiceDir, "venv"),
+        // Python's compiled files go next to the models too, not into the voice-service folder (inside 弗洛洛.app)
+        PYTHONPYCACHEPREFIX: join(voiceDir, "pycache"),
         PYTHONUNBUFFERED: "1",
         PYTORCH_ENABLE_MPS_FALLBACK: "1"
     };
