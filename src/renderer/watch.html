@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'self' mmd-local:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' mmd-local: data: blob:; media-src mmd-local: blob:; connect-src 'self' mmd-local:" />
+    <title>她在看视频 · 弗洛洛</title>
+    <style>
+      /* Nobody sees this window: it plays a video file she watches by herself (see src/watch.ts) */
+      html, body { margin: 0; padding: 0; background: #000; overflow: hidden; }
+      video { width: 100%; height: 100%; }
+    </style>
+  </head>
+  <body>
+    <video id="video" playsinline></video>
+    <script type="module" src="./src/watch.ts"></script>
+  </body>
+</html>

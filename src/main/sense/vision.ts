@@ -80,55 +80,24 @@ JSON.stringify(list.map(function (w) {
 
 // ---------- 陪你看 ----------
 
-/** After she said something while watching, the next look waits at least this long */
+/** After she said something while watching, she speaks up again only after this long */
 export const WATCH_AFTER_SPEAKING_MS = 10 * 60_000;
-/** One look (a picture of ~1,300 tokens and her short reply) costs about this much; it must fit in the day's room */
+/** A look (a picture of ~1,300 tokens and her short reply) costs about this much; it must fit in the day's room */
 export const LOOK_EST_USD = 0.02;
 
-export interface WatchInput {
-    now: number;
-    /** 陪你看 is on */
-    on: boolean;
-    minutes: number;
-    /** The picture layer is on and not paused */
-    canLook: boolean;
-    /** The screen is locked, or nothing to look at */
-    away: boolean;
-    /** She is already talking */
-    busy: boolean;
-    /** What is left of today's picture budget */
-    roomUsd: number;
-}
-
-export class WatchClock {
-    private lastLookAt = -Infinity;
+/** When she may speak up while you watch together: after a stretch of notes, and not soon after she last did */
+export class WatchTalk {
     private lastSpokeAt = -Infinity;
 
-    reset(now: number): void {
-        // the first look comes a little after turning it on, not at once
-        this.lastLookAt = now - 0.5 * 60_000;
+    reset(): void {
         this.lastSpokeAt = -Infinity;
     }
 
-    due(i: WatchInput): boolean {
-        if (!i.on || !i.canLook || i.away || i.busy) return false;
-        if (i.roomUsd < LOOK_EST_USD) return false;
-        if (i.now - this.lastLookAt < i.minutes * 60_000) return false;
-        if (i.now - this.lastSpokeAt < WATCH_AFTER_SPEAKING_MS) return false;
-        return true;
-    }
-
-    looked(now: number): void {
-        this.lastLookAt = now;
+    may(now: number, busy: boolean): boolean {
+        return !busy && now - this.lastSpokeAt >= WATCH_AFTER_SPEAKING_MS;
     }
 
     spoke(now: number): void {
         this.lastSpokeAt = now;
-    }
-
-    /** When the next look may come (for the panel), or null */
-    nextAt(minutes: number): number | null {
-        if (!Number.isFinite(this.lastLookAt)) return null;
-        return Math.max(this.lastLookAt + minutes * 60_000, Number.isFinite(this.lastSpokeAt) ? this.lastSpokeAt + WATCH_AFTER_SPEAKING_MS : 0);
     }
 }

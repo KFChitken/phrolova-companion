@@ -15,7 +15,7 @@ import { UsageLedger } from "../../src/main/chat/usage";
 import { HEARD_MS, Hearing, PRIVACY_CUT_MS, type HearHelper, keepHeard, type Recognised, rms, Segmenter, type TapHandlers } from "../../src/main/sense/hear";
 import { parseTapLine } from "../../src/main/sense/hearHelper";
 import { BROWSERS, fakeProbes } from "../../src/main/sense/probes";
-import { asksToLook, frontWindowOf, LOOK_EST_USD, parseWindows, type Shot, WATCH_AFTER_SPEAKING_MS, WatchClock } from "../../src/main/sense/vision";
+import { asksToLook, frontWindowOf, LOOK_EST_USD, parseWindows, type Shot, WATCH_AFTER_SPEAKING_MS, WatchTalk } from "../../src/main/sense/vision";
 import { FAST_MS, SenseWatcher, SLOW_MS } from "../../src/main/sense/watcher";
 
 const MIN = 60_000;
@@ -255,26 +255,16 @@ describe("asking her to look", () => {
         expect(parseWindows("not json")).toEqual([]);
     });
 
-    it("陪你看 looks every few minutes, waits after she spoke, and stops at the day's cap", () => {
-        const c = new WatchClock();
+    it("陪你看 speaks at most once in ten minutes, and never over a reply", () => {
+        const talk = new WatchTalk();
         const t0 = 10_000_000;
-        c.reset(t0);
-        const base = { on: true, minutes: 5, canLook: true, away: false, busy: false, roomUsd: 1 };
-        expect(c.due({ ...base, now: t0 + 2 * MIN })).toBe(false);
-        expect(c.due({ ...base, now: t0 + 5 * MIN })).toBe(true);
-        c.looked(t0 + 5 * MIN);
-        expect(c.due({ ...base, now: t0 + 9 * MIN })).toBe(false);
-        expect(c.due({ ...base, now: t0 + 10 * MIN })).toBe(true);
-        c.looked(t0 + 10 * MIN);
-        c.spoke(t0 + 10 * MIN);
-        expect(c.due({ ...base, now: t0 + 15 * MIN })).toBe(false);
-        expect(c.due({ ...base, now: t0 + 10 * MIN + WATCH_AFTER_SPEAKING_MS })).toBe(true);
-        const later = t0 + 60 * MIN;
-        expect(c.due({ ...base, now: later, away: true })).toBe(false);
-        expect(c.due({ ...base, now: later, busy: true })).toBe(false);
-        expect(c.due({ ...base, now: later, canLook: false })).toBe(false);
-        expect(c.due({ ...base, now: later, roomUsd: LOOK_EST_USD / 2 })).toBe(false);
-        expect(c.due({ ...base, now: later, on: false })).toBe(false);
+        expect(talk.may(t0, false)).toBe(true);
+        expect(talk.may(t0, true)).toBe(false);
+        talk.spoke(t0);
+        expect(talk.may(t0 + 9 * MIN, false)).toBe(false);
+        expect(talk.may(t0 + WATCH_AFTER_SPEAKING_MS, false)).toBe(true);
+        talk.reset();
+        expect(talk.may(t0 + MIN, false)).toBe(true);
     });
 });
 
@@ -552,8 +542,17 @@ describe("a picture in the conversation", () => {
 
     it("her notes and rules: she must answer 让她看一眼, may stay quiet while watching, and knows a picture is shown once", () => {
         expect(mustSpeak({ reason: "look", what: "x" })).toBe(true);
-        expect(mustSpeak({ reason: "watch", what: "x" })).toBe(false);
-        expect(proactiveNote({ reason: "watch", what: "Chrome 的窗口" })).toContain("〔静默〕");
+        const watch = { reason: "watch" as const, what: "Chrome 的窗口", note: "两个人在雨里吵架。", moment: "她把伞扔了" };
+        expect(mustSpeak(watch)).toBe(false);
+        expect(proactiveNote(watch)).toContain("〔静默〕");
+        expect(proactiveNote(watch)).toContain("两个人在雨里吵架");
+        expect(proactiveNote(watch)).toContain("最值得聊的：她把伞扔了");
+        // a video together that ended: she may stay quiet; a file you gave her: she must say what she thought
+        const together = { reason: "watched" as const, what: "Chrome 的窗口", minutes: 20, summary: "一部雨天的短片。", file: false };
+        expect(mustSpeak(together)).toBe(false);
+        expect(proactiveNote(together)).toContain("〔静默〕");
+        expect(mustSpeak({ ...together, file: true, what: "短片.mp4" })).toBe(true);
+        expect(proactiveNote({ ...together, file: true, what: "短片.mp4" })).toContain("这次一定要开口");
         expect(proactiveNote({ reason: "look", what: "Chrome 的窗口" })).toContain("一定要开口");
         const rules = lifeRules({ ...DEFAULT_LIFE, sense: { ...DEFAULT_SENSE, hear: true, look: true } });
         expect(rules).toContain("视频里最近两分钟在说什么");

@@ -121,6 +121,11 @@ export class UsageLedger {
         return this.data.days[this.today()] ?? 0;
     }
 
+    /** What one purpose has cost today */
+    purposeUsd(purpose: SpendPurpose): number {
+        return this.data.purposes?.[this.today()]?.[purpose]?.usd ?? 0;
+    }
+
     monthUsd(): number {
         const month = this.today().slice(0, 7);
         return Object.entries(this.data.days)

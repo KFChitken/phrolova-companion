@@ -16,6 +16,8 @@ import { PRICES } from "./usage";
 const OPTIONAL: ReadonlySet<ProactiveCue["reason"]> = new Set(["startup", "return", "late_night", "sense", "watch"]);
 
 export function judged(cue: ProactiveCue): boolean {
+    // a video you watched together is over: up to her; a file you gave her to watch: she tells you about it
+    if (cue.reason === "watched") return !cue.file;
     return OPTIONAL.has(cue.reason);
 }
 
@@ -89,7 +91,7 @@ export function buildJudgeRequest(memory: MemoryStore, history: readonly ChatMes
     const system: SystemBlock[] = [{ type: "text", text: [characterText(memory.readPersona(), memory.readPastOverview()), "", mem, "", INSTRUCTIONS].join("\n") }];
     const text = ["<recent_conversation>", transcript(before), "</recent_conversation>", "", cue?.role === "user" ? cue.content : "（对方没有说话。）"].join("\n");
     const content: ContentPart[] = [];
-    // 陪你看: the picture she would be looking at
+    // a picture she would be looking at, when the cue has one
     if (cue?.image) content.push({ type: "image", source: { type: "base64", media_type: cue.image.mediaType, data: cue.image.data } });
     content.push({ type: "text", text });
     return { system, messages: [{ role: "user", content }] };

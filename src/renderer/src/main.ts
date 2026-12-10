@@ -321,6 +321,18 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         e.preventDefault();
         api.showMenu();
     });
+    // A video file dropped on her: she watches it by herself (the window takes the drop only over her body, as
+    // it takes clicks; anything else dropped is ignored, never opened in the window)
+    window.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = e.dataTransfer.types.includes("Files") ? "copy" : "none";
+    });
+    window.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const file = e.dataTransfer?.files[0];
+        const path = file ? api.sense.pathOf(file) : "";
+        if (path) void api.sense.watchFile(path);
+    });
     empty.addEventListener("click", () => api.pickModel());
 }
 
