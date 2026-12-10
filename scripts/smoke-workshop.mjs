@@ -917,10 +917,35 @@ async function danceSmoke(t, ws, { click, drag, sleep }) {
     check((await label("camera").count()) === 1 && (await label("music").count()) === 1, "the timeline gets 镜头 and 音乐 rows");
     check(m.playing && m.following && m.active === "dance-camera", "it plays with the view following the dance's camera");
     const d0 = m.distance;
-    await sleep(1500);
+    // 1.5 s after a dance from elsewhere first opens, the library takes its picture (thumbLater): nothing else is drawn
+    // while it is made, so the playhead waits and the music runs on until the next frame pulls it back. With software
+    // rendering that takes over a second, right where these two were read at a fixed moment: wait for the state instead
+    const moved = await ws
+        .waitForFunction(
+            (from) => {
+                const d = window.__workshop.media.mmdCamera.distance;
+                return Math.abs(d - from) > 0.5 ? d : false;
+            },
+            d0,
+            { timeout: 15_000, polling: 100 }
+        )
+        .then((h) => h.jsonValue(), () => null);
     m = await media();
-    check(Math.abs(m.distance - d0) > 0.5, `the camera moves with the playhead (distance ${d0.toFixed(1)} → ${m.distance.toFixed(1)})`);
-    check(m.paused === false && Math.abs(m.audioTime - (m.frame - m.offset) / 30) < 0.4, `the music plays with the playhead (music ${m.audioTime?.toFixed(2)} s, playhead ${(m.frame / 30).toFixed(2)} s)`);
+    check(moved !== null, `the camera moves with the playhead (distance ${d0.toFixed(1)} → ${(moved ?? m.distance).toFixed(1)})`);
+    const together = await ws
+        .waitForFunction(
+            () => {
+                const w = window.__workshop;
+                const a = w.media.music?.audio;
+                if (!a || a.paused) return false;
+                return Math.abs(a.currentTime - (w.timeline.frame - w.media.offset) / 30) < 0.4 ? { music: a.currentTime, playhead: w.timeline.frame / 30 } : false;
+            },
+            null,
+            { timeout: 15_000, polling: 100 }
+        )
+        .then((h) => h.jsonValue(), () => null);
+    m = await media();
+    check(together !== null, `the music plays with the playhead (music ${(together?.music ?? m.audioTime)?.toFixed(2)} s, playhead ${(together?.playhead ?? m.frame / 30).toFixed(2)} s)`);
     if (shots) await ws.screenshot({ path: join(shots, "workshop-dance.png") });
 
     // dragging the view lets go of the camera; 跟镜头 takes it again
