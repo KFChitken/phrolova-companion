@@ -41,9 +41,15 @@
 #                  "标记" is exported too.
 #                  A bedroom also has 床 (where her hips lie on the bed, on the bedding, the empty's -Y toward her
 #                  feet), 枕头 (the pillow's top, under her head) and 床边 (sitting on the bed's edge).
-#   Kind           scene custom property kind = "bedroom" for a bedroom (else one with a 床 is one too).
+#                  A washroom has 洗手台 (where she stands at the basin, on the floor, facing the empty's -Y: needed
+#                  instead of 座位), 水池 (the basin's middle, at its rim), 淋浴 (where she stands in the shower, on
+#                  the tray) and 花洒 (the shower head).
+#   Kind           scene custom property kind = "bedroom" for a bedroom (else one with a 床 is one too), "washroom"
+#                  for a washroom (else one with a 洗手台 is one too).
 #   A lighting for a moment, not an hour: the collection's custom property when = "asleep" (the lamps out while
 #                  she sleeps at night); it has no hours.
+#   Steam          a lighting with the custom property steam = 1 is the same hours with the room steamed up (the
+#                  shower running a while: fogged glass and mirror, haze); the app fades to it and back.
 #   Floor height   scene custom property floor (metres; default 0).
 #   Sounds         the room's "sounds" (and each lighting's) are written into the .study.json by hand; a new
 #                  export keeps them.
@@ -59,7 +65,8 @@ import tempfile
 import bpy
 
 VERSION = 1
-ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "window", "你", "you", "床", "bed", "枕头", "pillow", "床边", "bedside"}
+ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "window", "你", "you", "床", "bed", "枕头", "pillow", "床边", "bedside",
+                "洗手台", "sink", "水池", "basin", "淋浴", "shower", "花洒", "showerhead"}
 
 
 def args():
@@ -204,8 +211,8 @@ def main():
     for o in scene.objects:
         if o.type == "EMPTY" and (o.name in ANCHOR_NAMES or o.name in marked):
             anchors[o.name] = {"matrix": matrix_rows(o)}
-    if not any(n in anchors for n in ("座位", "seat")):
-        print("[书房] 警告：没有叫「座位」的空物体，程序会打不开这个书房。")
+    if not any(n in anchors for n in ("座位", "seat", "洗手台", "sink")):
+        print("[书房] 警告：没有叫「座位」（洗漱间是「洗手台」）的空物体，程序会打不开这个房间。")
 
     variants = []
     for c in variants_colls:
@@ -215,11 +222,12 @@ def main():
             "name": label,
             "hours": parse_hours(c.get("hours")),
             "when": str(c.get("when")) if c.get("when") else None,
+            "steam": bool(c.get("steam")),
             "world": c.get("world"),
             "collection": c,
         })
     if not variants:
-        variants.append({"id": "default", "name": "默认", "hours": None, "when": None, "world": None, "collection": None})
+        variants.append({"id": "default", "name": "默认", "hours": None, "when": None, "steam": False, "world": None, "collection": None})
     for v in variants:
         w = bpy.data.worlds.get(v["world"]) if v["world"] else scene.world
         given = v["collection"].get("ambient") if v["collection"] else None
@@ -292,8 +300,11 @@ def main():
     if opt["force"]:
         greys = {k: g for k, g in greys.items() if lightings and k not in lightings}
     seat = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("座位", "seat")), None)
-    # where her chest will be (the app works out her key light from there, and so does this)
-    chest = (seat.matrix_world.translation.x, seat.matrix_world.translation.y, seat.matrix_world.translation.z + 0.40) if seat else None
+    stand = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("洗手台", "sink")), None)
+    # where her chest will be (the app works out her key light from there, and so does this): 40 cm over her seat,
+    # or 1.25 m over the floor where she stands at the basin
+    spot, up = (seat, 0.40) if seat else (stand, 1.25)
+    chest = (spot.matrix_world.translation.x, spot.matrix_world.translation.y, spot.matrix_world.translation.z + up) if spot else None
 
     # ---- the pictures ----
     hidden_colls = [(c, c.hide_render) for c in proxy_colls + prop_colls]
@@ -395,6 +406,8 @@ def main():
         d = {k: v[k] for k in ("id", "name", "hours", "ambient")}
         if v["when"]:
             d["when"] = v["when"]
+        if v["steam"]:
+            d["steam"] = True
         if v["id"] in greys:
             d["grey"] = greys[v["id"]]
         if v["id"] in variant_sounds:

@@ -104,6 +104,11 @@ export interface StudyVariant {
      * of the night's own lighting). null = by the hours.
      */
     when: VariantWhen | null;
+    /**
+     * The same hours with the room steamed up (the shower running a while: misted glass and mirror, a haze): shown
+     * in place of the plain one while the room is steamy, faded in and out slowly
+     */
+    steam: boolean;
 }
 
 export const VARIANT_WHEN = ["asleep"] as const;
@@ -133,12 +138,17 @@ export interface StudyAnchor {
     matrix: M4;
 }
 
-/** What kind of room: her study (书房), her bedroom (卧室: a dressing table as her desk, and her bed) */
-export type RoomKind = "study" | "bedroom";
+/**
+ * What kind of room: her study (书房), her bedroom (卧室: a dressing table as her desk, and her bed), her washroom
+ * (洗漱间: she stands at the basin, and showers behind frosted glass; no seat)
+ */
+export type RoomKind = "study" | "bedroom" | "washroom";
 export const ROOM_KINDS: Record<RoomKind, { label: string; desk: string }> = {
     study: { label: "书房", desk: "书桌" },
-    bedroom: { label: "卧室", desk: "梳妆台" }
+    bedroom: { label: "卧室", desk: "梳妆台" },
+    washroom: { label: "洗漱间", desk: "洗手台" }
 };
+const isRoomKind = (v: unknown): v is RoomKind => typeof v === "string" && Object.hasOwn(ROOM_KINDS, v);
 
 export interface StudyScene {
     version: number;
@@ -190,7 +200,15 @@ export const ANCHORS = {
     /** The middle of the pillow, where her head rests */
     pillow: ["枕头", "pillow"],
     /** Sitting on the edge of the bed, facing the empty's -Y */
-    bedside: ["床边", "bedside"]
+    bedside: ["床边", "bedside"],
+    /** A washroom: where she stands at the basin (on the floor, facing the empty's -Y), the bowl's middle at its rim */
+    sink: ["洗手台", "sink"],
+    basin: ["水池", "basin"],
+    /** Where she stands under the shower (on its tray), and the shower head */
+    shower: ["淋浴", "shower"],
+    showerhead: ["花洒", "showerhead"],
+    /** The towel on its rail */
+    towel: ["毛巾", "towel"]
 } as const;
 export type AnchorName = keyof typeof ANCHORS;
 
@@ -244,7 +262,8 @@ export function parseStudy(raw: unknown): StudyParse {
             const sounds: Record<string, number> = {};
             if (isObj(v["sounds"])) for (const [k, x] of Object.entries(v["sounds"])) if (typeof x === "number" && Number.isFinite(x) && x > 0) sounds[k] = Math.min(1, x);
             const when = (VARIANT_WHEN as readonly string[]).includes(v["when"] as string) ? (v["when"] as VariantWhen) : null;
-            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when });
+            const steam = v["steam"] === true;
+            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when, steam });
         }
     }
 
@@ -292,7 +311,7 @@ export function parseStudy(raw: unknown): StudyParse {
     // every lighting a plate names is a variant, even when the file did not list it
     for (const v of views) {
         for (const p of v.plates) {
-            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06], grey: null, sounds: {}, when: null });
+            if (!variants.some((x) => x.id === p.variant)) variants.push({ id: p.variant, name: p.variant, hours: null, ambient: [0.05, 0.05, 0.06], grey: null, sounds: {}, when: null, steam: false });
         }
     }
 
@@ -325,10 +344,15 @@ export function parseStudy(raw: unknown): StudyParse {
             if (matrix) anchors[name] = { matrix };
         }
     }
-    if (!anchorOf({ anchors }, "seat")) return { error: "书房文件里没有标她的座位（Blender 里放一个叫「座位」的空物体）。" };
-    if (!anchorOf({ anchors }, "desk")) warnings.push("没有标书桌（叫「书桌」的空物体），按座位前面 45 厘米、75 厘米高来算。");
-
-    const kind: RoomKind = raw["kind"] === "bedroom" || raw["kind"] === "study" ? raw["kind"] : anchorOf({ anchors }, "bed") ? "bedroom" : "study";
+    const kind: RoomKind = isRoomKind(raw["kind"]) ? raw["kind"] : anchorOf({ anchors }, "sink") && !anchorOf({ anchors }, "seat") ? "washroom" : anchorOf({ anchors }, "bed") ? "bedroom" : "study";
+    if (kind === "washroom") {
+        // she stands here: the basin is her place, as a seat is in the other rooms
+        if (!anchorOf({ anchors }, "sink")) return { error: "洗漱间文件里没有标洗手台（Blender 里放一个叫「洗手台」的空物体，在她站的地方）。" };
+        if (!anchorOf({ anchors }, "shower")) warnings.push("洗漱间文件里没有标淋浴（叫「淋浴」的空物体），她只会在洗手台前。");
+    } else {
+        if (!anchorOf({ anchors }, "seat")) return { error: "书房文件里没有标她的座位（Blender 里放一个叫「座位」的空物体）。" };
+        if (!anchorOf({ anchors }, "desk")) warnings.push("没有标书桌（叫「书桌」的空物体），按座位前面 45 厘米、75 厘米高来算。");
+    }
     if (kind === "bedroom" && !anchorOf({ anchors }, "bed")) warnings.push("卧室文件里没有标床（叫「床」的空物体），她只会在梳妆台前。");
     return {
         scene: {
@@ -551,13 +575,16 @@ const nightHour = (hour: number): boolean => hour >= 20 || hour < 6;
  * The lighting for this hour: the first whose hours include it, else one for any time, else the first. Asleep at
  * night: the room's lamps-out lighting, when it has one (a nap in the day keeps the daylight).
  */
-export function variantFor(variants: StudyVariant[], hour: number, asleep = false): StudyVariant | null {
+export function variantFor(variants: StudyVariant[], hour: number, asleep = false, steam = false): StudyVariant | null {
     if (asleep && nightHour(hour)) {
         const dark = variants.find((x) => x.when === "asleep");
         if (dark) return dark;
     }
     const byHour = variants.filter((v) => !v.when);
-    return byHour.find((x) => x.hours && inHours(x.hours, hour)) ?? byHour.find((x) => !x.hours) ?? byHour[0] ?? variants[0] ?? null;
+    // steamy: the hour's steamed-up twin when the room has one; else (and not steamy) a plain one
+    const pick = (list: StudyVariant[]): StudyVariant | null => list.find((x) => x.hours && inHours(x.hours, hour)) ?? list.find((x) => !x.hours) ?? null;
+    const plain = byHour.filter((v) => !v.steam);
+    return (steam ? pick(byHour.filter((v) => v.steam)) : null) ?? pick(plain) ?? plain[0] ?? byHour[0] ?? variants[0] ?? null;
 }
 
 /**
@@ -673,14 +700,33 @@ export const BED_ACTIVITIES: Record<BedActivity, { label: string; doing: string;
 };
 export const BED_ACTIVITY_NAMES = Object.keys(BED_ACTIVITIES) as BedActivity[];
 
+// ---------- what she does in her washroom (standing) ----------
+
+export type WashActivity = "brush" | "wash" | "tidy" | "cream" | "mirror" | "wipe" | "shower";
+
+export const WASH_ACTIVITIES: Record<WashActivity, { label: string; doing: string; seconds: [number, number] }> = {
+    brush: { label: "刷牙", doing: "在洗手台前刷牙", seconds: [45, 80] },
+    wash: { label: "洗脸", doing: "在洗手台前洗脸", seconds: [24, 36] },
+    tidy: { label: "理头发", doing: "对着镜子理了理头发", seconds: [16, 28] },
+    cream: { label: "擦护手霜", doing: "在洗手台前擦护手霜", seconds: [14, 22] },
+    mirror: { label: "照镜子", doing: "对着镜子看了看自己", seconds: [10, 18] },
+    // the mirror misted over after her shower: she wipes a patch clear (and sometimes draws on the mist)
+    wipe: { label: "擦镜子", doing: "擦开镜子上的水汽", seconds: [14, 22] },
+    shower: { label: "淋浴", doing: "在磨砂玻璃门后淋浴", seconds: [300, 540] }
+};
+export const WASH_ACTIVITY_NAMES = Object.keys(WASH_ACTIVITIES) as WashActivity[];
+export const isWashActivity = (a: unknown): a is WashActivity => typeof a === "string" && Object.hasOwn(WASH_ACTIVITIES, a);
+
 /** Anything she does in one of her rooms */
-export type RoomActivity = DeskActivity | BedActivity;
+export type RoomActivity = DeskActivity | BedActivity | WashActivity;
 export const ROOM_ACTIVITY_NAMES: RoomActivity[] = [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES];
 
-/** Where she does it: at her desk (the dressing table in the bedroom) or in bed */
-export type Spot = "desk" | "bed";
+/** Where she does it: at her desk (the dressing table in the bedroom), in bed, at the basin or in the shower */
+export type Spot = "desk" | "bed" | "sink" | "shower";
 export const isBedActivity = (a: unknown): a is BedActivity => typeof a === "string" && Object.hasOwn(BED_ACTIVITIES, a);
-export const spotOf = (a: RoomActivity): Spot => (isBedActivity(a) ? "bed" : "desk");
+export const spotOf = (a: RoomActivity): Spot => (isBedActivity(a) ? "bed" : a === "shower" ? "shower" : isWashActivity(a) ? "sink" : "desk");
+/** The spots she stands at (stand.ts poses her there) */
+export const isStandingSpot = (s: Spot): s is "sink" | "shower" => s === "sink" || s === "shower";
 
 /** The same things said the bedroom's way: her diary at the dressing table, the gramophone's music */
 const BEDROOM_WORDS: Partial<Record<RoomActivity, { label: string; doing: string }>> = {
@@ -692,7 +738,7 @@ const BEDROOM_WORDS: Partial<Record<RoomActivity, { label: string; doing: string
 
 /** What an activity is called and how long it lasts, in a kind of room */
 export function activityInfo(a: RoomActivity, kind: RoomKind = "study"): { label: string; doing: string; seconds: [number, number] } {
-    const base = isBedActivity(a) ? BED_ACTIVITIES[a] : DESK_ACTIVITIES[a];
+    const base = isBedActivity(a) ? BED_ACTIVITIES[a] : isWashActivity(a) ? WASH_ACTIVITIES[a] : DESK_ACTIVITIES[a];
     const words = kind === "bedroom" ? BEDROOM_WORDS[a] : undefined;
     return words ? { ...base, ...words } : base;
 }
@@ -709,6 +755,7 @@ const lateHour = (hour: number): boolean => hour >= 23 || hour < 6;
 export function activityWeight(a: RoomActivity, hour: number, mode: StudyMode, kind: RoomKind = "study"): number {
     const late = lateHour(hour);
     const col = mode === "free" ? 0 : mode === "focus" ? 1 : 2;
+    if (isWashActivity(a) || kind === "washroom") return kind === "washroom" && isWashActivity(a) ? washWeight(a, hour)[col] : 0;
     if (isBedActivity(a)) {
         if (kind !== "bedroom") return 0;
         const evening = hour >= 20 || hour < 6;
@@ -743,6 +790,27 @@ export function activityWeight(a: RoomActivity, hour: number, mode: StudyMode, k
     return w[a][col] * (kind === "bedroom" ? (bedroom[a] ?? 1) : 1);
 }
 
+/**
+ * In her washroom: her teeth and face in the morning and before bed; a shower in the evening most (she decides: you
+ * can suggest one in the chat, she goes or not); wiping the mist off the mirror only matters after one (main.ts
+ * allows it then). Whatever you do, she keeps to her own routine, a little slower while you study.
+ */
+function washWeight(a: WashActivity, hour: number): [number, number, number] {
+    const morning = hour >= 6 && hour < 10;
+    const evening = hour >= 20 || hour < 2;
+    const w: Record<WashActivity, number> = {
+        brush: morning || evening ? 2.2 : 0.6,
+        wash: morning || evening ? 1.8 : 0.8,
+        tidy: 1.2,
+        cream: evening ? 1.2 : 0.7,
+        mirror: 0.8,
+        wipe: 3,
+        shower: evening ? 2.4 : hour >= 17 || morning ? 1.4 : 0.8
+    };
+    // free, focus, break
+    return [w[a], w[a] * (a === "shower" ? 0.5 : 0.8), w[a]];
+}
+
 /** The next thing she does: never the same twice running, less of what she did lately */
 export function pickActivity<A extends RoomActivity = DeskActivity>(
     hour: number,
@@ -752,13 +820,13 @@ export function pickActivity<A extends RoomActivity = DeskActivity>(
     rand: () => number = Math.random,
     kind: RoomKind = "study"
 ): A {
-    const names = (kind === "bedroom" ? ROOM_ACTIVITY_NAMES : DESK_ACTIVITY_NAMES) as A[];
+    const names = (kind === "bedroom" ? ROOM_ACTIVITY_NAMES : kind === "washroom" ? WASH_ACTIVITY_NAMES : DESK_ACTIVITY_NAMES) as A[];
     const last = recent[recent.length - 1];
     const lately = recent.slice(-3);
     // asleep, she sleeps on (once woken she does something else)
     const options = names.filter((a) => (a !== last || a === "sleep") && can(a)).map((a) => [a, activityWeight(a, hour, mode, kind) * (lately.includes(a) && a !== "sleep" ? 0.5 : 1)] as const);
     const total = options.reduce((s, [, w]) => s + w, 0);
-    if (total <= 0) return last && can(last) ? last : ("write" as A);
+    if (total <= 0) return last && can(last) ? last : ((kind === "washroom" ? "mirror" : "write") as A);
     let r = rand() * total;
     for (const [a, w] of options) {
         r -= w;
@@ -778,6 +846,9 @@ export function studyPlaceText(sceneName: string, a: RoomActivity, mode: StudyMo
     const room = sceneName || ROOM_KINDS[kind].label;
     const doing = activityInfo(a, kind).doing;
     if (a === "sleep") return `${room}，${doing}（睡着了，听见对方说话才会迷迷糊糊醒来）`;
+    // behind frosted glass, dressed, the door shut: what she can say from in there, and what she does not talk about
+    if (a === "shower")
+        return `${room}，${doing}（你穿着衣服在洗，玻璃门关着打不开，对方在外间只看得到磨砂玻璃上模糊的影子；隔着水声说话，简短；不谈身体，不暧昧；对方越界你就冷下来，让他出去等）`;
     if (mode === "focus") return `${room}，陪你学习，${doing}（你在专注，她不打扰你）`;
     if (mode === "break") return `${room}，你在学习间隙休息，她${doing}`;
     return `${room}，${doing}`;
@@ -809,7 +880,7 @@ export interface StudyVisit {
 }
 
 export const isDeskActivity = (a: unknown): a is DeskActivity => typeof a === "string" && Object.hasOwn(DESK_ACTIVITIES, a);
-export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a);
+export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a) || isWashActivity(a);
 
 export function startVisit(path: string, name: string, now: number, kind: RoomKind = "study"): StudyVisit {
     return { path, name, kind, startedAt: now, activeMs: 0, since: now, logged: false, current: null, spent: {} };
@@ -850,7 +921,8 @@ const minutesOf = (ms: number): number => Math.max(1, Math.round(ms / 60_000));
 
 export function visitStartText(v: StudyVisit): string {
     const k = ROOM_KINDS[v.kind ?? "study"];
-    const where = v.current && isBedActivity(v.current.activity) ? (v.current.activity === "sleep" ? "你在床上睡着" : "你在床上") : `你在${k.desk}前`;
+    const a = v.current?.activity;
+    const where = a && isBedActivity(a) ? (a === "sleep" ? "你在床上睡着" : "你在床上") : a === "shower" ? "你在淋浴" : `你在${k.desk}前`;
     return `对方打开了${k.label}「${v.name}」，${where}。`;
 }
 
