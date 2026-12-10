@@ -1,7 +1,7 @@
 // 「她听你的声音」 on the chat settings page: hearing how you sound, the emotion model, and recording your
 // voiceprint (you read a few sentences; only the voiceprint numbers are kept, encrypted, by the main process).
 import { toPcm16 } from "../../shared/listen";
-import { ENROL_LINES, HEAR_NEED_DAYS, HEAR_NEED_SAMPLES, NEED_CLIPS, type VoiceStatus } from "../../shared/voice";
+import { ENROL_LINES, HEAR_NEED_DAYS, HEAR_NEED_SAMPLES, NEED_CLIPS, voiceprintTrouble, type VoiceStatus } from "../../shared/voice";
 import { Listener } from "./voice/listen";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -50,6 +50,7 @@ export function setupHearing(): void {
     const msg = $("vp-msg");
     let status: VoiceStatus | null = null;
     let enrolling = false;
+    let retrying = false;
 
     const say = (text: string, warn = false): void => {
         msg.className = "msgline " + (warn ? "warn" : "dim");
@@ -71,7 +72,11 @@ export function setupHearing(): void {
         $<HTMLButtonElement>("hear-forget").disabled = !h || h.samples === 0;
         const vp = s.voiceprint;
         const listening = s.state === "ready" && s.stt === "ready";
-        $("vp-status").textContent = vp
+        const failed = listening && s.speaker === "error";
+        $("vp-status").textContent = failed
+            ? `${voiceprintTrouble(s.speakerError)}。可以点「再试一次」，详细原因在右键菜单「声音」→「打开语音日志」里` +
+              (vp ? "（录好的声纹还在）" : "")
+            : vp
             ? `已经录好（${day(vp.at)}，${vp.clips} 句）`
             : !listening
               ? "她的声音和语音识别准备好以后才能录"
@@ -79,11 +84,9 @@ export function setupHearing(): void {
                 ? "声纹模型正在下载（约 28 MB）……"
                 : s.speaker === "loading"
                   ? "声纹模型正在准备……"
-                  : s.speaker === "error"
-                    ? "声纹模型出错了，可以在右键菜单「声音」里打开语音日志看看"
-                    : "还没录";
-        start.textContent = vp ? "重新录" : "录我的声音";
-        start.disabled = enrolling || !listening || s.speaker !== "ready";
+                  : "还没录";
+        start.textContent = failed ? "再试一次" : vp ? "重新录" : "录我的声音";
+        start.disabled = enrolling || retrying || !listening || (s.speaker !== "ready" && !failed);
         clear.style.display = vp ? "" : "none";
         clear.disabled = enrolling;
     }
@@ -169,7 +172,20 @@ export function setupHearing(): void {
     }
 
     start.addEventListener("click", () => {
-        if (!enrolling) void enrol();
+        if (enrolling || retrying) return;
+        if (status?.speaker === "error") {
+            retrying = true;
+            say("");
+            void voice
+                .retryVoiceprintModel()
+                .then(render)
+                .finally(() => {
+                    retrying = false;
+                    if (status) render(status);
+                });
+            return;
+        }
+        void enrol();
     });
     $("vp-cancel").addEventListener("click", () => {
         enrolling = false;

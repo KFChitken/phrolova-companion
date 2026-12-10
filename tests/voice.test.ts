@@ -14,7 +14,8 @@ import {
     silentUnits,
     type SpokenUnit,
     splitNdjson,
-    StreamTimeline
+    StreamTimeline,
+    voiceprintTrouble
 } from "../src/shared/voice.ts";
 
 const unit = (index: number, start: number, end: number, viseme: SpokenUnit["viseme"], closeFirst = false): SpokenUnit => ({
@@ -219,4 +220,15 @@ test("the emotion model: its own package extra and flag, only when switched on",
     assert.equal(DEFAULT_VOICE.emotionModel, false);
     assert.equal(normalizeVoice({ hearTone: "no", emotionModel: true }).hearTone, true);
     assert.equal(normalizeVoice({ hearTone: false, emotionModel: true }).emotionModel, true);
+});
+
+test("what went wrong with the voiceprint model, in plain words", () => {
+    const net = "RuntimeError: could not download the voiceprint model (github.com: ConnectionError: refused; huggingface.co: ReadTimeout: timed out)";
+    assert.match(voiceprintTrouble(net), /没下载下来/);
+    const sums = "RuntimeError: could not download the voiceprint model (github.com: ValueError: the download is damaged (checksum mismatch); huggingface.co: ValueError: the download is damaged (checksum mismatch))";
+    assert.match(voiceprintTrouble(sums), /文件不对/);
+    const mixed = "RuntimeError: could not download the voiceprint model (github.com: ConnectionError: x; huggingface.co: ValueError: the download is damaged (checksum mismatch))";
+    assert.match(voiceprintTrouble(mixed), /没下载下来/);
+    assert.match(voiceprintTrouble("RuntimeError: Load model from /x/m.onnx failed:Protobuf parsing failed."), /坏了/);
+    assert.equal(voiceprintTrouble(undefined), "声纹模型出错了");
 });
