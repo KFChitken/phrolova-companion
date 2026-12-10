@@ -1,0 +1,216 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { DEFAULT_LIFE, normalizeLife } from "../src/shared/life.ts";
+import {
+    ASIDE_COOLDOWN_MS,
+    ASIDE_DWELL_MS,
+    AsideWatch,
+    asideFrom,
+    besideCursor,
+    DEFAULT_WALK,
+    laneOn,
+    nextSpeed,
+    normalizeWalk,
+    otherSide,
+    STROLL_EVERY,
+    StrollClock,
+    type StrollEnv,
+    strollTarget,
+    WALK_SPEED,
+    walkPace
+} from "../src/shared/walk.ts";
+
+test("walk settings: defaults, bad values dropped, kept in her life settings", () => {
+    assert.deepEqual(normalizeWalk(undefined), DEFAULT_WALK);
+    assert.deepEqual(normalizeWalk({ enabled: false, stroll: "often", stepAside: false }), { enabled: false, stroll: "often", stepAside: false });
+    assert.deepEqual(normalizeWalk({ stroll: "always", enabled: "no" }), { ...DEFAULT_WALK, enabled: true });
+    assert.deepEqual(DEFAULT_LIFE.walk, DEFAULT_WALK);
+    assert.equal(normalizeLife({}).walk.stroll, "sometimes");
+    assert.equal(normalizeLife({ walk: { stroll: "off" } }).walk.stroll, "off");
+});
+
+test("her pace: a little slower than the motion's own, the motion slowed to match, kept in range", () => {
+    const own = walkPace(15);
+    assert.equal(own.unitsPerSec, 12);
+    assert.ok(Math.abs(own.rate - 0.8) < 1e-9);
+    // a very fast motion is slowed more; a very slow one sped up
+    assert.equal(walkPace(40).unitsPerSec, WALK_SPEED.max);
+    assert.equal(walkPace(5).unitsPerSec, WALK_SPEED.min);
+    assert.ok(walkPace(5).rate > 1);
+    // the motion can't tell: the usual pace, played as it is
+    assert.deepEqual(walkPace(null), { unitsPerSec: WALK_SPEED.fallback, rate: 1 });
+    assert.deepEqual(walkPace(0), { unitsPerSec: WALK_SPEED.fallback, rate: 1 });
+});
+
+test("the window speeds up, keeps its pace, slows before the end and never crawls", () => {
+    const full = 100;
+    let v = 0;
+    v = nextSpeed(v, 500, full, 0.016);
+    assert.ok(v > 0 && v < full / 2, `starts slowly (${v})`);
+    for (let i = 0; i < 40; i++) v = nextSpeed(v, 500, full, 0.016);
+    assert.equal(v, full);
+    // near the end it brakes
+    assert.ok(nextSpeed(full, 3, full, 0.016) < full / 2);
+    // but not below 15 % of its pace
+    assert.equal(nextSpeed(full, 0, full, 0.016), full * 0.15);
+    // walks a whole way in a sensible time
+    let x = 0;
+    let t = 0;
+    v = 0;
+    while (x < 300 && t < 10) {
+        v = nextSpeed(v, 300 - x, full, 0.016);
+        x += v * 0.016;
+        t += 0.016;
+    }
+    assert.ok(t > 3 && t < 3.6, `300 px at 100 px/s with easing: ${t.toFixed(2)} s`);
+});
+
+test("lanes: on the ground her middle stays inside the screen; on a window her feet stay on it", () => {
+    const ground = laneOn({ x: 0, width: 1440 }, 400, "ground");
+    assert.deepEqual(ground, { min: -100, max: 1140 });
+    const win = laneOn({ x: 300, width: 600 }, 400, "window");
+    // middle at least 48 px from either end of the window's top
+    assert.deepEqual(win, { min: 148, max: 652 });
+    // a window narrower than she needs: she stays in its middle
+    const narrow = laneOn({ x: 300, width: 60 }, 400, "window");
+    assert.equal(narrow.min, narrow.max);
+    assert.equal(narrow.min + 200, 330);
+});
+
+test("beside the mouse: half her window away, on the side she comes from", () => {
+    const lane = { min: -100, max: 1140 };
+    // she is left of the mouse: she stops left of it
+    const fromLeft = besideCursor(1000, 100, 400, lane);
+    assert.equal(fromLeft + 200, 1000 - 180);
+    // from the right: right of it
+    const fromRight = besideCursor(300, 900, 400, lane);
+    assert.equal(fromRight + 200, 300 + 180);
+    // never past the lane
+    assert.equal(besideCursor(1430, 0, 400, { min: -100, max: 1000 }), 1000);
+});
+
+test("the other side, and out of the mouse's way", () => {
+    const lane = { min: 0, max: 1000 };
+    assert.equal(otherSide(100, lane), 1000);
+    assert.equal(otherSide(900, lane), 0);
+    // the mouse right behind her middle: the nearer side, far enough that it no longer is behind her
+    const w = 400;
+    const t = asideFrom(700, 500, w, lane);
+    assert.ok(t !== null);
+    assert.ok(Math.abs(t + w / 2 - 700) >= 0.55 * w - 1, `clear of the mouse (${t})`);
+    assert.equal(t, 700 - 0.55 * w - w / 2);
+    // no room on either side: stays put
+    assert.equal(asideFrom(500, 300, 400, { min: 280, max: 320 }), null);
+});
+
+test("stroll targets: mostly back to her spot when away, else somewhere near it but a real walk", () => {
+    const lane = { min: 0, max: 1600 };
+    const base = { lane, winWidth: 400, screenWidth: 2000, far: false };
+    // away from her spot, and the dice say go home
+    assert.equal(strollTarget({ ...base, x: 1200, home: 400, random: () => 0.1 }), 400);
+    // at her spot: somewhere within a quarter screen, at least 0.6 of a window away from her
+    const seq = (...v: number[]): (() => number) => {
+        let i = 0;
+        return () => v[i++ % v.length]!;
+    };
+    for (const r of [0.05, 0.3, 0.7, 0.95]) {
+        const t = strollTarget({ ...base, x: 400, home: 400, random: seq(r, 0.5, 0.02, 0.98) });
+        assert.ok(t !== null);
+        assert.ok(Math.abs(t - 400) <= 500, `near her spot (${t})`);
+        if (t !== 400) assert.ok(Math.abs(t - 400) >= 240, `a real walk (${t})`);
+    }
+    // far after you have been away: may go up to half a screen
+    let farthest = 0;
+    for (let i = 0; i <= 20; i++) {
+        const r = i / 20;
+        const t = strollTarget({ ...base, far: true, x: 800, home: 800, random: () => r });
+        if (t !== null) farthest = Math.max(farthest, Math.abs(t - 800));
+    }
+    assert.ok(farthest > 500 && farthest <= 1000, `far strolls reach further (${farthest})`);
+    // a lane with no room: nowhere to go
+    assert.equal(strollTarget({ ...base, lane: { min: 400, max: 450 }, x: 420, home: 420, random: () => 0.5 }), null);
+});
+
+test("stroll clock: waits its time, then for a pause; never at night, while quiet or busy; resets after sleep", () => {
+    const clock = new StrollClock(() => 0);
+    const s = { ...DEFAULT_WALK };
+    const env = (now: number, o: Partial<StrollEnv> = {}): StrollEnv => ({ now, hour: 15, userIdleSec: 30, quiet: false, busy: false, ...o });
+    const t0 = 1_000_000;
+    assert.equal(clock.tick(s, env(t0)), null);
+    assert.equal(clock.due, t0 + STROLL_EVERY.sometimes[0] * 1000);
+    let t = t0;
+    const until = (to: number, o: Partial<StrollEnv> = {}): ("near" | "far" | null)[] => {
+        const out: ("near" | "far" | null)[] = [];
+        while (t < to) {
+            t += 1000;
+            out.push(clock.tick(s, env(t, o)));
+        }
+        return out;
+    };
+    assert.ok(until(t0 + 179_000).every((r) => r === null));
+    // due, but you are typing / it is night / a meeting / she is busy: it waits
+    assert.equal(until(t0 + 181_000, { userIdleSec: 1 }).filter(Boolean).length, 0);
+    assert.equal(until(t0 + 183_000, { hour: 23 }).filter(Boolean).length, 0);
+    assert.equal(until(t0 + 185_000, { quiet: true }).filter(Boolean).length, 0);
+    assert.equal(until(t0 + 187_000, { busy: true }).filter(Boolean).length, 0);
+    // a pause: she goes, a short one
+    assert.deepEqual(until(t0 + 188_000), ["near"]);
+    // the next one is scheduled from now
+    assert.equal(clock.due, t + STROLL_EVERY.sometimes[0] * 1000);
+    // after a minute away from the keyboard: a longer one
+    const went = until(clock.due!, { userIdleSec: 120 });
+    assert.deepEqual(went.filter(Boolean), ["far"]);
+    assert.equal(went.at(-1), "far");
+    // asleep for an hour: starts counting again instead of setting off at once
+    const before = clock.due!;
+    t = before + 3_600_000;
+    assert.equal(clock.tick(s, env(t)), null);
+    assert.ok(clock.due! > t);
+    // turned off: nothing is due
+    assert.equal(clock.tick({ ...s, stroll: "off" }, env(t + 1000)), null);
+    assert.equal(clock.due, null);
+    assert.equal(clock.tick({ ...s, enabled: false }, env(t + 2000)), null);
+    // often: sooner
+    const often = new StrollClock(() => 0);
+    often.tick({ ...s, stroll: "often" }, env(0));
+    assert.equal(often.due, STROLL_EVERY.often[0] * 1000);
+    // couldn't go: tries again later
+    often.later(5000, 30);
+    assert.equal(often.due, 35_000);
+});
+
+test("step aside: the mouse busy behind her for 2 s (not on her, not at the edges), then not again for a while", () => {
+    const w = new AsideWatch();
+    const win = { width: 400, height: 600 };
+    let t = 0;
+    let fired = 0;
+    const run = (ms: number, at: (i: number) => { x: number; y: number }, onHer = false): void => {
+        for (let i = 0; i * 33 < ms; i++) {
+            t += 33;
+            if (w.feed(t, at(i), win, onHer)) fired++;
+        }
+    };
+    // on her: never
+    run(3000, (i) => ({ x: 200 + (i % 5), y: 300 }), true);
+    assert.equal(fired, 0);
+    // at the very edge of her window: never
+    run(3000, (i) => ({ x: 20 + (i % 5), y: 300 }));
+    assert.equal(fired, 0);
+    // lying still in the middle: not busy
+    run(3000, () => ({ x: 150, y: 300 }));
+    assert.equal(fired, 0);
+    // moving there: after about 2 s
+    const start = t;
+    let at = -1;
+    for (let i = 0; i < 100 && at < 0; i++) {
+        t += 33;
+        if (w.feed(t, { x: 150 + (i % 7), y: 300 }, win, false)) at = t - start;
+    }
+    assert.ok(at >= ASIDE_DWELL_MS && at < ASIDE_DWELL_MS + 200, `stepped aside after ${at} ms`);
+    // still there: not again until the cooldown is over
+    run(ASIDE_COOLDOWN_MS - 3000, (i) => ({ x: 150 + (i % 7), y: 300 }));
+    assert.equal(fired, 0);
+    run(6000, (i) => ({ x: 150 + (i % 7), y: 300 }));
+    assert.equal(fired, 1);
+});

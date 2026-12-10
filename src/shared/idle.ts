@@ -64,7 +64,8 @@ export function normalizeIdle(raw: unknown): IdleSettings {
 
 // ---------- her motions ----------
 
-export type IdleKind = "stand" | "gesture" | "big";
+/** `walk`: her walking step for the desktop (shared/walk.ts), never played on its own */
+export type IdleKind = "stand" | "gesture" | "big" | "walk";
 
 export interface IdleClip {
     /** Unique: "<kind>:<path in the folder>", "single:<path>" for the standing motion picked from the menu, or "builtin:conduct" */
@@ -98,7 +99,8 @@ export const IDLE_FOLDER_NAME = "待机动作";
 export const IDLE_FOLDERS: Record<IdleKind, string[]> = {
     stand: ["站着", "stand", "standing"],
     gesture: ["小动作", "gesture", "gestures"],
-    big: ["跳舞", "大段", "dance", "dances"]
+    big: ["跳舞", "大段", "dance", "dances"],
+    walk: ["走路", "walk", "walking"]
 };
 export const MUSIC_EXTENSIONS = [".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac"];
 
@@ -187,6 +189,8 @@ export interface IdleState {
     clips: IdleClip[];
     /** The folder the motions come from (shown in the menu) */
     folder: string;
+    /** Her walking motion for walking on the desktop (in 走路 there, else the home's 走路.vmd); null = a built-in step */
+    walk?: string | null;
 }
 
 // ---------- when she does what ----------

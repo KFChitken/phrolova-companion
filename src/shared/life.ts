@@ -5,6 +5,7 @@
 import { type ActionSettings, type ActionsStatus, DEFAULT_ACTIONS, normalizeActions } from "./actions.ts";
 import type { Emotion } from "./chat.ts";
 import { DEFAULT_SENSE, normalizeSense, type SenseSettings } from "./sense.ts";
+import { DEFAULT_WALK, normalizeWalk, type WalkSettings } from "./walk.ts";
 
 /** The steps of a night: half an hour before, at bedtime, 20 minutes past (notification, dimming), an hour past */
 export type BedtimeStep = "soon" | "now" | "late" | "last";
@@ -56,6 +57,8 @@ export interface LifeSettings {
     sense: SenseSettings;
     /** What she may do on your Mac (「她能动手的」) */
     actions: ActionSettings;
+    /** Walking about on the desktop by herself (「她会走动」) */
+    walk: WalkSettings;
 }
 
 /** Models she can browse with on Claude (her thoughts on what she read always use the chat model) */
@@ -107,7 +110,8 @@ export const DEFAULT_LIFE: LifeSettings = {
     outings: { perDay: 1, when: "away", times: ["18:00", "12:00"], model: "claude-sonnet-5-5", dailyCapUsd: 0.6, forYou: "", lookUps: true },
     avatarLocked: false,
     sense: DEFAULT_SENSE,
-    actions: DEFAULT_ACTIONS
+    actions: DEFAULT_ACTIONS,
+    walk: DEFAULT_WALK
 };
 
 export const SIT_CHOICES = [0, 60, 90, 120];
@@ -161,7 +165,8 @@ export function normalizeLife(raw: unknown): LifeSettings {
         },
         avatarLocked: r["avatarLocked"] === true,
         sense: normalizeSense(r["sense"]),
-        actions: normalizeActions(r["actions"])
+        actions: normalizeActions(r["actions"]),
+        walk: normalizeWalk(r["walk"])
     };
 }
 

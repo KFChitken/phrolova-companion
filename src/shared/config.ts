@@ -58,6 +58,8 @@ export interface AppConfig {
     bodyContact: boolean;
     size: SizePreset;
     windowPos: { x: number; y: number } | null;
+    /** Her own spot on the desktop (the window's top-left): where you last put her down; she walks back to it */
+    walkSpot: { x: number; y: number } | null;
     /** 没有待机动作时的手臂姿势（有 VMD 待机动作时由动作决定，这里不起作用） */
     armPose: ArmPose;
     /** 渲染风格：mmd = 模型原本的 MMD 着色；snowbreak = 尘白禁区游戏风 */
@@ -185,6 +187,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     bodyContact: true,
     size: "M",
     windowPos: null,
+    walkSpot: null,
     armPose: { ...ARM_PRESETS[0]!.pose },
     renderStyle: "mmd",
     modelSettings: {},

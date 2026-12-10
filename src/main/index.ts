@@ -10,6 +10,7 @@ import { type ChatFeature, setupChat } from "./chat";
 import { type HomeFeature, setupHome } from "./home";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
+import { setupWalk, type WalkFeature } from "./walk";
 import { type PhoneFeature, setupPhone } from "./phone";
 import { type PresetsFeature, setupPresets } from "./presets";
 import { fakeSpawner, Tailscale } from "./phone/tailscale";
@@ -125,6 +126,11 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     merged.home = normalizeHome(raw.home);
     merged.idle = normalizeIdle(raw.idle);
     merged.life = normalizeLife(raw.life);
+    const spot = raw.walkSpot as unknown;
+    merged.walkSpot =
+        spot && typeof spot === "object" && Number.isFinite((spot as { x: unknown }).x) && Number.isFinite((spot as { y: unknown }).y)
+            ? { x: Math.round((spot as { x: number }).x), y: Math.round((spot as { y: number }).y) }
+            : null;
     merged.phone = normalizePhone(raw.phone);
     merged.presets = normalizePresets(raw.presets);
     return merged;
@@ -693,8 +699,9 @@ let fall: {
     /** She has really left the ground, and the pet has been told (she lifts her arms and draws her feet up) */
     aloft: boolean;
 } | null = null;
-/** Why she falls: let go after being carried or clicked, the window she stood on went away, or settling down */
-type FallCause = "drop" | "gone" | "settle";
+/** Why she falls: let go after being carried or clicked, the window she stood on went away, settling down, or she hopped
+ *  down off a window to walk further */
+type FallCause = "drop" | "gone" | "settle" | "hop";
 let glide: { x: number; y: number; tx: number; ty: number; timer: NodeJS.Timeout } | null = null;
 /** Reported by the pet: feet position as a fraction of the window height, and scene units per screen pixel */
 let metrics = { footRatio: 0.972, worldPerPx: 0.038 };
@@ -747,6 +754,8 @@ function updateWatcher(): void {
 }
 
 function stopFall(): void {
+    // carried, falling, hidden, put back in the corner: a walk on the desktop stops too
+    if (walker?.walking) walker.stop("被拎起来、掉下去、藏起来或回到角落");
     if (fall) clearInterval(fall.timer);
     fall = null;
     if (glide) clearInterval(glide.timer);
@@ -758,7 +767,13 @@ function stopFall(): void {
 let walk: NodeJS.Timeout | null = null;
 /** Bedtime: she comes over to the middle of the screen she stands on (only along the bottom of the screen) */
 function comeOver(): void {
-    if (!pet || hidden || dragging || fall || walk || perch?.kind !== "ground") return;
+    if (!pet || hidden || dragging || fall || walk) return;
+    // she walks over (turned sideways, stepping) when she may walk about; otherwise the old slide along the bottom
+    if (walker && config.life.walk.enabled) {
+        void walker.toMiddle();
+        return;
+    }
+    if (perch?.kind !== "ground") return;
     const b = pet.getBounds();
     const area = displayUnderPet().workArea;
     const from = b.x;
@@ -864,6 +879,9 @@ function stepFall(): void {
         movePet(nx, landing.footY - fo);
         pet.webContents.send("pet:land", speed, { on: landing.perch.kind === "window" ? "window" : "ground", cause });
         updateWatcher();
+        // where you put her down is her own spot (she walks back to it); a hop off a window goes on walking
+        if (cause === "drop" || !config.walkSpot) walker?.noteSpot();
+        walker?.landed(landing.perch.kind === "window" ? "window" : "ground");
         return;
     }
     fall.x = nx;
@@ -914,6 +932,11 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
     }
     perch = update.perch;
     if (update.dx || update.dy) {
+        // walking along it: the walk carries the window's move along
+        if (walker?.walking) {
+            walker.shift(update.dx, update.dy);
+            return;
+        }
         const base = glide ? { x: glide.tx, y: glide.ty } : { x: b.x, y: b.y };
         glideTo(base.x + update.dx, base.y + update.dy);
     }
@@ -937,7 +960,10 @@ function finishDrag(moved: boolean, how: string): void {
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
         startFall(v.vx, v.vy, moved ? "drop" : "settle");
-    } else updateWatcher();
+    } else {
+        updateWatcher();
+        if (moved) walker?.noteSpot();
+    }
 }
 
 /**
@@ -987,6 +1013,7 @@ function resetPosition(): void {
     const { x, y } = defaultPetPosition(b, screen.getPrimaryDisplay().workArea);
     movePet(x, y);
     perch = null;
+    walker?.noteSpot();
     if (hidden) showPet();
     else void settle();
 }
@@ -1751,6 +1778,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         },
         ...(forTray ? [] : [hideItem]),
         { label: "回到屏幕右下角", enabled: !!pet, click: () => resetPosition() },
+        ...(walker && config.currentModel ? walker.menuItems(forTray) : []),
         {
             label: "松手后落下",
             type: "checkbox",
@@ -1967,6 +1995,7 @@ function registerIpc(): void {
 let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
 let idle: IdleFeature | null = null;
+let walker: WalkFeature | null = null;
 let phone: PhoneFeature | null = null;
 let presets: PresetsFeature | null = null;
 let workshop: Workshop | null = null;
@@ -2101,6 +2130,40 @@ app.whenReady().then(() => {
             return { x: b.x + b.width / 2, y: b.y + b.height * metrics.footRatio, workArea: screen.getDisplayMatching(b).workArea };
         }
     });
+    walker = setupWalk({
+        getConfig: () => config,
+        saveConfig,
+        setWalk: (patch) => {
+            config.life = normalizeLife({ ...config.life, walk: { ...config.life.walk, ...patch } });
+            saveConfig();
+            chat?.life.settingsChanged();
+        },
+        getPet: () => pet,
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && (!!perch || !config.dropToSurface),
+        surface: () => {
+            if (!pet || pet.isDestroyed()) return null;
+            const d = displayUnderPet();
+            const screenOf = { screen: d.workArea, display: d.bounds };
+            if (perch?.kind === "window") return { kind: "window", span: { x: perch.bounds.x, width: perch.bounds.width }, ...screenOf };
+            // on the ground, or (松手后落下 off) at whatever height you left her
+            if (perch?.kind === "ground" || !config.dropToSurface) return { kind: "ground", span: { x: d.workArea.x, width: d.workArea.width }, ...screenOf };
+            return null;
+        },
+        move: movePet,
+        cursor: () => cursorPoint(),
+        quiet: () => !!chat && (chat.life.focusing() || chat.life.meeting() || chat.life.watchingTogether()),
+        fullScreenInFront: async () => {
+            // one fresh look at the window list (macOS): the front window covering its whole screen
+            watcher.start(400);
+            await watcher.fresh(800);
+            const front = (watcher.latest ?? [])[0];
+            updateWatcher();
+            if (!front) return false;
+            const d = screen.getDisplayMatching(front).bounds;
+            return front.x <= d.x + 1 && front.y <= d.y + 1 && front.width >= d.width - 2 && front.height >= d.height - 2;
+        },
+        hop: (dir) => startFall(dir * 220, -260, "hop")
+    });
     createPetWindow();
     createTray();
     registerShortcut();
@@ -2161,6 +2224,32 @@ function exposeForTests(): void {
         },
         workshopDir: () => workshop?.libraryDir(),
         startFall,
+        walk: {
+            to: (x: number) => walker?.walkTo(x, "test", { asked: true }),
+            state: () => walker?.test.state() ?? null,
+            stroll: (far: boolean) => walker?.test.stroll(far),
+            aside: () => walker?.test.aside(),
+            setEnv: (env: { idleSec?: number; quiet?: boolean; hour?: number; fullScreen?: boolean } | null) => walker?.test.setEnv(env),
+            set: (patch: Partial<AppConfig["life"]["walk"]>) => {
+                config.life = normalizeLife({ ...config.life, walk: { ...config.life.walk, ...patch } });
+                saveConfig();
+                chat?.life.settingsChanged();
+            },
+            menu: (forTray: boolean) =>
+                (walker?.menuItems(forTray)[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined)
+                    ?.filter((i) => i.type !== "separator")
+                    .map((i) => ({ label: i.label, enabled: i.enabled !== false })) ?? [],
+            /** Click one of the 「走动」 menu's commands (not the switches) */
+            menuClick: (forTray: boolean, label: string) => {
+                const item = (walker?.menuItems(forTray)[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined)?.find((i) => i.label === label);
+                if (!item?.click || item.enabled === false) return false;
+                (item.click as () => void)();
+                return true;
+            },
+            strollSoon: () => walker?.test.strollSoon(),
+            comeOver,
+            perch: () => perch?.kind ?? null
+        },
         chat: {
             script: (replies: string[]) => chat?.test.script(replies),
             requests: () => chat?.test.requests() ?? [],
@@ -2245,6 +2334,7 @@ app.on("will-quit", () => {
     if (!firstInstance) return; // handed over to the one already running: nothing was started
     home?.dispose();
     idle?.dispose();
+    walker?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     ears?.dispose();

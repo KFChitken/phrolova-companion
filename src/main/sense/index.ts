@@ -89,6 +89,8 @@ export interface SenseFeature {
     privacyBlock: (bundleId: string) => Promise<string | null>;
     /** The video file she is watching by herself (the local file protocol lets the hidden page read it), or null */
     watchingFile: () => string | null;
+    /** 陪你看 is on */
+    watchingTogether: () => boolean;
     /**
      * Something you hand her: a picture she looks at and answers (it counts toward the day's cap on pictures), or a
      * video file she watches by herself. `notify`: say why not in a notification (nowhere else shows it)
@@ -793,6 +795,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         addVisionCost: (usd) => watcher.addVision(usd),
         flash: (kind) => flash(kind),
         watchingFile: () => files.path(),
+        watchingTogether: () => watching,
         give,
         phoneVideo: {
             check: (name, size) => {

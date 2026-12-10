@@ -4,10 +4,11 @@
 // window (shared/idle.ts IdlePlanner, renderer/src/idle.ts).
 import { type BrowserWindow, dialog, ipcMain, type MenuItemConstructorOptions, powerMonitor, shell } from "electron";
 import { existsSync, type FSWatcher, mkdirSync, readdirSync, statSync, watch } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import type { AppConfig } from "../shared/config";
 import { isModelExtent, type ModelExtent } from "../shared/fit";
+import { CLIPS } from "../shared/home";
 import {
     type IdleClip,
     idleClipsFrom,
@@ -112,7 +113,19 @@ export function setupIdle(host: IdleHost): IdleFeature {
             found.unshift({ id: `single:${single}`, name: basename(single).replace(/\.vmd$/i, ""), kind: "stand", path: single, music: null, night: false, loop: true });
         return found;
     };
-    const state = (): IdleState => ({ settings: settings(), clips, folder: folder() });
+    /** Her walking step: one in the idle folder's 走路, else the home's 走路.vmd (the same walk she uses there) */
+    const walkPath = (): string | null => {
+        const own = clips.find((c) => c.kind === "walk" && c.path);
+        if (own?.path) return own.path;
+        const dir = host.getConfig().home.motionFolder;
+        if (!dir) return null;
+        for (const name of CLIPS.walk) {
+            const path = join(dir, name);
+            if (existsSync(path)) return path;
+        }
+        return null;
+    };
+    const state = (): IdleState => ({ settings: settings(), clips, folder: folder(), walk: walkPath() });
     const send = (channel: string, ...args: unknown[]): void => {
         const pet = host.getPet();
         if (pet && !pet.isDestroyed()) pet.webContents.send(channel, ...args);
@@ -121,7 +134,7 @@ export function setupIdle(host: IdleHost): IdleFeature {
         const next = scan();
         if (JSON.stringify(next) === JSON.stringify(clips)) return;
         clips = next;
-        console.log(`[待机] ${folder()}：站着 ${count("stand")} · 小动作 ${count("gesture")} · 跳舞 ${count("big")}`);
+        console.log(`[待机] ${folder()}：站着 ${count("stand")} · 小动作 ${count("gesture")} · 跳舞 ${count("big")} · 走路 ${walkPath() ?? "（程序自带）"}`);
         send("idle:state", state());
     };
     const count = (kind: IdleClip["kind"]): number => clips.filter((c) => c.kind === kind).length;
@@ -299,7 +312,10 @@ export function setupIdle(host: IdleHost): IdleFeature {
     return {
         menuItems,
         extent: () => danceExtent,
-        roots: () => [resolve(folder())],
+        roots: () => {
+            const walk = walkPath();
+            return [resolve(folder()), ...(walk ? [resolve(dirname(walk))] : [])];
+        },
         standingNote: () => {
             const single = host.getConfig().idleMotion;
             const stands = count("stand");

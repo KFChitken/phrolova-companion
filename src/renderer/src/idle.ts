@@ -39,8 +39,10 @@ import {
     travelPath,
     WANDER_LIMIT
 } from "../../shared/idle";
+import { walkPace } from "../../shared/walk";
 import { armRotations } from "./armPose";
 import { makeConducting } from "./conduct";
+import { walkSpeed } from "./home/clipInfo";
 import { loadVmd, Mixer } from "./home/mixer";
 import { toLocalUrl, type Stage } from "./stage";
 
@@ -67,6 +69,12 @@ export interface IdleDirector {
     readonly posed: boolean;
     /** Hidden: the music stops */
     pause(): void;
+    /** Walking on the desktop: her walking step fades in at her own pace; null when she has no walking motion */
+    startWalk(): Promise<{ unitsPerSec: number } | null>;
+    /** …and fades back to standing */
+    stopWalk(): void;
+    /** Walking on the desktop */
+    readonly walking: boolean;
     /** Tests */
     readonly debug: {
         planner: IdlePlanner;
@@ -188,7 +196,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     const reachSeen = new Map<string, ModelExtent>();
 
     const standName = (): string => (planner.stand && mixer.has(key(planner.stand)) ? key(planner.stand) : "rest");
-    const show = (name: string, playOpts: { frame?: number; run?: boolean } = {}): void => {
+    const show = (name: string, playOpts: { frame?: number; run?: boolean; rate?: number } = {}): void => {
         if (name === showing && playOpts.frame === undefined) return;
         showing = name;
         mixer.play(name, playOpts);
@@ -328,11 +336,11 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     const run = async (cmd: IdleCommand): Promise<void> => {
         if (cmd.type === "stand") {
             await ensure(cmd.clip);
-            if (!planner.action) show(standName());
+            if (!planner.action && !walking) show(standName());
             return;
         }
         if (cmd.type === "stop") {
-            show(standName());
+            if (!walking) show(standName());
             stopMusic();
             window.clearTimeout(giveBack);
             giveBack = window.setTimeout(() => report(null), GIVE_BACK_MS);
@@ -387,7 +395,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         }
         await Promise.all(next.clips.filter((c) => c.kind === "stand").map(ensure));
         preloadGestures();
-        if (!planner.action) show(standName());
+        if (!planner.action && !walking) show(standName());
     });
     api.idle.onDo((what) => {
         const clip = what === "gesture" || what === "big" ? what : (planner.all.find((c) => c.id === what) ?? BUILTIN_CLIPS.find((c) => c.id === what) ?? null);
@@ -395,6 +403,27 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         const cmd = planner.request(clip, Date.now());
         if (cmd) void run(cmd);
     });
+
+    // ---- walking on the desktop (renderer/walk.ts turns her; the main process moves the window) ----
+    let walking = false;
+    let walkStep: { path: string; unitsPerSec: number; rate: number } | null = null;
+    /** Her walking motion, kept in place, at her own pace (null: none, she steps the built-in way) */
+    const ensureWalk = async (): Promise<typeof walkStep> => {
+        const path = state.walk ?? null;
+        if (!path) return null;
+        if (walkStep?.path === path && mixer.has("walk")) return walkStep;
+        const raw = await loadVmd(stage, "walk", path);
+        if (!raw) return null;
+        const clip: IdleClip = { id: "walk", name: "走路", kind: "walk", path, music: null, night: false, loop: true };
+        // her pace from the feet as the motion has them (before anything is kept in place)
+        const pace = walkPace(walkSpeed(raw));
+        const animation = prepare(raw, clip);
+        if (mixer.has("walk") && showing !== "walk") mixer.remove("walk");
+        if (!mixer.has("walk")) mixer.addAnimation("walk", animation, true);
+        walkStep = { path, ...pace };
+        console.info(`[待机] 走路：${path}（每秒 ${walkStep.unitsPerSec.toFixed(1)}，速度 ${walkStep.rate.toFixed(2)} 倍）`);
+        return walkStep;
+    };
 
     // ---- every frame ----
     let lastDecide = 0;
@@ -415,7 +444,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
                     // the main process reports every 5 s: never count more than that on top of its last report
                     userIdleSec: env.idleSec + Math.min(ENV_STALE_SEC, Math.max(0, (t - env.at) / 1000)),
                     quiet: env.quiet,
-                    busy: opts.busy()
+                    busy: opts.busy() || walking
                 })
             );
         }
@@ -445,7 +474,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         lookWeight(): number {
             const near = cursorNear(cursor, { width: window.innerWidth, height: window.innerHeight });
             const attention = opts.attention() || performance.now() < attentionUntil;
-            return lookWeight(state.settings.look, { near, attention, acting: !!planner.action });
+            return lookWeight(state.settings.look, { near, attention, acting: !!planner.action || walking });
         },
         bodyAction(a: Action): void {
             const clip = clipForAction(a, [...planner.all]);
@@ -471,16 +500,40 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             return !!planner.action;
         },
         get posed(): boolean {
-            if (planner.action) return true;
+            if (planner.action || walking || mixer.weight("walk") > 0.01) return true;
             for (const [name, weight] of mixer.weights()) if (name.startsWith("act:") && weight > 0.01) return true;
             return false;
         },
         pause(): void {
+            walking = false;
             if (planner.interrupt(Date.now())) runAll([{ type: "stop" }]);
             stopMusic();
             // hidden: back on her spot at once
             offset.setAll(0);
             mesh.position.setAll(0);
+        },
+        async startWalk(): Promise<{ unitsPerSec: number } | null> {
+            walking = true;
+            // a gesture or a dance stops: she sets off from standing
+            if (planner.interrupt(Date.now())) {
+                stopMusic();
+                show(standName());
+            }
+            const step = await ensureWalk().catch((err: unknown) => {
+                console.warn("[待机] 走路动作读不了，用程序自带的走法", err);
+                return null;
+            });
+            if (!walking || !step) return null;
+            show("walk", { rate: step.rate });
+            return { unitsPerSec: step.unitsPerSec };
+        },
+        stopWalk(): void {
+            walking = false;
+            planner.interrupt(Date.now());
+            if (showing === "walk") show(standName());
+        },
+        get walking(): boolean {
+            return walking;
         },
         debug: {
             planner,

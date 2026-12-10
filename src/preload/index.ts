@@ -124,10 +124,11 @@ const life = {
         return () => ipcRenderer.off("life:status", listener);
     },
     setSettings: (
-        patch: Partial<Omit<LifeSettings, "bedtime" | "outings" | "actions">> & {
+        patch: Partial<Omit<LifeSettings, "bedtime" | "outings" | "actions" | "walk">> & {
             bedtime?: Partial<LifeSettings["bedtime"]>;
             outings?: Partial<LifeSettings["outings"]>;
             actions?: Partial<LifeSettings["actions"]>;
+            walk?: Partial<LifeSettings["walk"]>;
         }
     ): Promise<LifeStatus> => ipcRenderer.invoke("life:set-settings", patch),
     /** Forget 「我们听过的歌」 */
@@ -470,8 +471,22 @@ const api = {
         ipcRenderer.on("pet:air", (_e, on: boolean) => cb(on));
     },
     /** She landed: how fast, on a window or the bottom of the screen, and why she fell */
-    onLand: (cb: (speed: number, where: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" }) => void): void => {
-        ipcRenderer.on("pet:land", (_e, speed: number, where?: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" }) => cb(speed, where ?? { on: "ground", cause: "settle" }));
+    onLand: (cb: (speed: number, where: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" | "hop" }) => void): void => {
+        ipcRenderer.on("pet:land", (_e, speed: number, where?: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" | "hop" }) => cb(speed, where ?? { on: "ground", cause: "settle" }));
+    },
+    /** Walking on the desktop (main/walk.ts moves the window): turn and step, and answer with her pace (px/s; 0 = not now) */
+    walk: {
+        onStart: (cb: (w: { id: number; dir: 1 | -1; asked: boolean }) => void): void => {
+            ipcRenderer.on("walk:start", (_e, w: { id: number; dir: 1 | -1; asked: boolean }) => cb(w));
+        },
+        onStop: (cb: () => void): void => {
+            ipcRenderer.on("walk:stop", () => cb());
+        },
+        ready: (id: number, pxPerSec: number): void => ipcRenderer.send("walk:ready", id, pxPerSec),
+        /** The mouse is busy behind her */
+        aside: (): void => ipcRenderer.send("walk:aside"),
+        /** You clicked her or opened the input bar: she stops where she is */
+        halt: (): void => ipcRenderer.send("walk:halt")
     },
     /** `quiet`: she went home, so she fades out without a goodbye line */
     onHide: (cb: (opts: { quiet: boolean }) => void): void => {
