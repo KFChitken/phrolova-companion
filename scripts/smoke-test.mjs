@@ -1874,17 +1874,13 @@ try {
     // a video put in the chat window: she watches it by herself; what you wrote with it comes once she has started
     await eyes.evaluate((script) => window.companion.life.testOuting(script), { json: [{ note: "还是红变蓝。", moment: "" }] });
     await mainHooks(`h.chat.script(["〔平静〕好，我看看。", "〔思考〕……又是红的变蓝的。"])`);
+    // (a test can't hand the page a file with a path on disk: one without a path is turned away, with a reason)
+    await dropFile(history, "document", "没存的视频.webm", clipB64.slice(0, 4000), "video/webm");
+    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("这个视频要先存成文件"), null, { timeout: 5000 });
+    check(await history.locator("#attach").isHidden(), "a video that isn't a file on the Mac is turned away, with a reason");
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
-    await history.locator("#att-file").setInputFiles(clipPath);
-    await history.waitForSelector("#attach:not([hidden])", { timeout: 5000 });
-    check(
-        (await history.locator("#att-name").innerText()) === "雨天 短片.webm" && (await history.locator("#att-note").innerText()).includes("自己在后台看完"),
-        "a video chosen in the chat window waits above the input too"
-    );
-    await history.locator("#text").fill("这个你也看看");
-    await history.locator("#text").press("Enter");
-    await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("她开始看「雨天 短片.webm」了"), null, { timeout: 40_000 });
-    check(true, "sent, she starts watching it, and the chat window says so");
+    const fromChat = await history.evaluate((p) => window.companion.sense.give({ path: p, name: "雨天 短片.webm", text: "这个你也看看" }), clipPath);
+    check(fromChat.ok === true && fromChat.kind === "video" && fromChat.minutes >= 1, `a video from the chat window: she starts watching it, and says about how long (${JSON.stringify(fromChat)})`);
     for (let i = 0; i < 100 && !(await chatTurns(reqBefore)).length; i++) await sleep(100);
     const withVideo = (await chatTurns(reqBefore))[0]?.messages.at(-1)?.content ?? "";
     check(withVideo.includes("这个你也看看") && withVideo.includes("雨天 短片.webm"), "what you wrote comes after, and she knows she is watching it");
