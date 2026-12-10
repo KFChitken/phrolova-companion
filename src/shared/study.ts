@@ -123,7 +123,7 @@ export interface StudyVariant {
      * The same hours with the room steamed up (the shower running a while: misted glass and mirror, a haze): shown
      * in place of the plain one while the room is steamy, faded in and out slowly
      */
-    steam: boolean;
+    steam?: boolean;
 }
 
 export const VARIANT_WHEN = ["asleep"] as const;
@@ -204,6 +204,34 @@ export interface StudySounds {
     room: Record<string, { file: string; gain: number; label: string }>;
     /** Hers: one or more recordings of each (one is picked at random); none of one = it makes no sound */
     her: Partial<Record<HerSound, string[]>>;
+    /**
+     * Folders the room brings for music and for your own sounds, used until you pick your own: relative to the
+     * .study.json (they may lie outside its folder), whole paths, or from ~; null = none
+     */
+    music: string | null;
+    mine: string | null;
+}
+
+/**
+ * Her sounds as the mixer shows them, each on its own slider ("her:<id>" in the mix; left out = as loud as
+ * recorded): the cup lifted and put back are one, and so are the book taken up and laid down. The clock striking
+ * the hour is the room's, but one of these too; the bell (a focus starting or ending) is not a recording of hers
+ */
+export const HER_MIX: readonly { id: string; label: string; kinds: readonly HerSound[] }[] = [
+    { id: "pen", label: "写字", kinds: ["pen"] },
+    { id: "page", label: "翻页", kinds: ["page"] },
+    { id: "cup", label: "杯子", kinds: ["cupUp", "cupDown"] },
+    { id: "sip", label: "喝茶", kinds: ["sip"] },
+    { id: "tap", label: "敲桌子", kinds: ["tap"] },
+    { id: "book", label: "拿书放书", kinds: ["bookUp", "bookDown"] },
+    { id: "chime", label: "整点钟声", kinds: ["chime"] }
+];
+/** The bell's key in the mix */
+export const BELL_MIX = "her:bell";
+
+/** The mix key of one of her sounds */
+export function herMixKey(kind: HerSound): string {
+    return `her:${HER_MIX.find((g) => g.kinds.includes(kind))?.id ?? kind}`;
 }
 
 /** The names her spots go by (an empty called 座位 or seat …) */
@@ -455,7 +483,9 @@ function parseSounds(raw: unknown, warnings: string[]): StudySounds | null {
             if (files.length) her[kind] = files;
         }
     }
-    return Object.keys(room).length || Object.keys(her).length ? { room, her } : null;
+    const music = str(raw["music"]);
+    const mine = str(raw["mine"]);
+    return Object.keys(room).length || Object.keys(her).length || music || mine ? { room, her, music, mine } : null;
 }
 
 /** How loud each of the room's sounds is in a lighting (its own level × the lighting's), only the ones it has */

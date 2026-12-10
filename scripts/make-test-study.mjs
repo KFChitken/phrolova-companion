@@ -190,6 +190,11 @@ export function makeTestStudy(dir) {
     for (const [name, hz] of [["page", 900], ["cup-up", 2400], ["cup-down", 2000], ["sip", 500], ["tap", 300], ["book", 200], ["chime", 660]]) {
         writeFileSync(join(dir, "sounds", `${name}.wav`), wav(0.2, blip(hz)));
     }
+    // sounds the room brings from a folder beside it (named 「group·name」, so the mixer puts them under headings)
+    const own = join(dir, "..", "书房带的声音");
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(own, "雨·小雨.wav"), wav(1, () => noise() * 0.1));
+    writeFileSync(join(own, "风·风铃.wav"), wav(1, blip(1200)));
     writeFileSync(
         join(dir, "proxies.glb"),
         glb([
@@ -233,7 +238,8 @@ export function makeTestStudy(dir) {
                 bookUp: "sounds/book.wav",
                 bookDown: "sounds/book.wav",
                 chime: "sounds/chime.wav"
-            }
+            },
+            mine: "../书房带的声音"
         },
         lights: [{ name: "台灯", type: "SPOT", variant: "夜里", matrix: lamp, color: [1, 0.7, 0.45], energy: 120, spotSize: 2.0, spotBlend: 0.3, radius: 0.04 }],
         anchors: {

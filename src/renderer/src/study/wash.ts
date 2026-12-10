@@ -21,6 +21,8 @@ export interface WashPlaces {
     /** The middle of the mirror's glass over the basin, and the way it faces (toward her) */
     mirror: Vector3 | null;
     mirrorNormal: Vector3;
+    /** Half the glass's width and height */
+    mirrorHalf: [number, number] | null;
     /** Her toothbrush (its middle) and how long it is; her hand cream */
     brush: Vector3 | null;
     brushLength: number;
@@ -117,8 +119,8 @@ export function washActivities(kit: StandKit, P: WashPlaces): Record<WashActivit
         const brushing = brushHand(head, dir, V(-0.3, -0.5, 0.8));
         kit.place(p, "R", pickAt("R", brushHome, take > 0.8 ? [0.5, 0.65, 0.75, 0.8, 0.85] : SHAPE.pinch), take);
         kit.place(p, "R", brushing, up);
-        // her left hand on the counter's edge
-        kit.place(p, "L", onEdge("L"), span(t, 1.5, 3, T - 6.5, T - 5.5) * 0.9);
+        // her left hand on the counter's edge only once she leans over it (standing up, it is below her reach)
+        kit.place(p, "L", onEdge("L"), bend * (1 - span(t, T - 4.8, T - 4.1, T - 2.6, T - 1.9)) * 0.9);
         p.head = p.head.add(V(-0.05 * up, 0, 0.04 * Math.sin(ph * 0.5) * up));
         p.sound = { brush: up > 0.9 ? 0.6 + 0.4 * Math.abs(sw) : 0 };
         // at the end: bent over the bowl, a rinse from her cupped hand
@@ -309,7 +311,10 @@ export function washActivities(kit: StandKit, P: WashPlaces): Record<WashActivit
         // her palm in slow circles over the glass at her face's height
         const ph = Math.max(0, t - 1.6);
         const r = 0.9 * s;
-        const c = onGlass(0.9 * s * Math.cos(ph * 2.4) * Math.min(1, ph / 2), 0.55 * s * Math.sin(ph * 2.4) - 0.4 * s);
+        // where her face is in the glass (a mirror hung high: as low on it as her hand can wipe)
+        const half = P.mirrorHalf ?? [6 * s, 6 * s];
+        const mid = clamp(kit.rest.eyes.y + 0.3 * s - mirror.y, -half[1] + r + 0.3 * s, half[1] - r - 2.2 * s);
+        const c = onGlass(0.9 * s * Math.cos(ph * 2.4) * Math.min(1, ph / 2), mid + 0.55 * s * Math.sin(ph * 2.4));
         const n = P.mirrorNormal;
         const along = UP.add(n.scale(-0.1)).normalize();
         const palm = n.scale(-1);
@@ -317,7 +322,7 @@ export function washActivities(kit: StandKit, P: WashPlaces): Record<WashActivit
         // then her index fingertip drawing on the cleared glass's edge
         const f = clamp((t - 8.8) / Math.max(1, T - 11.4), 0, 1);
         const [du, dv] = drawing(drawKind, f);
-        const tip = onGlass(1.6 * s + du * 6 * s, 0.9 * s + dv * 6 * s);
+        const tip = onGlass(1.6 * s + du * 6 * s, mid + 1.3 * s + dv * 6 * s);
         const dAlong = n.scale(-0.85).add(UP.scale(0.5)).normalize();
         kit.place(p, "R", R(kit.wristForTip("R", tip, dAlong).add(n.scale(0.1 * s)), dAlong, flatten(V(0.6, -0.5, 0), dAlong), [0.6, 0.0, 0.75, 0.85, 0.9], V(-1, -0.9, 0.2)), drawingOn);
         p.marks = {

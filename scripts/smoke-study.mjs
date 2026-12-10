@@ -229,6 +229,27 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
         const log = (window.__study.sound.log ?? []).filter((e) => e.kind === "room");
         return Object.keys(log[log.length - 1]?.levels ?? {}).sort().join("+");
     });
+    // hers, each on its own, and the bell: pulled down to nothing, a focus starts without a bell
+    const herRows = await page.evaluate(() => Array.from(document.querySelectorAll("#mix-her .mix-row .name")).map((n) => n.textContent));
+    // the sounds the room brings from beside it, under their headings
+    const brought = await page.evaluate(() => ({
+        list: Array.from(document.querySelectorAll("#mix-mine .mix-group, #mix-mine .mix-row .name")).map((n) => (n.classList.contains("mix-group") ? `[${n.textContent}]` : n.textContent)).join(" "),
+        status: document.getElementById("mix-mine-status").textContent
+    }));
+    const setHer = (name, v) =>
+        page.evaluate(
+            ([name, v]) => {
+                const row = Array.from(document.querySelectorAll("#mix-her .mix-row")).find((r) => r.querySelector(".name").textContent === name);
+                const input = row.querySelector("input");
+                input.value = String(v);
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+                return row.querySelector(".v").textContent;
+            },
+            [name, v]
+        );
+    const bellShown = await setHer("提示铃", 0);
+    const chimes = () => page.evaluate(() => (window.__study.sound.log ?? []).filter((e) => e.kind === "her" && e.sound === "chime").length);
+    const chimesBefore = await chimes();
     await page.locator("#mixer-close").click();
     check(
         mix.open && mix.rows.includes("雨:跟着时段") && rainOff === "clock" && rainBack === "clock+rain",
@@ -236,6 +257,18 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     );
     await page.locator("#timer-btn").click();
     await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
+    await sleep(800);
+    const chimesAfter = await chimes();
+    const bellBack = await setHer("提示铃", 1);
+    const saved = await page.evaluate(() => window.companion.home.getStudy().then((s) => s.config.home.studySounds.mix["her:bell"] ?? "unset"));
+    check(
+        brought.list === "[风] 风铃 [雨] 小雨" && brought.status.includes("书房带的"),
+        `the room's own folder of sounds shows without picking one, under headings (${brought.list}; ${brought.status})`
+    );
+    check(
+        ["杯子", "喝茶", "翻页", "写字", "提示铃"].every((n) => herRows.includes(n)) && bellShown === "不响" && chimesAfter === chimesBefore && bellBack === "100%" && saved === "unset",
+        `the mixer has each of her sounds and the bell (${herRows.join(", ")}); the bell at nothing rings nothing (${chimesBefore} → ${chimesAfter}), back at 100% it is left out of the mix (${saved})`
+    );
     const miniOpened = run.app.waitForEvent("window", { timeout: 20_000 }).catch(() => null);
     await hooks("h.home.away()");
     await sleep(2000);

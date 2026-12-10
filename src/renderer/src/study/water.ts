@@ -1,7 +1,7 @@
 // The washroom's water, made as it plays (no recordings): the shower behind its glass, the tap, her toothbrush, a
 // splash; and her singing in the shower (a song from her songbook: made in her voice on this computer, never sent
 // anywhere), heard through the glass and the water. Her sounds' level and the duck under her voice are the study's.
-import { audioName, type StudySoundLevels } from "../../../shared/home";
+import { audioName, songbook, type StudySoundLevels } from "../../../shared/home";
 import { toLocalUrl } from "../stage";
 
 export interface WaterSounds {
@@ -26,22 +26,6 @@ export interface WaterSounds {
 const LEVEL = { shower: 0.42, tap: 0.26, brush: 0.16, splash: 0.34, song: 0.75 };
 /** Under her voice */
 const DUCK = 0.5;
-
-/**
- * The songs she may sing: one file each, the vocals-only one ("…-只有人声") when there is one (the music under the
- * other would sound odd from a shower)
- */
-export function songbook(files: string[]): string[] {
-    const VOCALS = /[-_ ]*(只有人声|人声|vocals?)$/i;
-    const best = new Map<string, string>();
-    for (const f of files) {
-        const name = audioName(f);
-        const key = name.replace(VOCALS, "").trim().toLowerCase();
-        const had = best.get(key);
-        if (!had || (VOCALS.test(name) && !VOCALS.test(audioName(had)))) best.set(key, f);
-    }
-    return [...best.values()];
-}
 
 export function createWaterSounds(levels: StudySoundLevels): WaterSounds {
     const ctx = new AudioContext();
