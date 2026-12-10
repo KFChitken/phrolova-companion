@@ -1003,7 +1003,8 @@ class Shell:
             ("frame_t", (WW, 0.09, fw), (WX, GY, z1 - fw / 2)),
             ("frame_b", (WW, 0.11, fw + 0.02), (WX, GY, z0 + (fw + 0.02) / 2)),
             ("transom", (WW, 0.09, 0.07), (WX, GY, TR)),
-            ("meeting_stile", (0.09, 0.10, TR - z0), (WX, GY - 0.005, (z0 + TR) / 2)),
+            # from the bottom rail up (down into it, its front face shared the rail's: black in Cycles)
+            ("meeting_stile", (0.09, 0.10, TR - z0 - fw - 0.02), (WX, GY - 0.005, (z0 + fw + 0.02 + TR) / 2)),
         ]:
             self.box(nm, size, loc, M["walnut_dark"], bevel=0.006)
         # cross bars a little shallower than the upright ones: coplanar faces shade black in Cycles

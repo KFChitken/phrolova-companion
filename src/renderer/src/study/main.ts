@@ -96,6 +96,8 @@ const U = METERS_TO_MMD;
 const BED_ARRIVE = ["……你来了。今天也辛苦了。", "嗯……还没睡，在等你。", "灯留着呢。过来吧。"];
 const BED_POKE = ["……嗯？", "别闹……要睡了。", "怎么了？"];
 const WOKEN = ["……唔……你来了啊。", "嗯……？我睡着了吗……", "……几点了？"];
+// in the shower, through the glass and the water
+const SHOWER_ARRIVE = ["……我在洗澡。在外面等我一下。", "听到了。马上就好。", "门关着呢……你先坐会儿。"];
 const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
 
 let toastTimer: number | undefined;
@@ -736,6 +738,7 @@ async function boot(): Promise<void> {
     const arrive = (): void => {
         if (doing === "sleep") return;
         if (spot === "bed") speak(pick(BED_ARRIVE));
+        else if (spot === "shower") speak(pick(SHOWER_ARRIVE));
         else react({ kind: "arrive" });
     };
     api.chat.onEvent((e) => {
