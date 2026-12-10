@@ -50,6 +50,7 @@ import { VoiceService } from "./voice/service";
 import { WakeEars } from "./voice/wake";
 import type { CalledEvent } from "../shared/wake";
 import { NEED_CLIPS, VoiceprintStore } from "./voice/voiceprint";
+import { type RunLog, startRunLog } from "./runLog";
 import { WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
 import { readModelInfo, scanModels } from "./modelScan";
@@ -63,6 +64,9 @@ if (process.env["PHROLOVA_USER_DATA"]) app.setPath("userData", process.env["PHRO
 // because the app's package.json name is the same), so the second one to start hands over to the first and quits.
 const firstInstance = !!process.env["PHROLOVA_USER_DATA"] || app.requestSingleInstanceLock();
 if (!firstInstance) app.quit();
+
+/** What happened while no terminal was open, e.g. 弗洛洛.app started at login (see runLog.ts) */
+const runLog: RunLog | null = firstInstance ? startRunLog(join(app.getPath("userData"), "logs")) : null;
 
 // 调试用：没有 GPU 的环境（例如云端测试）用软件渲染 WebGL
 if (process.env["PHROLOVA_SOFTWARE_GL"]) {
@@ -563,6 +567,10 @@ function createPetWindow(): void {
         checkStuckDrag(p, b);
     }, 33);
 
+    // the run log keeps what the pet says about her idle motions, and its warnings and errors
+    pet.webContents.on("console-message", (e) => {
+        if (e.level === "warning" || e.level === "error" || e.message.startsWith("[待机]")) runLog?.write(`[pet:${e.level}] ${e.message}`);
+    });
     // 调试：PHROLOVA_DEBUG=1 时把渲染进程日志打到终端
     if (process.env["PHROLOVA_DEBUG"]) {
         pet.webContents.on("console-message", (e) => console.log(`[renderer:${e.level}] ${e.message}`));
@@ -671,7 +679,20 @@ let lastDragMoveAt = 0;
 /** Snapshots in a row that saw the mouse button up during a drag */
 let buttonUpSnapshots = 0;
 let dragSamples: { t: number; x: number; y: number }[] = [];
-let fall: { x: number; y: number; vx: number; vy: number; last: number; timer: NodeJS.Timeout; cause: FallCause } | null = null;
+let fall: {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    last: number;
+    timer: NodeJS.Timeout;
+    cause: FallCause;
+    /** Where the fall started */
+    fromX: number;
+    fromY: number;
+    /** She has really left the ground, and the pet has been told (she lifts her arms and draws her feet up) */
+    aloft: boolean;
+} | null = null;
 /** Why she falls: let go after being carried or clicked, the window she stood on went away, or settling down */
 type FallCause = "drop" | "gone" | "settle";
 let glide: { x: number; y: number; tx: number; ty: number; timer: NodeJS.Timeout } | null = null;
@@ -680,6 +701,17 @@ let metrics = { footRatio: 0.972, worldPerPx: 0.038 };
 let settledOnce = false;
 
 const MAX_FALL_SPEED = 3200; // px/s
+/**
+ * She is shown falling (arms out, feet drawn up) only once she has moved this far. A fall that lands where she
+ * already stands (settling after the screens changed, after being shown again) must not make her flinch: around
+ * login and waking, macOS can report screen changes many times in a row, and every one of them made her lift her
+ * arms and put them down again, like a twitch.
+ */
+const AIR_PX = 3;
+/** Falls without being carried in this window (ms) and how many of them are worth a line in the log */
+const FALL_BURST_MS = 30_000;
+const FALL_BURST = 5;
+let recentFalls: number[] = [];
 
 /** Move the pet window and tell it where it is now (it replays the movement in the scene for the physics) */
 function movePet(x: number, y: number): void {
@@ -767,9 +799,13 @@ function startFall(vx = 0, vy = 0, cause: FallCause = "settle"): void {
             `ground y=${display.workArea.y + display.workArea.height} on display ${display.id} (bounds ${describeWindow(display.bounds)}); ` +
             `${known ? `${known.length} other windows known` : "window list not read yet"}`
     );
-    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFallSafely, 16), cause };
-    pet.webContents.send("pet:air", true);
+    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFallSafely, 16), cause, fromX: x, fromY: y, aloft: false };
     updateWatcher();
+    if (cause !== "drop") {
+        const now = Date.now();
+        recentFalls = [...recentFalls.filter((t) => now - t < FALL_BURST_MS), now];
+        if (recentFalls.length === FALL_BURST) logDrop(`${FALL_BURST} falls in ${FALL_BURST_MS / 1000} s without being carried: something keeps making her settle`);
+    }
 }
 
 /** A fall step that fails would leave her hanging in the air: log it and stop instead of failing every 16 ms */
@@ -832,6 +868,10 @@ function stepFall(): void {
     }
     fall.x = nx;
     fall.y = ny;
+    if (!fall.aloft && Math.hypot(nx - fall.fromX, ny - fall.fromY) >= AIR_PX) {
+        fall.aloft = true;
+        pet.webContents.send("pet:air", true);
+    }
     movePet(nx, ny);
 }
 
@@ -954,8 +994,35 @@ function resetPosition(): void {
 /** A screen was unplugged or rearranged: bring her back if she ended up off screen */
 function ensureOnScreen(): void {
     if (!pet) return;
-    if (!isOnSomeDisplay(pet.getBounds(), screen.getAllDisplays().map((d) => d.bounds))) resetPosition();
-    else if (perch?.kind === "ground") void settle(); // the Dock or the work area may have changed
+    const b = pet.getBounds();
+    if (!isOnSomeDisplay(b, screen.getAllDisplays().map((d) => d.bounds))) return resetPosition();
+    // the Dock or the work area may have changed: only when the bottom of the screen is no longer where her feet are
+    if (hidden || perch?.kind !== "ground" || dragging || fall) return;
+    const ground = displayUnderPet().workArea;
+    if (!feetOnGround(b, ground)) void settle();
+}
+
+/** Her feet are on the bottom of this work area (to the pixel), as she left them when she landed */
+function feetOnGround(b: Rect, workArea: Rect): boolean {
+    return Math.abs(b.y + b.height * metrics.footRatio - (workArea.y + workArea.height)) <= 1.5;
+}
+
+/**
+ * Screens change in bursts: waking the Mac, logging in, a monitor plugged in, the Dock and menu bar coming up. macOS
+ * can even swap a display for a placeholder and back every few seconds while it sleeps or wakes. Each change used to
+ * drop her onto the ground again at once. Now she waits until the screens have been quiet for a moment, then looks
+ * once, and a display that only went away for a second has not moved her.
+ */
+const SCREENS_QUIET_MS = 2000;
+let screensTimer: NodeJS.Timeout | null = null;
+function screensChanged(what: string, display?: Electron.Display, changed?: string[]): void {
+    const d = display ? ` display ${display.id} ${describeWindow(display.bounds)}, work area ${describeWindow(display.workArea)}` : "";
+    console.log(`[screens] ${what}${d}${changed?.length ? ` (${changed.join(", ")})` : ""}`);
+    if (screensTimer) clearTimeout(screensTimer);
+    screensTimer = setTimeout(() => {
+        screensTimer = null;
+        ensureOnScreen();
+    }, SCREENS_QUIET_MS);
 }
 
 // ---------- hiding ----------
@@ -1750,6 +1817,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         ...(voice ? [{ label: "声音", submenu: voiceMenu(voice, config.voice, updateVoice, !!voiceprints?.get()) }] : []),
         { type: "separator" },
         { label: "开发者工具", enabled: !!pet, click: () => pet?.webContents.openDevTools({ mode: "detach" }) },
+        ...(runLog ? [{ label: "打开运行日志", click: () => shell.showItemInFolder(runLog.path) }] : []),
         { label: "退出", click: () => app.quit() }
     ];
 }
@@ -2036,8 +2104,12 @@ app.whenReady().then(() => {
     createPetWindow();
     createTray();
     registerShortcut();
-    screen.on("display-removed", ensureOnScreen);
-    screen.on("display-metrics-changed", ensureOnScreen);
+    screen.on("display-added", (_e, d) => screensChanged("display added:", d));
+    screen.on("display-removed", (_e, d) => screensChanged("display removed:", d));
+    screen.on("display-metrics-changed", (_e, d, changed) => screensChanged("display changed:", d, changed));
+    // sleeping, waking, locking: in the log, to line up with what she did then
+    for (const event of ["suspend", "resume", "lock-screen", "unlock-screen", "user-did-become-active", "user-did-resign-active"] as const)
+        (powerMonitor as NodeJS.EventEmitter).on(event, () => console.log(`[power] ${event}`));
     // clicking the Dock icon brings her back too
     app.on("activate", () => showPet());
     if (process.env["PHROLOVA_DEBUG"]) exposeForTests();
