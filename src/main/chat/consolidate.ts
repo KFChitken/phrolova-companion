@@ -2,7 +2,7 @@
 // 我的爱好, and writes (or extends) the diary of each day the conversation touched. Old versions go to 备份/.
 // She is asked to judge as a person would: what she is sure of, what she guesses, what she doubts.
 // She may also change her signature, say she wants a new avatar (the program decides when), and look again at her mood.
-import { type LogEntry, type ModelId, worthRemembering } from "../../shared/chat";
+import { type LogEntry, type ModelId, withPicture, worthRemembering } from "../../shared/chat";
 import { dayKey, type MemoryStore } from "./memory";
 import { characterText, formatTime, type SystemBlock } from "./prompt";
 import type { ChatProvider } from "./provider";
@@ -105,7 +105,7 @@ function transcript(entries: LogEntry[]): string {
     return entries
         .map((e) => {
             const time = formatTime(new Date(e.t));
-            if (e.role === "user") return `[${time}] 对方：${e.text}`;
+            if (e.role === "user") return `[${time}] 对方：${withPicture(e.text, e.picture)}`;
             if (e.role === "assistant") return `[${time}] 你${e.proactive ? "（主动开口）" : ""}：${e.text}${e.interrupted ? "（被打断）" : ""}`;
             return `[${time}] （${e.text}）`;
         })

@@ -10,6 +10,8 @@ export interface Shot {
     height: number;
     /** What it shows, e.g. "CapCut 的窗口" */
     what: string;
+    /** Set when it is a picture you gave her rather than her look at your screen: its name ("" when it has none) */
+    picture?: string;
 }
 
 const LOOK_PATTERNS: RegExp[] = [

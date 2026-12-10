@@ -20,7 +20,7 @@ import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { IdleRoom, IdleState } from "../shared/idle";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
-import type { SenseSettings, SenseStatus } from "../shared/sense";
+import type { GiveInput, GiveResult, SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState, StudyState } from "../main/home";
 import type { StudyPrefs } from "../shared/study";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
@@ -169,8 +169,19 @@ const sense = {
     /** Choose a video file for her to watch */
     pickFile: (): Promise<{ ok: true } | { ok: false; why: string } | null> => ipcRenderer.invoke("sense:pick-file"),
     stopFile: (): Promise<SenseStatus> => ipcRenderer.invoke("sense:stop-file"),
-    /** The path of a file dropped on a page */
-    pathOf: (file: File): string => webUtils.getPathForFile(file)
+    /** The path of a file dropped on a page ("" for one that isn't a file on this Mac, like a pasted picture) */
+    pathOf: (file: File): string => {
+        try {
+            return webUtils.getPathForFile(file);
+        } catch {
+            return "";
+        }
+    },
+    /**
+     * Hand her a picture (she looks and answers) or a video file (she watches it by herself), with what you wrote.
+     * `notify`: say why not in a notification (from the pet, where nothing else can show it)
+     */
+    give: (input: GiveInput, opts?: { notify?: boolean }): Promise<GiveResult> => ipcRenderer.invoke("sense:give", input, opts ?? {})
 };
 
 /** The hidden page that plays a video file she watches by herself: what it sees and hears goes to the main process */

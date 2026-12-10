@@ -10,7 +10,7 @@
 //   heard and answered with her voice and captions, 静音/背景/字幕, hanging up brings the pet back
 //   the sheet lists the days; the switch off: the phone says she is away and keeps the messages; on again: it
 //   reconnects by itself; 解除配对 on the Mac sends the phone back to the pairing screen
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -172,6 +172,91 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await run.pet.evaluate(() => window.companion.chat.send("我在电脑这边", "pet"));
     await phone.waitForFunction(() => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent === "嗯，看到了。"), null, { timeout: 20_000 });
     check(true, "a conversation at the Mac shows up on the phone as it happens");
+
+    // ---- a picture from the phone: shrunk on the phone, she answers there ----
+    check(await phone.locator("#att-btn").isVisible(), "the phone's chat has a picture button");
+    const phonePng = Buffer.from(
+        await phone.evaluate(async () => {
+            const c = document.createElement("canvas");
+            c.width = 2400;
+            c.height = 1600;
+            const ctx = c.getContext("2d");
+            ctx.fillStyle = "#2a7fbf";
+            ctx.fillRect(0, 0, 2400, 1600);
+            ctx.fillStyle = "#f4e3b5";
+            ctx.fillRect(0, 1100, 2400, 500);
+            return c.toDataURL("image/png").split(",")[1];
+        }),
+        "base64"
+    );
+    await phone.locator("#att-file").setInputFiles({ name: "海边.png", mimeType: "image/png", buffer: phonePng });
+    await phone.waitForSelector("#attach:not([hidden])", { timeout: 5000 });
+    check((await phone.locator("#att-name").textContent()) === "海边.png", "a chosen picture waits above the input");
+    await shot(phone, "attach");
+    await hooks("h.chat.script(a)", ["〔微笑〕海边……风应该很大吧。"]);
+    await phone.locator("#text").fill("今天去了海边");
+    await phone.locator("#send-btn").click();
+    await phone.waitForFunction(() => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent === "海边……风应该很大吧。"), null, { timeout: 20_000 });
+    check((await phone.locator(".msg.user .pic img").count()) >= 1, "she answers on the phone, and the picture shows in your message");
+    await shot(phone, "picture");
+    const picTurn = (await hooks("return h.chat.requests()")).filter((r) => r.model !== "claude-haiku-5-5").at(-1)?.messages.at(-1);
+    check(
+        picTurn?.image?.mediaType === "image/jpeg" && picTurn.content.includes("对方发来一张图片「海边.png」") && picTurn.content.trim().endsWith("今天去了海边") && picTurn.content.includes("用手机发给你的"),
+        "the picture goes to her with what was written, from the phone"
+    );
+    check(Buffer.from(picTurn?.image?.data ?? "", "base64").length < 600_000, `the phone shrank it before sending (${Math.round(((picTurn?.image?.data ?? "").length * 3) / 4 / 1024)} KB)`);
+    const picLog = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
+    check(/"text":"今天去了海边","source":"phone","picture":"海边.png"/.test(picLog), "the chat log has the picture's name with the message, from the phone");
+
+    // ---- a video from the phone: sent to the Mac, she watches it there, and the copy goes when she is done ----
+    const phoneClip = Buffer.from(
+        await phone.evaluate(async () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = 320;
+            canvas.height = 180;
+            const ctx = canvas.getContext("2d");
+            const rec = new MediaRecorder(canvas.captureStream(15), { mimeType: "video/webm;codecs=vp8" });
+            const chunks = [];
+            rec.ondataavailable = (e) => chunks.push(e.data);
+            const t0 = performance.now();
+            const draw = setInterval(() => {
+                ctx.fillStyle = performance.now() - t0 < 1500 ? "#3a3" : "#a33";
+                ctx.fillRect(0, 0, 320, 180);
+            }, 50);
+            rec.start(250);
+            await new Promise((r) => setTimeout(r, 3000));
+            await new Promise((r) => {
+                rec.onstop = r;
+                rec.stop();
+            });
+            clearInterval(draw);
+            const bytes = new Uint8Array(await new Blob(chunks, { type: "video/webm" }).arrayBuffer());
+            let bin = "";
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+            return btoa(bin);
+        }),
+        "base64"
+    );
+    await run.pet.evaluate((script) => window.companion.life.testOuting(script), { json: [{ note: "绿色的画面变成红色。", moment: "" }, { summary: "绿的变红的，三秒。" }] });
+    await hooks("h.chat.script(a)", ["〔思考〕……绿的变红的。你在哪拍的？"]);
+    await phone.locator("#att-file").setInputFiles({ name: "散步.webm", mimeType: "video/webm", buffer: phoneClip });
+    await phone.waitForSelector("#attach:not([hidden])", { timeout: 5000 });
+    check((await phone.locator("#att-note").textContent()).includes("传到 Mac"), `a chosen video says it goes to the Mac (${await phone.locator("#att-note").textContent()})`);
+    await phone.locator("#send-btn").click();
+    await phone.waitForFunction(() => document.getElementById("toast")?.textContent?.includes("她开始看「散步.webm」了"), null, { timeout: 40_000 });
+    check(true, "sent, it goes to the Mac and she starts watching it");
+    const inbox = join(userData, "phone-videos");
+    check(existsSync(inbox) && readdirSync(inbox).length === 1, "while she watches, it waits in her folder on the Mac");
+    let fileState = null;
+    for (let i = 0; i < 300; i++) {
+        fileState = await run.pet.evaluate(() => window.companion.sense.status().then((s) => s.file));
+        if (fileState && !["starting", "watching", "writing"].includes(fileState.state)) break;
+        await sleep(100);
+    }
+    check(fileState?.state === "done" && fileState.name === "散步.webm", `she watches it to the end (${JSON.stringify(fileState)})`);
+    check(readdirSync(inbox).length === 0, "then the copy on the Mac is gone");
+    await phone.waitForFunction(() => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent.includes("你在哪拍的")), null, { timeout: 20_000 });
+    check(true, "and what she thought shows on the phone");
 
     // ---- her voice on the phone ----
     let vs = await hooks("return h.voiceStatus()");

@@ -3,7 +3,7 @@
 // of video and at each change of scene, and the sound as it plays; the words are recognised on this Mac. Every five
 // minutes of video the cheap model writes notes; at the end the notes become one, go into her diary's log, and she
 // tells you what she thought.
-import { existsSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { basename, extname } from "node:path";
 
 import { BrowserWindow, ipcMain, type IpcMainEvent } from "electron";
@@ -40,6 +40,14 @@ export interface FileWatchDeps {
     log?: (m: string) => void;
 }
 
+function removeQuietly(path: string): void {
+    try {
+        rmSync(path, { force: true });
+    } catch {
+        // already gone, or the folder is read-only: nothing to do
+    }
+}
+
 /** Whether she can watch this file, by its name */
 export function isVideoFile(path: string): boolean {
     return VIDEO_EXTENSIONS.includes(extname(path).slice(1).toLowerCase());
@@ -56,9 +64,16 @@ export function fileUrl(path: string): string {
     return "mmd-local://file" + withSlash.split("/").map(encodeURIComponent).join("/");
 }
 
+/** Whether she got going on a video: about how many minutes it takes her, or why not */
+export type FileReady = { ok: true; minutes: number } | { ok: false; why: string };
+
 export class FileWatch {
     private win: BrowserWindow | null = null;
     private file: string | null = null;
+    /** A copy made only for her to watch (a video sent from the phone): removed as soon as she is done with it */
+    private temp: string | null = null;
+    /** Waiting to hear whether the video could be played */
+    private waiters: ((r: FileReady) => void)[] = [];
     private viewing: Viewing | null = null;
     private state: FileWatchView | null = null;
     private segmenter = new Segmenter();
@@ -104,13 +119,49 @@ export class FileWatch {
         return this.active() && this.viewing ? notesForHer(this.viewing, 2) : [];
     }
 
-    start(path: string): { ok: true } | { ok: false; why: string } {
+    /** Whether she could start on a video now (before one is sent from the phone, which takes a while) */
+    canStart(name: string): { ok: true } | { ok: false; why: string } {
+        if (this.active()) return { ok: false, why: `她还在看「${this.state!.name}」` };
+        if (!isVideoFile(name)) return { ok: false, why: `她只看得了视频文件（${VIDEO_EXTENSIONS.join("、")}）` };
+        if (this.deps.room() < NOTE_EST_USD * 2) return { ok: false, why: "今天看视频的花费到上限了" };
+        return { ok: true };
+    }
+
+    /**
+     * Starts watching. `name`: what to call it (the file's own name otherwise); `temp`: the file is a copy made for
+     * her, removed when she is done with it (or right away when she can't watch it)
+     */
+    start(path: string, opts: { name?: string; temp?: boolean } = {}): { ok: true } | { ok: false; why: string } {
+        const r = this.startWith(path, opts);
+        if (!r.ok && opts.temp) removeQuietly(path);
+        return r;
+    }
+
+    /** After start: resolves once the video plays (with about how long she will take) or can't be played */
+    ready(): Promise<FileReady> {
+        const s = this.state;
+        if (!s || s.state === "failed" || s.state === "stopped") return Promise.resolve({ ok: false, why: s?.note ?? "没开始看" });
+        if (s.state !== "starting") return Promise.resolve({ ok: true, minutes: this.minutesLeft() });
+        return new Promise((resolve) => this.waiters.push(resolve));
+    }
+
+    private minutesLeft(): number {
+        const d = this.state?.duration ?? 0;
+        return Math.max(1, Math.round(d / 60 / FILE_SPEED));
+    }
+
+    private settleWaiters(r: FileReady): void {
+        for (const w of this.waiters.splice(0)) w(r);
+    }
+
+    private startWith(path: string, opts: { name?: string; temp?: boolean }): { ok: true } | { ok: false; why: string } {
         if (this.active()) return { ok: false, why: `她还在看「${this.state!.name}」` };
         if (!isVideoFile(path)) return { ok: false, why: `她只看得了视频文件（${VIDEO_EXTENSIONS.join("、")}）` };
         if (!existsSync(path) || !statSync(path).isFile()) return { ok: false, why: "找不到这个文件" };
         if (this.deps.room() < NOTE_EST_USD * 2) return { ok: false, why: "今天看视频的花费到上限了" };
-        const name = basename(path);
+        const name = opts.name?.trim() || basename(path);
         this.file = path;
+        this.temp = opts.temp ? path : null;
         this.viewing = new Viewing(name, "file", FILE_STRETCH_MS);
         this.state = { name, state: "starting", at: 0, duration: null, notes: 0, note: null };
         this.segmenter = new Segmenter();
@@ -161,6 +212,7 @@ export class FileWatch {
         this.state = { ...this.state, state: "watching", duration: Math.round(ms / 1000) };
         const minutes = Math.max(1, Math.round(ms / 60_000 / FILE_SPEED));
         this.deps.notice(`弗洛洛开始看「${this.state.name}」了，大约 ${minutes} 分钟看完，看完会跟你说。`);
+        this.settleWaiters({ ok: true, minutes });
         this.deps.changed();
     }
 
@@ -266,6 +318,7 @@ export class FileWatch {
         this.queue = [];
         this.closeWindow();
         this.deps.notice(`弗洛洛没看成「${this.state.name}」：${why}`);
+        this.settleWaiters({ ok: false, why });
         this.deps.changed();
     }
 
@@ -276,19 +329,26 @@ export class FileWatch {
         this.viewing = null;
         this.queue = [];
         this.closeWindow();
+        this.settleWaiters({ ok: false, why });
         this.deps.changed();
     }
 
+    /** The page that plays it goes; a copy made only for her goes with it */
     private closeWindow(): void {
         if (this.loadTimer) clearTimeout(this.loadTimer);
         this.loadTimer = null;
         const w = this.win;
         this.win = null;
         if (w && !w.isDestroyed()) w.destroy();
+        if (this.temp) {
+            removeQuietly(this.temp);
+            this.temp = null;
+        }
     }
 
     dispose(): void {
         this.viewing = null;
+        this.settleWaiters({ ok: false, why: "App 关了" });
         this.closeWindow();
         for (const [ch, h] of this.handlers) ipcMain.removeListener(ch, h as (e: IpcMainEvent, ...args: unknown[]) => void);
     }
