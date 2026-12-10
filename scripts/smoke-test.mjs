@@ -713,7 +713,10 @@ try {
     // press on her and drag: the window follows the cursor, she is lifted, and she falls back down when let go
     const start = (await state()).bounds;
     const local = { x: overHer.x - start.x, y: overHer.y - start.y };
+    // (a little off and back, like a hand on a mouse: the page sees the mouse over her again after the click)
+    await run.pet.mouse.move(local.x + 2, local.y);
     await run.pet.mouse.move(local.x, local.y);
+    await sleep(100);
     await run.pet.mouse.down();
     // up and a little to the right: on xvfb the real X cursor rests mid-screen with no button down, and a window
     // sliding under it gets real button-less mouse moves (on a real computer the button is down during a drag)

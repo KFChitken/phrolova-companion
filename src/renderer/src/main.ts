@@ -273,11 +273,16 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     // it lets the mouse through and another app is in front, so hovering over her is detected from these reports;
     // otherwise the window would stay click-through and a press on her would go to the window behind.
     let lastCursor = "";
+    let lastLook = 0;
     api.onCursor((p) => {
         if (dragging || rotating) return;
         const key = `${p.x},${p.y}`;
-        if (key === lastCursor && ignoring) return;
+        // a cursor that stays put: she still sways, tilts her head when poked and turns under it, so look again
+        // now and then (or clicking the same spot again could go through to the window behind)
+        const now = performance.now();
+        if (key === lastCursor && ignoring && now - lastLook < 250) return;
         lastCursor = key;
+        lastLook = now;
         if (p.x < 0 || p.y < 0 || p.x >= window.innerWidth || p.y >= window.innerHeight) {
             setIgnore(true);
             hover = null;

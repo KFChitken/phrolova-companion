@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { join } from "node:path";
 
 import {
+    DEFAULT_PRESETS,
     FEEL_TABLE,
     type Happening,
     isRelStage,
@@ -41,8 +42,8 @@ import {
 import type { ProactiveCue } from "../chat/prompt";
 
 export const STEM = /^[0-9a-f]{12}$/;
-/** Follow-ups (a live word after a pre-made line) a day at most */
-export const FOLLOW_UPS_PER_DAY = 3;
+/** Follow-ups (a live word after a pre-made line) a day at most, unless the settings say otherwise */
+export const FOLLOW_UPS_PER_DAY = DEFAULT_PRESETS.followUpsPerDay;
 /** A touch after this long without one may get a word of her own */
 const LONG_AGO_MS = 3 * 3600_000;
 /** Rounds this app makes of a recording that keeps coming out wrong, before leaving it to live speech */
@@ -316,7 +317,9 @@ export class PresetBrain {
         if (kind) this.count(kind, now, isTouch);
 
         const settings = this.deps.settings();
-        const result = pick(this.deps.lines, need!, ctx, this.saved, this.rand, this.table, warned || this.tracker.warned(now));
+        // a line whose recording you said came out wrong is not said at all until it is made again
+        const pool = this.deps.lines.filter((l) => !this.record(l.audio)?.bad);
+        const result = pick(pool, need!, ctx, this.saved, this.rand, this.table, warned || this.tracker.warned(now));
         const rowKey = rowFor(need!, ctx, this.table, warned).key;
         if (!result || !speak || !settings.enabled || "silent" in result) {
             const face = result && "silent" in result ? result.silent : faceOf(topFeel(this.table[rowKey] ?? {}));
@@ -373,7 +376,7 @@ export class PresetBrain {
     private followUpsLeft(): number {
         const f = this.saved.followUps;
         const used = f && f.day === this.deps.dayOf(this.now()) ? f.count : 0;
-        return FOLLOW_UPS_PER_DAY - used;
+        return (this.deps.settings().followUpsPerDay ?? FOLLOW_UPS_PER_DAY) - used;
     }
 
     private count(kind: string, now: number, isTouch: boolean): void {

@@ -23,13 +23,13 @@ interface World {
     clock: { t: number };
     offended: number;
     events: string[];
-    set: (o: Partial<{ stage: RelStage | null; mood: MoodNow | null; meeting: boolean; enabled: boolean; followUps: boolean; voiceOn: boolean }>) => void;
+    set: (o: Partial<{ stage: RelStage | null; mood: MoodNow | null; meeting: boolean; enabled: boolean; followUps: boolean; perDay: number; voiceOn: boolean }>) => void;
 }
 
 function world(lines: PresetLine[] = PRESET_LINES, files: (stem: string) => boolean = () => true, dir = mkdtempSync(join(tmpdir(), "phrolova-presets-"))): World {
     for (const l of lines) if (files(l.audio)) writeFileSync(join(dir, `${l.audio}.flac`), "fLaC");
     const clock = { t: Date.parse("2026-12-10T12:00:00Z") };
-    const state = { stage: "熟悉" as RelStage | null, mood: null as MoodNow | null, meeting: false, enabled: true, followUps: true, voiceOn: true };
+    const state = { stage: "熟悉" as RelStage | null, mood: null as MoodNow | null, meeting: false, enabled: true, followUps: true, perDay: 3, voiceOn: true };
     const w: World = {
         brain: null as unknown as PresetBrain,
         dir,
@@ -41,7 +41,7 @@ function world(lines: PresetLine[] = PRESET_LINES, files: (stem: string) => bool
     const deps: BrainDeps = {
         dir,
         lines,
-        settings: () => ({ ...DEFAULT_PRESETS, enabled: state.enabled, followUps: state.followUps }),
+        settings: () => ({ ...DEFAULT_PRESETS, enabled: state.enabled, followUps: state.followUps, followUpsPerDay: state.perDay }),
         mood: () => state.mood,
         stage: () => state.stage,
         teasing: () => "gradual",
@@ -79,13 +79,18 @@ describe("her pre-made lines: the library", () => {
         w.brain.load();
         expect(w.brain.playable(line.audio)).toBe(true);
         expect(w.brain.toMake()).toEqual([]);
-        // she says a hide line; you mark it as said wrong: it is made again, and said live until then
+        // she says a hide line; you mark it as said wrong: it is made again, and not said at all until then
         let r: Reaction | null = null;
         for (let i = 0; i < 40 && !(r && r.kind === "line" && r.id === line.id); i++) r = w.brain.react({ place: "pet", what: { kind: "hide" } });
         expect(r && r.kind === "line" && r.id === line.id).toBe(true);
         expect(w.brain.markLastBad()?.id).toBe(line.id);
         expect(w.brain.playable(line.audio)).toBe(false);
         expect(w.brain.toMake().map((m) => m.stem)).toEqual([line.audio]);
+        for (let i = 0; i < 60; i++) {
+            w.clock.t += 60_000;
+            const again = w.brain.react({ place: "pet", what: { kind: "hide" } });
+            expect(again.kind === "line" && again.id === line.id).toBe(false);
+        }
         w.brain.noteMade(line.audio, { ok: true, attempts: 1 }, 1000);
         expect(w.brain.playable(line.audio)).toBe(true);
         expect(w.brain.toMake()).toEqual([]);
@@ -135,10 +140,11 @@ describe("her pre-made lines: reacting", () => {
         expect(w.brain.followUp(c.id)).toBeNull();
     });
 
-    it("a word of her own at most a few times a day", () => {
+    it.each([FOLLOW_UPS_PER_DAY, 1, 5])("a word of her own at most a few times a day (%i, as set)", (perDay) => {
         const w = world();
+        w.set({ perDay });
         let given = 0;
-        for (let round = 0; round < 6; round++) {
+        for (let round = 0; round < 10; round++) {
             for (let i = 0; i < 8; i++) {
                 w.clock.t += 1000;
                 const r = w.brain.react(poke("any"));
@@ -149,7 +155,7 @@ describe("her pre-made lines: reacting", () => {
             }
             w.clock.t += 120_000; // her back turned for 30–45 s, then a fresh run
         }
-        expect(given).toBe(FOLLOW_UPS_PER_DAY);
+        expect(given).toBe(perDay);
     });
 
     it("off: only a face; a meeting: text only; her voice off: text only", () => {

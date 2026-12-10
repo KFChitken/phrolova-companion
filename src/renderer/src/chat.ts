@@ -540,6 +540,7 @@ function setupPresetSettings(): void {
     const presets = window.companion.presets;
     const on = $<HTMLInputElement>("presets-on");
     const follow = $<HTMLInputElement>("presets-follow");
+    const perDay = $<HTMLInputElement>("presets-per-day");
     const generate = $<HTMLSelectElement>("presets-generate");
     const start = $<HTMLButtonElement>("presets-start");
     let last: PresetStatus | null = null;
@@ -549,8 +550,10 @@ function setupPresetSettings(): void {
         on.checked = s.settings.enabled;
         follow.checked = s.settings.followUps;
         follow.disabled = !s.settings.enabled;
+        // (not while you are typing in it)
+        if (document.activeElement !== perDay) perDay.value = String(s.settings.followUpsPerDay);
+        perDay.disabled = !s.settings.enabled || !s.settings.followUps;
         generate.value = s.settings.generate;
-        $("presets-stage").textContent = s.stage ?? "初识（她还没定过）";
         const missing = s.clips - s.ready - s.failed;
         $("presets-count").textContent =
             `${s.lines} 句台词，${s.ready}/${s.clips} 段录音，${mb(s.bytes)}` +
@@ -578,6 +581,11 @@ function setupPresetSettings(): void {
     }
     on.addEventListener("change", () => void presets.set({ enabled: on.checked }).then(render));
     follow.addEventListener("change", () => void presets.set({ followUps: follow.checked }).then(render));
+    perDay.addEventListener("change", () => {
+        const n = Number(perDay.value);
+        if (Number.isFinite(n) && perDay.value.trim() !== "") void presets.set({ followUpsPerDay: n }).then(render);
+        else if (last) perDay.value = String(last.settings.followUpsPerDay);
+    });
     generate.addEventListener("change", () => void presets.set({ generate: generate.value as PresetGenerate }).then(render));
     start.addEventListener("click", () => {
         const running = last?.making.state === "running" || (last?.making.state === "waiting" && last.making.why === "马上开始");

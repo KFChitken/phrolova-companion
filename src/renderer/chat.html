@@ -136,7 +136,7 @@
       .switch input:checked + span::after { transform: translateX(16px); }
       #hotkey, #listen-hotkey, #look-hotkey { width: 120px; text-align: center; cursor: pointer; caret-color: transparent; font-family: var(--mono); }
       .money { display: flex; align-items: center; gap: 4px; font-family: var(--mono); }
-      #budget { width: 70px; font-family: var(--mono); text-align: right; }
+      #budget, #presets-per-day { width: 70px; font-family: var(--mono); text-align: right; }
       .stat { font: 12px/1.5 var(--mono); }
       #judge-model { max-width: 150px; }
       .spend-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
@@ -162,7 +162,6 @@
       .model.locked { cursor: default; opacity: 0.5; }
       .provider-badge { font: 11px/1.4 var(--mono); color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0 7px; margin-left: 6px; white-space: nowrap; }
       .msgline:empty { display: none; }
-      .stat-value { font: 13px/1.5 var(--mono); color: var(--accent); white-space: nowrap; }
       #presets-groups td.num { color: var(--dim); }
       #presets-groups tr.short td { color: var(--warn, #d9a441); }
 
@@ -383,12 +382,12 @@
             <label class="switch"><input type="checkbox" id="presets-on" /><span></span></label>
           </div>
           <div class="row">
-            <div class="label">说完偶尔自己再接一句<span class="note">连着戳她 8 下、第三次碰她说了别碰的地方、隔了几个小时又点她时，她可能用聊天模型再说一两句；每天最多 3 次，每次花一次聊天的钱</span></div>
+            <div class="label">说完偶尔自己再接一句<span class="note">连着戳她 8 下、第三次碰她说了别碰的地方、隔了几个小时又点她时，她可能用聊天模型再说一两句；每次花一次聊天的钱</span></div>
             <label class="switch"><input type="checkbox" id="presets-follow" /><span></span></label>
           </div>
           <div class="row">
-            <div class="label">你们现在的关系<span class="note">她每次整理记忆时自己定（初识、熟悉、亲近、很亲近），决定她会不会调侃你、害不害羞</span></div>
-            <div class="stat-value" id="presets-stage">—</div>
+            <div class="label">每天最多接几句<span class="note">1 到 20；到了就只说录好的那句，第二天（凌晨 4 点）重新算</span></div>
+            <input class="field" id="presets-per-day" type="number" min="1" max="20" step="1" />
           </div>
           <div class="row stack">
             <div class="label">录好的<span class="note" id="presets-count"></span></div>

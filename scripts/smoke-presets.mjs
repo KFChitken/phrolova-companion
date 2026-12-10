@@ -7,7 +7,8 @@
 //   a real drag: 「把你拎起来」
 //   poked eight times in a row: she turns her back (her turn is not saved), and a poke meanwhile is ignored
 //   the chat knows: the next message's context says where she was touched, what she said, and today's count
-//   the settings window has the 「预设语音」 part: counts, the stage, the switches (saved)
+//   the settings window has the 「预设语音」 part: counts, the switches and how many words of her own a day (saved);
+//   how close she thinks you are is not shown
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -177,7 +178,6 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     // ---- the chat knows (her word after the 8th poke, if she added one, is a message too) ----
     const asked0 = runAsked;
     await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
-    await hooks("h.chat.script(a)", ["〔不悦〕……够了。"]);
     const asked = (await hooks("return h.chat.requests()")).length;
     await run.pet.evaluate(() => window.companion.chat.send("刚才怎么了", "pet"));
     let reqs = [];
@@ -185,6 +185,9 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
         await sleep(250);
         reqs = await hooks("return h.chat.requests()");
     }
+    // her answer is over before the next part (it would take a reply scripted for something else)
+    await sleep(500);
+    await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
     const sent = reqs.slice(asked0).map((r) => JSON.stringify(r.messages?.at(-1)?.content ?? ""));
     const ctx = sent.join("\n");
     check(ctx.includes("对方刚才用鼠标碰了你") && sent.at(-1).includes("今天对方用鼠标"), "the next message tells her where she was touched, what she said and today's count");
@@ -207,13 +210,14 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     await settingsPage.waitForFunction(() => /\d+ 句台词/.test(document.getElementById("presets-count")?.textContent ?? ""), null, { timeout: 10_000 }).catch(() => undefined);
     const shown = await settingsPage.evaluate(() => ({
         count: document.getElementById("presets-count").textContent,
-        stage: document.getElementById("presets-stage").textContent,
+        stage: !!document.getElementById("presets-stage"),
+        perDay: document.getElementById("presets-per-day").value,
         groups: document.getElementById("presets-groups").rows.length,
         on: document.getElementById("presets-on").checked,
         making: document.getElementById("presets-making").textContent
     }));
     check(/402 句台词/.test(shown.count) && shown.groups >= 8 && shown.on, `「预设语音」 shows the library (${shown.count}; ${shown.making})`);
-    check(shown.stage.includes("初识"), `…and how close she thinks you are (${shown.stage})`);
+    check(!shown.stage && shown.perDay === "3", `…a word of her own at most 3 times a day; how close you are is not shown (${shown.perDay})`);
     if (shots) {
         // the section with its title and footnote, the window made tall enough to hold it
         const size = await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("#settings"))?.getContentSize());
@@ -233,10 +237,14 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
         await settingsPage.screenshot({ path: join(shots, "presets-settings.png"), clip: box });
         if (size) await run.app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("#settings"))?.setContentSize(s[0], s[1]), size);
     }
+    await settingsPage.locator("#presets-per-day").fill("5");
+    await settingsPage.locator("#presets-per-day").dispatchEvent("change");
+    await sleep(400);
+    check(readConfig().presets?.followUpsPerDay === 5, `how many a day is saved (${readConfig().presets?.followUpsPerDay})`);
     await settingsPage.locator("label:has(#presets-follow)").click();
     await settingsPage.selectOption("#presets-generate", "manual");
     await sleep(500);
     const saved = readConfig().presets;
-    check(saved?.followUps === false && saved?.generate === "manual", `the switches are saved (${JSON.stringify(saved)})`);
+    check(saved?.followUps === false && saved?.generate === "manual" && (await settingsPage.locator("#presets-per-day").isDisabled()), `the switches are saved (${JSON.stringify(saved)})`);
     await settingsPage.close();
 }

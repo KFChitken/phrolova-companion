@@ -554,16 +554,20 @@ export interface PresetSettings {
     generate: PresetGenerate;
     /** Now and then, after a pre-made line, she adds a word of her own (a live reply, a few cents) */
     followUps: boolean;
+    /** At most this many of those a day (1–20) */
+    followUpsPerDay: number;
 }
 
-export const DEFAULT_PRESETS: PresetSettings = { enabled: true, generate: "ask", followUps: true };
+export const DEFAULT_PRESETS: PresetSettings = { enabled: true, generate: "ask", followUps: true, followUpsPerDay: 3 };
 
 export function normalizePresets(raw: unknown): PresetSettings {
     const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     return {
         enabled: r["enabled"] !== false,
         generate: r["generate"] === "idle" || r["generate"] === "manual" ? r["generate"] : "ask",
-        followUps: r["followUps"] !== false
+        followUps: r["followUps"] !== false,
+        followUpsPerDay:
+            typeof r["followUpsPerDay"] === "number" && Number.isFinite(r["followUpsPerDay"]) ? Math.min(20, Math.max(1, Math.round(r["followUpsPerDay"]))) : DEFAULT_PRESETS.followUpsPerDay
     };
 }
 
@@ -587,7 +591,7 @@ export interface PresetStatus {
     /** Distinct recordings they need, how many are on disk and fine, and their size */
     clips: number;
     ready: number;
-    /** You said these came out wrong (「刚才那句没念好」): said live until made again */
+    /** You said these came out wrong (「刚才那句没念好」): not said until made again */
     failed: number;
     bytes: number;
     groups: { label: string; lines: number; ready: number }[];
