@@ -130,9 +130,10 @@ export function setupEyes(): void {
         if (!Array.from(cap.options).some((o) => o.value === String(s.vision.capUsd))) cap.add(new Option(`$${s.vision.capUsd}`, String(s.vision.capUsd)));
         cap.value = String(s.vision.capUsd);
         $("vision-spent").textContent = `今天看了 ${s.vision.looks} 次，花了 $${s.vision.spentUsd.toFixed(3)}。到了上限就不再看，聊天照常。`;
-        $("eyes-permission").textContent = s.launcher
-            ? `现在是从「${s.launcher}」启动的，所以 macOS 问的是「${s.launcher}」能不能控制 Spotify 或浏览器；以后打包成 App，才是问弗洛洛自己。`
-            : "";
+        $("eyes-permission").textContent =
+            s.launcher && s.launcher !== "弗洛洛"
+                ? `现在是从「${s.launcher}」启动的，所以 macOS 问的是「${s.launcher}」能不能控制 Spotify 或浏览器；用 npm run app 打包成「弗洛洛.app」后，才是问她自己。`
+                : "";
 
         const list = $("sent-list");
         list.textContent = "";
