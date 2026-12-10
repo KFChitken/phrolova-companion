@@ -1379,25 +1379,25 @@ try {
     await history.locator("#text").press("Enter");
     for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= pcBefore; i++) await sleep(100);
     check((await mainHooks("return h.chat.requests()")).at(-1).system[0].text.includes("「动手=要做的事」"), "switched on, her rules tell her about 动手 and 想动手");
-    let card = null;
-    for (let i = 0; i < 100 && !card; i++) {
-        card = run.app.windows().find((p) => p.url().includes("consent.html")) ?? null;
-        if (!card) await sleep(100);
+    let consentCard = null;
+    for (let i = 0; i < 100 && !consentCard; i++) {
+        consentCard = run.app.windows().find((p) => p.url().includes("consent.html")) ?? null;
+        if (!consentCard) await sleep(100);
     }
-    check(!!card, "her 想动手 brings up the small card beside her");
-    if (card) {
-        run.watch(card, "consent");
-        await card.waitForSelector("#ask:not([hidden])", { timeout: 5000 });
-        check((await card.locator("#ask-task").innerText()).includes("在备忘录里记一下买牛奶") && (await card.locator("#ask-left").innerText()).includes("秒后当作不要"), "the card says what she wants to do, and that no answer is no");
+    check(!!consentCard, "her 想动手 brings up the small card beside her");
+    if (consentCard) {
+        run.watch(consentCard, "consent");
+        await consentCard.waitForSelector("#ask:not([hidden])", { timeout: 5000 });
+        check((await consentCard.locator("#ask-task").innerText()).includes("在备忘录里记一下买牛奶") && (await consentCard.locator("#ask-left").innerText()).includes("秒后当作不要"), "the card says what she wants to do, and that no answer is no");
         const cardBox = await run.app.evaluate(({ BrowserWindow }) => {
             const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes("consent.html"));
             return w ? { ...w.getBounds(), top: w.isAlwaysOnTop(), focused: w.isFocused() } : null;
         });
         check(!!cardBox && cardBox.top && cardBox.height < 200 && !cardBox.focused, `the card floats on top, fits its content and doesn't take the keyboard (${JSON.stringify(cardBox)})`);
-        if (shots) await card.screenshot({ path: join(shots, "consent-ask.png") });
+        if (shots) await consentCard.screenshot({ path: join(shots, "consent-ask.png") });
         let pc = await rights.evaluate(() => window.companion.life.testComputer());
         check(pc.calls.length === 0, "nothing is touched before you answer");
-        await card.locator("#yes").click();
+        await consentCard.locator("#yes").click();
         for (let i = 0; i < 100 && (pc.calls.length < 3 || pc.running); i++) {
             await sleep(100);
             pc = await rights.evaluate(() => window.companion.life.testComputer());
