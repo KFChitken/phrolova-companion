@@ -73,7 +73,12 @@ inner = [q for q in pts if BED_LO.x + 0.25 < q.x < BED_HI.x - 0.25 and BED_LO.y 
 MATTRESS_Z = max((q.z for q in inner if q.z < 0.9), default=0.62)
 HEAD_Y = BED_HI.y - 0.12           # the inside of the headboard
 print(f"[卧室] 床 {BED_LO} – {BED_HI}，床面 {MATTRESS_Z:.3f}")
-model("throw_pillows_01", "靠枕", (BED_X, HEAD_Y - 0.30, MATTRESS_Z - 0.02), yaw=180, scale=0.9, coll_=furn, floor=True)
+# her pillow: a plain cream linen one across the middle of the bed (the cushions that come with throw_pillows_01
+# are loud zigzags that fight the room)
+pillow_mat = principled("pillow_linen", (0.80, 0.76, 0.68), rough=0.85, sheen=0.35)
+pillow = box("枕头_家具", (0.68, 0.40, 0.15), (BED_X, HEAD_Y - 0.25, MATTRESS_Z + 0.065), pillow_mat, bevel=0.06, coll=furn)
+sub = pillow.modifiers.new("soft", "SUBSURF")
+sub.levels = sub.render_levels = 2
 
 # ---- nightstands either side of the head, a lamp on the window side, books and a clock
 NS = []
@@ -135,10 +140,17 @@ if abs(vhi.z - DESK_Z) > 0.01:
     bpy.context.view_layer.update()
 VAN_LO, VAN_HI = world_bounds(meshes_of(van))
 print(f"[卧室] 梳妆台 {VAN_LO} – {VAN_HI}")
-snap(model("ornate_mirror_01", "梳妆镜", (RIGHT_X - 0.03, VAN_Y, 1.42), yaw=-90, scale=0.85, coll_=furn, floor=False), "x+", RIGHT_X)
+snap(model("ornate_mirror_01", "梳妆镜", (RIGHT_X - 0.03, VAN_Y, 1.30), yaw=-90, scale=0.85, coll_=furn, floor=False), "x+", RIGHT_X)
 # her seat: the study's distance from the desk's front edge (31 cm), facing the mirror (+X)
 SEAT = Vector((VAN_LO.x - 0.314, VAN_Y + 0.02, 0.0))
 stool = get("Ottoman_01", "梳妆凳", (SEAT.x + 0.04, SEAT.y, 0), 90, (0.45, 0.45, 0.45), M["velvet"])
+slo, shi = world_bounds(meshes_of(stool))
+# the seated poses are made for the study's chair (seat 46 cm under a 75 cm desk): squash the ottoman to that and
+# to a stool's footprint, so her thighs clear the dressing table
+fz = 0.46 / max(shi.z, 1e-3)
+fxy = min(1.0, 0.52 / max(shi.x - slo.x, shi.y - slo.y, 1e-3))
+stool.scale = (stool.scale.x * fxy, stool.scale.y * fxy, stool.scale.z * fz)
+bpy.context.view_layer.update()
 slo, shi = world_bounds(meshes_of(stool))
 SEAT_Z = shi.z
 print(f"[卧室] 凳面 {SEAT_Z:.3f}")
@@ -194,9 +206,66 @@ for n, (a, b) in (("nightstand_l", (NL_LO, NL_HI)), ("nightstand_r", (NR_LO, NR_
 # the mirror's glass, for her reflection (drawn live in it by the app): the mirror's own glass when its material
 # says so, else an oval inside its frame, a little in front of the wall
 mirror = furn.objects.get("梳妆镜") or bpy.data.objects.get("梳妆镜")
+MIR_LO = MIR_HI = None
+
+
+def glass_by_metal(root, facing, cut=0.5, smooth=0.15):
+    """The faces of a mirror that are its silvered glass, as one world-space mesh: metal by its metallic map, near
+    mirror-smooth by its roughness map (a gilded frame is metal too, but rough), and facing the room. None when its
+    material has no metallic map (ornate_mirror_01: one material, the glass told apart by its maps)"""
+    import bmesh
+    import numpy as np
+    keep = bmesh.new()
+    for o in meshes_of(root):
+        for slot_i, sl in enumerate(o.material_slots):
+            m = sl.material
+            imgs = [n.image for n in (m.node_tree.nodes if m and m.use_nodes else []) if n.type == "TEX_IMAGE" and n.image]
+            img = next((i for i in imgs if "metal" in i.name.lower()), None)
+            if img is None:
+                continue
+
+            def channel(i):
+                px = np.empty(i.size[0] * i.size[1] * i.channels, dtype=np.float32)
+                i.pixels.foreach_get(px)
+                return px[0::i.channels].reshape(i.size[1], i.size[0])
+
+            metal = channel(img)
+            rimg = next((i for i in imgs if "rough" in i.name.lower()), None)
+            rough = channel(rimg) if rimg else None
+            bm = bmesh.new()
+            bm.from_mesh(o.data)
+            bm.transform(o.matrix_world)
+            bm.normal_update()
+            uv = bm.loops.layers.uv.active
+            gone = []
+            for f in bm.faces:
+                c = sum((l[uv].uv for l in f.loops), Vector((0, 0))) / len(f.loops)
+                at = lambda a: a[int(c.y % 1 * (a.shape[0] - 1)), int(c.x % 1 * (a.shape[1] - 1))]
+                shiny = rough is None or at(rough) < smooth
+                if f.material_index != slot_i or at(metal) < cut or not shiny or f.normal.dot(facing) < 0.9:
+                    gone.append(f)
+            bmesh.ops.delete(bm, geom=gone, context="FACES")
+            if bm.faces:
+                me = bpy.data.meshes.new("tmp")
+                bm.to_mesh(me)
+                keep.from_mesh(me)
+                bpy.data.meshes.remove(me)
+            bm.free()
+    if not keep.faces:
+        keep.free()
+        return None
+    for v in keep.verts:
+        v.co += facing * 0.003  # a hair in front of the silvering
+    me = bpy.data.meshes.new("镜面")
+    keep.to_mesh(me)
+    keep.free()
+    return me
+
+
 if mirror:
     glassy = lambda o: any(sl.material and any(w in sl.material.name.lower() for w in ("mirror_glass", "glass", "reflect")) for sl in o.material_slots)
     glass = [o for o in meshes_of(mirror) if glassy(o)]
+    how = "镜子自己的玻璃"
     if glass:
         for g in glass:
             c = g.copy()
@@ -206,14 +275,20 @@ if mirror:
             c.name = "镜面"
             proxy.objects.link(c)
     else:
-        mlo, mhi = world_bounds(meshes_of(mirror))
-        me = bpy.data.meshes.new("镜面")
-        cy, cz = (mlo.y + mhi.y) / 2, (mlo.z + mhi.z) / 2
-        ry, rz = (mhi.y - mlo.y) * 0.36, (mhi.z - mlo.z) * 0.36
-        ring = [(mlo.x - 0.006, cy + ry * math.cos(2 * math.pi * k / 48), cz + rz * math.sin(2 * math.pi * k / 48)) for k in range(48)]
-        me.from_pydata([(mlo.x - 0.006, cy, cz)] + ring, [], [(0, 1 + k, 1 + (k + 1) % 48) for k in range(48)])
+        me = glass_by_metal(mirror, Vector((-1, 0, 0)))
+        how = "金属贴图里的镜面"
+        if me is None:
+            mlo, mhi = world_bounds(meshes_of(mirror))
+            me = bpy.data.meshes.new("镜面")
+            cy, cz = (mlo.y + mhi.y) / 2, (mlo.z + mhi.z) / 2
+            ry, rz = (mhi.y - mlo.y) * 0.36, (mhi.z - mlo.z) * 0.36
+            ring = [(mlo.x - 0.006, cy + ry * math.cos(2 * math.pi * k / 48), cz + rz * math.sin(2 * math.pi * k / 48)) for k in range(48)]
+            me.from_pydata([(mlo.x - 0.006, cy, cz)] + ring, [], [(0, 1 + k, 1 + (k + 1) % 48) for k in range(48)])
+            how = "椭圆"
         proxy.objects.link(bpy.data.objects.new("镜面", me))
-    print(f"[卧室] 镜面：{'镜子自己的玻璃' if glass else '椭圆'}")
+    bpy.context.view_layer.update()
+    MIR_LO, MIR_HI = world_bounds([o for o in proxy.objects if o.name.startswith("镜面")])
+    print(f"[卧室] 镜面：{how} {MIR_LO} – {MIR_HI}")
 # the dressing table: its top, front apron and legs; the stool's cushion; the wall behind
 P("desk_top", (VAN_HI.x - VAN_LO.x, VAN_HI.y - VAN_LO.y, 0.05), ((VAN_LO.x + VAN_HI.x) / 2, (VAN_LO.y + VAN_HI.y) / 2, DESK_Z - 0.025))
 P("desk_apron", (0.03, VAN_HI.y - VAN_LO.y - 0.08, 0.12), (VAN_LO.x + 0.03, (VAN_LO.y + VAN_HI.y) / 2, DESK_Z - 0.11))
@@ -240,14 +315,14 @@ worlds = {
     "day": hdri_world("世界_白天", "vignaioli_4k.hdr", 1.0, 0.7, sky(0.47)),
     "dusk": hdri_world("世界_傍晚", "vignaioli_4k.hdr", 0.30, 0.20, sky(0.47), tint=(1.0, 0.52, 0.36)),
     "night": hdri_world("世界_夜里", "vignaioli_night_4k.hdr", 0.28, 0.3, sky(0.53)),
-    "dark": hdri_world("世界_熄灯", "vignaioli_night_4k.hdr", 0.18, 0.16, sky(0.53), tint=(0.75, 0.82, 1.0)),
+    "dark": hdri_world("世界_熄灯", "vignaioli_night_4k.hdr", 0.30, 0.30, sky(0.53), tint=(0.70, 0.80, 1.0)),
 }
 scene.world = worlds["night"]
 morning = lighting("早晨", "6-10", worlds["day"], 1.0, [0.35, 0.37, 0.40])
 noon = lighting("午后", "10-17", worlds["day"], 1.0, [0.42, 0.42, 0.40])
 dusk = lighting("傍晚", "17-19", worlds["dusk"], 0.9, [0.16, 0.10, 0.09])
 night = lighting("夜里", "19-6", worlds["night"], 0.9, [0.035, 0.035, 0.05])
-dark = lighting("熄灯", "", worlds["dark"], 1.1, [0.012, 0.013, 0.02])
+dark = lighting("熄灯", "", worlds["dark"], 1.6, [0.030, 0.034, 0.055])
 dark["when"] = "asleep"
 
 # sun through the window: from the right and low in the morning (onto the bed), high after noon, level at dusk
@@ -258,7 +333,7 @@ shell.window_light("window_morning", morning, 260, (0.82, 0.89, 1.0))
 shell.window_light("window_noon", noon, 380, (0.95, 0.97, 1.0))
 shell.window_light("window_dusk", dusk, 45, (1.0, 0.62, 0.52))
 shell.window_light("window_night", night, 14, (0.45, 0.58, 1.0))
-shell.window_light("window_dark", dark, 9, (0.42, 0.55, 1.0))
+shell.window_light("window_dark", dark, 30, (0.42, 0.55, 1.0))
 
 # the bedside lamp: lit at dusk and at night, out when she sleeps
 if lamp:
@@ -294,7 +369,9 @@ for root in (candles, scene.objects.get("窗台蜡烛")):
 # a dim warm fill from the front (lamplight thrown round the room) so the corners are not black at night
 light("fill_night", "POINT", night, (0.3, -1.6, 2.4), 10.0, (1.0, 0.62, 0.38), size=0.5)
 # moonlight on the bed when the lamp is out: a cool, weak beam through the window
-light("moon_dark", "SUN", dark, (WX, BACK_Y + 2, 3), 0.18, (0.55, 0.65, 1.0), size=0.6, aim=(-0.55, -0.75, -0.38))
+light("moon_dark", "SUN", dark, (WX, BACK_Y + 2, 3), 0.7, (0.55, 0.65, 1.0), size=0.6, aim=(-0.55, -0.75, -0.38))
+# and a faint cool bounce from the room's front, so the far side of her face is not black
+light("moon_fill", "POINT", dark, (0.3, -1.6, 2.4), 3.0, (0.55, 0.65, 1.0), size=0.8)
 
 both(shell.glass_dry, morning, noon, dusk)
 both(shell.glass_rain, night, dark)
@@ -307,9 +384,11 @@ PILLOW = Vector((BED_X, HEAD_Y - 0.22, MATTRESS_Z + 0.12))
 # from the door: the bed, the window and the dressing table all in the picture
 door = K.camera("门口", (0.55, -2.75, 1.50), (-0.35, 0.95, 0.85), lens=24, focus=(BED_X + 0.4, 0.3, 0.8), fstop=4.0)
 # beside the bed: her face on the pillow, close
-K.camera("床头", (0.45, HIPS.y + 0.35, 1.22), PILLOW + Vector((0.05, -0.12, 0.0)), lens=40, focus=PILLOW, fstop=2.8)
-# at the dressing table: her face three-quarters from her left, the mirror beside her
-K.camera("梳妆台前", (RIGHT_X - 0.45, SEAT.y + 1.45, 1.38), (SEAT.x + 0.20, SEAT.y - 0.05, SEAT_Z + 0.48), lens=35, focus=(SEAT.x, SEAT.y, SEAT_Z + 0.55), fstop=2.8)
+K.camera("床头", (0.45, HIPS.y + 0.35, 1.22), PILLOW + Vector((0.05, -0.30, -0.02)), lens=32, focus=PILLOW, fstop=2.8)
+# at the dressing table: over her left shoulder, her face in the mirror (where the app draws her reflection)
+MIR = Vector(((MIR_LO.x + MIR_HI.x) / 2, (MIR_LO.y + MIR_HI.y) / 2, (MIR_LO.z + MIR_HI.z) / 2)) if MIR_LO else Vector((RIGHT_X, VAN_Y, 1.4))
+HEAD = Vector((SEAT.x, SEAT.y, SEAT_Z + 0.68))
+K.camera("梳妆台前", (SEAT.x - 0.95, SEAT.y + 0.62, 1.48), HEAD.lerp(MIR, 0.55) + Vector((0, 0, -0.05)), lens=30, focus=HEAD, fstop=4.0)
 scene.camera = door
 
 K.render_settings(QUICK, name="弗洛洛的卧室")
