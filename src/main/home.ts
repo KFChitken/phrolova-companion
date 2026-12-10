@@ -102,6 +102,11 @@ export interface StudyState {
     music: string[];
     /** Your own sounds for the study (your study sound folder) */
     mine: string[];
+    /** Where the music and your own sounds come from: the folder you picked, or else the one the room brings */
+    musicFolder: string | null;
+    mineFolder: string | null;
+    /** Which of them are the room's (you have not picked one of your own) */
+    fromRoom: { music: boolean; mine: boolean };
 }
 
 export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "study-sound-folder" | "vmd";
@@ -269,6 +274,8 @@ export function setupHome(host: HomeHost): HomeFeature {
     let spaceTimer: NodeJS.Timeout | null = null;
     /** Folders picked in this session (a file picked for the layout loads before the layout is saved) */
     const picked = new Set<string>();
+    /** Folders a study brought for its music and sounds (its files may be read from them) */
+    const roomFolders = new Set<string>();
     let layoutCache: RoomLayout | null = null;
     let quitting = false;
     app.on("before-quit", () => {
@@ -298,9 +305,32 @@ export function setupHome(host: HomeHost): HomeFeature {
         const room = currentRoom();
         if (!room || !isStudy(room)) return null;
         const study = readStudy(room.path);
-        const music = pickAudio(listAudio(home().studyMusicFolder));
-        const mine = pickAudio(listAudio(home().studySoundFolder));
-        return { config: config(), room, dir: dirname(room.path), ...study, prefs: readStudyPrefs(room.path), platform: process.platform, mini: isMini, music, mine };
+        // the folders the room brings, for as long as you have not picked your own
+        const ofRoom = (p: string | null | undefined): string | null => {
+            if (!p) return null;
+            const dir = resolve(dirname(room.path), p.replace(/^~(?=$|[\\/])/, app.getPath("home")));
+            roomFolders.add(dir);
+            return dir;
+        };
+        const musicFolder = home().studyMusicFolder ?? ofRoom(study.scene?.sounds?.music);
+        const mineFolder = home().studySoundFolder ?? ofRoom(study.scene?.sounds?.mine);
+        const music = pickAudio(listAudio(musicFolder));
+        const mine = pickAudio(listAudio(mineFolder));
+        const fromRoom = { music: !home().studyMusicFolder && !!musicFolder, mine: !home().studySoundFolder && !!mineFolder };
+        return {
+            config: config(),
+            room,
+            dir: dirname(room.path),
+            ...study,
+            prefs: readStudyPrefs(room.path),
+            platform: process.platform,
+            mini: isMini,
+            music,
+            mine,
+            musicFolder,
+            mineFolder,
+            fromRoom
+        };
     }
 
     /** The page for the current room: a study, or a room she walks around in */
@@ -381,7 +411,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     }
 
     function roots(): string[] {
-        const dirs = new Set<string>(picked);
+        const dirs = new Set<string>([...picked, ...roomFolders]);
         for (const r of home().rooms) dirs.add(dirname(r.path));
         if (home().motionFolder) dirs.add(home().motionFolder!);
         if (home().musicFolder) dirs.add(home().musicFolder!);

@@ -86,9 +86,9 @@ if (uiShots) {
     const music = join(work, "音乐");
     mkdirSync(sounds, { recursive: true });
     mkdirSync(music, { recursive: true });
-    for (const n of ["壁炉", "风声", "咖啡馆"]) silence(join(sounds, `${n}.wav`));
+    for (const n of ["屋里·壁炉", "屋里·敲键盘", "雨·小雨", "雨·雷雨", "风·风铃"]) silence(join(sounds, `${n}.wav`));
     for (const n of ["01 示例曲目", "02 示例曲目", "03 示例曲目"]) silence(join(music, `${n}.wav`));
-    Object.assign(demo, { studySoundFolder: sounds, studyMusicFolder: music, studySounds: { mix: { "mine:壁炉": 0.5, "room:sea": 0.3 } } });
+    Object.assign(demo, { studySoundFolder: sounds, studyMusicFolder: music, studySounds: { mix: { "mine:屋里·壁炉": 0.5, "room:sea": 0.3, "her:page": 0.6, "her:bell": 0.8 } } });
     const day = (n) => {
         const d = new Date();
         d.setDate(d.getDate() - n);
@@ -348,6 +348,13 @@ try {
         await page.locator("#btn-mixer").click();
         await sleep(600);
         await full("界面-声音.png");
+        // further down: hers one by one, and your own sounds under their headings
+        await page.evaluate(() => {
+            const p = document.getElementById("mixer-panel");
+            p.scrollTop = document.getElementById("mix-her").offsetTop - 70;
+        });
+        await sleep(300);
+        await full("界面-声音-往下.png");
         await page.locator("#mixer-close").click();
         await page.evaluate(() => window.__study.freeze(false));
         await page.locator("#timer-btn").click();

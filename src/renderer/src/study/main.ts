@@ -17,10 +17,13 @@ import {
     activitySeconds,
     anchorOf,
     anchorPose,
+    BELL_MIX,
     clockText,
     type ClockEvent,
     cornerCrop,
     type DeskActivity,
+    HER_MIX,
+    type HerSound,
     IDLE_CLOCK,
     isBedActivity,
     lengthText,
@@ -1050,13 +1053,51 @@ async function boot(): Promise<void> {
         void saveSound({ mix });
         showRoomMix();
     });
-    // your own sounds: each loops as loud as you set it (not at all, to begin with)
-    const showMine = (files: string[], folder: string | null): void => {
+    // hers, each on its own (as recorded, to begin with), and the bell; letting go of one plays it once
+    const herRows: (() => void)[] = [];
+    const herRow = (label: string, key: string, kind: HerSound | "bell"): void => {
+        const { row, input, side } = mixRow(label, label);
+        side.className = "v";
+        const show = (): void => {
+            const v = soundLevels.mix[key] ?? 1;
+            input.value = String(v);
+            paintRange(input);
+            side.textContent = v > 0 ? pct(v) : "不响";
+            row.classList.toggle("off", v <= 0);
+        };
+        input.addEventListener("input", () => {
+            const v = Number(input.value);
+            setMix(key, v > 0.995 ? null : v < 0.005 ? 0 : v);
+            show();
+        });
+        input.addEventListener("change", () => sound.preview(kind));
+        show();
+        herRows.push(show);
+        $("mix-her").appendChild(row);
+    };
+    for (const g of HER_MIX) if (g.kinds.some((k) => scene.sounds?.her[k]?.length)) herRow(g.label, `her:${g.id}`, g.kinds[g.kinds.length - 1]!);
+    herRow("提示铃", BELL_MIX, "bell");
+    // your own sounds: each loops as loud as you set it (not at all, to begin with); a name like 「雨·小雨」
+    // goes under a heading 「雨」
+    let mineRows: (() => void)[] = [];
+    const showMine = (files: string[], folder: string | null, fromRoom = false): void => {
         const box = $("mix-mine");
         box.innerHTML = "";
+        mineRows = [];
+        let group = "";
         for (const file of files) {
             const key = `mine:${audioName(file)}`;
-            const { row, input, side } = mixRow(audioName(file), file);
+            const [head, ...rest] = audioName(file).split("·");
+            const name = rest.length ? rest.join("·") : head!;
+            const heading = rest.length ? head!.trim() : "";
+            if (heading !== group) {
+                group = heading;
+                const h = document.createElement("div");
+                h.className = "mix-group";
+                h.textContent = heading || "其他";
+                box.appendChild(h);
+            }
+            const { row, input, side } = mixRow(name.trim(), file);
             side.className = "v";
             const show = (): void => {
                 const v = soundLevels.mix[key] ?? 0;
@@ -1071,16 +1112,23 @@ async function boot(): Promise<void> {
                 show();
             });
             show();
+            mineRows.push(show);
             box.appendChild(row);
         }
         $("mix-mine-status").title = folder ?? "";
         $("mix-mine-status").textContent = folder
             ? files.length
-                ? `「${folderName(folder)}」里 ${files.length} 个声音。拉起来的会一直循环着放。`
+                ? `「${folderName(folder)}」里 ${files.length} 个声音${fromRoom ? "（书房带的）" : ""}。拉起来的会一直循环着放。`
                 : "这个文件夹里没有声音文件。"
             : "放进一个文件夹的声音（壁炉、风、咖啡馆……），每个都能单独调大小，一直循环着放。";
+        $<HTMLButtonElement>("mix-mine-off").hidden = !files.length;
     };
-    showMine(state.mine, home.studySoundFolder);
+    showMine(state.mine, state.mineFolder, state.fromRoom.mine);
+    $("mix-mine-off").addEventListener("click", () => {
+        const mix = Object.fromEntries(Object.entries(soundLevels.mix).filter(([k]) => !k.startsWith("mine:")));
+        void saveSound({ mix });
+        mineRows.forEach((f) => f());
+    });
     sound.setMine(mini ? [] : state.mine);
     $("set-sound-folder").addEventListener("click", async () => {
         const folder = await api.home.pick("study-sound-folder");
@@ -1095,13 +1143,15 @@ async function boot(): Promise<void> {
     const musicBox = $<HTMLInputElement>("set-music-on");
     musicBox.checked = soundLevels.musicOn;
     musicBox.addEventListener("change", () => void saveSound({ musicOn: musicBox.checked }));
-    const musicStatus = (folder: string | null, count: number): void => {
+    const musicStatus = (folder: string | null, count: number, fromRoom = false): void => {
         const status = $("set-music-status");
-        status.textContent = folder ? `「${folderName(folder)}」里 ${count} 首` : "还没选音乐文件夹（mp3、m4a、wav、flac 都行，里面分了文件夹也行）。";
+        status.textContent = folder
+            ? `「${folderName(folder)}」里 ${count} 首${fromRoom ? "（书房带的）" : ""}`
+            : "还没选音乐文件夹（mp3、m4a、wav、flac 都行，里面分了文件夹也行）。";
         status.title = folder ?? "";
         $<HTMLButtonElement>("music-skip").disabled = count < 2;
     };
-    musicStatus(home.studyMusicFolder, state.music.length);
+    musicStatus(state.musicFolder, state.music.length, state.fromRoom.music);
     const nowPlaying = (name: string | null): void => {
         $("music-now").textContent = name ? `♪ ${name}` : "";
     };
