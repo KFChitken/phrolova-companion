@@ -7,5 +7,7 @@ models/
 __pycache__/
 *.pyc
 .voice-bench/
+# her recorded lines (voice licence: never in the repository)
+*.flac
 
 .venv/
