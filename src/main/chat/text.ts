@@ -83,8 +83,8 @@ export interface ParsedSentence {
 
 /** 〔…〕 can hold a reminder or a web address, so it may be long; other brackets are ordinary punctuation more often than tags */
 const TAG_RE = /〔([^〔〕]{1,240})〕|[【［\[]([^〔〕【】［］\[\]]{1,24})[】］\]]/g;
-const KEYED = /^(提醒|问|睡觉|专注|心情|去查|放歌|歌单|电脑音量|音量|跳到|随机|循环|打开|勿扰|日历)[=＝:：]\s*(.+)$/;
-const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像", "暂停", "继续放", "下一首", "上一首", "勿扰"]);
+const KEYED = /^(提醒|问|睡觉|专注|心情|去查|放歌|歌单|电脑音量|音量|跳到|随机|循环|打开|勿扰|日历|网页视频|关标签)[=＝:：]\s*(.+)$/;
+const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像", "暂停", "继续放", "下一首", "上一首", "勿扰", "关标签"]);
 /** Spotify's buttons as tags of their own */
 const PLAYER_FLAGS: Record<string, LifeCommand> = {
     暂停: { kind: "player", op: "pause" },
@@ -180,6 +180,16 @@ function readCommand(key: string, value: string, now: Date): LifeCommand | null 
         const v = value.trim();
         return ON.test(v) ? { kind: "dnd", on: true } : OFF.test(v) ? { kind: "dnd", on: false } : null;
     }
+    if (key === "网页视频") {
+        const v = value.trim();
+        if (/^(暂停|停|停下|停一下|pause)$/i.test(v)) return { kind: "web_media", op: "pause" };
+        if (/^(继续|继续放|接着放|播放|放|play|resume)$/i.test(v)) return { kind: "web_media", op: "resume" };
+        return null;
+    }
+    if (key === "关标签") {
+        const match = Array.from(value.trim().replace(/^[「『《"]|[」』》"]$/g, "")).slice(0, 40).join("").trim();
+        return match ? { kind: "close_tab", match } : null;
+    }
     if (key === "日历") {
         const m = value.match(/^(\S+(?:\s+|T)\d{1,2}[:：]\d{2})\s*(.*)$/);
         const at = m ? cleanDateTime(m[1]!, now) : null;
@@ -231,6 +241,7 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
                 else if (p === "今晚不催") commands.push({ kind: "skip_tonight" });
                 else if (Object.hasOwn(PLAYER_FLAGS, p)) commands.push({ ...PLAYER_FLAGS[p]! });
                 else if (p === "勿扰") commands.push({ kind: "dnd", on: true });
+                else if (p === "关标签") commands.push({ kind: "close_tab", match: null });
                 else if (keyed) {
                     const c = readCommand(keyed[1]!, keyed[2]!.trim(), now);
                     if (c) commands.push(c);

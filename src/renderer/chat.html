@@ -482,11 +482,11 @@
               <input class="field hotkey" id="look-hotkey" spellcheck="false" />
             </div>
             <div class="row">
-              <div class="label">陪你看<span class="note">打开后她每隔几分钟看一眼你在用的窗口，觉得有意思才开口，大多时候不说话；说过一句后至少 10 分钟再看。她头上会一直有只小眼睛。锁屏、睡眠或暂停时自己关掉。</span><span class="layer-value" id="val-watch"></span></div>
+              <div class="label">陪你看<span class="note">打开后她全程看着你在用的窗口：大约每 10 秒、每次换镜头记一张画面，视频里的话在这台 Mac 上听写成字；每隔几分钟由便宜的模型写成笔记，她只读笔记，觉得有意思才开口（说过一句后至少 10 分钟）。画面和声音用完就丢，只留文字笔记；无痕窗口、开会、「永远不看」里的不看不听。她头上会一直有只小眼睛。锁屏、睡眠或暂停时自己关掉。</span><span class="layer-value" id="val-watch"></span></div>
               <label class="switch"><input type="checkbox" id="sense-watch" /><span></span></label>
             </div>
             <div class="row sub">
-              <div class="label">多久看一眼</div>
+              <div class="label">多久记一次笔记<span class="note">也是她最快多久能开口说一次</span></div>
               <select class="field" id="watch-minutes">
                 <option value="2">2 分钟</option>
                 <option value="5">5 分钟</option>
@@ -504,6 +504,24 @@
                 <option value="2">$2</option>
               </select>
             </div>
+          </div>
+        </div>
+
+        <div class="section-title">给她看视频</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">给她一个视频文件<span class="note">把视频文件拖到她身上，或者点右边的按钮。她自己在后台用 1.5 倍速看完（你听不到声音），边看边记笔记，看完跟你说说想法。</span><span class="layer-value" id="val-file"></span></div>
+            <button class="btn" id="file-pick">选一个视频…</button>
+            <button class="btn" id="file-stop" hidden>别看了</button>
+          </div>
+          <div class="row">
+            <div class="label">看视频每天最多花<span class="note" id="video-spent"></span></div>
+            <select class="field" id="video-cap">
+              <option value="0.3">$0.3</option>
+              <option value="0.5">$0.5</option>
+              <option value="1">$1</option>
+              <option value="2">$2</option>
+            </select>
           </div>
         </div>
 
@@ -730,6 +748,14 @@
           <div class="row">
             <div class="label">打开网页<span class="note">在你的浏览器里打开；「永远不看」里的网站不开。</span></div>
             <label class="switch"><input type="checkbox" id="act-links" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">暂停、继续网页里的视频<span class="note">你让她停一下 B站、YouTube 这些网页里的视频，她就停；说继续再接着放。要先在浏览器里打开「允许 Apple 事件中的 JavaScript」（Chrome：显示 → 开发者；Safari：开发菜单），打开后凡是有权限控制这个浏览器的程序都能在网页里运行脚本。无痕窗口和「永远不看」的网站不碰。</span></div>
+            <label class="switch"><input type="checkbox" id="act-web-media" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">关浏览器的标签<span class="note">你让她关才关：前面那个，或标题、网址里有某个词的（一次最多 10 个）。关错了在浏览器里按 ⌘⇧T 找回来。</span></div>
+            <label class="switch"><input type="checkbox" id="act-close-tabs" /><span></span></label>
           </div>
           <div class="row">
             <div class="label">打开 App<span class="note">只开下面这些（用顿号或逗号隔开）；想开别的，她会发通知问你。终端、系统设置、密码类的 App 永远不开。</span></div>

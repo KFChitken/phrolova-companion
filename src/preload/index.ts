@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 import type {
     BubbleSide,
@@ -162,8 +162,25 @@ const sense = {
     testSet: (state: Record<string, unknown>): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-set", state),
     /** Tests (fake Mac only): a line "heard" from a video */
     testHear: (text: string): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-hear", text),
-    /** Tests (fake Mac only): 陪你看 looks now */
-    testWatchNow: (): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-watch-now")
+    /** Tests (fake Mac only): 陪你看 takes a picture now (`scene` changes the fake picture); `close` writes the notes */
+    testWatchNow: (opts?: { scene?: number; close?: boolean }): Promise<SenseStatus | null> => ipcRenderer.invoke("sense:test-watch-now", opts ?? {}),
+    /** A video file for her to watch by herself (dropped on her, or picked); why not, when she can't */
+    watchFile: (path: string): Promise<{ ok: true } | { ok: false; why: string }> => ipcRenderer.invoke("sense:watch-file", path),
+    /** Choose a video file for her to watch */
+    pickFile: (): Promise<{ ok: true } | { ok: false; why: string } | null> => ipcRenderer.invoke("sense:pick-file"),
+    stopFile: (): Promise<SenseStatus> => ipcRenderer.invoke("sense:stop-file"),
+    /** The path of a file dropped on a page */
+    pathOf: (file: File): string => webUtils.getPathForFile(file)
+};
+
+/** The hidden page that plays a video file she watches by herself: what it sees and hears goes to the main process */
+const viewing = {
+    meta: (m: { duration: number; width: number; height: number }): void => ipcRenderer.send("viewing:meta", m),
+    frame: (at: number, data: string): void => ipcRenderer.send("viewing:frame", at, data),
+    audio: (at: number, pcm: ArrayBuffer): void => ipcRenderer.send("viewing:audio", at, pcm),
+    progress: (at: number): void => ipcRenderer.send("viewing:progress", at),
+    done: (): void => ipcRenderer.send("viewing:done"),
+    error: (message: string): void => ipcRenderer.send("viewing:error", message)
 };
 
 /** A pose / motion file for the workshop: the file's bytes and the workshop's own .json beside it */
@@ -467,6 +484,7 @@ const api = {
     chat,
     life,
     sense,
+    viewing,
     home,
     workshop,
 
