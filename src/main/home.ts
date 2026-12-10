@@ -6,7 +6,7 @@
 // in userData/rooms/ with its interaction points, placed furniture, door and lighting. A room may come with a
 // suggested layout beside it ("<room>.home.json", furniture paths relative to the room's folder): it is used
 // until something is marked, and the layout mode can switch to it.
-import { app, BrowserWindow, dialog, ipcMain, Menu, type MenuItemConstructorOptions, screen, systemPreferences } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, type MenuItemConstructorOptions, net, screen, systemPreferences } from "electron";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -50,6 +50,7 @@ import {
     visitEndText,
     visitStartText
 } from "../shared/study";
+import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, type SkyPlace, type Weather } from "../shared/sky";
 
 export interface HomeHost {
     getConfig: () => AppConfig;
@@ -107,9 +108,11 @@ export interface StudyState {
     mineFolder: string | null;
     /** Which of them are the room's (you have not picked one of your own) */
     fromRoom: { music: boolean; mine: boolean };
+    /** Her songbook (songs in her voice, made on this computer): what she may sing in the shower */
+    songs: string[];
 }
 
-export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "study-sound-folder" | "vmd";
+export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "study-sound-folder" | "song-folder" | "vmd";
 
 export interface HomeFeature {
     /** 回家: open the home (asks for a room first when there is none) */
@@ -317,6 +320,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         const music = pickAudio(listAudio(musicFolder));
         const mine = pickAudio(listAudio(mineFolder));
         const fromRoom = { music: !home().studyMusicFolder && !!musicFolder, mine: !home().studySoundFolder && !!mineFolder };
+        const songs = pickAudio(listAudio(home().songFolder));
         return {
             config: config(),
             room,
@@ -329,7 +333,8 @@ export function setupHome(host: HomeHost): HomeFeature {
             mine,
             musicFolder,
             mineFolder,
-            fromRoom
+            fromRoom,
+            songs
         };
     }
 
@@ -417,6 +422,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (home().musicFolder) dirs.add(home().musicFolder!);
         if (home().studyMusicFolder) dirs.add(home().studyMusicFolder!);
         if (home().studySoundFolder) dirs.add(home().studySoundFolder!);
+        if (home().songFolder) dirs.add(home().songFolder!);
         for (const f of layoutCache?.furniture ?? []) dirs.add(dirname(f.path));
         for (const p of layoutCache?.points ?? []) if (p.motion) dirs.add(dirname(p.motion));
         return [...dirs].map((d) => resolve(d));
@@ -765,6 +771,40 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!(fromHome(e) || fromMini(e)) || !visit || !isRoomActivity(a)) return;
         noteVisitActivity(visit, a, Date.now());
     });
+    // the roof terrace's sky: a place found by its name, the weather there now. Open-Meteo (free, no account) is
+    // asked only for the name you typed or the place's coordinates; nothing about you goes with it
+    const weatherCache = new Map<string, Weather>();
+    const getJson = async (url: string): Promise<unknown> => {
+        const res = await net.fetch(url, { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+    };
+    ipcMain.handle("home:sky-find", async (e, name: unknown) => {
+        if (!fromHome(e) || typeof name !== "string" || !name.trim() || name.length > 80) return [];
+        try {
+            return parseGeocode(await getJson(geocodeUrl(name)));
+        } catch (err) {
+            console.warn("[观景台] 找不到地方：", String(err));
+            return [];
+        }
+    });
+    ipcMain.handle("home:sky-weather", async (e, raw: unknown) => {
+        if (!(fromHome(e) || fromMini(e)) || !raw || typeof raw !== "object") return null;
+        const { lat, lon } = raw as Partial<SkyPlace>;
+        if (typeof lat !== "number" || typeof lon !== "number" || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+        const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+        const now = Date.now();
+        const cached = weatherCache.get(key);
+        if (cached && now - cached.at < 10 * 60_000) return cached;
+        try {
+            const w = parseForecast(await getJson(forecastUrl({ name: "", lat, lon })), now);
+            if (w) weatherCache.set(key, w);
+            return w ?? cached ?? null;
+        } catch (err) {
+            console.warn("[观景台] 天气拿不到：", String(err));
+            return cached ?? null;
+        }
+    });
     ipcMain.on("home:save-study-prefs", (e, raw: unknown) => {
         const room = currentRoom();
         if (!fromHome(e) || !room || !isStudy(room)) return;
@@ -804,7 +844,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             if (room) reloadPage();
             return room?.path ?? null;
         }
-        const folder = kind === "motion-folder" || kind === "music-folder" || kind === "study-music-folder" || kind === "study-sound-folder";
+        const folder = kind === "motion-folder" || kind === "music-folder" || kind === "study-music-folder" || kind === "study-sound-folder" || kind === "song-folder";
         const res = await dialog.showOpenDialog(win, {
             title:
                 kind === "furniture"
@@ -817,7 +857,9 @@ export function setupHome(host: HomeHost): HomeFeature {
                           ? "选择书房里放的音乐的文件夹"
                           : kind === "study-sound-folder"
                             ? "选择放你自己的声音的文件夹（壁炉、风声、咖啡馆……）"
-                            : "选择放钢琴曲的文件夹",
+                            : kind === "song-folder"
+                              ? "选择她的歌本（她唱的歌，只留在这台电脑上）"
+                              : "选择放钢琴曲的文件夹",
             properties: folder ? ["openDirectory"] : ["openFile"],
             filters: folder ? [] : kind === "vmd" ? [{ name: "VMD", extensions: ["vmd"] }] : [{ name: "家具", extensions: ["pmx", "glb", "gltf"] }]
         });
@@ -827,6 +869,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             if (kind === "motion-folder") home().motionFolder = path;
             else if (kind === "study-music-folder") home().studyMusicFolder = path;
             else if (kind === "study-sound-folder") home().studySoundFolder = path;
+            else if (kind === "song-folder") home().songFolder = path;
             else home().musicFolder = path;
             host.saveConfig();
             return path;

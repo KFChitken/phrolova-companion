@@ -312,3 +312,136 @@ export function makeTestBedroom(dir) {
     writeFileSync(path, JSON.stringify(study, null, 1));
     return path;
 }
+
+export const TEST_DECK = {
+    // the balustrade a metre and a half in front of the desk's camera side, its top a metre up; she stands 50 cm back from it
+    rail: [0, -1.6, 0],
+    top: [0, -2.1, 1.0],
+    lighthouse: [-200, -300, 20]
+};
+
+/**
+ * The test study made a roof terrace (into the same folder): a balustrade marked, a second camera on it, a
+ * lighthouse to point at, its lightings by the light of day (the night one with the town's lights, three
+ * pictures added to it). Returns the .study.json path.
+ */
+export function makeTestDeck(dir) {
+    const study = JSON.parse(readFileSync(makeTestStudy(dir), "utf8"));
+    const { rail, top, lighthouse } = TEST_DECK;
+    const plate = (name, at) => writeFileSync(join(dir, "plates", name), png(320, 180, at));
+    const shade = (base) => (x, y) => base.map((c) => Math.round(c * (0.5 + y / 180)));
+    plate("书桌旁-白天.png", shade([140, 150, 170]));
+    plate("栏杆边-白天.png", shade([120, 160, 200]));
+    plate("栏杆边-夜里.png", shade([20, 25, 45]));
+    // the town's lights: warm dots, a different few in each group
+    for (const k of [1, 2, 3]) plate(`栏杆边-夜里-lights${k}.png`, (x, y) => ((x * 7 + y * 3 + k * 11) % 53 === 0 && y < 90 ? [255, 200, 120] : [0, 0, 0]));
+    writeFileSync(
+        join(dir, "proxies.glb"),
+        glb([
+            { name: "OCC_desk_top", boxes: [[[0.3, -0.6, 0.73], [0.9, 0.6, 0.75]]] },
+            { name: "OCC_chair_seat", boxes: [[[-0.2, -0.2, 0.42], [0.2, 0.2, 0.46]]] },
+            { name: "rail", boxes: [[[-1.5, top[1] - 0.16, 0], [1.5, top[1] + 0.16, top[2]]]] },
+            { name: "floor", boxes: [[[-3, -3, -0.02], [3, 3, 0]]] }
+        ])
+    );
+    study.name = "测试观景台";
+    study.kind = "deck";
+    study.variants = [
+        { id: "夜里", name: "夜里", hours: [19, 5], ambient: [0.02, 0.02, 0.04], sounds: { rain: 0.3 }, phase: "night" },
+        { id: "白天", name: "白天", hours: [5, 19], ambient: [0.3, 0.3, 0.32], sounds: {}, phase: "day" }
+    ];
+    study.views[0].plates.push({ variant: "白天", file: "plates/书桌旁-白天.png" });
+    study.views.push({
+        id: "栏杆边",
+        name: "栏杆边",
+        camera: { matrix: lookAt([1.6, -0.2, 1.4], [0, -1.7, 1.1]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+        width: 320,
+        height: 180,
+        plates: [
+            { variant: "夜里", file: "plates/栏杆边-夜里.png", lights: [1, 2, 3].map((k) => `plates/栏杆边-夜里-lights${k}.png`) },
+            { variant: "白天", file: "plates/栏杆边-白天.png" }
+        ]
+    });
+    study.anchors["栏杆"] = { matrix: trs(rail) };
+    study.anchors["扶手"] = { matrix: trs(top) };
+    study.anchors["景_灯塔"] = { matrix: trs(lighthouse) };
+    const path = join(dir, "测试观景台.study.json");
+    writeFileSync(path, JSON.stringify(study, null, 1));
+    return path;
+}
+
+export const TEST_WASHROOM = {
+    // where she stands at the basin, facing the mirror on the wall at -Y (the empty's own -Y)
+    sink: [0, 0, 0],
+    basin: [0, -0.42, 0.84],
+    mirror: [0, -0.62, 1.45],
+    // the shower beside it, behind a frosted pane at +Y; she faces -Y there too
+    shower: [1.5, -0.2, 0],
+    showerhead: [1.5, -0.55, 2.0],
+    brush: [0.24, -0.38, 0.85]
+};
+
+/**
+ * A washroom (into `dir`): no seat, her place at the basin and in the shower marked, a mirror over the basin, the
+ * shower's frosted glass, her toothbrush on the counter, and a steamed-up twin of its one lighting. Returns the
+ * .study.json path.
+ */
+export function makeTestWashroom(dir) {
+    mkdirSync(join(dir, "plates"), { recursive: true });
+    const plate = (name, base) =>
+        writeFileSync(
+            join(dir, "plates", name),
+            png(320, 180, (x, y) => base.map((c) => Math.round(c * (0.5 + y / 180))))
+        );
+    plate("洗手台前-夜里.png", [70, 100, 85]);
+    plate("洗手台前-夜里_水汽.png", [170, 178, 174]);
+    const { sink, basin, mirror, shower, showerhead, brush } = TEST_WASHROOM;
+    writeFileSync(
+        join(dir, "proxies.glb"),
+        glb([
+            { name: "OCC_counter", boxes: [[[-0.45, -0.66, 0.8], [0.45, -0.2, 0.84]]] },
+            { name: "镜面", boxes: [[[mirror[0] - 0.3, -0.625, mirror[2] - 0.32], [mirror[0] + 0.3, -0.62, mirror[2] + 0.32]]] },
+            { name: "磨砂_门", boxes: [[[0.9, 0.45, 0], [2.1, 0.46, 2.0]]] },
+            { name: "floor", boxes: [[[-3, -3, -0.02], [3, 3, 0]]] }
+        ])
+    );
+    writeFileSync(
+        join(dir, "props.glb"),
+        glb([{ name: "牙刷", boxes: [[[brush[0] - 0.007, brush[1] - 0.09, brush[2]], [brush[0] + 0.007, brush[1] + 0.09, brush[2] + 0.014]]], color: [0.9, 0.9, 0.95, 1] }])
+    );
+    const study = {
+        version: 1,
+        name: "测试洗漱间",
+        kind: "washroom",
+        views: [
+            {
+                id: "洗手台前",
+                name: "洗手台前",
+                camera: { matrix: lookAt([0.45, 1.6, 1.6], [0.3, -0.62, 1.2]), lens: 24, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+                width: 320,
+                height: 180,
+                plates: [
+                    { variant: "夜里", file: "plates/洗手台前-夜里.png" },
+                    { variant: "夜里_水汽", file: "plates/洗手台前-夜里_水汽.png" }
+                ]
+            }
+        ],
+        variants: [
+            { id: "夜里", name: "夜里", hours: null, ambient: [0.03, 0.03, 0.04] },
+            { id: "夜里_水汽", name: "夜里", hours: null, steam: true, ambient: [0.05, 0.05, 0.06] }
+        ],
+        lights: [{ name: "壁灯", type: "POINT", variant: "夜里", matrix: trs([0.4, -0.55, 1.7]), color: [1, 0.85, 0.7], energy: 40, radius: 0.05 }],
+        anchors: {
+            洗手台: { matrix: trs(sink) },
+            水池: { matrix: trs(basin) },
+            淋浴: { matrix: trs(shower) },
+            花洒: { matrix: trs(showerhead) }
+        },
+        proxies: "proxies.glb",
+        props: "props.glb",
+        floor: 0
+    };
+    const path = join(dir, "测试洗漱间.study.json");
+    writeFileSync(path, JSON.stringify(study, null, 1));
+    return path;
+}

@@ -18,13 +18,16 @@ import { flowerOfDay, toHerSpace, type V3 } from "../../../shared/study";
 import type { Stage } from "../stage";
 import { type DeskPoser, frameRotation } from "./desk";
 
-export type PropName = "pen" | "cup" | "book" | "comb";
+export type PropName = "pen" | "cup" | "book" | "comb" | "brush";
 /** The names a prop may have in the room file (object names in Blender) */
 export const PROP_NAMES: Record<PropName, RegExp> = {
     pen: /笔|钢笔|铅笔|pen|pencil/i,
-    cup: /杯|茶|cup|mug|tea/i,
+    // a washroom's tooth mug is not her tea cup
+    cup: /^(?!.*(刷牙|牙缸|漱口|tooth)).*(杯|茶|cup|mug|tea)/i,
     book: /书|本子|book/i,
-    comb: /梳|comb/i
+    comb: /梳|comb/i,
+    // her toothbrush (a washroom: wash.ts holds it)
+    brush: /牙刷|toothbrush/i
 };
 
 export interface Prop {
@@ -75,9 +78,11 @@ export function findProps(root: TransformNode): Map<PropName, AbstractMesh[]> {
 /** Bakes meshes into world space (identity transforms from here on); returns all their world vertices */
 function bake(meshes: AbstractMesh[]): Vector3[] {
     const points: Vector3[] = [];
-    for (const m of meshes) {
-        m.computeWorldMatrix(true);
-        const w = m.getWorldMatrix().clone();
+    // every world matrix first: a child's (the toothbrush's bristles under its handle) depends on its parent's,
+    // which is reset as it is baked
+    const worlds = meshes.map((m) => m.computeWorldMatrix(true).clone());
+    for (const [k, m] of meshes.entries()) {
+        const w = worlds[k]!;
         m.setParent(null);
         m.position.setAll(0);
         m.rotationQuaternion = Quaternion.Identity();
@@ -341,7 +346,7 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
     const findBone = (...names: string[]): IMmdRuntimeBone | null => stage.model?.runtimeBones.find((b) => names.includes(b.name)) ?? null;
     const hand = findBone("右手首", "右手腕");
     const wristBones: Record<"R" | "L", IMmdRuntimeBone | null> = { R: hand, L: findBone("左手首", "左手腕") };
-    const held: Record<PropName, number> = { pen: 0, cup: 0, book: 0, comb: 0 };
+    const held: Record<PropName, number> = { pen: 0, cup: 0, book: 0, comb: 0, brush: 0 };
     const tmp = { m: new Matrix(), a: new Matrix(), b: new Matrix(), q: new Quaternion(), s: new Vector3(), t: new Vector3() };
 
     /** Moves a prop by a world matrix (from where it lies) */
@@ -477,7 +482,7 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                 return;
             }
             const pose = d.pose;
-            const want: Record<PropName, number> = { pen: pose.pen, cup: pose.cup.held, book: pose.book.held, comb: pose.comb };
+            const want: Record<"pen" | "cup" | "book" | "comb", number> = { pen: pose.pen, cup: pose.cup.held, book: pose.book.held, comb: pose.comb };
             for (const name of ["pen", "cup", "book", "comb"] as const) {
                 // taking it and putting it down blend over a moment (her hand may not be exactly on it)
                 held[name] += Math.sign(want[name] - held[name]) * Math.min(Math.abs(want[name] - held[name]), dt / 0.3);

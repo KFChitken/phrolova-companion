@@ -320,6 +320,60 @@ def shadow_through(mat):
     nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
 
 
+
+def glass_by_metal(root, facing, cut=0.5, smooth=0.15):
+    """The faces of a mirror that are its silvered glass, as one world-space mesh: metal by its metallic map, near
+    mirror-smooth by its roughness map (a gilded frame is metal too, but rough), and facing the room. None when its
+    material has no metallic map (ornate_mirror_01: one material, the glass told apart by its maps)"""
+    import bmesh
+    import numpy as np
+    keep = bmesh.new()
+    for o in meshes_of(root):
+        for slot_i, sl in enumerate(o.material_slots):
+            m = sl.material
+            imgs = [n.image for n in (m.node_tree.nodes if m and m.use_nodes else []) if n.type == "TEX_IMAGE" and n.image]
+            img = next((i for i in imgs if "metal" in i.name.lower()), None)
+            if img is None:
+                continue
+
+            def channel(i):
+                px = np.empty(i.size[0] * i.size[1] * i.channels, dtype=np.float32)
+                i.pixels.foreach_get(px)
+                return px[0::i.channels].reshape(i.size[1], i.size[0])
+
+            metal = channel(img)
+            rimg = next((i for i in imgs if "rough" in i.name.lower()), None)
+            rough = channel(rimg) if rimg else None
+            bm = bmesh.new()
+            bm.from_mesh(o.data)
+            bm.transform(o.matrix_world)
+            bm.normal_update()
+            uv = bm.loops.layers.uv.active
+            gone = []
+            for f in bm.faces:
+                c = sum((l[uv].uv for l in f.loops), Vector((0, 0))) / len(f.loops)
+                at = lambda a: a[int(c.y % 1 * (a.shape[0] - 1)), int(c.x % 1 * (a.shape[1] - 1))]
+                shiny = rough is None or at(rough) < smooth
+                if f.material_index != slot_i or at(metal) < cut or not shiny or f.normal.dot(facing) < 0.9:
+                    gone.append(f)
+            bmesh.ops.delete(bm, geom=gone, context="FACES")
+            if bm.faces:
+                me = bpy.data.meshes.new("tmp")
+                bm.to_mesh(me)
+                keep.from_mesh(me)
+                bpy.data.meshes.remove(me)
+            bm.free()
+    if not keep.faces:
+        keep.free()
+        return None
+    for v in keep.verts:
+        v.co += facing * 0.003  # a hair in front of the silvering
+    me = bpy.data.meshes.new("镜面")
+    keep.to_mesh(me)
+    keep.free()
+    return me
+
+
 # ---------------------------------------------------------------- materials made here
 def glass_mat(name, rain):
     m, nt, b = node_mat(name)
@@ -949,7 +1003,8 @@ class Shell:
             ("frame_t", (WW, 0.09, fw), (WX, GY, z1 - fw / 2)),
             ("frame_b", (WW, 0.11, fw + 0.02), (WX, GY, z0 + (fw + 0.02) / 2)),
             ("transom", (WW, 0.09, 0.07), (WX, GY, TR)),
-            ("meeting_stile", (0.09, 0.10, TR - z0), (WX, GY - 0.005, (z0 + TR) / 2)),
+            # from the bottom rail up (down into it, its front face shared the rail's: black in Cycles)
+            ("meeting_stile", (0.09, 0.10, TR - z0 - fw - 0.02), (WX, GY - 0.005, (z0 + fw + 0.02 + TR) / 2)),
         ]:
             self.box(nm, size, loc, M["walnut_dark"], bevel=0.006)
         # cross bars a little shallower than the upright ones: coplanar faces shade black in Cycles

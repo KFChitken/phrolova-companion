@@ -38,6 +38,11 @@ export interface HomeSettings {
     studyMusicFolder: string | null;
     /** Folder with sounds of your own for the study (a fire, wind, a café…): each loops, as loud as you set it */
     studySoundFolder: string | null;
+    /**
+     * Her songbook: songs made in her voice on this computer (they never leave it). She sings one now and then in
+     * the shower; a file whose name ends in "-只有人声" (vocals only) is chosen over the same song with music
+     */
+    songFolder: string | null;
 }
 
 export interface CornerBounds {
@@ -78,7 +83,8 @@ export const DEFAULT_HOME: HomeSettings = {
     studyCornerBounds: null,
     studySounds: DEFAULT_STUDY_SOUNDS,
     studyMusicFolder: null,
-    studySoundFolder: null
+    studySoundFolder: null,
+    songFolder: null
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -115,7 +121,8 @@ export function normalizeHome(raw: unknown): HomeSettings {
         studyCornerBounds: cornerBounds(r["studyCornerBounds"]),
         studySounds: soundLevels(r["studySounds"]),
         studyMusicFolder: str(r["studyMusicFolder"]),
-        studySoundFolder: str(r["studySoundFolder"])
+        studySoundFolder: str(r["studySoundFolder"]),
+        songFolder: str(r["songFolder"])
     };
 }
 
@@ -175,6 +182,22 @@ export function pickAudio(paths: string[]): string[] {
         if (!had || rank(p) < rank(had)) best.set(key, p);
     }
     return [...best.values()].sort((a, b) => audioName(a).localeCompare(audioName(b), "zh-Hans-CN", { numeric: true }));
+}
+
+/**
+ * The songs she may sing: one file each, the vocals-only one ("…-只有人声") when there is one (the music under the
+ * other would sound odd from a shower)
+ */
+export function songbook(files: string[]): string[] {
+    const VOCALS = /[-_ ]*(只有人声|人声|vocals?)$/i;
+    const best = new Map<string, string>();
+    for (const f of files) {
+        const name = audioName(f);
+        const key = name.replace(VOCALS, "").trim().toLowerCase();
+        const had = best.get(key);
+        if (!had || (VOCALS.test(name) && !VOCALS.test(audioName(had)))) best.set(key, f);
+    }
+    return [...best.values()];
 }
 
 /** "01 Petrichor" from ".../flac/01 Petrichor.flac" */
