@@ -14,6 +14,7 @@ import {
     type Playback,
     type SendMeta
 } from "../../shared/chat";
+import type { HeardVoice } from "../../shared/listen";
 import type { LifeCommand, LifeSettings, SeenLink } from "../../shared/life";
 import { consolidate, type ConsolidationExtras } from "./consolidate";
 import { buildJudgeRequest, judged, judgeModel, readVerdict, VERDICT_SCHEMA } from "./judge";
@@ -38,6 +39,8 @@ export interface CoreDeps {
      * means to tell you). `cue` is why she speaks first, or null when you wrote to her.
      */
     lifeContext?: (cue: ProactiveCue | null, viaPhone: boolean, talk: { text: string; lastReply: string } | null) => string[];
+    /** A spoken message: how it sounded, in lines for her context (src/main/chat/hearing.ts) */
+    hearing?: (text: string, voice: HeardVoice, source: ChatSource) => string[];
     /** Songs you played that she may remember in her diary */
     listened?: () => string[];
     /** Things she asked the program to do in a reply's tags (keep a reminder, a bedtime …) */
@@ -179,9 +182,19 @@ export class ChatCore {
         const now = this.now();
         this.writeLog({ t: now.toISOString(), role: "user", text, source });
         if (extra.shot) this.writeLog({ t: now.toISOString(), role: "event", text: `给她看了一眼：${extra.shot.what}（截图没有保存）` });
-        this.deps.emit({ type: "user", text, source });
+        const speaker = meta.voice?.speaker?.verdict;
+        this.deps.emit({ type: "user", text, source, ...(speaker ? { speaker } : {}) });
         const shotLine = extra.shot ? [`对方说这句话时，附上了 TA 屏幕上${extra.shot.what}的截图（只给你看这一次）。`] : [];
-        const context = this.contextFor(text, meta.userEmotion, source, null, shotLine);
+        let voice: string[] | undefined;
+        if (meta.voice) {
+            try {
+                voice = this.deps.hearing?.(text, meta.voice, source);
+            } catch (err) {
+                this.deps.log?.(`[对话] 听语气出错：${(err as Error).message}`);
+            }
+        }
+        // older phone pages send only the recogniser's emotion
+        const context = this.contextFor(text, voice ? undefined : meta.userEmotion, source, null, shotLine, voice);
         this.pushUser(userContent(context, text), extra.shot);
         this.lastChatAt = now;
         this.resetIdle();
@@ -636,7 +649,14 @@ export class ChatCore {
         }
     }
 
-    private contextFor(text: string, userEmotion: string | undefined, source: ChatSource | null, cue: ProactiveCue | null, extraLines: string[] = []): string {
+    private contextFor(
+        text: string,
+        userEmotion: string | undefined,
+        source: ChatSource | null,
+        cue: ProactiveCue | null,
+        extraLines: string[] = [],
+        voice?: string[]
+    ): string {
         const now = this.now();
         const recentDays = new Set(Array.from({ length: 7 }, (_, i) => shiftDay(this.deps.memory.today(), i)));
         const oldDiaries = text ? this.deps.memory.searchDiaries(text, { exclude: recentDays, limit: 3 }) : [];
@@ -654,6 +674,7 @@ export class ChatCore {
             place: this.context.place,
             furniture: this.context.furniture,
             userEmotion,
+            voice,
             viaPhone: source === "phone",
             inCall: source === "call",
             userChars: text ? Array.from(text).length : null,

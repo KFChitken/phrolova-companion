@@ -7,6 +7,8 @@ never part of the repository (the community voice model may not be redistributed
         models/gsv/             gsv-tts-lite base models (HuBERT, G2P, SV, BERT)
         models/phrolova-zh/     Phrolova's GPT and SoVITS weights (Richopera)
         models/sensevoice/      speech recognition (SenseVoice-Small, int8, for sherpa-onnx)
+        models/voiceprint/      the voiceprint model (3D-Speaker CAM++); never his voiceprint itself
+        models/emotion2vec/     emotion2vec+ base, only when 「更准地听语气」 is on
         refs/                   reference clips, one per emotion
         installed.json          written by `phrolova-voice setup` when done
 """
@@ -44,6 +46,14 @@ class Layout:
     @property
     def stt_models(self) -> Path:
         return self.root / "models" / "sensevoice"
+
+    @property
+    def speaker_model(self) -> Path:
+        return self.root / "models" / "voiceprint" / "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+
+    @property
+    def emotion_models(self) -> Path:
+        return self.root / "models" / "emotion2vec"
 
     @property
     def stt_words(self) -> Path:

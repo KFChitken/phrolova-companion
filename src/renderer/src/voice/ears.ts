@@ -3,7 +3,7 @@
 // press again (so pausing to think never sends it early), or, if chosen in the settings, after a pause.
 // Holding the button listens until you let go. Starting to talk stops her mid-sentence. What was heard
 // is sent like typed text.
-import { cleanHeard, type EndBy, inSpokenLanguage, userEmotionFrom, type VadOptions } from "../../../shared/listen";
+import { cleanHeard, type EndBy, heardVoice, inSpokenLanguage, userEmotionFrom, type VadOptions } from "../../../shared/listen";
 import { DEFAULT_VOICE, type VoiceStatus } from "../../../shared/voice";
 import type { ChatUi } from "../chatUi";
 import { prettyHotkey } from "../hotkey";
@@ -164,7 +164,7 @@ export function setupEars(o: EarsOptions): Ears {
                 if (!text || !inSpokenLanguage(outcome.heard.lang)) return note("没听清，再说一次？");
                 o.input.value = "";
                 const userEmotion = userEmotionFrom(outcome.heard.emotion);
-                o.chatUi.input.submit(text, "voice", userEmotion ? { userEmotion } : undefined);
+                o.chatUi.input.submit(text, "voice", { ...(userEmotion ? { userEmotion } : {}), voice: heardVoice(outcome.heard) });
                 return;
             }
             case "nothing":
@@ -181,6 +181,7 @@ export function setupEars(o: EarsOptions): Ears {
                 console.warn("[听] 出错了：", outcome.message);
                 return note("刚才没听到……再试一次？");
             case "cancelled":
+            case "audio":
                 return;
         }
     }

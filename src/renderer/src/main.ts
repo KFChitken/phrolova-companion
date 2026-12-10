@@ -421,7 +421,9 @@ async function boot(): Promise<void> {
     await startFrame(stage);
     const motion = attachMotion(stage, config.rotation);
     motionRef = motion;
-    fit = attachFit(stage, motion, () => idle?.acting ?? false);
+    // measured standing: not while she acts, nor while her arms come back from it (a measure then would widen the
+    // window for good)
+    fit = attachFit(stage, motion, () => idle?.posed ?? false);
     const behavior = attachBehavior(stage, {
         armPose: armPoseFor(config, config.currentModel),
         motion,
