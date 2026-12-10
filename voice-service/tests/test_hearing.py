@@ -3,6 +3,7 @@
 
 import hashlib
 import io
+import sys
 import time
 from pathlib import Path
 
@@ -155,7 +156,23 @@ def test_speaker_model_comes_from_github_first():
     assert all(len(h) == 64 for _, h in assets.SPEAKER_MODEL_SOURCES)
 
 
-def test_a_damaged_speaker_model_is_dropped_and_can_be_fetched_again(tmp_path):
+class _BrokenSherpa:
+    """sherpa_onnx as it behaves with a model file that is cut short"""
+
+    class SpeakerEmbeddingExtractorConfig:
+        def __init__(self, model, num_threads):
+            pass
+
+        def validate(self):
+            return True
+
+    class SpeakerEmbeddingExtractor:
+        def __init__(self, config):
+            raise RuntimeError("Load model from m.onnx failed:Protobuf parsing failed.")
+
+
+def test_a_damaged_speaker_model_is_dropped_and_can_be_fetched_again(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", _BrokenSherpa)
     model = tmp_path / "voiceprint" / "m.onnx"
     fetched = []
 
@@ -175,6 +192,15 @@ def test_a_damaged_speaker_model_is_dropped_and_can_be_fetched_again(tmp_path):
     assert len(fetched) == 2 and m.state == "error"
     m.state = "ready"
     assert m.retry() is False  # nothing to retry
+
+
+def test_without_sherpa_the_speaker_model_file_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", None)  # import fails
+    model = tmp_path / "m.onnx"
+    model.write_bytes(b"a model")
+    m = SpeakerModel(model)
+    m.start_loading().join()
+    assert m.state == "error" and "sherpa" in m.error and model.exists()
 
 
 def test_a_failed_download_says_why():

@@ -103,6 +103,8 @@ class SpeakerModel:
             with self._lock:
                 try:
                     self._extractor()
+                except ImportError:
+                    raise  # sherpa-onnx itself is missing: the file is fine
                 except Exception:
                     # A file that does not load (cut short, say) would fail the same way every
                     # time: drop it, so that trying again downloads it afresh.
