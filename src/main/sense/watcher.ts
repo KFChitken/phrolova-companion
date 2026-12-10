@@ -910,7 +910,7 @@ export class SenseWatcher {
         return { app: appView, spotify: spotifyView, nowPlaying: npView, browser: tabView, hear: hearView, look: lookView };
     }
 
-    status(): Omit<SenseStatus, "watch" | "lookHotkey" | "screen"> {
+    status(): Omit<SenseStatus, "watch" | "file" | "video" | "lookHotkey" | "screen"> {
         this.rollDay();
         const s = this.deps.settings();
         return {
@@ -927,6 +927,11 @@ export class SenseWatcher {
     }
 
     /** For the menu bar: is she seeing anything right now */
+    /** The browser you used last (seen in front while a layer was on), or null */
+    recentBrowser(): string | null {
+        return this.browserNow()?.bundleId ?? null;
+    }
+
     seeing(): boolean {
         return this.anyOn() && !this.paused();
     }

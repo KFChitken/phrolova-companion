@@ -23,12 +23,14 @@ export interface SenseSettings {
     hear: boolean;
     /** Layer 6: a picture of the window in front, when you ask her to look (or while 陪你看 is on) */
     look: boolean;
-    /** 陪你看: minutes between her looks */
+    /** 陪你看: minutes of video in one stretch of notes (she may say something after each) */
     watchMinutes: number;
     /** The shortcut for 「让她看一眼」 (an Electron accelerator; empty = none) */
     lookHotkey: string;
-    /** USD a day for pictures (让她看一眼 and 陪你看 together) */
+    /** USD a day for pictures she looks at herself (让她看一眼, 你看这个) */
     visionCapUsd: number;
+    /** USD a day for the notes of the videos she watches (陪你看 and the files you give her); counted in the day's cap too */
+    videoCapUsd: number;
     /** She may bring it up herself after a new song or video: at most once an hour, counted in her daily openings */
     proactive: boolean;
     /** Keep the songs you played today for her to remember when she writes her diary */
@@ -105,6 +107,7 @@ export const DEFAULT_SENSE: SenseSettings = {
     watchMinutes: 5,
     lookHotkey: DEFAULT_LOOK_HOTKEY,
     visionCapUsd: 1,
+    videoCapUsd: 1,
     proactive: false,
     rememberMusic: false,
     neverApps: [...DEFAULT_NEVER_APPS],
@@ -138,6 +141,7 @@ export function normalizeSense(raw: unknown): SenseSettings {
         watchMinutes: WATCH_MINUTES.includes(Number(r["watchMinutes"])) ? Number(r["watchMinutes"]) : DEFAULT_SENSE.watchMinutes,
         lookHotkey: typeof r["lookHotkey"] === "string" ? r["lookHotkey"].trim().slice(0, 60) : DEFAULT_LOOK_HOTKEY,
         visionCapUsd: typeof r["visionCapUsd"] === "number" && r["visionCapUsd"] >= 0.1 && r["visionCapUsd"] <= 5 ? Math.round(r["visionCapUsd"] * 100) / 100 : DEFAULT_SENSE.visionCapUsd,
+        videoCapUsd: typeof r["videoCapUsd"] === "number" && r["videoCapUsd"] >= 0.1 && r["videoCapUsd"] <= 5 ? Math.round(r["videoCapUsd"] * 100) / 100 : DEFAULT_SENSE.videoCapUsd,
         proactive: r["proactive"] === true,
         rememberMusic: r["rememberMusic"] === true,
         neverApps: cleanList(r["neverApps"], DEFAULT_NEVER_APPS, 100),
@@ -178,8 +182,8 @@ export const LAYER_INFO: Record<SenseLayer, { title: string; note: string; intro
     },
     look: {
         title: "看一眼屏幕",
-        note: "你按「让她看一眼」（快捷键或右键菜单）、说「你看这个」或开着「陪你看」时，截一张你在用的那个窗口给她看。截图只在内存里，看完就丢，不存盘。系统会问一次「屏幕录制」。",
-        intro: "打开后，你按「让她看一眼」、在输入框里说「你看这个」，或者开着「陪你看」时，程序会截一张你正在用的那个窗口（不是整个屏幕），缩到大约 1280 宽，随那句话发给 Claude。截图只在内存里，这一句说完就丢，不存盘。截之前她头上会闪一下小眼睛。「永远不看」里的 App 和网站、无痕窗口、通话和会议网站不截；浏览器要同时开着「浏览器当前标签」才截。系统会问一次「屏幕录制」，点允许。看一眼连她回话约 0.01 美元，每天有单独的上限。"
+        note: "你按「让她看一眼」（快捷键或右键菜单）或说「你看这个」时，截一张你在用的那个窗口给她看；开着「陪你看」时，约每 10 秒和换镜头时截一张，给便宜的模型记笔记。截图只在内存里，用完就丢，不存盘。系统会问一次「屏幕录制」。",
+        intro: "打开后，你按「让她看一眼」或在输入框里说「你看这个」时，程序会截一张你正在用的那个窗口（不是整个屏幕），缩到大约 1280 宽，随那句话发给 Claude。截图只在内存里，这一句说完就丢，不存盘。截之前她头上会闪一下小眼睛。开着「陪你看」时，约每 10 秒和换镜头时截一张小图（768 宽），连同听到的台词每几分钟交给便宜的模型记成文字笔记，她自己只读笔记；截图和台词写完笔记就丢，只留笔记。「永远不看」里的 App 和网站、无痕窗口、通话和会议网站不截；浏览器要同时开着「浏览器当前标签」才截。系统会问一次「屏幕录制」，点允许。看一眼连她回话约 0.01 美元；陪你看记笔记一小时约几美分，加上她插话。两样每天各有单独的上限。"
     }
 };
 
@@ -210,7 +214,11 @@ export interface SenseStatus {
     /** Who macOS asks about permissions: the app you started her from (终端 while she runs from npm) */
     launcher: string | null;
     /** 陪你看 (on only while you leave it on; off when the Mac locks or sleeps) */
-    watch: { on: boolean; minutes: number; nextAt: string | null };
+    watch: WatchView;
+    /** A video file you gave her, while she watches it (or the last one, once over) */
+    file: FileWatchView | null;
+    /** The notes of videos today: spent, the cap */
+    video: { spentUsd: number; capUsd: number };
     /** Pictures today: spent, the cap, how many */
     vision: { spentUsd: number; capUsd: number; looks: number };
     /** The 「让她看一眼」 shortcut: whether it could be registered */
@@ -218,3 +226,30 @@ export interface SenseStatus {
     /** 「屏幕录制」 for the app she runs under (granted / denied / not-determined / …) */
     screen: string;
 }
+
+/** 陪你看 as the panel shows it */
+export interface WatchView {
+    on: boolean;
+    minutes: number;
+    /** What she is watching with you, while on */
+    title: string | null;
+    /** Stretches of notes written so far */
+    notes: number;
+    /** Why she can't see it right now (a private window, a meeting…), or null */
+    blocked: string | null;
+}
+
+/** A video file you gave her */
+export interface FileWatchView {
+    name: string;
+    state: "starting" | "watching" | "writing" | "done" | "failed" | "stopped";
+    /** Seconds watched, of the whole */
+    at: number;
+    duration: number | null;
+    notes: number;
+    /** Why it failed or stopped */
+    note: string | null;
+}
+
+/** Video files she can watch (what Chromium plays) */
+export const VIDEO_EXTENSIONS = ["mp4", "m4v", "mov", "webm", "mkv", "ogv"];
