@@ -1846,7 +1846,11 @@ try {
     // in the chat window: dropped in, it waits above the input until you send it with what you wrote
     await dropFile(history, "document", "窗外.png", pngB64, "image/png");
     await history.waitForSelector("#attach:not([hidden])", { timeout: 5000 });
-    check((await history.locator("#att-name").innerText()) === "窗外.png" && (await history.locator("#att-thumb img").count()) === 1, "a picture dropped in the chat window waits above the input, with a preview");
+    await history.waitForFunction(() => (document.querySelector("#att-thumb img")?.naturalWidth ?? 0) > 0, null, { timeout: 5000 }).catch(() => null);
+    check(
+        (await history.locator("#att-name").innerText()) === "窗外.png" && (await history.evaluate(() => document.querySelector("#att-thumb img")?.naturalWidth ?? 0)) > 0,
+        "a picture dropped in the chat window waits above the input, with a preview"
+    );
     if (shots) await history.screenshot({ path: join(shots, "chat-attach.png") });
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("你看窗外");
@@ -1854,8 +1858,11 @@ try {
     for (let i = 0; i < 100 && !(await chatTurns(reqBefore)).length; i++) await sleep(100);
     picAsk = (await chatTurns(reqBefore))[0]?.messages.at(-1);
     check(!!picAsk?.image && picAsk.content.includes("对方发来一张图片「窗外.png」") && picAsk.content.trim().endsWith("你看窗外"), "sent, it goes to her with what you wrote");
-    await history.waitForSelector(".msg.user .pic img", { timeout: 5000 });
-    check(await history.locator("#attach").isHidden(), "and shows in your message, as itself");
+    await history.waitForFunction(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => null);
+    check(
+        (await history.locator("#attach").isHidden()) && (await history.evaluate(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0))),
+        "and shows in your message, as itself"
+    );
     await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("要下雨了"), null, { timeout: 10_000 });
     if (shots) await history.screenshot({ path: join(shots, "chat-picture.png") });
     const picLog = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n");

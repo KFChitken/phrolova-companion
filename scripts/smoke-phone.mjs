@@ -197,7 +197,8 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await phone.locator("#text").fill("今天去了海边");
     await phone.locator("#send-btn").click();
     await phone.waitForFunction(() => [...document.querySelectorAll(".msg.her .text")].some((t) => t.textContent === "海边……风应该很大吧。"), null, { timeout: 20_000 });
-    check((await phone.locator(".msg.user .pic img").count()) >= 1, "she answers on the phone, and the picture shows in your message");
+    await phone.waitForFunction(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => null);
+    check(await phone.evaluate(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0)), "she answers on the phone, and the picture shows in your message");
     await shot(phone, "picture");
     const picTurn = (await hooks("return h.chat.requests()")).filter((r) => r.model !== "claude-haiku-5-5").at(-1)?.messages.at(-1);
     check(
