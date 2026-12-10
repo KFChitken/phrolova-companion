@@ -2,9 +2,11 @@
 // listening shortcut. A tap (or the shortcut) starts listening; by default the sentence ends when you
 // press again (so pausing to think never sends it early), or, if chosen in the settings, after a pause.
 // Holding the button listens until you let go. Starting to talk stops her mid-sentence. What was heard
-// is sent like typed text.
-import { cleanHeard, type EndBy, heardVoice, inSpokenLanguage, userEmotionFrom, type VadOptions } from "../../../shared/listen";
+// is sent like typed text. With 「常开耳朵」 on, calling her name does the same: a hidden window listens
+// (src/wake.ts), and this one shows it and sends what you said after her name, if it sounded like you.
+import { cleanHeard, type EndBy, type HeardVoice, heardVoice, inSpokenLanguage, userEmotionFrom, type VadOptions } from "../../../shared/listen";
 import { DEFAULT_VOICE, type VoiceStatus } from "../../../shared/voice";
+import type { CalledEvent } from "../../../shared/wake";
 import type { ChatUi } from "../chatUi";
 import { prettyHotkey } from "../hotkey";
 import { Listener, type ListenOutcome, type ListenPhase } from "./listen";
@@ -129,6 +131,8 @@ export function setupEars(o: EarsOptions): Ears {
         onPhase: (phase) => showPhase(phase),
         onLevel: (level) => button.style.setProperty("--level", level.toFixed(2))
     });
+    // while you talk to her here, her name isn't listened for (it would be heard in your own sentence)
+    listener.watch((phase) => api.voice.listening(phase !== "idle"));
 
     function refresh(): void {
         const why = readyText(status);
@@ -162,10 +166,7 @@ export function setupEars(o: EarsOptions): Ears {
             case "heard": {
                 const text = cleanHeard(outcome.heard.text);
                 if (!text || !inSpokenLanguage(outcome.heard.lang)) return note("没听清，再说一次？");
-                o.input.value = "";
-                const userEmotion = userEmotionFrom(outcome.heard.emotion);
-                o.chatUi.input.submit(text, "voice", { ...(userEmotion ? { userEmotion } : {}), voice: heardVoice(outcome.heard) });
-                return;
+                return send(text, outcome.heard.emotion, heardVoice(outcome.heard));
             }
             case "nothing":
                 return note("没听清，再说一次？");
@@ -183,6 +184,48 @@ export function setupEars(o: EarsOptions): Ears {
             case "cancelled":
             case "audio":
                 return;
+        }
+    }
+
+    function send(text: string, emotion: string | null, voice: HeardVoice): void {
+        o.input.value = "";
+        const userEmotion = userEmotionFrom(emotion);
+        o.chatUi.input.submit(text, "voice", { ...(userEmotion ? { userEmotion } : {}), voice });
+    }
+
+    /** 「常开耳朵」: she heard her name (in the hidden window), then what you said after it */
+    let called = false;
+    function onCalled(e: CalledEvent): void {
+        if (!o.here() || listener.active) return;
+        if (e.kind === "hearing" || e.kind === "thinking") {
+            called = true;
+            window.clearTimeout(noteTimer);
+            noteTimer = undefined;
+            if (!o.chatUi.input.isOpen()) o.chatUi.input.open();
+            o.form.classList.add("listening");
+            button.classList.toggle("on", e.kind === "hearing");
+            button.classList.toggle("thinking", e.kind === "thinking");
+            o.input.placeholder = e.kind === "hearing" ? "我在。说吧……" : "正在听写……";
+            return;
+        }
+        const was = called;
+        called = false;
+        showPhase("idle");
+        switch (e.kind) {
+            case "heard": {
+                const text = cleanHeard(e.text);
+                if (!text || !inSpokenLanguage(e.lang)) return note("没听清，再叫她一次？");
+                hush();
+                return send(text, e.emotion, e.voice);
+            }
+            case "not-you":
+                return note("听着不像你的声音，她没理");
+            case "unsure":
+                return note("没听出是不是你……再叫她一次，多说几个字？", 4000);
+            case "nothing":
+                return was ? note("嗯？没听到后面的话", 2000) : undefined;
+            case "error":
+                return note("刚才没听到……再叫她一次？");
         }
     }
 
@@ -236,6 +279,8 @@ export function setupEars(o: EarsOptions): Ears {
         }
         start(mode().tap);
     });
+
+    api.voice.onCalled(onCalled);
 
     o.input.addEventListener("keydown", (e) => {
         // typing instead: stop listening

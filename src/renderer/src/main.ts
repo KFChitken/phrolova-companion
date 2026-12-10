@@ -18,7 +18,7 @@ import { revealedLength, type VoiceStatus } from "../../shared/voice";
 import { attachChatVoice } from "./voice/chatVoice";
 import { setupEars } from "./voice/ears";
 import { attachMouth } from "./voice/mouth";
-import { VoicePlayer } from "./voice/player";
+import { reportSpeaking, VoicePlayer } from "./voice/player";
 import { attachPresets } from "./voice/presets";
 import { TouchBody, zoneAt } from "./touch";
 
@@ -70,6 +70,7 @@ const say = (text: string): void => chatUi.say(text);
 // ---------- 声音：本地台词说出来，气泡跟着一个字一个字出现 ----------
 
 const voice = new VoicePlayer();
+reportSpeaking(voice, (on) => api.voice.speaking(on));
 let voiceOn = false;
 
 function applyVoiceStatus(status: VoiceStatus): void {
