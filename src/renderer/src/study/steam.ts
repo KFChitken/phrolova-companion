@@ -2,8 +2,8 @@
 // never drawn sharp while she is in there: main.ts takes her out of the camera's sight (her layer mask) and out of
 // the mirror and the shadows; here she is drawn alone into a small picture of her own, and the glass's stand-ins
 // (磨砂…) lay that picture over the room's, blurred a long way (never less than a set minimum, whatever the window
-// size), its colours muted toward the glass's own milky light. On the glass too: the water falling behind it, drops
-// on it, and the mist that comes up on it as the room steams up (with clear runs where drops slid down).
+// size), its colours muted toward the glass's own milky light. On the glass too: the mist that comes up on it as the
+// room steams up (no water drawn falling or running: her shower is heard, not seen).
 // The room's steamed-up pictures (a lighting's steam twin, see study.ts) are laid over the plain ones by how steamy
 // the room is, on a layer of their own: the steam comes up over a couple of minutes and clears slowly.
 import { Color4 } from "@babylonjs/core/Maths/math.color";
@@ -57,11 +57,7 @@ uniform float aspect;
 uniform float lod;
 uniform float blur;
 uniform float show;
-uniform float time;
-uniform float water;
 uniform float steam;
-uniform float wet;
-uniform float headU;
 uniform vec2 size;
 uniform vec3 tint;
 
@@ -98,52 +94,25 @@ void main(void) {
         float l = dot(c, vec3(0.299, 0.587, 0.114));
         // muted, and a little darker than the milky glass round her, so her shape reads through it even steamed up
         c = mix(c, vec3(l), 0.5);
-        c = mix(c, tint * (0.38 + 0.5 * l), 0.45);
-        float shape = smoothstep(0.02, 0.6, a);
-        over(P, A, c, shape * show * mix(0.78, 0.6, steam));
+        c = mix(c, tint * (0.42 + 0.5 * l), 0.45);
+        float shape = smoothstep(0.03, 0.8, a);
+        over(P, A, c, shape * show * mix(0.72, 0.56, steam));
     }
 
-    // the water falling behind the glass, under the shower head: faint bright streaks running down
-    if (water > 0.001 && headU > -0.5) {
-        float dx = (vPane.x - headU) * size.x / 2.2;
-        float band = exp(-dx * dx);
-        float n = noise(vec2(vPane.x * size.x * 4.0, vPane.y * size.y * 0.35 + time * 14.0));
-        float n2 = noise(vec2(vPane.x * size.x * 7.0 + 3.0, vPane.y * size.y * 0.5 + time * 19.0));
-        float streak = band * (smoothstep(0.62, 0.95, n) * 0.6 + smoothstep(0.7, 0.98, n2) * 0.4) * water * smoothstep(0.0, 0.25, vPane.y);
-        over(P, A, vec3(0.97, 0.98, 1.0), streak * 0.4);
-    }
-
-    // mist on the glass as the room steams up, cleared in runs where drops have slid down
+    // mist on the glass as the room steams up
     vec2 q = vPane * size;
-    float run = smoothstep(0.82, 0.97, noise(vec2(q.x * 3.2, q.y * 0.08 + floor(q.x * 3.2) * 7.0)));
-    float film = steam * (0.22 + 0.06 * noise(q * 0.9)) * (1.0 - 0.85 * run);
+    float film = steam * (0.22 + 0.06 * noise(q * 0.9));
     over(P, A, vec3(0.93, 0.94, 0.94), film);
 
-    // drops on the glass: little bright beads (a cell of ~3 cm each, one bead in some), now and then one running
-    if (wet > 0.001) {
-        vec2 cell = q / 0.4;
-        vec2 id = floor(cell);
-        float h = hash(id);
-        if (h > 0.55) {
-            vec2 c = vec2(0.5 + 0.35 * (hash(id + 3.1) - 0.5), fract(0.5 + 0.35 * (hash(id + 7.7) - 0.5) - (h > 0.93 ? time * 0.25 * (h - 0.9) * 10.0 : 0.0)));
-            vec2 d = fract(cell) - c;
-            float r = 0.12 + 0.12 * hash(id + 1.3);
-            float bead = smoothstep(r, r * 0.5, length(d * vec2(1.0, 0.8)));
-            float glint = smoothstep(r * 0.45, 0.0, length(d - vec2(-0.25, 0.25) * r));
-            over(P, A, vec3(0.45, 0.47, 0.48), bead * 0.35 * wet);
-            over(P, A, vec3(1.0), glint * 0.8 * wet);
-        }
-    }
     gl_FragColor = A > 0.0001 ? vec4(P / A, A) : vec4(0.0);
 }`;
 
 export interface Frosted {
     readonly count: number;
     /**
-     * Each frame: whether she is behind the glass (her picture drawn and laid over it), how hard the water runs
-     * (0..1), how steamy it is (0..1), how wet the glass is (0..1), where the shower head is (world), her clock (s)
+     * Each frame: whether she is behind the glass (her picture drawn and laid over it), how steamy it is (0..1)
      */
-    update(state: { her: boolean; water: number; steam: number; wet: number; head: Vector3 | null; time: number }): void;
+    update(state: { her: boolean; steam: number }): void;
     /** The window's size changed: her small picture follows it */
     resize(): void;
 }
@@ -162,7 +131,7 @@ export function setupFrosted(scene: Scene, panes: AbstractMesh[], her: () => Abs
     };
     let rtt = make();
     let rendering = false;
-    const items: { mesh: AbstractMesh; mat: ShaderMaterial; origin: Vector3; u: Vector3; v: Vector3; size: [number, number] }[] = [];
+    const items: { mesh: AbstractMesh; mat: ShaderMaterial }[] = [];
     for (const mesh of panes) {
         const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
         if (!pos || pos.length < 9) continue;
@@ -183,7 +152,7 @@ export function setupFrosted(scene: Scene, panes: AbstractMesh[], her: () => Abs
             { vertex: "studyFrosted", fragment: "studyFrosted" },
             {
                 attributes: ["position"],
-                uniforms: ["world", "viewProjection", "origin", "axisU", "axisV", "size", "aspect", "lod", "blur", "show", "time", "water", "steam", "wet", "headU", "tint"],
+                uniforms: ["world", "viewProjection", "origin", "axisU", "axisV", "size", "aspect", "lod", "blur", "show", "steam", "tint"],
                 samplers: ["her"],
                 needAlphaBlending: true
             }
@@ -202,7 +171,7 @@ export function setupFrosted(scene: Scene, panes: AbstractMesh[], her: () => Abs
         mesh.receiveShadows = false;
         mesh.renderingGroupId = 1;
         mesh.alphaIndex = 900;
-        items.push({ mesh, mat, origin, u, v, size });
+        items.push({ mesh, mat });
     }
     const start = (on: boolean): void => {
         if (on === rendering) return;
@@ -232,21 +201,8 @@ export function setupFrosted(scene: Scene, panes: AbstractMesh[], her: () => Abs
                 m.setFloat("lod", lod);
                 m.setFloat("blur", BLUR);
                 m.setFloat("show", rendering ? 1 : 0);
-                m.setFloat("time", st.time);
-                m.setFloat("water", st.water);
                 m.setFloat("steam", st.steam);
-                m.setFloat("wet", st.wet);
-                // where along this pane the water falls (the shower head's place across it), or none
-                let headU = -1;
-                if (st.head) {
-                    const d = st.head.subtract(it.origin);
-                    const along = Vector3.Dot(d, it.u) / it.size[0];
-                    const n = Vector3.Cross(it.u, it.v);
-                    // only the panes that are in front of it (the side one sees it from the side: no column)
-                    if (along > -0.2 && along < 1.2 && Math.abs(Vector3.Dot(d, n)) < it.size[0] * 1.2) headU = along;
-                }
-                m.setFloat("headU", headU);
-                it.mesh.setEnabled(rendering || st.water > 0.001 || st.steam > 0.001 || st.wet > 0.001);
+                it.mesh.setEnabled(rendering || st.steam > 0.001);
             }
         },
         resize() {
