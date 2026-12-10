@@ -19,6 +19,7 @@ import deck_land as L
 #           gf   the ground floor: 0 a door and small windows, 1 shop fronts, 2 an arcade
 #           ns   storeys
 FACE_ATTRS = ("hr", "kind", "bal", "nb", "gf", "ns")
+LAMP_WASH = 0.7      # how bright the street lamps' light lies on the walls at night
 FACADE, ROOF, FLAT, TRIM, RAIL, AWNING, DARK = range(7)
 
 # sRGB colours of the plaster, the commoner ones more than once
@@ -159,15 +160,38 @@ def facade_mat():
     b = g.node("ShaderNodeBsdfPrincipled")
     g.set(b.inputs["Base Color"], col)
     g.set(b.inputs["Roughness"], g.mixf(is_glass, 0.85, 0.08))
-    # ---- at night: lit rooms behind open shutters, shops and arcades
+    # ---- at night: lit rooms behind open shutters, shops and arcades (groups 2 and 3)
     group = add(2.0, gt(d[1], 0.5))
     room = all_(opening, inv(closed), lt(d[0], 0.42))
     below = any_(mul(any_(shop, arch), lt(d[0], 0.75)), mul(gwin, lt(d[0], 0.3)))
     lit = mul(any_(room, below), L.lights_on(g, group))
-    warm = g.mix(fract(mul(d[0], 19.0)), (1.0, 0.56, 0.24), (1.0, 0.78, 0.52))
-    g.set(b.inputs["Emission Color"], warm)
-    # (not so bright that they burn out to white: each room its own lamp, shops and arcades brighter)
-    g.set(b.inputs["Emission Strength"], mul(lit, g.mixf(below, g.mixf(fract(mul(d[0], 37.0)), 0.45, 1.25), 1.6)))
+    # each room its own lamp: most amber, a few under a whiter bulb, a very few lit by a television
+    # (and none so bright that it burns out to white: the colour is what makes a town look warm from afar)
+    warm = g.mix(fract(mul(d[0], 19.0)), (1.0, 0.47, 0.15), (1.0, 0.72, 0.40))
+    tint = fract(mul(d[0], 71.0))
+    warm = g.mix(gt(tint, 0.86), warm, (1.0, 0.86, 0.68))
+    warm = g.mix(mul(gt(tint, 0.955), inv(below)), warm, (0.55, 0.72, 1.0))
+    power = mul(lit, g.mixf(below, g.mixf(fract(mul(d[0], 37.0)), 0.40, 1.0), 1.3))
+    rooms = g.mix(1.0, warm, grey(power), "MULTIPLY")
+    # ---- and the street lamps' light on the walls (group 1): pools of warm light round where a lamp stands,
+    # brightest from the pavement to the lamp's height and fading out by the fifth floor (the lanes are narrow, so
+    # what the lamps light bounces from wall to wall; and from across the bay it is the upper floors that show).
+    # It is painted on: hundreds of real lamps in lanes nobody sees into would only bring noise, and this glow on
+    # the walls is what makes a town look warm at night, more than its windows do.
+    near = g.node("ShaderNodeTexVoronoi", Scale=1 / 15.0)
+    near.feature = "F1"
+    g.set(near.inputs["Vector"], g.vmath("MULTIPLY", pos, (1.0, 1.0, 0.0)))
+    pool = g.smooth(0.74, 0.25, near.outputs["Distance"])
+    # (a gable's triangle has no storeys of its own: it is as high up as the wall under it)
+    up = g.mixf(gt(kind, 1.5), v, add(ns, 0.5))
+    rise = g.math("POWER", inv(g.smooth(1.0, 5.0, up)), 1.5)
+    facing = g.mixf(front, 0.6, 1.0)          # the fronts stand on the street, the other walls on alleys
+    # (fewer lamps up the hill, where the houses stand in their gardens)
+    town = g.mixf(g.smooth(100.0, 150.0, g.sep(pos)[2]), 1.0, 0.45)
+    wash = all_(pool, rise, facing, town, L.lights_on(g, 1.0), LAMP_WASH)
+    lamp = g.mix(1.0, g.mix(1.0, col, (1.0, 0.58, 0.26), "MULTIPLY"), grey(wash), "MULTIPLY")
+    g.set(b.inputs["Emission Color"], g.mix(1.0, rooms, lamp, "ADD"))
+    g.set(b.inputs["Emission Strength"], 1.0)
     g.out(L.haze(g, b.outputs[0]))
     return m
 

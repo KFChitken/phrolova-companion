@@ -821,10 +821,22 @@ def hull_mat():
     return m
 
 
+def cabin_mat():
+    """Boats' cabin windows: dark glass, and at night (with the lamps, group 1) someone aboard in one boat in three"""
+    m, g = new_mat("船窗")
+    aboard = g.math("LESS_THAN", g.math("FRACT", g.math("MULTIPLY", g.attr("hr")[2], 17.3)), 0.34)
+    b = g.node("ShaderNodeBsdfPrincipled", Roughness=0.1)
+    g.set(b.inputs["Base Color"], (0.03, 0.04, 0.05))
+    g.set(b.inputs["Emission Color"], (1.0, 0.62, 0.30))
+    g.set(b.inputs["Emission Strength"], g.math("MULTIPLY", g.math("MULTIPLY", aboard, lights_on(g, 1.0)), 2.2))
+    g.out(haze(g, b.outputs[0]))
+    return m
+
+
 def boat(M, rng, x, y, yaw, length, kind):
     """A boat afloat, its bow toward yaw. kind 0: an open fishing boat (a gozzo, pointed at both ends), 1: a motor
     boat with a cabin, 2: a sailing yacht (its mast is what shows over the breakwater)"""
-    HULL, WOOD, WHITE, GLASS, SPAR, CANVAS = range(6)
+    HULL, WOOD, WHITE, GLASS, SPAR, CANVAS, LAMP = range(7)
     c, s = math.cos(yaw), math.sin(yaw)
     def P(u, v, z):
         return (x + c * u - s * v, y + s * u + c * v, SEA_Z + z)
@@ -860,6 +872,8 @@ def boat(M, rng, x, y, yaw, length, kind):
         block(-0.20 * length, 0.16 * length, 0.26 * beam, free - 0.1, free + 0.45, WHITE)
         mast = 1.1 * length + 1.5
         block(0.08 * length - 0.12, 0.08 * length + 0.12, 0.12, free, free + mast, SPAR if hr < 0.55 else WOOD)
+        if (hr * 13.7) % 1.0 < 0.5:        # a riding light at the masthead (it only shines at night, with the lamps)
+            block(0.08 * length - 0.16, 0.08 * length + 0.16, 0.16, free + mast, free + mast + 0.32, LAMP)
         block(-0.34 * length, 0.08 * length, 0.14, free + 1.35, free + 1.68, CANVAS)       # the sail furled on its boom
     elif rng.random() < 0.4:
         block(0.10 * length - 0.05, 0.10 * length + 0.05, 0.05, free - 0.1, free + rng.uniform(2.4, 3.4), SPAR)
@@ -931,10 +945,11 @@ def harbour(coll_, rng, boulder):
         boat(M, rng, xb, yb, wind + math.radians(rng.uniform(-14, 14)), length, kind)
     wood = plain_mat("船板", None, 1, (0.30, 0.19, 0.10), rough=0.7)
     white = plain_mat("船舱", None, 1, (0.80, 0.79, 0.76), rough=0.4)
-    glass = plain_mat("船窗", None, 1, (0.03, 0.04, 0.05), rough=0.1)
+    glass = cabin_mat()
     spar = plain_mat("桅杆", None, 1, (0.62, 0.62, 0.60), rough=0.4)
     canvas = plain_mat("帆罩", None, 1, (0.10, 0.20, 0.42), rough=0.8)
-    boats = M.make("船", [hull_mat(), wood, white, glass, spar, canvas], coll_)
+    riding = glow_mat("桅灯", (1.0, 0.93, 0.80), 40.0, 1.0)
+    boats = M.make("船", [hull_mat(), wood, white, glass, spar, canvas, riding], coll_)
     parts.append(boats)
     print(f"[观景台] 港口和海边 {len(M.faces)} 面的船")
     for o in parts:
