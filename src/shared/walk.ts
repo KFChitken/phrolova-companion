@@ -140,10 +140,17 @@ export function strollTarget(o: { x: number; home: number; lane: Lane; winWidth:
     const reach = (o.far ? STROLL_FAR : STROLL_NEAR) * o.screenWidth;
     const lo = Math.max(o.lane.min, home - reach);
     const hi = Math.min(o.lane.max, home + reach);
-    if (hi - lo >= 0.6 * w) {
-        for (let i = 0; i < 8; i++) {
-            const t = Math.round(lo + (hi - lo) * o.random());
-            if (Math.abs(t - o.x) >= 0.6 * w) return t;
+    // the parts of that stretch at least 0.6 of a window from where she is, one point picked evenly over them
+    const parts = [
+        [lo, Math.min(hi, o.x - 0.6 * w)],
+        [Math.max(lo, o.x + 0.6 * w), hi]
+    ].filter(([a, b]) => b! > a!) as [number, number][];
+    const total = parts.reduce((n, [a, b]) => n + (b - a), 0);
+    if (total > 0) {
+        let r = o.random() * total;
+        for (const [a, b] of parts) {
+            if (r <= b - a) return Math.round(a + r);
+            r -= b - a;
         }
     }
     return away > 0.2 * w ? home : null;

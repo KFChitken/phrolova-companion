@@ -128,6 +128,11 @@ test("stroll targets: mostly back to her spot when away, else somewhere near it 
         if (t !== null) farthest = Math.max(farthest, Math.abs(t - 800));
     }
     assert.ok(farthest > 500 && farthest <= 1000, `far strolls reach further (${farthest})`);
+    // at her spot in a corner (only one side has room): always somewhere, whatever the dice say
+    for (let i = 0; i <= 20; i++) {
+        const t = strollTarget({ ...base, lane: { min: -85, max: 1025 }, screenWidth: 1280, x: 900, home: 900, random: () => i / 20 });
+        assert.ok(t !== null && t >= 580 && t <= 900 - 240, `from the corner (${i / 20} → ${t})`);
+    }
     // a lane with no room: nowhere to go
     assert.equal(strollTarget({ ...base, lane: { min: 400, max: 450 }, x: 420, home: 420, random: () => 0.5 }), null);
 });
