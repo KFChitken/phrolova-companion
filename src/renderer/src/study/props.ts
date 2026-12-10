@@ -393,7 +393,16 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
         },
         update(dt) {
             const d = poser();
-            if (!d) return;
+            // not at her desk (in bed): everything back where it lies, nothing in her hands
+            if (!d) {
+                for (const name of ["pen", "cup", "book"] as const) {
+                    if (held[name] === 0) continue;
+                    held[name] = 0;
+                    const p = props.get(name);
+                    if (p) place(p, ident);
+                }
+                return;
+            }
             const pose = d.pose;
             const want: Record<PropName, number> = { pen: pose.pen, cup: pose.cup.held, book: pose.book.held };
             for (const name of ["pen", "cup", "book"] as const) {

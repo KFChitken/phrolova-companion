@@ -272,7 +272,8 @@ async function boot(): Promise<void> {
         pen.renderingGroupId = 1;
         propList.push(prepareProp("pen", [pen], true));
     }
-    const props = attachProps(stage, () => poser, propList);
+    // in bed her desk's things stay on the desk (a cup in her hand when she went to bed goes back)
+    const props = attachProps(stage, () => (spot === "bed" ? null : poser), propList);
     const propAt = props.herSpace(seatOrigin, seat.yaw);
     const shapes = props.shapes(seat.yaw);
     const places: DeskPlaces = {
