@@ -92,6 +92,8 @@ export function setupMirrors(scene: Scene, meshes: AbstractMesh[], her: () => Ab
         texture.clearColor = new Color4(0, 0, 0, 0);
         texture.renderList = her();
         texture.refreshRate = 1;
+        // smooth edges, like her own picture (WebGL 2: multisampled)
+        texture.samples = 4;
         const mat = new ShaderMaterial(
             `study-mirror-${items.length}`,
             scene,

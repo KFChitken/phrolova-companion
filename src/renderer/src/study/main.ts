@@ -421,12 +421,14 @@ async function boot(): Promise<void> {
                 else poser.update(0);
                 physicsReset = 2;
                 void showView(view, 0);
+                // stay dark while her hair and clothes settle from where they start (lying down they fall a
+                // long way: her sash flies up for a second or two)
                 window.setTimeout(
                     () => {
                         if (!leaving) fade.classList.remove("on");
                         moving = false;
                     },
-                    dark ? 350 : 0
+                    dark ? (spot === "bed" ? 1500 : 600) : 0
                 );
             },
             dark ? 700 : 0
