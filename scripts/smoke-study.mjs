@@ -503,13 +503,15 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     if (userData) {
         await sleep(500);
         const logDir = join(userData, "弗洛洛的记忆", "聊天记录");
+        // in time order, not by file: this run's clock (her 23:00) can put the visit on an earlier day's file than
+        // the study run before it wrote to
         const visits = (existsSync(logDir) ? readdirSync(logDir) : [])
             .filter((f) => f.endsWith(".jsonl"))
-            .sort()
             .flatMap((f) => readFileSync(join(logDir, f), "utf8").split("\n"))
             .filter((l) => l.trim())
             .map((l) => JSON.parse(l))
             .filter((e) => e.role === "event" && e.together === "study")
+            .sort((a, b) => new Date(a.t).getTime() - new Date(b.t).getTime())
             .slice(-2);
         check(
             visits.length === 2 && visits[0].text.startsWith("对方打开了卧室") && visits[1].text.startsWith("对方离开了卧室") && /睡觉|躺着发呆/.test(visits[1].text),
