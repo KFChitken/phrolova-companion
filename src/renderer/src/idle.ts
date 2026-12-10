@@ -82,6 +82,8 @@ export interface IdleDirector {
 const DECIDE_MS = 250;
 /** How often the hands are checked against the window while she moves (ms) */
 const REACH_MS = 150;
+/** At most this long (s) is added to the last report of how long you have been away (it comes every 5 s) */
+const ENV_STALE_SEC = 6;
 /** After a motion ends, the window gets its room back once the fade is over (ms) */
 const GIVE_BACK_MS = 800;
 const MUSIC_VOLUME = 0.6;
@@ -356,16 +358,18 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         show(key(clip), { frame: 0, run: !clip.loop });
         if (cmd.music) void startMusic(clip);
         else stopMusic();
-        if (api.debug) console.info(`[待机] ${clip.kind === "big" ? "大段" : "小动作"}：${clip.name}（${cmd.seconds.toFixed(0)} 秒${cmd.music ? "，放音乐" : ""}）`);
+        console.info(`[待机] ${clip.kind === "big" ? "大段" : "小动作"}：${clip.name}（${cmd.seconds.toFixed(0)} 秒${cmd.music ? "，放音乐" : ""}）`);
     };
     const runAll = (cmds: IdleCommand[]): void => {
         for (const c of cmds) void run(c);
     };
 
     // ---- what she knows about you ----
-    let env: { idleSec: number; quiet: boolean; at: number; hour?: number } = { idleSec: 0, quiet: false, at: Date.now() };
+    // `at` on the monotonic clock: after the Mac wakes, the wall clock has jumped hours past the last report, and
+    // counting that as hours away from the keyboard set her dancing the moment you opened the lid
+    let env: { idleSec: number; quiet: boolean; at: number; hour?: number } = { idleSec: 0, quiet: false, at: performance.now() };
     api.idle.onEnv((e) => {
-        env = { idleSec: e.idleSec, quiet: e.quiet, at: Date.now(), hour: e.hour };
+        env = { idleSec: e.idleSec, quiet: e.quiet, at: performance.now(), hour: e.hour };
     });
     let cursor = { x: -1e4, y: -1e4 };
     api.onCursor((p) => {
@@ -408,7 +412,8 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
                 planner.tick({
                     now,
                     hour: env.hour ?? new Date(now).getHours(),
-                    userIdleSec: env.idleSec + (now - env.at) / 1000,
+                    // the main process reports every 5 s: never count more than that on top of its last report
+                    userIdleSec: env.idleSec + Math.min(ENV_STALE_SEC, Math.max(0, (t - env.at) / 1000)),
                     quiet: env.quiet,
                     busy: opts.busy()
                 })
