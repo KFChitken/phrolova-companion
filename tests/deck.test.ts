@@ -52,7 +52,7 @@ const terrace = (extra: Record<string, unknown> = {}): Record<string, unknown> =
         {
             id: "近景",
             name: "近景",
-            camera: { matrix: lookAlongMinusY(0.2, 1.3, 1.45), lens: 42, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+            camera: { matrix: lookAlongMinusY(0.2, 1.6, 1.4), lens: 42, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
             width: 1920,
             height: 1080,
             plates: [{ variant: "day", file: "plates/近景-day.png" }]
@@ -90,7 +90,7 @@ test("a roof terrace: its kind, the balustrade, the sights, its lightings by the
     const side = scene.views.find((v) => v.id === "并肩")!;
     // only files beside the room
     assert.deepEqual(side.plates.find((p) => p.variant === "night")!.lights, ["plates/并肩-night-lights1.png", "plates/并肩-night-lights2.png"]);
-    assert.deepEqual(side.plates.find((p) => p.variant === "day")!.lights, []);
+    assert.equal(side.plates.find((p) => p.variant === "day")!.lights, undefined);
     assert.equal(side.mask, "plates/并肩-mask.png");
     assert.equal(scene.views.find((v) => v.id === "近景")!.mask, null);
     assert.deepEqual(

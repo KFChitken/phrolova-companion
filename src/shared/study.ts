@@ -76,9 +76,9 @@ export interface StudyPlate {
     shareLight: string | null;
     /**
      * The night lights of this view in this lighting, one picture per group, on black (relative): the app adds
-     * them over the plate as far as each group is on (the roof terrace's town lights). Empty: none.
+     * them over the plate as far as each group is on (the roof terrace's town lights). Absent: none.
      */
-    lights: string[];
+    lights?: string[];
 }
 
 export interface StudyView {
@@ -343,7 +343,7 @@ export function parseStudy(raw: unknown): StudyParse {
                     const share = relFile(p["share"]);
                     const shareLight = share ? str(p["shareLight"]) : null;
                     const lights = Array.isArray(p["lights"]) ? p["lights"].map(relFile).filter((f): f is string => !!f) : [];
-                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file, share: shareLight ? share : null, shareLight, lights });
+                    if (file && !plates.some((x) => x.variant === variant)) plates.push({ variant, file, share: shareLight ? share : null, shareLight, ...(lights.length ? { lights } : {}) });
                 }
             }
             if (!plates.length) {
