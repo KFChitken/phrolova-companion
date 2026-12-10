@@ -180,18 +180,38 @@ def find_one(folder: Path, pattern: str) -> Path:
     return found[0]
 
 
-def read_refs(trial: Path) -> dict[str, tuple[Path, str]]:
+def transcript_column(header: list[str]) -> str:
+    """The column with the clip's exact words, not what speech recognition heard."""
+    for name in header:
+        low = name.lower()
+        if ("transcript" in low or "english" in low or low in ("text", "en", "en_text")) and not any(
+                k in low for k in ("sense", "asr", "heard", "recogn", "stt")):
+            return name
+    raise SystemExit(f"refs.tsv has no transcript column: {header}")
+
+
+def read_refs(trial: Path, overrides: list[str]) -> dict[str, tuple[Path, str]]:
     refs: dict[str, tuple[Path, str]] = {}
     with open(trial / "refs" / "refs.tsv", encoding="utf-8") as f:
-        for row in csv.DictReader(f, delimiter="\t"):
+        reader = csv.DictReader(f, delimiter="\t")
+        column = transcript_column(list(reader.fieldnames or []))
+        for row in reader:
             emotion = (row.get("emotion") or "").strip()
             file = (row.get("file") or "").strip()
-            text = (row.get("transcript") or row.get("text") or "").strip()
+            text = (row.get(column) or "").strip()
             if not (emotion and file and text):
                 continue
             path = Path(file) if Path(file).is_absolute() else trial / "refs" / Path(file).name
             if path.is_file():
                 refs[emotion] = (path, text)
+    for item in overrides:  # EMOTION=FILE::TRANSCRIPT, FILE relative to <trial>/refs
+        emotion, _, rest = item.partition("=")
+        file, _, text = rest.partition("::")
+        path = Path(file).expanduser()
+        path = path if path.is_absolute() else trial / "refs" / path
+        if not (emotion and text and path.is_file()):
+            raise SystemExit(f"--ref wants EMOTION=FILE::TRANSCRIPT with an existing file, got {item!r}")
+        refs[emotion] = (path, text)
     if CALM not in refs:
         raise SystemExit(f"no calm (平静) clip in {trial / 'refs' / 'refs.tsv'}")
     return refs
@@ -302,13 +322,14 @@ def main() -> None:
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--emotions", default=",".join(LINES))
     ap.add_argument("--device", default="cpu", choices=["cpu", "mps"])
+    ap.add_argument("--ref", action="append", default=[], help="EMOTION=FILE::TRANSCRIPT, replaces that emotion's clip")
     args = ap.parse_args()
 
     import soundfile as sf
 
     trial = Path(args.trial).expanduser().resolve()
     out = Path(args.out).expanduser().resolve() if args.out else trial / "check"
-    refs = read_refs(trial)
+    refs = read_refs(trial, args.ref)
     print("refs:", {e: (p.name, t) for e, (p, t) in refs.items()}, flush=True)
     t0 = time.perf_counter()
     voice = Voice(trial, refs, args.device)
