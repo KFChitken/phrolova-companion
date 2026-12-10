@@ -401,12 +401,14 @@ async function boot(): Promise<void> {
                   const n: V3 = e.x < e.z ? [Math.sign(sp.origin[0] - c[0]) || 1, 0, 0] : [0, 0, Math.sign(sp.origin[2] - c[2]) || 1];
                   mirrorNormal = new Vector3(...toHerSpace([0, 0, 0], sp.yaw, n)).normalize();
               }
+              const glass = mirrorMeshes[0]?.getBoundingInfo().boundingBox.extendSizeWorld ?? null;
               const places: WashPlaces = {
                   basin,
                   spout: at(markAt("水龙头", "tap", "spout")) ?? basin.add(new Vector3(0, 0.18 * U, -0.16 * U)),
                   valve: at(markAt("把手", "valve")) ?? basin.add(new Vector3(-0.14 * U, 0.1 * U, -0.2 * U)),
                   mirror: mirrorAt,
                   mirrorNormal,
+                  mirrorHalf: glass ? [Math.max(glass.x, glass.z), glass.y] : null,
                   brush: brushProp ? fromSpot(sp, [brushProp.pivot.x, brushProp.pivot.y, brushProp.pivot.z]) : null,
                   brushLength: brushProp?.length ?? 0,
                   cream: at(markAt("护手霜", "cream")),

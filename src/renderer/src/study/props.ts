@@ -78,9 +78,11 @@ export function findProps(root: TransformNode): Map<PropName, AbstractMesh[]> {
 /** Bakes meshes into world space (identity transforms from here on); returns all their world vertices */
 function bake(meshes: AbstractMesh[]): Vector3[] {
     const points: Vector3[] = [];
-    for (const m of meshes) {
-        m.computeWorldMatrix(true);
-        const w = m.getWorldMatrix().clone();
+    // every world matrix first: a child's (the toothbrush's bristles under its handle) depends on its parent's,
+    // which is reset as it is baked
+    const worlds = meshes.map((m) => m.computeWorldMatrix(true).clone());
+    for (const [k, m] of meshes.entries()) {
+        const w = worlds[k]!;
         m.setParent(null);
         m.position.setAll(0);
         m.rotationQuaternion = Quaternion.Identity();
