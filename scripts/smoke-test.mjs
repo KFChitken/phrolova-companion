@@ -1900,7 +1900,10 @@ try {
     check(fromChat.ok === true && fromChat.kind === "video" && fromChat.minutes >= 1, `a video from the chat window: she starts watching it, and says about how long (${JSON.stringify(fromChat)})`);
     for (let i = 0; i < 100 && !(await chatTurns(reqBefore)).length; i++) await sleep(100);
     const withVideo = (await chatTurns(reqBefore))[0]?.messages.at(-1)?.content ?? "";
-    check(withVideo.includes("这个你也看看") && withVideo.includes("雨天 短片.webm"), "what you wrote comes after, and she knows she is watching it");
+    check(
+        withVideo.includes("这个你也看看") && withVideo.includes("你刚开始自己看对方给你的视频「雨天 短片.webm」"),
+        `what you wrote comes after, and she knows she has just started on it (${withVideo.match(/<watching>[^]*?<\/watching>/)?.[0].replace(/\n/g, " / ") ?? "no <watching>"})`
+    );
     fileView = null;
     for (let i = 0; i < 300; i++) {
         fileView = await eyes.evaluate(() => window.companion.sense.status().then((s) => s.file));

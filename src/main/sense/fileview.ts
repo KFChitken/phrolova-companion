@@ -116,7 +116,13 @@ export class FileWatch {
     }
 
     contextLines(): string[] {
-        return this.active() && this.viewing ? notesForHer(this.viewing, 2) : [];
+        const v = this.viewing;
+        if (!this.active() || !v) return [];
+        if (v.notes.length) return notesForHer(v, 2);
+        // nothing noted yet (what you wrote with the video comes now): she still knows what she has just started on
+        const secs = this.state?.duration ?? 0;
+        const long = secs > 0 ? `（大约 ${Math.max(1, Math.round(secs / 60))} 分钟）` : "";
+        return ["<watching>", `你刚开始自己看对方给你的视频「${v.title}」${long}，才看了个开头，还说不上内容；看完会把笔记给你。`, "</watching>"];
     }
 
     /** Whether she could start on a video now (before one is sent from the phone, which takes a while) */

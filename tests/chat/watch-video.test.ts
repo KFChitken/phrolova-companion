@@ -203,6 +203,8 @@ describe("a video file she watches by herself", () => {
         t.send("viewing:meta", { duration: 600 });
         expect(t.files.view()).toMatchObject({ name: "雨 1.mp4", state: "watching", duration: 600 });
         expect(t.notices[0]).toBe("弗洛洛开始看「雨 1.mp4」了，大约 7 分钟看完，看完会跟你说。");
+        // before her first note she already knows what she is watching (what you wrote with it comes now)
+        expect(t.files.contextLines().join("\n")).toContain("你刚开始自己看对方给你的视频「雨 1.mp4」（大约 10 分钟）");
 
         // only the hidden page is listened to
         h.handlers.get("viewing:frame")!({ sender: {} }, 0, "data:image/jpeg;base64,EVIL");
