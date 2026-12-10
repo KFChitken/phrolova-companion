@@ -128,6 +128,8 @@ export interface LifeFeature {
     onStatus: (listener: () => void) => () => void;
     /** A meeting app was in front at the last look (every 30 s; only when meeting apps are listed) */
     meeting: () => boolean;
+    /** She is using the mouse and keyboard for you right now (level 3) */
+    working: () => boolean;
     menuItems: () => MenuItemConstructorOptions[];
     /** Everything she tells you outside the bubble (the phone listens here too) */
     onNotice: (listener: (n: LifeNotice) => void) => () => void;
@@ -760,6 +762,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         settings,
         focusing: () => engine.focusing(new Date()),
         meeting: () => lastMeeting,
+        working: () => !!desk?.running(),
         onStatus: (l) => {
             statusListeners.add(l);
             return () => statusListeners.delete(l);

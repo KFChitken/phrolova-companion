@@ -123,6 +123,18 @@ def _make_speaker(args):
     return SpeakerJudge(model)
 
 
+def _make_wake(args):
+    """Her name as a wake word goes with listening; the model loads only once the app feeds it."""
+    if getattr(args, "no_stt", False):
+        return None
+    from .wake import FakeWake, WakeModel, WakeSessions, fetch_wake_model
+
+    if getattr(args, "fake", False):
+        return WakeSessions(FakeWake(float(os.environ.get("PHROLOVA_WAKE_FAKE_AFTER") or 1.0)))
+    layout = Layout.at(args.voice_dir)
+    return WakeSessions(WakeModel(layout.wake_models, fetch=lambda: fetch_wake_model(layout.wake_models)))
+
+
 def _make_emotion(args):
     if getattr(args, "no_stt", False) or not getattr(args, "emotion_model", False):
         return None
@@ -173,7 +185,8 @@ def cmd_serve(args) -> int:
 
     layout = Layout.at(args.voice_dir)
     app = create_app(engine, token, _make_stt(args), TermsFile(layout.stt_words),
-                     speaker=_make_speaker(args), emotion=_make_emotion(args), presets_dir=layout.root / "presets")
+                     speaker=_make_speaker(args), emotion=_make_emotion(args), wake=_make_wake(args),
+                     presets_dir=layout.root / "presets")
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
     return 0
 

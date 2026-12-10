@@ -30,6 +30,7 @@ import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { ModelsWindowState } from "../shared/wardrobe";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../shared/voice";
+import type { CalledEvent, WakeConfig, WakeResult } from "../shared/wake";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
@@ -216,6 +217,19 @@ const sense = {
 };
 
 /** The hidden page that plays a video file she watches by herself: what it sees and hears goes to the main process */
+/** The hidden window of 「常开耳朵」 (src/renderer/src/wake.ts) */
+const wake = {
+    /** Where to send the audio, how sensitive to be, and whether to listen right now */
+    onConfig: (cb: (c: WakeConfig) => void): void => {
+        ipcRenderer.on("wake:config", (_e, c: WakeConfig) => cb(c));
+    },
+    ready: (): void => ipcRenderer.send("wake:ready"),
+    model: (state: string, error: string | null): void => ipcRenderer.send("wake:model", state, error),
+    phase: (phase: "listening" | "hearing" | "thinking"): void => ipcRenderer.send("wake:phase", phase),
+    result: (r: WakeResult): void => ipcRenderer.send("wake:result", r),
+    micError: (message: string): void => ipcRenderer.send("wake:mic-error", message)
+};
+
 const viewing = {
     meta: (m: { duration: number; width: number; height: number }): void => ipcRenderer.send("viewing:meta", m),
     frame: (at: number, data: string): void => ipcRenderer.send("viewing:frame", at, data),
@@ -502,6 +516,14 @@ const api = {
         /** The listening shortcut was pressed: start listening in this window */
         onListen: (cb: () => void): void => {
             ipcRenderer.on("voice:listen", () => cb());
+        },
+        /** You are talking to her in this window (the mic button or the shortcut): her name isn't listened for meanwhile */
+        listening: (on: boolean): void => ipcRenderer.send("voice:listening", on),
+        /** Her voice is playing in this window: her name isn't listened for meanwhile (she might say it) */
+        speaking: (on: boolean): void => ipcRenderer.send("voice:speaking", on),
+        /** 「常开耳朵」: she heard her name ("hearing", "thinking"), and what came of it */
+        onCalled: (cb: (e: CalledEvent) => void): void => {
+            ipcRenderer.on("voice:called", (_e, e: CalledEvent) => cb(e));
         }
     },
 
@@ -550,6 +572,7 @@ const api = {
     life,
     sense,
     viewing,
+    wake,
     consent,
     home,
     workshop,

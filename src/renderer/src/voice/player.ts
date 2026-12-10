@@ -67,6 +67,15 @@ export interface VoiceTap {
     cut(atMs: number): void;
 }
 
+/** Tells the main process while her voice plays (or is about to) here, so 「常开耳朵」 doesn't listen to her own voice */
+export function reportSpeaking(voice: { readonly speaking: boolean }, send: (on: boolean) => void, everyMs = 200): void {
+    let was = false;
+    window.setInterval(() => {
+        const now = voice.speaking;
+        if (now !== was) send((was = now));
+    }, everyMs);
+}
+
 export class VoicePlayer {
     /** With a tap, nothing plays on this computer: the audio goes to `tap` (the mouth still moves) */
     constructor(private readonly tap: VoiceTap | null = null) {}
