@@ -1,6 +1,7 @@
 // 「她能动手的」: the small things she may do on your Mac (levels 1 and 2 of the plan): play music on Spotify, set a
 // volume, open a web page or one of the apps you listed, run your Do Not Disturb shortcut, add to Reminders and
-// Calendar; pause or play a video in your browser and close tabs (only when you ask).
+// Calendar; pause or play a video in your browser and close tabs (only when you ask). Level 3, off until you turn it
+// on: one task at a time with the mouse and keyboard, when you ask for it or allow her request (actions/computer.ts).
 // Each is a named action with its own switch; she never runs anything else.
 
 /** When she wants to play something on her own (not because you asked) */
@@ -51,7 +52,31 @@ export interface ActionSettings {
     calendar: boolean;
     /** Which calendar ("" = the first one she may write to) */
     calendarName: string;
+    /** Level 3: the mouse and keyboard, for one task you ask for or allow (only in 弗洛洛.app, only with Claude) */
+    computer: boolean;
+    computerModel: ComputerModel;
+    /** Clicks and keys in one task, at most */
+    computerSteps: number;
+    /** What using the computer may cost in a day (also counted in the day's total) */
+    computerCapUsd: number;
+    /** Stops her at once and takes levels 2 and 3 back (an Electron accelerator) */
+    stopHotkey: string;
 }
+
+export type ComputerModel = "claude-sonnet-5-5" | "claude-opus-5-5";
+export const COMPUTER_MODELS: { id: ComputerModel; label: string }[] = [
+    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5（推荐，一件事约 $0.1–0.3）" },
+    { id: "claude-opus-5-5", label: "Claude Opus 5.5（更稳，约贵一倍）" }
+];
+export const COMPUTER_STEPS = [15, 30, 60];
+export const COMPUTER_CAPS = [0.5, 1, 2, 5];
+export const DEFAULT_STOP_HOTKEY = "Control+Alt+Escape";
+
+/** The small window beside her for level 3: 允许 / 不要 when she asks (no answer in `seconds` is no), then what she
+ *  is doing with a 停手 button */
+export type ConsentState =
+    | { mode: "ask"; task: string; seconds: number; hotkey: string }
+    | { mode: "work"; task: string; step: number; maxSteps: number; usd: number; last: string; hotkey: string };
 
 export const DEFAULT_APPS = ["Spotify", "音乐", "备忘录", "日历", "提醒事项", "天气", "计算器", "照片", "地图"];
 
@@ -73,7 +98,12 @@ export const DEFAULT_ACTIONS: ActionSettings = {
     dndOff: "",
     remindersApp: false,
     calendar: false,
-    calendarName: ""
+    calendarName: "",
+    computer: false,
+    computerModel: "claude-sonnet-5-5",
+    computerSteps: 30,
+    computerCapUsd: 1,
+    stopHotkey: DEFAULT_STOP_HOTKEY
 };
 
 export const VOLUME_CHOICES = [30, 40, 50, 60, 70, 80, 100];
@@ -189,7 +219,12 @@ export function normalizeActions(raw: unknown): ActionSettings {
         dndOff: cleanName(r["dndOff"], 80),
         remindersApp: r["remindersApp"] === true,
         calendar: r["calendar"] === true,
-        calendarName: cleanName(r["calendarName"], 80)
+        calendarName: cleanName(r["calendarName"], 80),
+        computer: r["computer"] === true,
+        computerModel: r["computerModel"] === "claude-opus-5-5" ? "claude-opus-5-5" : "claude-sonnet-5-5",
+        computerSteps: COMPUTER_STEPS.includes(Number(r["computerSteps"])) ? Number(r["computerSteps"]) : DEFAULT_ACTIONS.computerSteps,
+        computerCapUsd: COMPUTER_CAPS.includes(Number(r["computerCapUsd"])) ? Number(r["computerCapUsd"]) : DEFAULT_ACTIONS.computerCapUsd,
+        stopHotkey: typeof r["stopHotkey"] === "string" && /^[\w+]{3,60}$/.test(r["stopHotkey"]) ? r["stopHotkey"] : DEFAULT_STOP_HOTKEY
     };
 }
 
@@ -233,4 +268,20 @@ export interface ActionsStatus {
     ownPlays: number;
     /** macOS only (or the test fakes) */
     supported: boolean;
+    /** Level 3, when offered here */
+    computer?: ComputerStatus;
+}
+
+export interface ComputerStatus {
+    /** Why it can't be used now (switched off, not Claude, not 弗洛洛.app), or null */
+    unavailable: string | null;
+    /** Whether 弗洛洛.app has the Accessibility permission (null: can't tell here) */
+    accessibility: boolean | null;
+    /** Spent on it today */
+    spentUsd: number;
+    /** The task she is doing now */
+    running: string | null;
+    /** The stop hotkey, and whether it is registered (null: level 2 and 3 are off, so it isn't needed) */
+    hotkey: string;
+    hotkeyOk: boolean | null;
 }

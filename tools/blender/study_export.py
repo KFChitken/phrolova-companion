@@ -41,9 +41,15 @@
 #                  "标记" is exported too.
 #                  A bedroom also has 床 (where her hips lie on the bed, on the bedding, the empty's -Y toward her
 #                  feet), 枕头 (the pillow's top, under her head) and 床边 (sitting on the bed's edge).
-#   Kind           scene custom property kind = "bedroom" for a bedroom (else one with a 床 is one too).
+#                  A washroom has 洗手台 (where she stands at the basin, on the floor, facing the empty's -Y: needed
+#                  instead of 座位), 水池 (the basin's middle, at its rim), 淋浴 (where she stands in the shower, on
+#                  the tray) and 花洒 (the shower head).
+#   Kind           scene custom property kind = "bedroom" for a bedroom (else one with a 床 is one too), "washroom"
+#                  for a washroom (else one with a 洗手台 is one too).
 #   A lighting for a moment, not an hour: the collection's custom property when = "asleep" (the lamps out while
 #                  she sleeps at night); it has no hours.
+#   Steam          a lighting with the custom property steam = 1 is the same hours with the room steamed up (the
+#                  shower running a while: fogged glass and mirror, haze); the app fades to it and back.
 #   Floor height   scene custom property floor (metres; default 0).
 #   Light of day   a lighting's custom properties phase = "dawn" / "day" / "golden" / "blue" / "night" (the app picks
 #                  it by where the sun really is, not by the clock) and weather = "rain" (picked when it rains there).
@@ -74,7 +80,8 @@ import tempfile
 import bpy
 
 VERSION = 1
-ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "window", "你", "you", "床", "bed", "枕头", "pillow", "床边", "bedside"}
+ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "window", "你", "you", "床", "bed", "枕头", "pillow", "床边", "bedside",
+                "洗手台", "sink", "水池", "basin", "淋浴", "shower", "花洒", "showerhead", "栏杆", "rail", "扶手", "railing"}
 
 
 def args():
@@ -219,8 +226,8 @@ def main():
     for o in scene.objects:
         if o.type == "EMPTY" and (o.name in ANCHOR_NAMES or o.name in marked):
             anchors[o.name] = {"matrix": matrix_rows(o)}
-    if not any(n in anchors for n in ("座位", "seat")):
-        print("[书房] 警告：没有叫「座位」的空物体，程序会打不开这个书房。")
+    if not any(n in anchors for n in ("座位", "seat", "洗手台", "sink")):
+        print("[书房] 警告：没有叫「座位」（洗漱间是「洗手台」）的空物体，程序会打不开这个房间。")
 
     variants = []
     for c in variants_colls:
@@ -230,6 +237,7 @@ def main():
             "name": label,
             "hours": parse_hours(c.get("hours")),
             "when": str(c.get("when")) if c.get("when") else None,
+            "steam": bool(c.get("steam")),
             "world": c.get("world"),
             "collection": c,
             "phase": str(c.get("phase")) if c.get("phase") else None,
@@ -237,8 +245,8 @@ def main():
             "lights": bool(c.get("lights")),
         })
     if not variants:
-        variants.append({"id": "default", "name": "默认", "hours": None, "when": None, "world": None, "collection": None,
-                         "phase": None, "weather": None, "lights": False})
+        variants.append({"id": "default", "name": "默认", "hours": None, "when": None, "steam": False, "world": None,
+                         "collection": None, "phase": None, "weather": None, "lights": False})
     for v in variants:
         w = bpy.data.worlds.get(v["world"]) if v["world"] else scene.world
         given = v["collection"].get("ambient") if v["collection"] else None
@@ -310,12 +318,14 @@ def main():
             pass
     if opt["force"]:
         greys = {k: g for k, g in greys.items() if lightings and k not in lightings}
+    # where her chest will be (the app works out her key light from there, and so does this): 40 cm over her seat,
+    # or 1.25 m over the floor where she stands at the basin; a room may name its own spot (scene "probe", "probe_up")
     probe_name = str(scene.get("probe") or "")
-    seat = next((o for o in scene.objects if o.type == "EMPTY" and o.name == probe_name), None) if probe_name else None
-    seat = seat or next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("座位", "seat")), None)
-    up = float(scene.get("probe_up", 0.40)) if probe_name and seat and seat.name == probe_name else 0.40
-    # where her chest will be (the app works out her key light from there, and so does this)
-    chest = (seat.matrix_world.translation.x, seat.matrix_world.translation.y, seat.matrix_world.translation.z + up) if seat else None
+    probe = next((o for o in scene.objects if o.type == "EMPTY" and o.name == probe_name), None) if probe_name else None
+    seat = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("座位", "seat")), None)
+    stand = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("洗手台", "sink")), None)
+    spot, up = (probe, float(scene.get("probe_up", 0.40))) if probe else (seat, 0.40) if seat else (stand, 1.25)
+    chest = (spot.matrix_world.translation.x, spot.matrix_world.translation.y, spot.matrix_world.translation.z + up) if spot else None
     groups = int(scene.get("light_groups", 0) or 0)
     want_masks = bool(scene.get("masks")) or any(o.get("far") or o.get("sea") for o in scene.objects)
     # lamps that belong to the night lights: off in the plates, on in their own layer
@@ -382,8 +392,8 @@ def main():
             if key and render.engine == "CYCLES" and (not os.path.exists(share_file) or opt["force"]):
                 print(f"[书房] 影子图 {cam.name} · {v['name']}（{key['name']}）…", flush=True)
                 share_map(scene, key["name"], share_file)
-            if cam == cams[0] and seat is not None:
-                g = grey_probe(scene, cam, seat, plates_dir, up)
+            if cam == cams[0] and spot is not None:
+                g = grey_probe(scene, cam, spot, plates_dir, up)
                 if g is not None:
                     greys[v["id"]] = g
                     print(f"[书房] 灰球亮度 {v['name']}：{g}", flush=True)
@@ -454,6 +464,8 @@ def main():
         for k in ("phase", "weather"):
             if v[k]:
                 d[k] = v[k]
+        if v["steam"]:
+            d["steam"] = True
         if v["id"] in greys:
             d["grey"] = greys[v["id"]]
         if v["id"] in variant_sounds:

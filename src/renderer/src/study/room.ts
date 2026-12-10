@@ -109,6 +109,8 @@ export interface Backdrop {
     /** The current picture's average colour (for her ambient light), linear 0..1 */
     readonly average: Color3;
     readonly current: string | null;
+    /** The picture on top now (a washroom's mirror shows it where its mist is wiped off) */
+    readonly texture: Texture | null;
 }
 
 export function createBackdrop(scene: Scene, dir: string): Backdrop {
@@ -167,6 +169,10 @@ export function createBackdrop(scene: Scene, dir: string): Backdrop {
         },
         get current() {
             return current;
+        },
+        get texture() {
+            const t = layers[layers.length - 1]?.texture;
+            return t instanceof Texture ? t : null;
         },
         async show(file, ms = 2500) {
             if (file === current) return;

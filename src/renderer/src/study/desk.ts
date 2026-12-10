@@ -1194,8 +1194,9 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const b = bendOf(p);
         const brow = posed(eyes, b, true);
         const ph = Math.max(0, t - 1.5);
-        const stroke = ph < 7.5 ? (1 - Math.cos(((ph % 2.5) / 2.5) * 2 * Math.PI)) / 2 : 0;
-        const tuck = seg(ph, 7.5, 9) * (1 - seg(t, T - 3, T - 1.5));
+        // two and a half strokes, ending out at her temple: from there to her ear and back, never across her face
+        const stroke = ph < 6.25 ? (1 - Math.cos((ph / 2.5) * 2 * Math.PI)) / 2 : 1;
+        const tuck = seg(ph, 6.25, 7.75) * (1 - seg(t, T - 3, T - 1.5));
         const L = handLength("R");
         // from high on her forehead out to her temple; the tuck behind it toward her ear
         const sweep = Vector3.Lerp(V(-0.2 * s, 1.3 * s, -0.6 * s), V(-1.0 * s, 0.55 * s, -0.4 * s), stroke);

@@ -390,6 +390,8 @@ let pet: BrowserWindow | null = null;
 let cursorTimer: NodeJS.Timeout | null = null;
 /** Whether the pet window lets the mouse through (it does except over her body) */
 let ignoringMouse = true;
+/** Level 3: she is using the mouse herself, so her window lets every click through, even over her */
+let forcedClickThrough = false;
 /** Tests: a screen point used instead of the real cursor position */
 let fakeCursor: { x: number; y: number } | null = null;
 const cursorPoint = (): Electron.Point => fakeCursor ?? screen.getCursorScreenPoint();
@@ -1727,6 +1729,7 @@ function registerIpc(): void {
     ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
         // put away she stays click-through: on macOS the transparent window is still there, over everything
         if (hidden && !ignore) return;
+        if (forcedClickThrough && !ignore) return;
         ignoringMouse = ignore;
         pet?.setIgnoreMouseEvents(ignore, { forward: true });
     });
@@ -1860,6 +1863,13 @@ app.whenReady().then(() => {
         getConfig: () => config,
         saveConfig,
         getPet: () => pet,
+        clickThrough: (on) => {
+            forcedClickThrough = on;
+            if (on) {
+                ignoringMouse = true;
+                pet?.setIgnoreMouseEvents(true, { forward: true });
+            }
+        },
         showPet,
         // at home she is not hidden: she can still speak first there
         isHidden: () => hidden && !home?.isPresent(),

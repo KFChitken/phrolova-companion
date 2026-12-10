@@ -15,6 +15,7 @@ import type {
     ProviderId,
     SendMeta
 } from "../shared/chat";
+import type { ConsentState } from "../shared/actions";
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelExtent, PetFrame } from "../shared/fit";
 import type { HomeSettings, RoomLayout } from "../shared/home";
@@ -129,6 +130,8 @@ const life = {
     ): Promise<LifeStatus> => ipcRenderer.invoke("life:set-settings", patch),
     /** Forget 「我们听过的歌」 */
     clearSongs: (): Promise<LifeStatus> => ipcRenderer.invoke("life:clear-songs"),
+    /** Level 3: macOS puts 弗洛洛 in the Accessibility list and shows it */
+    computerPermission: (): Promise<void> => ipcRenderer.invoke("life:computer-permission"),
     /** "再给我 15 分钟": false when no snoozes are left */
     snooze: (): Promise<boolean> => ipcRenderer.invoke("life:snooze"),
     skipTonight: (skip: boolean): Promise<LifeStatus> => ipcRenderer.invoke("life:skip-tonight", skip),
@@ -161,7 +164,10 @@ const life = {
     /** Tests (fake chat only): what her next outing "finds", and her thoughts on it */
     testOuting: (script: { browse?: unknown[]; json?: unknown[] }): Promise<boolean> => ipcRenderer.invoke("life:test-outing", script),
     /** Tests (fake Mac only): what her hands were asked to do; a patch sets up the fake Spotify first */
-    testHands: (patch?: Record<string, unknown>): Promise<{ calls: string[]; spotify: unknown; systemVolume: number } | null> => ipcRenderer.invoke("life:test-hands", patch)
+    testHands: (patch?: Record<string, unknown>): Promise<{ calls: string[]; spotify: unknown; systemVolume: number } | null> => ipcRenderer.invoke("life:test-hands", patch),
+    /** Tests: the fake mouse and screen of level 3, the card beside her, and the stop hotkey (`hotkey: true` presses it) */
+    testComputer: (patch?: Record<string, unknown>): Promise<{ calls: Record<string, unknown>[]; shots: number; consent: unknown; running: string | null; hotkey: string | null } | null> =>
+        ipcRenderer.invoke("life:test-computer", patch)
 };
 
 /** 「她能看到的」: what she may see of what you are doing on the Mac */
@@ -216,6 +222,18 @@ const viewing = {
     progress: (at: number): void => ipcRenderer.send("viewing:progress", at),
     done: (): void => ipcRenderer.send("viewing:done"),
     error: (message: string): void => ipcRenderer.send("viewing:error", message)
+};
+
+/** The small window beside her for level 3: 允许 / 不要 when she asks, the 停 button while she works */
+export type { ConsentState };
+const consent = {
+    onState: (cb: (s: ConsentState) => void): void => {
+        ipcRenderer.on("consent:state", (_e, s: ConsentState) => cb(s));
+    },
+    answer: (yes: boolean): void => ipcRenderer.send("consent:answer", yes),
+    stop: (): void => ipcRenderer.send("consent:stop"),
+    /** How tall the card is, so the window fits it (the rest would catch clicks meant for what is behind) */
+    size: (height: number): void => ipcRenderer.send("consent:size", height)
 };
 
 /** A pose / motion file for the workshop: the file's bytes and the workshop's own .json beside it */
@@ -527,6 +545,7 @@ const api = {
     life,
     sense,
     viewing,
+    consent,
     home,
     workshop,
 

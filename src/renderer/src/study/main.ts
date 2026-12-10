@@ -23,6 +23,8 @@ import {
     type DeskActivity,
     IDLE_CLOCK,
     isBedActivity,
+    isStandingSpot,
+    isWashActivity,
     lengthText,
     pickActivity,
     type RoomActivity,
@@ -33,6 +35,7 @@ import {
     type StudyClock,
     studyPlaceText,
     type StudyPrefs,
+    type StudyAnchor,
     type StudyView,
     toHerSpace,
     type V3,
@@ -62,6 +65,10 @@ import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setu
 import { addRestingFurniture } from "./furniture";
 import { isMirror, setupMirrors } from "./mirror";
 import { createSoundscape } from "./sounds";
+import { createStandPoser, type StandPoser } from "./stand";
+import { createSteamLayer, HIDDEN_LAYER, isFrosted, setupFrosted } from "./steam";
+import { attachWashProps, washActivities, type WashPlaces } from "./wash";
+import { createWaterSounds } from "./water";
 import { makeWheel } from "./wheel";
 
 declare global {
@@ -136,11 +143,22 @@ async function boot(): Promise<void> {
     // a bedroom late at night: she is in bed already (awake, waiting up for you), else at her desk
     const hour0 = new Date().getHours();
     const startInBed = scene.kind === "bedroom" && !mini && !!anchorOf(scene, "bed") && (hour0 >= 22 || hour0 < 6);
-    /** A point of her at a spot, for choosing the view: her chest at her desk, her head on the pillow */
+    // a washroom has no seat: she stands at its basin (the mark where she stands takes the seat's place)
+    const washroom = scene.kind === "washroom" && !!anchorOf(scene, "sink");
+    const homeAnchor: StudyAnchor = washroom ? anchorOf(scene, "sink")! : anchorOf(scene, "seat")!;
+    const startSpot: Spot = startInBed ? "bed" : washroom ? "sink" : "desk";
+    /** Rooms whose views each show one part of them: the view cuts to where she is */
+    const cutsToHer = scene.kind === "bedroom" || washroom;
+    /** A point of her at a spot, for choosing the view: her chest at her desk or on her feet, her head on the pillow */
     const spotPoint = (at: Spot): V3 => {
         const a = at === "bed" ? (anchorOf(scene, "pillow") ?? anchorOf(scene, "bed")) : null;
         if (a) return anchorPose(a).pos;
-        const seatAt = anchorPose(anchorOf(scene, "seat")!).pos;
+        const standing = at === "shower" ? anchorOf(scene, "shower") : at === "sink" ? anchorOf(scene, "sink") : null;
+        if (standing) {
+            const p = anchorPose(standing).pos;
+            return [p[0], p[1] + 1.25 * U, p[2]];
+        }
+        const seatAt = anchorPose(homeAnchor).pos;
         return [seatAt[0], seatAt[1] + 0.4 * U, seatAt[2]];
     };
     /** Where she is and a few points round her body there, for choosing a view that shows all of her */
@@ -150,26 +168,38 @@ async function boot(): Promise<void> {
             const hips = anchorOf(scene, "bed");
             return hips ? [p, anchorPose(hips).pos] : [p];
         }
+        if (isStandingSpot(at)) {
+            // on her feet: her chest, her head, her knees, her sides
+            const r = 0.25 * U;
+            return [p, [p[0], p[1] + 0.3 * U, p[2]], [p[0], p[1] - 0.8 * U, p[2]], [p[0] + r, p[1], p[2]], [p[0] - r, p[1], p[2]]];
+        }
         // sitting: her head (a close view over her shoulder shows her from there up), her sides at its height
         const h: V3 = [p[0], p[1] + 0.25 * U, p[2]];
         const r = 0.3 * U;
         return [h, [h[0] + r, h[1], h[2]], [h[0] - r, h[1], h[2]], [h[0], h[1], h[2] + r], [h[0], h[1], h[2] - r]];
     };
     const preferred = scene.views.find((v) => v.id === prefs.view) ?? scene.views[0]!;
-    // a bedroom's views each show one part of it: the one that shows where she is
-    let view: StudyView = scene.kind === "bedroom" ? (viewFor(scene.views, spotBody(startInBed ? "bed" : "desk"), preferred) ?? preferred) : preferred;
+    // a bedroom's (a washroom's) views each show one part of it: the one that shows where she is
+    let view: StudyView = cutsToHer ? (viewFor(scene.views, spotBody(startSpot), preferred) ?? preferred) : preferred;
     let variant = variantFor(scene.variants, hour0);
     const plateFor = (v: StudyView): string | null => (v.plates.find((p) => p.variant === variant?.id) ?? v.plates[0])?.file ?? null;
+    // a washroom's steamed-up picture of the same hour (laid over the plain one as steamy as the room is after a shower)
+    const steamyFor = (v: StudyView): string | null => {
+        const s = variantFor(scene.variants, new Date().getHours(), false, true);
+        return s?.steam ? (v.plates.find((p) => p.variant === s.id)?.file ?? null) : null;
+    };
     const backdrop = createBackdrop(stage.scene, state.dir);
+    const steamLayer = washroom && scene.variants.some((v) => v.steam) ? createSteamLayer(stage.scene, state.dir) : null;
     // the stand-ins read the room's share map at the picture's place, so they follow its fit too (once they exist)
     let fitTo: ((scale: [number, number], offset: [number, number]) => void) | null = null;
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
     // the corner window shows the part of the picture round her: from the floor under her seat to above her head
-    const seatPos = anchorPose(anchorOf(scene, "seat")!).pos;
+    const seatPos = anchorPose(homeAnchor).pos;
     const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => (mini ? cornerCrop(v, seatPos, scene.floor * U) : null);
     const fitView = (): void => {
         const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900, cropFor(view));
         backdrop.fit(fit.scale, fit.offset);
+        steamLayer?.fit(fit.scale, fit.offset);
         lastFit = fit;
         fitTo?.(fit.scale, fit.offset);
     };
@@ -182,6 +212,7 @@ async function boot(): Promise<void> {
         return message(`书房的画面读不了：<br />${first}<br />${String(err)}`);
     }
     fitView();
+    void steamLayer?.show(steamyFor(view));
     window.addEventListener("resize", () => window.setTimeout(fitView, 0));
 
     const join = (file: string): string => state.dir.replace(/[\\/]+$/, "") + "/" + file;
@@ -193,9 +224,11 @@ async function boot(): Promise<void> {
             console.warn("[书房] 替身读不了：", err);
         }
     }
-    // a mirror's glass is not a stand-in: her reflection is drawn in it (once she is there)
+    // a mirror's glass is not a stand-in: her reflection is drawn in it (once she is there); nor is the shower's
+    // frosted glass: the blur of her behind it is drawn on it
     const mirrorMeshes = proxyMeshes.filter(isMirror);
-    const proxies = setupProxies(stage.scene, proxyMeshes.filter((m) => !isMirror(m)), prefs.shadow);
+    const frostedMeshes = proxyMeshes.filter((m) => isFrosted(m) && !isMirror(m));
+    const proxies = setupProxies(stage.scene, proxyMeshes.filter((m) => !isMirror(m) && !isFrosted(m)), prefs.shadow);
     fitTo = (scale, offset) => proxies.setFit(scale, offset);
     fitTo(lastFit.scale, lastFit.offset);
 
@@ -264,10 +297,12 @@ async function boot(): Promise<void> {
     const flowerMeshes = flowers ? flowers.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0) : [];
     if (flowers && "getTotalVertices" in flowers && (flowers as AbstractMesh).getTotalVertices() > 0) flowerMeshes.push(flowers as AbstractMesh);
     const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => [...herMeshes, ...propList.flatMap((p) => p.meshes), ...flowerMeshes], camera);
+    // the shower's frosted glass: her picture, blurred past knowing, laid over it while she is behind it
+    const frosted = frostedMeshes.length ? setupFrosted(stage.scene, frostedMeshes, () => herMeshes, camera) : null;
+    if (frosted) window.addEventListener("resize", () => window.setTimeout(() => frosted.resize(), 50));
 
     // where she sits, and where things are from her seat
-    const seatAnchor = anchorOf(scene, "seat")!;
-    const seat = anchorPose(seatAnchor);
+    const seat = anchorPose(homeAnchor);
     const floorY = scene.floor * U;
     const seatOrigin: V3 = [seat.pos[0], floorY, seat.pos[2]];
     const fromSeat = (p: V3): Vector3 => new Vector3(...toHerSpace(seatOrigin, seat.yaw, p));
@@ -276,8 +311,8 @@ async function boot(): Promise<void> {
     const seatY = seat.pos[1] - floorY;
     // without a 书桌 mark: a desk about 30 cm above the seat, 60 cm in front
     const deskSpot = deskAnchor ? fromSeat(anchorPose(deskAnchor).pos) : new Vector3(0, seatY + 3.6, -7.5);
-    // a room without a pen gets a plain one beside her page
-    if (!propList.some((p) => p.name === "pen")) {
+    // a room without a pen gets a plain one beside her page (a washroom has no desk)
+    if (!washroom && !propList.some((p) => p.name === "pen")) {
         const local = deskSpot.add(new Vector3(-2.4, 0, 1.2));
         const t = seat.yaw * (Math.PI / 180);
         const world = new Vector3(seatOrigin[0] + local.x * Math.cos(t) + local.z * Math.sin(t), floorY + local.y, seatOrigin[2] - local.x * Math.sin(t) + local.z * Math.cos(t));
@@ -286,7 +321,7 @@ async function boot(): Promise<void> {
         propList.push(prepareProp("pen", [pen], true));
     }
     // in bed her desk's things stay on the desk (a cup in her hand when she went to bed goes back)
-    const props = attachProps(stage, () => (spot === "bed" ? null : poser), propList);
+    const props = attachProps(stage, () => (spot === "desk" ? poser : null), propList);
     const propAt = props.herSpace(seatOrigin, seat.yaw);
     const shapes = props.shapes(seat.yaw);
     const places: DeskPlaces = {
@@ -323,6 +358,65 @@ async function boot(): Promise<void> {
         }
         return { pos: new Vector3(a.pos[0], a.pos[1], a.pos[2]).add(dir.scale(along)), yaw: t };
     })();
+    // a washroom: where she stands at the basin and under the shower, each a space of its own (the floor under her
+    // feet, facing the way its mark faces), and what is round her there
+    const standSpot = (a: StudyAnchor | null): { origin: V3; yaw: number } | null => {
+        if (!a) return null;
+        const p = anchorPose(a);
+        return { origin: [p.pos[0], floorY, p.pos[2]], yaw: p.yaw };
+    };
+    const sinkSpot = washroom ? standSpot(homeAnchor) : null;
+    const showerSpot = washroom ? standSpot(anchorOf(scene, "shower")) : null;
+    const fromSpot = (sp: { origin: V3; yaw: number }, p: V3): Vector3 => new Vector3(...toHerSpace(sp.origin, sp.yaw, p));
+    /** A point of a spot's space in the room (the other way from `fromSpot`) */
+    const toRoom = (sp: { origin: V3; yaw: number }, v: Vector3): Vector3 => {
+        const t = sp.yaw * (Math.PI / 180);
+        return new Vector3(sp.origin[0] + v.x * Math.cos(t) + v.z * Math.sin(t), sp.origin[1] + v.y, sp.origin[2] - v.x * Math.sin(t) + v.z * Math.cos(t));
+    };
+    /** A mark by any of its names (the washroom's small ones: the tap, its handle, the shower's mixer, her hand cream) */
+    const markAt = (...names: string[]): V3 | null => {
+        for (const n of names) {
+            const a = scene.anchors[n];
+            if (a) return anchorPose(a).pos;
+        }
+        return null;
+    };
+    const brushProp = propList.find((p) => p.name === "brush") ?? null;
+    let washPlaces: WashPlaces | null = null;
+    const stand: StandPoser | null = sinkSpot
+        ? createStandPoser(stage, (kit) => {
+              const sp = sinkSpot;
+              const at = (p: V3 | null): Vector3 | null => (p ? fromSpot(sp, p) : null);
+              const basin = at(markAt("水池", "basin")) ?? new Vector3(0, 0.84 * U, -0.45 * U);
+              const mirrorAt = mirrorMeshes.length ? fromSpot(sp, centreOf(mirrorMeshes[0]!)) : null;
+              // the way the mirror faces (toward her): its thinnest way, level
+              let mirrorNormal = new Vector3(0, 0, 1);
+              if (mirrorMeshes.length) {
+                  const m = mirrorMeshes[0]!;
+                  m.computeWorldMatrix(true);
+                  const e = m.getBoundingInfo().boundingBox.extendSizeWorld;
+                  const c = centreOf(m);
+                  const n: V3 = e.x < e.z ? [Math.sign(sp.origin[0] - c[0]) || 1, 0, 0] : [0, 0, Math.sign(sp.origin[2] - c[2]) || 1];
+                  mirrorNormal = new Vector3(...toHerSpace([0, 0, 0], sp.yaw, n)).normalize();
+              }
+              const places: WashPlaces = {
+                  basin,
+                  spout: at(markAt("水龙头", "tap", "spout")) ?? basin.add(new Vector3(0, 0.18 * U, -0.16 * U)),
+                  valve: at(markAt("把手", "valve")) ?? basin.add(new Vector3(-0.14 * U, 0.1 * U, -0.2 * U)),
+                  mirror: mirrorAt,
+                  mirrorNormal,
+                  brush: brushProp ? fromSpot(sp, [brushProp.pivot.x, brushProp.pivot.y, brushProp.pivot.z]) : null,
+                  brushLength: brushProp?.length ?? 0,
+                  cream: at(markAt("护手霜", "cream")),
+                  showerHead: showerSpot ? ((p) => (p ? fromSpot(showerSpot, p) : null))(markAt("花洒", "showerhead")) : null,
+                  showerValve: showerSpot ? ((p) => (p ? fromSpot(showerSpot, p) : null))(markAt("淋浴开关", "shower valve")) : null
+              };
+              washPlaces = places;
+              return washActivities(kit, places);
+          })
+        : null;
+    // her toothbrush in her hand (it lies by the basin otherwise)
+    const washProps = stand ? attachWashProps(stage, () => (spot === "sink" ? stand : null), brushProp) : null;
     let spot: Spot = "desk";
     const onBack = Quaternion.RotationAxis(Vector3.Right(), Math.PI / 2);
     /** In bed: on her back, turned onto her side as far as her pose says (round the length of her body) */
@@ -332,9 +426,35 @@ async function boot(): Promise<void> {
         lieNode.position.set(0, bed.above(roll), 0);
         lieNode.rotationQuaternion = onBack.multiply(Quaternion.RotationAxis(Vector3.Up(), roll));
     };
-    /** Puts her at her desk (sitting) or on her bed (on her back or a side, turned round her hips) */
+    /** On her feet at the basin or in the shower: where she has stepped to and which way she has turned there */
+    const placeStanding = (): void => {
+        const sp = spot === "shower" ? showerSpot : sinkSpot;
+        if (!sp || !stand) return;
+        body.position.copyFrom(toRoom(sp, stand.pose.step));
+        body.rotation.y = sp.yaw * (Math.PI / 180) + stand.pose.turn;
+    };
+    /**
+     * Behind the shower's glass: nothing of her is drawn in the room or the mirror, nor her shadow; the glass shows
+     * a blur of her (steam.ts draws her for it, out of the camera's sight)
+     */
+    let hidden = false;
+    const behindGlass = (on: boolean): void => {
+        if (on === hidden) return;
+        hidden = on;
+        for (const m of herMeshes) m.layerMask = on ? HIDDEN_LAYER : 0x0fffffff;
+        mirrors.setHer(!on);
+    };
+    /** Puts her at her desk (sitting), on her bed (on her back or a side, turned round her hips), or on her feet */
     const placeAt = (to: Spot): void => {
-        if (to === "bed" && bedPlace && bed) {
+        if (isStandingSpot(to) && stand && (to === "sink" ? sinkSpot : showerSpot)) {
+            spot = to;
+            lieNode.position.set(0, 0, 0);
+            lieNode.rotationQuaternion = Quaternion.Identity();
+            offset.position.set(0, 0, 0);
+            placeStanding();
+            behindGlass(to === "shower");
+        } else if (to === "bed" && bedPlace && bed) {
+            behindGlass(false);
             spot = "bed";
             body.position.copyFrom(bedPlace.pos);
             body.rotation.y = bedPlace.yaw;
@@ -342,6 +462,7 @@ async function boot(): Promise<void> {
             shoes?.off(true);
             offset.position.set(0, -bed.hipY, 0);
         } else {
+            behindGlass(false);
             spot = "desk";
             const t = seat.yaw * (Math.PI / 180);
             const sh = poser.shift;
@@ -354,7 +475,7 @@ async function boot(): Promise<void> {
         }
         body.computeWorldMatrix(true);
     };
-    placeAt(startInBed ? "bed" : "desk");
+    placeAt(startSpot);
     propList = [...props.props.values()];
 
     // ---------- talking and looking at you ----------
@@ -365,13 +486,32 @@ async function boot(): Promise<void> {
     const behavior = attachBehavior(stage, {
         clock: () => herClock,
         armPose: armPoseFor(config, herModel),
-        // in bed her head turns to you in her own pose (bed.ts), not by looking at the camera
-        lookAt: () => (attention > 0.35 && spot === "desk" ? camera.position : null),
-        poseLayer: (ctx) => (spot === "bed" && bed ? bed.apply(ctx) : poser.apply(ctx))
+        // in bed her head turns to you in her own pose (bed.ts), not by looking at the camera; behind the shower's
+        // glass she does not look out
+        lookAt: () => (attention <= 0.35 || spot === "bed" || spot === "shower" ? null : spot === "sink" ? sinkLook() : camera.position),
+        poseLayer: (ctx) => (spot === "bed" && bed ? bed.apply(ctx) : isStandingSpot(spot) && stand ? stand.apply(ctx) : poser.apply(ctx))
     });
+    /**
+     * At the basin, facing its mirror: you behind her, she meets your eyes in the mirror (looks at where you are in
+     * it); you beside her, she turns her head to you
+     */
+    function sinkLook(): Vector3 {
+        const cam = camera.position;
+        if (!sinkSpot || !mirrorMeshes.length) return cam;
+        const t = body.rotation.y;
+        const ahead = new Vector3(-Math.sin(t), 0, -Math.cos(t));
+        const to = cam.subtract(body.position);
+        to.y = 0;
+        if (Vector3.Dot(to.normalize(), ahead) > -0.35) return cam;
+        const c = centreOf(mirrorMeshes[0]!);
+        const n = toRoom({ origin: [0, 0, 0], yaw: sinkSpot.yaw }, washPlaces?.mirrorNormal ?? new Vector3(0, 0, 1));
+        const d = Vector3.Dot(cam.subtract(new Vector3(...c)), n);
+        return cam.subtract(n.scale(2 * d));
+    }
 
     // ---------- light ----------
-    const lights = setupHerLights(stage.scene, stage, scene.lights, () => herMeshes);
+    // behind the shower's glass she casts no shadow on the room
+    const lights = setupHerLights(stage.scene, stage, scene.lights, () => (spot === "shower" ? [] : herMeshes));
     const chestBone = stage.model!.runtimeBones.find((b) => b.name === "上半身2") ?? stage.model!.runtimeBones.find((b) => b.name === "上半身") ?? null;
     const chest = (): Vector3 => {
         const v = new Vector3();
@@ -405,24 +545,56 @@ async function boot(): Promise<void> {
     /** Set up: the light and the sounds can follow what she does */
     let ready = false;
     let lastContext = "";
+    // a washroom: she may decide to have a shower when you suggest it (or come out of it), by its name
+    const washFurniture = washroom ? [...(showerSpot ? ["淋浴"] : []), "洗手台"] : null;
     const updateContext = (force = false): void => {
         const place = studyPlaceText(scene.name, doing, clock.mode, scene.kind);
         if (!force && place === lastContext) return;
         lastContext = place;
-        if (present || staying) api.chat.setContext({ place, furniture: null });
+        if (present || staying) api.chat.setContext({ place, furniture: washFurniture });
     };
-    /** In the corner window and while you study elsewhere she stays at her desk */
-    const canDo = (a: RoomActivity): boolean => (isBedActivity(a) ? !!bedPlace && !mini && !staying : poser.can(a as DeskActivity));
+    /** When she last went into the shower (performance.now()) */
+    let lastShower = -Infinity;
+    /** The room steamed up after her shower (0..1): the misted mirror can be wiped */
+    let steam = 0;
+    /** How much of the steamy picture is on screen */
+    const steamLevel = (): number => {
+        const t = Math.min(1, Math.max(0, steam));
+        return t * t * (3 - 2 * t);
+    };
+    /**
+     * In the corner window and while you study elsewhere she stays at her desk (in a washroom: at the basin). A
+     * shower now and then, not straight after another
+     */
+    const canDo = (a: RoomActivity): boolean => {
+        if (isBedActivity(a)) return !!bedPlace && !mini && !staying;
+        if (isWashActivity(a)) {
+            if (!stand) return false;
+            if (a === "shower") return !!showerSpot && !mini && !staying && performance.now() - lastShower > 40 * 60_000;
+            if (a === "wipe") return steam > 0.35 && mirrorMeshes.length > 0;
+            if (a === "brush") return !!brushProp;
+            if (a === "mirror") return mirrorMeshes.length > 0;
+            return true;
+        }
+        return !washroom && poser.can(a as DeskActivity);
+    };
     const begin = (a: RoomActivity, seconds: number): void => {
         doing = a;
         if (isBedActivity(a)) bed!.start(a, seconds);
-        else poser.start(a, seconds);
+        else if (isWashActivity(a)) {
+            stand!.start(a, seconds);
+            if (a === "shower") {
+                lastShower = performance.now();
+                // now and then she sings, once the water has run a while
+                singAt = Math.random() < 0.6 ? lastShower + (20 + Math.random() * 50) * 1000 : 0;
+            }
+        } else poser.start(a, seconds);
         api.home.studyActivity(a);
         recent.push(a);
         if (recent.length > 6) recent.shift();
         updateContext();
         if (ready) updateVariant(a === "sleep" ? 5000 : 2500);
-        if (api.debug) console.info(`[书房] ${activityInfo(a, scene.kind).label}，${Math.round(isBedActivity(a) ? bed!.length : poser.length)} 秒`);
+        if (api.debug) console.info(`[书房] ${activityInfo(a, scene.kind).label}，${Math.round(isBedActivity(a) ? bed!.length : isWashActivity(a) ? stand!.length : poser.length)} 秒`);
     };
     // moving between her desk and her bed: the room goes dark, the view cuts to where she is now, her hair and
     // clothes start again from there (no walking across the room)
@@ -439,13 +611,16 @@ async function boot(): Promise<void> {
             () => {
                 placeAt(to);
                 // the view that shows her there, then what she does there (the light may change with it: at once)
-                view = (scene.kind === "bedroom" ? viewFor(scene.views, spotBody(spot), view) : null) ?? view;
+                view = (cutsToHer ? viewFor(scene.views, spotBody(spot), view) : null) ?? view;
                 cutting = true;
                 then();
                 cutting = false;
                 if (spot === "bed") {
                     bed!.update(0);
                     layDown();
+                } else if (isStandingSpot(spot) && stand) {
+                    stand.update(0);
+                    placeStanding();
                 } else poser.update(0);
                 physicsReset = 2;
                 void showView(view, 0);
@@ -472,9 +647,14 @@ async function boot(): Promise<void> {
         startActivity(pickActivity<RoomActivity>(new Date().getHours(), clock.mode, recent, canDo, Math.random, scene.kind));
     };
     if (startInBed && bedPlace) begin("lie", 60 + Math.random() * 60);
+    else if (washroom && stand) begin(mirrorMeshes.length ? "tidy" : "wash", 18 + Math.random() * 10);
     else begin("write", 40 + Math.random() * 60);
     poser.update(0);
     bed?.update(0);
+    if (stand) {
+        stand.update(0);
+        placeStanding();
+    }
 
     // ---------- talking ----------
     const voice = new VoicePlayer();
@@ -521,7 +701,7 @@ async function boot(): Promise<void> {
         sayPart: (text, hold) => chatUi.sayPart(text, hold),
         talking: () => !present || mini || chatUi.talking(),
         // writing a score, reading, or your focus time: 「她正忙」
-        busy: () => clock.mode === "focus" || (spot === "desk" && (poser.activity === "write" || poser.activity === "read")),
+        busy: () => clock.mode === "focus" || spot === "shower" || (spot === "desk" && (poser.activity === "write" || poser.activity === "read")),
         face: (e) => behavior.setEmotion(e),
         rest: () => behavior.setEmotion("平静"),
         action: (a) => actor.doAction(a),
@@ -565,6 +745,14 @@ async function boot(): Promise<void> {
             wake(false);
         }
         if (e.type === "start" || e.type === "sentence" || e.type === "user") lookAtYou(4000);
+        // a washroom: she said she will have a shower (her own choice, when you suggested it), or come out of it
+        if (e.type === "sentence" && e.goTo && washroom && stand && !mini) {
+            if (e.goTo === "淋浴" && spot !== "shower" && showerSpot && !staying && performance.now() - lastShower > 10 * 60_000) {
+                window.setTimeout(() => {
+                    if (spot !== "shower" && !moving) startActivity("shower");
+                }, 2500);
+            } else if (e.goTo === "洗手台" && spot === "shower") stand.wrapUp();
+        }
     });
 
     // in the corner window she answers out loud only what you said to her there (its input bar, its mic, the shortcut)
@@ -586,6 +774,12 @@ async function boot(): Promise<void> {
     sound.setVariant(variant, 0);
     sound.setMusic(mini ? [] : state.music);
     sound.setParts(mini ? { room: false, her: true } : { room: true, her: true }, 2500);
+    // a washroom's water (made as it plays) and her songs in the shower
+    const water = washroom ? createWaterSounds(soundLevels) : null;
+    water?.setSongs(mini ? [] : state.songs);
+    water?.setOn(!mini);
+    /** When she starts singing in the shower (performance.now()), or 0 */
+    let singAt = 0;
     // the clock strikes the hour, as many strokes as the hour (from the room you are in or studying in)
     let hourStruck = new Date().getHours();
     window.setInterval(() => {
@@ -598,15 +792,41 @@ async function boot(): Promise<void> {
     // ---------- clicking her ----------
     const herSet = new Set<AbstractMesh>(herMeshes);
     const touchBody = TouchBody.of(stage.model);
+    // a washroom's misted mirror: drag over it to wipe the mist off (the room steamy after her shower)
+    let wiping = false;
+    const wipeAt = (e: PointerEvent): boolean => {
+        if (!washroom || steamLevel() < 0.15) return false;
+        const r = canvas.getBoundingClientRect();
+        const k = engine.getRenderWidth() / Math.max(1, r.width);
+        const at = mirrors.glassAt((e.clientX - r.left) * k, (e.clientY - r.top) * k);
+        if (!at) return false;
+        mirrors.stroke(at, 0.75 * (stand?.kit.s ?? 1));
+        return true;
+    };
+    canvas.addEventListener("pointermove", (e) => {
+        if (wiping && !wipeAt(e)) mirrors.stroke(null, 0);
+    });
+    const endWipe = (): void => {
+        if (!wiping) return;
+        wiping = false;
+        mirrors.stroke(null, 0);
+    };
+    canvas.addEventListener("pointerup", endWipe);
+    canvas.addEventListener("pointerleave", endWipe);
     canvas.addEventListener("pointerdown", (e) => {
         if (mini) return;
         noteInput();
+        // behind the shower's glass there is nothing of her to touch
+        if (spot === "shower") return;
         const r = canvas.getBoundingClientRect();
         const k = engine.getRenderWidth() / Math.max(1, r.width);
         // her, or the cup or book in her hands
         const inHand = heldProp();
         const hit = stage.scene.pick((e.clientX - r.left) * k, (e.clientY - r.top) * k, (m) => herSet.has(m) || (!!inHand && inHand.meshes.includes(m)));
-        if (!hit?.hit) return;
+        if (!hit?.hit) {
+            wiping = wipeAt(e);
+            return;
+        }
         if (doing === "sleep") return wake(true);
         if (spot === "bed") {
             behavior.poke();
@@ -619,8 +839,8 @@ async function boot(): Promise<void> {
     });
     /** The cup (having tea) or the book (reading) she is holding now */
     function heldProp(): { item: HeldItem; meshes: AbstractMesh[] } | null {
-        // in bed her things are back on the table
-        const name = spot === "bed" ? null : poser.activity === "tea" ? "cup" : poser.activity === "read" ? "book" : null;
+        // in bed her things are back on the table (and a washroom has none of them)
+        const name = spot !== "desk" ? null : poser.activity === "tea" ? "cup" : poser.activity === "read" ? "book" : null;
         const prop = name ? propList.find((p) => p.name === name) : undefined;
         return prop && name ? { item: name, meshes: prop.meshes } : null;
     }
@@ -749,6 +969,7 @@ async function boot(): Promise<void> {
     const showView = async (v: StudyView, ms = 1800): Promise<void> => {
         view = v;
         const file = plateFor(v);
+        void steamLayer?.show(steamyFor(v));
         if (file) await backdrop.show(file, ms);
         fitView();
         relight();
@@ -964,6 +1185,7 @@ async function boot(): Promise<void> {
     const saveSound = async (patch: Partial<StudySoundLevels>): Promise<void> => {
         soundLevels = { ...soundLevels, ...patch };
         sound.setLevels(soundLevels);
+        water?.setLevels(soundLevels);
         home = await api.home.setSettings({ studySounds: soundLevels });
     };
     const setMix = (key: string, v: number | null): void => {
@@ -1108,6 +1330,29 @@ async function boot(): Promise<void> {
     sound.onPiece(nowPlaying);
     nowPlaying(sound.piece);
     $("music-skip").addEventListener("click", () => sound.skip());
+    // her songbook (a washroom): she sings one of them in the shower now and then
+    $("mix-songs").hidden = !washroom || mini;
+    const songStatus = (folder: string | null, count: number): void => {
+        const status = $("set-song-status");
+        status.textContent = folder ? (count ? `「${folderName(folder)}」里 ${count} 首` : "这个文件夹里没有歌。") : "还没选她的歌本。";
+        status.title = folder ?? "";
+    };
+    songStatus(home.songFolder, state.songs.length);
+    $("set-song-folder").addEventListener("click", async () => {
+        const folder = await api.home.pick("song-folder");
+        if (!folder) return;
+        const fresh = await api.home.getStudy();
+        home = fresh?.config.home ?? home;
+        const files = fresh?.songs ?? [];
+        songStatus(folder, files.length);
+        water?.setSongs(files);
+    });
+    $("sing-now").addEventListener("click", () => {
+        if (spot !== "shower") return toast("她在淋浴的时候才唱");
+        if (water?.song) return toast(`在唱「${water.song}」`);
+        const file = water?.sing();
+        toast(file ? `「${audioName(file)}」` : "歌本里还没有歌");
+    });
     $("set-music-folder").addEventListener("click", async () => {
         const folder = await api.home.pick("study-music-folder");
         if (!folder) return;
@@ -1167,6 +1412,7 @@ async function boot(): Promise<void> {
         toggleMixer(false);
         react({ kind: "leave" });
         sound.setParts({ room: false, her: false }, 1400);
+        water?.setOn(false);
         window.setTimeout(() => {
             fade.classList.add("on");
             api.chat.setContext(null);
@@ -1190,12 +1436,13 @@ async function boot(): Promise<void> {
     api.home.onPause((info) => {
         present = false;
         staying = info.staying;
+        water?.setOn(false);
         backdrop.setPlaying(false);
         // studying while you are away: the room's sounds and your music go on (her own are in the corner window)
         sound.setParts({ room: staying, her: false }, staying ? 800 : 1500);
         if (staying) {
             // studying together while you are away: she gets on with her own work at her desk
-            const work = (["write", "read"] as const).filter((a) => poser.can(a));
+            const work = (["write", "read"] as const).filter((a) => canDo(a));
             if (work.length && !(work as readonly RoomActivity[]).includes(doing)) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 300);
             updateContext(true);
         } else api.chat.setContext(null);
@@ -1204,6 +1451,7 @@ async function boot(): Promise<void> {
         present = true;
         staying = false;
         leaving = false;
+        water?.setOn(true);
         sound.setParts({ room: true, her: true }, 1500);
         fade.classList.remove("on");
         backdrop.setPlaying(true);
@@ -1219,11 +1467,57 @@ async function boot(): Promise<void> {
     let timeScale = 1;
     let frameDt = 1 / 60;
     // what she holds follows her hands once her bones are posed this frame (the MMD runtime does that first)
-    stage.scene.onBeforeRenderObservable.add(() => props.update(frameDt));
+    stage.scene.onBeforeRenderObservable.add(() => {
+        props.update(frameDt);
+        washProps?.update(frameDt);
+    });
     // her contact shadow on the desk, the chair and the floor follows her body
     const capsules = herCapsules(stage.model!.runtimeBones, () => mesh.getWorldMatrix());
     const capsuleData = new Float32Array(MAX_CAPSULES * 8);
-    stage.scene.onBeforeRenderObservable.add(() => proxies.setCapsules(capsuleData, capsules.update(capsuleData)));
+    // (behind the shower's glass: none)
+    stage.scene.onBeforeRenderObservable.add(() => proxies.setCapsules(capsuleData, spot === "shower" ? 0 : capsules.update(capsuleData)));
+    // ---------- a washroom's water, steam and glass ----------
+    /** The shower's water on its glass (0..1), how wet the glass is */
+    let flow = 0;
+    let wet = 0;
+    /** Tests and pictures: the room held this steamy */
+    let steamHold: number | null = null;
+    let drawing = false;
+    const showerHeadAt = ((): Vector3 | null => {
+        const a = anchorOf(scene, "showerhead");
+        return a ? new Vector3(...anchorPose(a).pos) : null;
+    })();
+    const washFrame = (dt: number): void => {
+        if (!washroom) return;
+        const heard = stand && isStandingSpot(spot) ? stand.pose.sound : {};
+        const running = spot === "shower" ? (heard["shower"] ?? 0) : 0;
+        flow += (running - flow) * Math.min(1, dt * 2.5);
+        // the room steams up over a couple of minutes of hot water, and clears far more slowly
+        if (steamHold !== null) steam = steamHold;
+        else steam = running > 0.5 ? Math.min(1, steam + dt / 150) : Math.max(0, steam - dt / 420);
+        wet = flow > 0.3 ? Math.min(1, wet + dt / 40) : Math.max(0, wet - dt / 600);
+        const level = steamLevel();
+        steamLayer?.setLevel(level);
+        steamLayer?.keepOnTop();
+        // the mirror mists over with the room; a wiped patch mists again while it is steamy
+        mirrors.setFog(level, backdrop.texture, steam > 0.3 ? 0.02 : 0.004);
+        frosted?.update({ her: spot === "shower", water: flow, steam: level, wet, head: showerHeadAt, time: herClock / 1000 });
+        // her hand wiping the misted mirror, her fingertip drawing on it
+        if (spot === "sink" && stand && sinkSpot) {
+            const mk = stand.pose.marks;
+            const w = mk["wipe"];
+            if (w) mirrors.wipe(toRoom(sinkSpot, w), mk["wipeRadius"]?.x ?? 0.9 * stand.kit.s);
+            const d = mk["draw"];
+            if (d) mirrors.stroke(toRoom(sinkSpot, d), 0.14 * stand.kit.s);
+            else if (drawing) mirrors.stroke(null, 0);
+            drawing = !!d;
+        }
+        water?.hear(heard, voice.speaking);
+        if (singAt && performance.now() > singAt && spot === "shower" && flow > 0.6) {
+            singAt = 0;
+            water?.sing();
+        }
+    };
     let frozen = false;
     const frame = (dt: number): void => {
         const now = performance.now();
@@ -1241,13 +1535,19 @@ async function boot(): Promise<void> {
             bed.update(dt);
             layDown();
             if (bed.done && !moving) nextActivity();
+        } else if (isStandingSpot(spot) && stand) {
+            stand.attention = spot === "shower" ? 0 : attention;
+            stand.update(dt);
+            placeStanding();
+            if (stand.done && !moving) nextActivity();
         } else {
             poser.update(dt);
             if (poser.done && !moving) nextActivity();
         }
-        behavior.setEyesClosed((spot === "bed" && bed ? bed.pose.eyes : poser.pose.eyes) > 0.6);
+        behavior.setEyesClosed((spot === "bed" && bed ? bed.pose.eyes : isStandingSpot(spot) && stand ? stand.pose.eyes : poser.pose.eyes) > 0.6);
         sound.hear(spot === "desk" ? poser.pose.sound : QUIET, voice.speaking);
-        mirrors.update();
+        washFrame(dt);
+        mirrors.update(dt);
         stage.scene.render();
         if (physicsReset > 0 && --physicsReset === 0) stage.model?.initializePhysics();
         placeBubble();
@@ -1318,7 +1618,7 @@ async function boot(): Promise<void> {
             if (document.body.classList.contains("talking") && performance.now() > talkUntil && !text.value && !chatUi.talking()) closeTalk();
         }, 3000);
         // she gets on with her own work at her desk
-        const work = (["write", "read"] as const).filter((a) => poser.can(a));
+        const work = (["write", "read"] as const).filter((a) => canDo(a));
         if (work.length) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 200 + Math.random() * 200);
     }
 
@@ -1351,6 +1651,17 @@ async function boot(): Promise<void> {
             mini,
             bed,
             mirrors,
+            // a washroom
+            stand,
+            frosted,
+            steamLayer,
+            water,
+            washPlaces: () => washPlaces,
+            steam: () => ({ steam, level: steamLevel(), flow, wet }),
+            /** Tests and pictures: hold the room this steamy (null: as her shower makes it) */
+            setSteam: (v: number | null) => {
+                steamHold = v;
+            },
             spot: () => spot,
             doing: () => doing,
             moving: () => moving,

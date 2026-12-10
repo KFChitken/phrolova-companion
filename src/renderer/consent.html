@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <title>弗洛洛想动手</title>
+    <style>
+      /* Beside her: her request to use the mouse and keyboard (允许 / 不要), then the 停 button while she works */
+      html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; user-select: none; }
+      body { font: 13px/1.45 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; color: #f6eee9; }
+      .card {
+        box-sizing: border-box; margin: 6px; padding: 10px 12px; border-radius: 12px;
+        background: rgba(42, 14, 28, 0.94); border: 1px solid rgba(255, 215, 168, 0.35);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+      }
+      .title { font-weight: 600; margin-bottom: 4px; }
+      .task { color: #ffd7a8; word-break: break-word; max-height: 3.9em; overflow: hidden; }
+      .note { color: #c9b6ad; font-size: 11.5px; margin-top: 4px; }
+      .row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
+      button {
+        font: inherit; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.25); padding: 4px 12px;
+        background: rgba(255, 255, 255, 0.08); color: inherit; cursor: pointer;
+      }
+      button.primary { background: #b8324a; border-color: #d4566c; }
+      button.stop { background: #8a1c2c; border-color: #c0394f; }
+      .grow { flex: 1; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <div class="card" id="ask" hidden>
+      <div class="title">弗洛洛想帮你动一下电脑</div>
+      <div class="task" id="ask-task"></div>
+      <div class="note">只做这一件事，用鼠标和键盘；做的时候随时可以让她停（<span id="ask-hotkey"></span>）。</div>
+      <div class="row">
+        <button class="primary" id="yes">允许</button>
+        <button id="no">不要</button>
+        <span class="grow"></span>
+        <span class="note" id="ask-left"></span>
+      </div>
+    </div>
+    <div class="card" id="work" hidden>
+      <div class="title">弗洛洛在帮你：<span class="task" id="work-task"></span></div>
+      <div class="note" id="work-step"></div>
+      <div class="row">
+        <button class="stop" id="stop">停手</button>
+        <span class="note" id="work-hotkey"></span>
+      </div>
+    </div>
+    <script type="module" src="./src/consent.ts"></script>
+  </body>
+</html>

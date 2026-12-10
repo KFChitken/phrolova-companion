@@ -264,7 +264,7 @@ export interface HistoryDay {
 }
 
 /** What a call was for, in the spending ledger (chat-usage.json) */
-export type SpendPurpose = "reply" | "proactive" | "judge" | "memory" | "outing" | "lookup" | "vision" | "video" | "avatar";
+export type SpendPurpose = "reply" | "proactive" | "judge" | "memory" | "outing" | "lookup" | "vision" | "video" | "computer" | "avatar";
 
 export const SPEND_PURPOSES: { id: SpendPurpose; label: string }[] = [
     { id: "reply", label: "回你的话" },
@@ -272,6 +272,7 @@ export const SPEND_PURPOSES: { id: SpendPurpose; label: string }[] = [
     { id: "judge", label: "想要不要开口" },
     { id: "vision", label: "看画面" },
     { id: "video", label: "看视频记笔记" },
+    { id: "computer", label: "用鼠标键盘帮你做事" },
     { id: "memory", label: "整理记忆" },
     { id: "outing", label: "出门上网" },
     { id: "lookup", label: "去查东西" },

@@ -326,7 +326,10 @@ export type LifeCommand =
     /** Videos and sounds in your browser's pages (「网页视频=暂停」「网页视频=继续」) */
     | { kind: "web_media"; op: "pause" | "resume" }
     /** Close the tab in front (「关标签」) or the tabs whose title or address has these words (「关标签=B站」) */
-    | { kind: "close_tab"; match: string | null };
+    | { kind: "close_tab"; match: string | null }
+    /** Level 3: one task with the mouse and keyboard. 「动手=…」 when you asked for it; 「想动手=…」 (`ask`) when it
+     *  is her idea, so you are asked first */
+    | { kind: "computer"; task: string; ask: boolean };
 
 export type PlayerOp = "pause" | "resume" | "next" | "previous" | "shuffle_on" | "shuffle_off" | "repeat_on" | "repeat_off";
 
