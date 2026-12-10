@@ -373,6 +373,21 @@
         </div>
         <div class="msgline" id="vp-msg"></div>
 
+        <div class="section-title">叫她的名字（常开耳朵）</div>
+        <div class="group">
+          <div class="row">
+            <div class="label">叫「弗洛洛」就能跟她说话<span class="note">打开后麦克风一直开着（屏幕右上角的橙色小点会一直亮）。这台 Mac 上一个很小的模型只听有没有人叫「弗洛洛」，听到了才把后面那句话听写给她，而且只有听起来像你（声纹）的那句才给她；别人的话、视频里的声音都不会给她，也不会照着去动电脑。其余的声音听过就丢，不录、不存、不上传。她说话、你开会或和她视频通话、锁屏时不听。第一次打开要下载约 33 MB 的模型。默认关。</span></div>
+            <label class="switch"><input type="checkbox" id="ears" /><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label">多容易叫醒<span class="note">灵敏一点隔得远也听得到，但更容易被像「弗洛洛」的话误叫醒；被误叫醒也只是她听一听，不是你的声音她不会理</span></div>
+            <select class="field" id="ears-sensitivity"></select>
+          </div>
+          <div class="row">
+            <div class="label stat" id="ears-status"></div>
+          </div>
+        </div>
+
         <div class="section-title">花费</div>
         <div class="group">
           <div class="row">

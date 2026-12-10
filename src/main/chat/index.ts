@@ -98,6 +98,8 @@ export interface ChatFeature {
     logEvent: (text: string, together?: TogetherKind, ended?: boolean) => void;
     /** How you usually sound, as far as she has learnt it (for the settings), and forgetting it */
     hearing: { status: () => HearingStatus; forget: () => void };
+    /** She is answering (or speaking first) right now */
+    busy: () => boolean;
     /**
      * Tests (PHROLOVA_FAKE_CHAT=1 only): what she answers next, the requests the fake model got, and what the
      * fake deciding model says next about speaking first (with none scripted she wants to speak)
@@ -504,6 +506,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         life,
         logEvent,
         hearing: { status: () => hearing.status("mac"), forget: () => hearing.forget() },
+        busy: () => core.busy(),
         test: {
             script: (replies) => void fakeProvider?.replies.splice(0, fakeProvider.replies.length, ...replies),
             requests: () => fakeProvider?.requests ?? [],

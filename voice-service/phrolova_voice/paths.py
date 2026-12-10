@@ -52,6 +52,10 @@ class Layout:
         return self.root / "models" / "voiceprint" / "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
 
     @property
+    def wake_models(self) -> Path:
+        return self.root / "models" / "wake"
+
+    @property
     def emotion_models(self) -> Path:
         return self.root / "models" / "emotion2vec"
 

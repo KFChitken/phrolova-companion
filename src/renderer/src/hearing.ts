@@ -1,7 +1,9 @@
 // 「她听你的声音」 on the chat settings page: hearing how you sound, the emotion model, and recording your
 // voiceprint (you read a few sentences; only the voiceprint numbers are kept, encrypted, by the main process).
+// Also 「叫她的名字」 (常开耳朵), which needs the voiceprint.
 import { toPcm16 } from "../../shared/listen";
-import { ENROL_LINES, HEAR_NEED_DAYS, HEAR_NEED_SAMPLES, NEED_CLIPS, type VoiceStatus } from "../../shared/voice";
+import { ENROL_LINES, HEAR_NEED_DAYS, HEAR_NEED_SAMPLES, NEED_CLIPS, type VoiceStatus, WAKE_SENSITIVITIES, type WakeSensitivity } from "../../shared/voice";
+import type { EarsStatus } from "../../shared/wake";
 import { Listener } from "./voice/listen";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -20,6 +22,26 @@ const WHY: Record<string, string> = {
 function day(iso: string): string {
     const d = new Date(iso);
     return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+/** 「常开耳朵」 right now, in words */
+export function earsNote(e: EarsStatus | undefined): string {
+    switch (e?.state ?? "off") {
+        case "off":
+            return "关着";
+        case "blocked":
+            return `还不能听：${e?.why ?? ""}`;
+        case "preparing":
+            return "正在准备（第一次要下载约 33 MB 的模型）……";
+        case "listening":
+            return "在听：叫「弗洛洛」就行";
+        case "paused":
+            return `暂时不听：${e?.why ?? ""}`;
+        case "hearing":
+            return "听到你叫她了，正在听你说……";
+        case "error":
+            return `出错了（${(e?.why ?? "").slice(0, 120)}），可以关掉再打开试试`;
+    }
 }
 
 function emotionNote(s: VoiceStatus): string {
@@ -86,6 +108,7 @@ export function setupHearing(): void {
         start.disabled = enrolling || !listening || s.speaker !== "ready";
         clear.style.display = vp ? "" : "none";
         clear.disabled = enrolling;
+        renderEars(s);
     }
 
     hearTone.addEventListener("change", () => void voice.setSettings({ hearTone: hearTone.checked }).then(render));
@@ -107,6 +130,16 @@ export function setupHearing(): void {
 
     async function enrol(): Promise<void> {
         enrolling = true;
+        // one of the sentences he reads calls her by name: 「常开耳朵」 must not take it as talking to her
+        voice.listening(true);
+        try {
+            await enrolSentences();
+        } finally {
+            voice.listening(false);
+        }
+    }
+
+    async function enrolSentences(): Promise<void> {
         panel.hidden = false;
         say("");
         if (status) render(status);
@@ -175,6 +208,21 @@ export function setupHearing(): void {
         enrolling = false;
         listener.cancel();
     });
+
+    // 叫她的名字
+    const ears = $<HTMLInputElement>("ears");
+    const sensitivity = $<HTMLSelectElement>("ears-sensitivity");
+    for (const o of WAKE_SENSITIVITIES) sensitivity.add(new Option(o.label, o.value));
+    function renderEars(s: VoiceStatus): void {
+        ears.checked = s.settings.ears;
+        // it needs his voiceprint: without one it can't tell him from a video saying her name
+        ears.disabled = !s.voiceprint && !s.settings.ears;
+        sensitivity.value = s.settings.earsSensitivity;
+        sensitivity.disabled = !s.settings.ears;
+        $("ears-status").textContent = s.voiceprint || s.settings.ears ? earsNote(s.ears) : "先在上面「认得你的声音」录好声纹，才能打开";
+    }
+    ears.addEventListener("change", () => void voice.setSettings({ ears: ears.checked }).then(render));
+    sensitivity.addEventListener("change", () => void voice.setSettings({ earsSensitivity: sensitivity.value as WakeSensitivity }).then(render));
 
     voice.onStatus(render);
     void voice.getStatus().then(render);

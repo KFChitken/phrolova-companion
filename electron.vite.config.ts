@@ -35,7 +35,8 @@ export default defineConfig({
                     workshop: page("workshop"),
                     phonelink: page("phonelink"),
                     call: page("call"),
-                    watch: page("watch")
+                    watch: page("watch"),
+                    wake: page("wake")
                 }
             }
         }

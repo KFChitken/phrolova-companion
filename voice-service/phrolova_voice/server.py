@@ -16,6 +16,9 @@ the app generated when it started this process.
     POST /stt/warm        someone started talking: load the recogniser now (204)
     POST /speaker/embed?rate=16000  raw PCM -> {"embedding": [192 floats], "speech": seconds} (enrolment)
     POST /speaker/profile {"embedding": [...] | null, "you"?, "other"?} his voiceprint, kept in memory only (204)
+    POST /wake/feed?session=S&sensitivity=normal  raw 16 kHz 16-bit PCM (at most 2 s) -> {"state", "error", "hits"}
+                      (「常开耳朵」: listens for her name only; the model loads the first time; nothing is kept)
+    POST /wake/reset?session=S  forget that listener's stream (204)
 
 Closing the connection cancels synthesis; the app does that to interrupt her.
 """
@@ -42,6 +45,7 @@ from .engine import MAX_TEXT, Engine
 from .speaker import SpeakerJudge
 from .stt import MAX_SECONDS, Stt, pcm16_to_float
 from .terms import TermsFile, fix_terms
+from .wake import MAX_FEED_SECONDS, WAKE_RATE, WakeSessions
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +96,8 @@ def listen_more(heard: dict, pcm: bytes, rate: int, speaker: SpeakerJudge | None
 
 
 def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsFile | None = None,
-               speaker: SpeakerJudge | None = None, emotion: EmotionModel | None = None) -> FastAPI:
+               speaker: SpeakerJudge | None = None, emotion: EmotionModel | None = None,
+               wake: WakeSessions | None = None) -> FastAPI:
     if not token:
         raise ValueError("a token is required")
     app = FastAPI(title="phrolova-voice", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
@@ -127,6 +132,8 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
             "voiceprint": bool(speaker and speaker.profile),
             "emotion2": emotion.state if emotion else "off",
             "emotion2Error": emotion.error if emotion else None,
+            "wake": wake.model.state if wake else "off",
+            "wakeError": wake.model.error if wake else None,
         }
 
     @app.post("/stt/warm", status_code=204)
@@ -169,6 +176,28 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
             log.exception("voiceprint failed")
             raise HTTPException(status_code=500, detail=f"{type(err).__name__}: {err}") from err
         return {"embedding": [round(float(x), 6) for x in vec], "speech": tone.speech}
+
+    @app.post("/wake/feed")
+    async def wake_feed(request: Request, session: str = "app", sensitivity: str = "normal"):
+        if wake is None:
+            raise HTTPException(status_code=503, detail="the wake word is off")
+        if not 1 <= len(session) <= 40:
+            raise HTTPException(status_code=400, detail="bad session")
+        pcm = await request.body()
+        if len(pcm) > WAKE_RATE * 2 * MAX_FEED_SECONDS or len(pcm) % 2:
+            raise HTTPException(status_code=413, detail=f"at most {MAX_FEED_SECONDS} s of 16-bit audio at a time")
+        samples = pcm16_to_float(pcm)
+        loop = asyncio.get_running_loop()
+        try:
+            return await loop.run_in_executor(None, wake.feed, session, sensitivity, samples)
+        except Exception as err:
+            log.exception("wake word failed")
+            raise HTTPException(status_code=500, detail=f"{type(err).__name__}: {err}") from err
+
+    @app.post("/wake/reset", status_code=204)
+    def wake_reset(session: str = "app") -> None:
+        if wake is not None:
+            wake.reset(session)
 
     @app.post("/stt")
     async def recognise(request: Request, rate: int = 16000):
