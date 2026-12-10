@@ -312,6 +312,11 @@ def terrain_mat():
     grass2 = g.tex("aerial_grass_rock", "diff", g.scaled(pos, 9.0)) or (0.12, 0.15, 0.06)
     pave = g.tex("old_sandstone_02", "diff", g.scaled(pos, 3.0)) or (0.5, 0.45, 0.38)
     rock = g.mix(0.45, g.mix(far, rock_n, rock_f), (0.42, 0.40, 0.36), "MULTIPLY")
+    # the cliffs' beds: level bands of paler and darker rock, a little wavy (they show from across the bay)
+    beds = g.node("ShaderNodeTexNoise", Scale=1.0, Detail=3.0, Roughness=0.6)
+    g.set(beds.inputs["Vector"], g.vmath("MULTIPLY", pos, (0.012, 0.012, 0.42)))
+    sb = g.mixf(g.smooth(0.35, 0.65, beds.outputs["Fac"]), 0.66, 1.12)
+    rock = g.mix(far, rock, g.mix(1.0, rock, g.xyz(sb, sb, sb), "MULTIPLY"))
     detail = g.mix(far, grass2, grass)
     lum = g.node("ShaderNodeRGBToBW")
     g.set(lum.inputs["Color"], detail)
@@ -765,7 +770,7 @@ def landmarks(coll_, rng):
     for sx, sy in ((1, -1), (1, 1)):
         spot(f"钟楼_泛光_{sy}", (cx + 22 * sx, cy + 18 * sy, z0 + 2), (cx, cy, z0 + 26), 1.2e4, 32)
     for k in (-1, 1):
-        spot(f"教堂_泛光_{k}", (xf + 20, y + k * 9, z + 1.5), (xf, y + k * 2, z + 14), 9.0e3, 52)
+        spot(f"教堂_泛光_{k}", (xf + 20, y + k * 9, z + 1.5), (xf, y + k * 2, z + 14), 5.5e3, 52)
         spot(f"穹顶_泛光_{k}", (dx + 13, y + k * 11, z + 19.5), (dx, y, z + 31), 5.0e3, 60)
     return flood
 

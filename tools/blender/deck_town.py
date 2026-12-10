@@ -167,7 +167,7 @@ def facade_mat():
     warm = g.mix(fract(mul(d[0], 19.0)), (1.0, 0.56, 0.24), (1.0, 0.78, 0.52))
     g.set(b.inputs["Emission Color"], warm)
     # (not so bright that they burn out to white: each room its own lamp, shops and arcades brighter)
-    g.set(b.inputs["Emission Strength"], mul(lit, g.mixf(below, g.mixf(fract(mul(d[0], 37.0)), 0.7, 1.9), 2.4)))
+    g.set(b.inputs["Emission Strength"], mul(lit, g.mixf(below, g.mixf(fract(mul(d[0], 37.0)), 0.45, 1.25), 1.6)))
     g.out(L.haze(g, b.outputs[0]))
     return m
 
