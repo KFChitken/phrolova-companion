@@ -2,7 +2,7 @@
 // reply rules] and [memory]. Things that change every message (the time, pokes, where she is, older diaries
 // and parts of her past that came to mind) go in a <context> block at the start of each user message, so the
 // cached prefix stays the same.
-import type { ActionSettings, OwnMusic } from "../../shared/actions";
+import { type ActionSettings, OWN_COMPUTER_PER_DAY, type OwnMusic } from "../../shared/actions";
 import { ACTIONS, EMOTIONS } from "../../shared/chat";
 import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode, type TemperMode } from "../../shared/life";
 import { activeLayers, type SenseLayer } from "../../shared/sense";
@@ -170,9 +170,13 @@ export function actionRules(a: ActionSettings): string[] {
             "- 要做的事写成一件事、一句话（200 字以内），写清楚在哪个 App 或网站做什么。做的是另一个程序：它看屏幕、点、打字，做完把结果告诉你，下一条消息的 <context> 里能看到；说那句话时还没做，别说已经做好了。一次只做一件，做的时候对方随时能叫停。",
             "- 这些永远不做，也别答应：付钱下单、输密码或验证码、登录注册、改系统设置、装或删软件、删文件、替对方发消息/邮件/评论、碰网银医疗和工作账号。对方在用手机和你聊时不动电脑。"
         );
+        if (a.computerOwn)
+            lines.push(
+                `- 你自己想用电脑做点你自己的事（去看看你好奇的东西、你喜欢的视频或图、查一样你想知道的），可以向对方借：写「借电脑=要做的事」，例：〔期待·借电脑=去 B 站看看最近有没有人画我〕……能借我一下电脑吗？程序会在你旁边问对方，点了允许才做；做完会把看到的告诉你，你可以再跟对方聊。只看、只找，不动对方的东西。每天最多借 ${OWN_COMPUTER_PER_DAY} 次；对方在忙、在开会或已经很晚了就别借。`
+            );
     }
     lines.push(
-        `- 这些只在对方让你做、或你问了对方说好时才用。你主动开口（不是在回对方的话）时，${a.music && a.ownMusic === "play" ? "只有放歌、切歌、调 Spotify 音量会执行" : "程序什么都不会替你做"}${a.computer ? "（「想动手」除外：它会先问对方）" : ""}。做没做成，下一条消息的 <context> 会告诉你；没做成就照实说，别假装做了。`
+        `- 这些只在对方让你做、或你问了对方说好时才用。你主动开口（不是在回对方的话）时，${a.music && a.ownMusic === "play" ? "只有放歌、切歌、调 Spotify 音量会执行" : "程序什么都不会替你做"}${a.computer ? `（${a.computerOwn ? "「想动手」「借电脑」" : "「想动手」"}除外：它会先问对方）` : ""}。做没做成，下一条消息的 <context> 会告诉你；没做成就照实说，别假装做了。`
     );
     return lines;
 }

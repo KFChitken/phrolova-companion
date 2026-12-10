@@ -59,6 +59,8 @@ export interface ActionSettings {
     computerSteps: number;
     /** What using the computer may cost in a day (also counted in the day's total) */
     computerCapUsd: number;
+    /** She may also ask to borrow it for something of her own (「借电脑」; asked every time, twice a day at most) */
+    computerOwn: boolean;
     /** Stops her at once and takes levels 2 and 3 back (an Electron accelerator) */
     stopHotkey: string;
 }
@@ -75,8 +77,11 @@ export const DEFAULT_STOP_HOTKEY = "Control+Alt+Escape";
 /** The small window beside her for level 3: 允许 / 不要 when she asks (no answer in `seconds` is no), then what she
  *  is doing with a 停手 button */
 export type ConsentState =
-    | { mode: "ask"; task: string; seconds: number; hotkey: string }
-    | { mode: "work"; task: string; step: number; maxSteps: number; usd: number; last: string; hotkey: string };
+    | { mode: "ask"; task: string; seconds: number; hotkey: string; own?: boolean }
+    | { mode: "work"; task: string; step: number; maxSteps: number; usd: number; last: string; hotkey: string; own?: boolean };
+
+/** How often in a day she may ask to borrow the computer for herself */
+export const OWN_COMPUTER_PER_DAY = 2;
 
 export const DEFAULT_APPS = ["Spotify", "音乐", "备忘录", "日历", "提醒事项", "天气", "计算器", "照片", "地图"];
 
@@ -103,6 +108,7 @@ export const DEFAULT_ACTIONS: ActionSettings = {
     computerModel: "claude-sonnet-5-5",
     computerSteps: 30,
     computerCapUsd: 1,
+    computerOwn: true,
     stopHotkey: DEFAULT_STOP_HOTKEY
 };
 
@@ -224,6 +230,7 @@ export function normalizeActions(raw: unknown): ActionSettings {
         computerModel: r["computerModel"] === "claude-opus-5-5" ? "claude-opus-5-5" : "claude-sonnet-5-5",
         computerSteps: COMPUTER_STEPS.includes(Number(r["computerSteps"])) ? Number(r["computerSteps"]) : DEFAULT_ACTIONS.computerSteps,
         computerCapUsd: COMPUTER_CAPS.includes(Number(r["computerCapUsd"])) ? Number(r["computerCapUsd"]) : DEFAULT_ACTIONS.computerCapUsd,
+        computerOwn: r["computerOwn"] !== false,
         stopHotkey: typeof r["stopHotkey"] === "string" && /^[\w+]{3,60}$/.test(r["stopHotkey"]) ? r["stopHotkey"] : DEFAULT_STOP_HOTKEY
     };
 }

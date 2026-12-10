@@ -621,7 +621,7 @@ export function setupLife(host: LifeHost): LifeFeature {
               spent: () => host.ledger.purposeUsd("computer"),
               dayRoom: () => host.chatSettings().dailyBudgetUsd - host.ledger.todayUsd(),
               asked: (task, text) => askedByHim(host.getProvider(), chargeComputer, task, text),
-              consent: (task) => consent.ask(task),
+              consent: (task, own) => consent.ask(task, own),
               cancelConsent: () => consent.cancel(),
               working: (p) => {
                   if (p && p.step === 0) sense.flash("act");
