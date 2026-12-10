@@ -441,7 +441,9 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
                 eyes: S.bed ? S.bed.pose.eyes : null,
                 head: world(head),
                 hip: world(hip),
-                lie: S.stage.scene.getTransformNodeByName("her-lie").rotation.x
+                // lying down turns her a quarter round X (on her back), then round her length (onto a side)
+                lie: ((n) => (n.rotationQuaternion ? n.rotationQuaternion.toEulerAngles().x : n.rotation.x))(S.stage.scene.getTransformNodeByName("her-lie")),
+                roll: S.bed ? S.bed.pose.roll : 0
             };
         });
     await run_(1);
@@ -461,6 +463,11 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     st = await state();
     check(st.doing === "sleep" && st.variant === "熄灯" && st.eyes === 1, `asleep: the lamps go out, her eyes close (${st.doing}, ${st.variant}, eyes ${st.eyes})`);
     check(st.context.includes("睡着了"), `the chat knows she is asleep (${st.context})`);
+    // she turns over onto her right side (a turn takes about 3 s), still on the bed
+    await page.evaluate(() => (window.__study.bed.turns = [{ at: window.__study.bed.time + 0.5, to: "right" }]));
+    await run_(4.5);
+    st = await state();
+    check(Math.abs(st.roll - 0.46 * Math.PI) < 0.02 && st.hip[1] > mattress && st.hip[1] < mattress + 4, `asleep she turns onto her side, still on the bed (roll ${st.roll.toFixed(2)}, hips ${(st.hip[1] - mattress).toFixed(1)} above the mattress)`);
 
     await page.evaluate(() => window.__study.freeze(false));
     await page.locator("#chat-text").fill("睡了吗？");
@@ -481,7 +488,7 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     const seatTop = TEST_STUDY.seat[2] * U;
     check(st.spot === "desk" && st.doing === "write" && st.view === "书桌旁" && Math.abs(st.lie) < 1e-6, `to her dressing table: the view cuts there (${st.spot}, ${st.doing}, ${st.view})`);
     check(st.hip[1] > seatTop && st.hip[1] < seatTop + 3, `she sits on the seat (hips ${(st.hip[1] - seatTop).toFixed(1)} above it)`);
-    check(st.context.includes("梳妆台前写日记"), `said the bedroom's way (${st.context})`);
+    check(st.context.includes("梳妆台前改谱子"), `said the bedroom's way (${st.context})`);
     const mirror = await page.evaluate(() => {
         const S = window.__study;
         const m = S.stage.scene.meshes.find((x) => /^镜面/.test(x.name) || /^镜面/.test(x.parent?.name ?? ""));

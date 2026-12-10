@@ -624,6 +624,16 @@ export function anchorPose(a: StudyAnchor): { pos: V3; yaw: number } {
     return { pos, yaw: Math.abs(f[0]) + Math.abs(f[2]) > 1e-6 ? yawToward(f[0], f[2]) : 0 };
 }
 
+/** How many days her flowers last: a different bunch after that */
+export const FLOWER_DAYS = 3;
+
+/** Which of `count` bunches of flowers is on her table on a day (local time), changing every FLOWER_DAYS days */
+export function flowerOfDay(count: number, when: Date): number {
+    if (count <= 0) return -1;
+    const day = Math.floor((when.getTime() - when.getTimezoneOffset() * 60_000) / 86_400_000);
+    return Math.floor(day / FLOWER_DAYS) % count;
+}
+
 /** A point in app space, seen from her: x = her left, y = up from the floor under her, z = behind her (she faces -Z) */
 export function toHerSpace(origin: V3, yawDeg: number, p: V3): V3 {
     const t = (yawDeg * Math.PI) / 180;
@@ -635,7 +645,7 @@ export function toHerSpace(origin: V3, yawDeg: number, p: V3): V3 {
 
 // ---------- what she does at her desk ----------
 
-export type DeskActivity = "write" | "read" | "chin" | "tea" | "window" | "stretch" | "nap" | "tap";
+export type DeskActivity = "write" | "read" | "chin" | "tea" | "window" | "stretch" | "nap" | "tap" | "hair" | "comb" | "flowers";
 
 export const DESK_ACTIVITIES: Record<DeskActivity, { label: string; doing: string; seconds: [number, number] }> = {
     write: { label: "写谱子", doing: "在书桌前写谱子", seconds: [70, 200] },
@@ -645,7 +655,11 @@ export const DESK_ACTIVITIES: Record<DeskActivity, { label: string; doing: strin
     window: { label: "看窗外", doing: "转头看着窗外", seconds: [15, 40] },
     stretch: { label: "伸懒腰", doing: "伸了个懒腰", seconds: [7, 9] },
     nap: { label: "打盹", doing: "趴在书桌上打盹", seconds: [120, 300] },
-    tap: { label: "打拍子", doing: "手指在桌上轻轻打着拍子", seconds: [15, 30] }
+    tap: { label: "打拍子", doing: "手指在桌上轻轻打着拍子", seconds: [15, 30] },
+    // at a dressing table only (a mirror, her comb, flowers in a vase)
+    hair: { label: "理头发", doing: "对着镜子理了理遮住右眼的头发", seconds: [12, 22] },
+    comb: { label: "梳头", doing: "对着镜子慢慢梳着头发", seconds: [30, 70] },
+    flowers: { label: "摆花", doing: "整理着瓶子里的小白花", seconds: [12, 24] }
 };
 export const DESK_ACTIVITY_NAMES = Object.keys(DESK_ACTIVITIES) as DeskActivity[];
 
@@ -670,7 +684,7 @@ export const spotOf = (a: RoomActivity): Spot => (isBedActivity(a) ? "bed" : "de
 
 /** The same things said the bedroom's way: her diary at the dressing table, the gramophone's music */
 const BEDROOM_WORDS: Partial<Record<RoomActivity, { label: string; doing: string }>> = {
-    write: { label: "写日记", doing: "在梳妆台前写日记" },
+    write: { label: "改谱子", doing: "在梳妆台前改谱子" },
     read: { label: "看书", doing: "在梳妆台前看书" },
     tap: { label: "听唱片", doing: "听着唱片，手指在梳妆台上轻轻打着拍子" },
     nap: { label: "打盹", doing: "趴在梳妆台上打盹" }
@@ -715,10 +729,17 @@ export function activityWeight(a: RoomActivity, hour: number, mode: StudyMode, k
         window: [1, 0.5, 2],
         stretch: [0.4, 0.2, 3],
         nap: [late ? 1.2 : 0, late ? 0.4 : 0, late ? 0.5 : 0],
-        tap: [0.6, 0.3, 0.5]
+        tap: [0.6, 0.3, 0.5],
+        // a dressing table's: her hair at the mirror (combed out before bed), the flowers
+        // (past midnight she is mostly asleep, not at her mirror)
+        hair: [hour < 6 ? 0.2 : 1, 0.3, 1.2],
+        comb: [hour >= 21 ? 1.6 : hour < 6 ? 0.2 : 0.4, 0.2, hour >= 21 ? 1.5 : 0.5],
+        flowers: [hour < 6 ? 0.1 : 0.7, 0.2, 1]
     };
     // in the bedroom her desk things are fewer and lighter: a diary, a cup of tea, a record
     const bedroom: Partial<Record<DeskActivity, number>> = { write: 0.5, read: 0.4, nap: 0, stretch: 0.6 };
+    const dressingTable = a === "hair" || a === "comb" || a === "flowers";
+    if (dressingTable && kind !== "bedroom") return 0;
     return w[a][col] * (kind === "bedroom" ? (bedroom[a] ?? 1) : 1);
 }
 
@@ -921,6 +942,8 @@ export interface StudyPrefs {
     countUp: boolean;
     /** A bell when a focus starts and when it or the break ends */
     bells: boolean;
+    /** What she wears in this room: a wardrobe model's path (null = the one she wears as your pet) */
+    model: string | null;
 }
 
 export const DEFAULT_STUDY_PREFS: StudyPrefs = {
@@ -932,7 +955,8 @@ export const DEFAULT_STUDY_PREFS: StudyPrefs = {
     focusSeconds: 50 * 60,
     breakSeconds: 10 * 60,
     countUp: false,
-    bells: true
+    bells: true,
+    model: null
 };
 
 export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
@@ -948,6 +972,12 @@ export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
         focusSeconds: Math.round(num(r["focusSeconds"] ?? (typeof r["focusMinutes"] === "number" ? r["focusMinutes"] * 60 : undefined), d.focusSeconds, 60, 4 * 3600)),
         breakSeconds: Math.round(num(r["breakSeconds"] ?? (typeof r["breakMinutes"] === "number" ? r["breakMinutes"] * 60 : undefined), d.breakSeconds, 0, 3600)),
         countUp: r["countUp"] === true,
-        bells: r["bells"] !== false
+        bells: r["bells"] !== false,
+        model: str(r["model"])
     };
+}
+
+/** The model she wears in a room: the room's own, while it is still in the wardrobe; otherwise the pet's */
+export function roomModel(prefs: Pick<StudyPrefs, "model">, models: { path: string }[], current: string | null): string | null {
+    return prefs.model && models.some((m) => m.path === prefs.model) ? prefs.model : current;
 }

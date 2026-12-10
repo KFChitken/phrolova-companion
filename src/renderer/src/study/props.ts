@@ -3,7 +3,8 @@
 // from her pose: the pen sits in her right hand's fingers (it follows the hand bone, its tip kept out of the desk),
 // the cup and the book go where desk.ts puts them, her hands placed round them, and then follow wherever her
 // hands really got to (an arm that cannot quite reach takes the thing with it, so it never floats beside her
-// fingers). A room without a pen gets a plain one.
+// fingers). A room without a pen gets a plain one. At a dressing table her comb goes in her right hand, its teeth out of
+// her palm.
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
@@ -13,16 +14,17 @@ import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-import { toHerSpace, type V3 } from "../../../shared/study";
+import { flowerOfDay, toHerSpace, type V3 } from "../../../shared/study";
 import type { Stage } from "../stage";
-import type { DeskPoser } from "./desk";
+import { type DeskPoser, frameRotation } from "./desk";
 
-export type PropName = "pen" | "cup" | "book";
+export type PropName = "pen" | "cup" | "book" | "comb";
 /** The names a prop may have in the room file (object names in Blender) */
 export const PROP_NAMES: Record<PropName, RegExp> = {
     pen: /笔|钢笔|铅笔|pen|pencil/i,
     cup: /杯|茶|cup|mug|tea/i,
-    book: /书|本子|book/i
+    book: /书|本子|book/i,
+    comb: /梳|comb/i
 };
 
 export interface Prop {
@@ -43,6 +45,8 @@ export interface Prop {
      * its tip) and of its barrel, and the way its clip sticks out (world, square to the axis), if it has one
      */
     pen?: { r: number; R: number; clip: Vector3 | null };
+    /** Comb: the way its teeth point from its back (world, square to its length) */
+    comb?: { teeth: Vector3 };
 }
 
 /** The shapes desk.ts places her hands by, in her space (see `toHerSpace`) */
@@ -165,6 +169,8 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
         }
         book = { w: best.w, h: best.h, t: max.y - min.y, across: best.across };
     }
+    let comb: Prop["comb"];
+    if (name === "comb" && points.length) comb = { teeth: measureComb(points, centre, axis) };
     for (const m of meshes) {
         m.isPickable = false;
         m.alwaysSelectAsActiveMesh = true; // it moves: keep it out of frustum culling's stale bounds
@@ -174,7 +180,7 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
             m.material.useGLTFLightFalloff = false;
         }
     }
-    return { name, meshes, pivot, axis, length, made, cup, book, pen };
+    return { name, meshes, pivot, axis, length, made, cup, book, pen, comb };
 }
 
 /**
@@ -218,6 +224,21 @@ export function measurePen(points: Vector3[], centre: Vector3, axis: Vector3): {
 }
 
 /**
+ * The way a comb's teeth point: its many fine teeth pull the middle of its points that way from the middle of its
+ * outline, square to its length (a comb lying flat on a table: level)
+ */
+export function measureComb(points: Vector3[], centre: Vector3, axis: Vector3): Vector3 {
+    const mean = points.reduce((a, p) => a.addInPlace(p), Vector3.Zero()).scaleInPlace(1 / Math.max(1, points.length));
+    const off = mean.subtract(centre);
+    off.subtractInPlace(axis.scale(Vector3.Dot(off, axis)));
+    // lying flat its thickness is up: the teeth point level
+    const level = new Vector3(off.x, 0, off.z);
+    if (level.lengthSquared() > off.lengthSquared() * 0.25 && level.lengthSquared() > 1e-12) off.copyFrom(level);
+    if (off.lengthSquared() < 1e-12) return Vector3.Cross(axis, Vector3.Up()).normalize();
+    return off.normalize();
+}
+
+/**
  * A cup's body and handle from its points: the body's axis goes through the middle of its bottom (a handle is
  * seldom that low), its radius is how far the bottom reaches; whatever sticks out further is the handle
  */
@@ -248,6 +269,41 @@ export function measureCup(points: Vector3[], minY: number, maxY: number): { bot
     }
     const handle = far > r * 1.2 && dir.lengthSquared() > 0 ? dir.normalize() : null;
     return { bottom: new Vector3(cx, minY, cz), r: Math.max(r, 1e-3), handle, reach: handle ? far - r : 0 };
+}
+
+/** The bunches of flowers of a room (top nodes named 花… or flowers…) */
+export const isFlowers = (name: string): boolean => /^(花|flowers?)/i.test(name);
+
+/** Shows one bunch of the room's flowers, the day's, and hides the others; returns it (none: null) */
+export function showFlowers(root: TransformNode, when: Date): TransformNode | null {
+    const top = root.getChildren()[0]?.getChildren() ?? [];
+    const bunches = top.filter((n): n is TransformNode => isFlowers(n.name) && "getChildMeshes" in n).sort((a, b) => a.name.localeCompare(b.name));
+    const pick = flowerOfDay(bunches.length, when);
+    bunches.forEach((b, i) => b.setEnabled(i === pick));
+    const shown = bunches[pick] ?? null;
+    for (const m of shown ? [shown, ...shown.getChildMeshes(false)] : []) {
+        if (!("getTotalVertices" in m)) continue;
+        (m as AbstractMesh).isPickable = false;
+        const mat = (m as AbstractMesh).material;
+        if (mat instanceof PBRMaterial) {
+            mat.usePhysicalLightFalloff = false;
+            mat.useGLTFLightFalloff = false;
+        }
+    }
+    return shown;
+}
+
+/** The lip of a bud vase standing at a node (its origin: the vase's foot), `height` up (world) */
+export function vaseLip(node: TransformNode, unit: number, height = 0.13): V3 {
+    const p = node.getAbsolutePosition();
+    return [p.x, p.y + height * unit, p.z];
+}
+
+/** The middle of a mesh's bounds (world) */
+export function centreOf(mesh: AbstractMesh): V3 {
+    mesh.computeWorldMatrix(true);
+    const c = mesh.getBoundingInfo().boundingBox.centerWorld;
+    return [c.x, c.y, c.z];
 }
 
 /** A plain dark pen on the desk, for rooms without one: turned on a lathe, a cone at its tip, a rounded end */
@@ -285,7 +341,7 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
     const findBone = (...names: string[]): IMmdRuntimeBone | null => stage.model?.runtimeBones.find((b) => names.includes(b.name)) ?? null;
     const hand = findBone("右手首", "右手腕");
     const wristBones: Record<"R" | "L", IMmdRuntimeBone | null> = { R: hand, L: findBone("左手首", "左手腕") };
-    const held: Record<PropName, number> = { pen: 0, cup: 0, book: 0 };
+    const held: Record<PropName, number> = { pen: 0, cup: 0, book: 0, comb: 0 };
     const tmp = { m: new Matrix(), a: new Matrix(), b: new Matrix(), q: new Quaternion(), s: new Vector3(), t: new Vector3() };
 
     /** Moves a prop by a world matrix (from where it lies) */
@@ -347,6 +403,23 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
         return Matrix.Translation(-p.pivot.x, -p.pivot.y, -p.pivot.z).multiply(r).multiply(Matrix.Translation(c.x, c.y, c.z)).multiply(skin);
     };
     /**
+     * The comb in her right hand: held at its back between her thumb and fingers, its length along her fingers, its
+     * teeth out of her palm (the hand's rest frame, moved with her hand bone)
+     */
+    const combInHand = (p: Prop): Matrix | null => {
+        const d = poser();
+        const info = d?.rest.hand["右"];
+        const wrist = d?.rest.wrist["右"];
+        if (!hand || !info || !wrist || !p.comb) return null;
+        const L = info.length;
+        const q = frameRotation(p.axis, info.along, p.comb.teeth, info.palm);
+        const r = Matrix.FromQuaternionToRef(q, new Matrix());
+        const c = wrist.add(info.along.scale(0.8 * L)).add(info.palm.scale(0.45 * L));
+        const bone = Matrix.FromArray(hand.worldMatrix);
+        const skin = Matrix.Translation(-wrist.x, -wrist.y, -wrist.z).multiply(bone).multiply(stage.mesh!.getWorldMatrix());
+        return Matrix.Translation(-p.pivot.x, -p.pivot.y, -p.pivot.z).multiply(r).multiply(Matrix.Translation(c.x, c.y, c.z)).multiply(skin);
+    };
+    /**
      * Where a held thing goes: where her pose puts it, moved by however far the hands holding it are from where the
      * pose meant them to be (her space)
      */
@@ -395,7 +468,7 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
             const d = poser();
             // not at her desk (in bed): everything back where it lies, nothing in her hands
             if (!d) {
-                for (const name of ["pen", "cup", "book"] as const) {
+                for (const name of ["pen", "cup", "book", "comb"] as const) {
                     if (held[name] === 0) continue;
                     held[name] = 0;
                     const p = props.get(name);
@@ -404,8 +477,8 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                 return;
             }
             const pose = d.pose;
-            const want: Record<PropName, number> = { pen: pose.pen, cup: pose.cup.held, book: pose.book.held };
-            for (const name of ["pen", "cup", "book"] as const) {
+            const want: Record<PropName, number> = { pen: pose.pen, cup: pose.cup.held, book: pose.book.held, comb: pose.comb };
+            for (const name of ["pen", "cup", "book", "comb"] as const) {
                 // taking it and putting it down blend over a moment (her hand may not be exactly on it)
                 held[name] += Math.sign(want[name] - held[name]) * Math.min(Math.abs(want[name] - held[name]), dt / 0.3);
                 const p = props.get(name);
@@ -416,6 +489,7 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                 }
                 let m: Matrix | null = null;
                 if (name === "pen") m = penInHand(p);
+                else if (name === "comb") m = combInHand(p);
                 else if (name === "cup") m = toHer(p, followHands(pose.cup.at, pose.cup.grip), pose.cup.turn);
                 else m = toHer(p, followHands(pose.book.at, pose.book.grip), pose.book.turn);
                 if (!m) continue;

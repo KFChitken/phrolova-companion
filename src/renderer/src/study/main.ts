@@ -26,6 +26,7 @@ import {
     lengthText,
     pickActivity,
     type RoomActivity,
+    roomModel,
     type Spot,
     spotOf,
     stepClock,
@@ -56,7 +57,7 @@ import { loadObject } from "../home/room";
 import { createBedPoser } from "./bed";
 import { attachShoes } from "./shoes";
 import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
-import { attachProps, findProps, makePen, prepareProp, type Prop } from "./props";
+import { attachProps, centreOf, findProps, makePen, prepareProp, type Prop, showFlowers, vaseLip } from "./props";
 import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
 import { addRestingFurniture } from "./furniture";
 import { isMirror, setupMirrors } from "./mirror";
@@ -199,27 +200,32 @@ async function boot(): Promise<void> {
     fitTo(lastFit.scale, lastFit.offset);
 
     let propList: Prop[] = [];
+    // flowers on her dressing table (花…, each in its own vase, all in one place): one at a time, a new one every few days
+    let flowers: TransformNode | null = null;
     if (scene.props) {
         try {
             const obj = await loadObject(stage.scene, join(scene.props), "study-props");
             const found = findProps(obj.root);
             for (const [name, meshes] of found) propList.push(prepareProp(name, meshes));
             for (const m of obj.meshes) m.renderingGroupId = 1;
+            flowers = showFlowers(obj.root, new Date());
         } catch (err) {
             console.warn("[书房] 道具读不了：", err);
         }
     }
 
     // ---------- her ----------
-    if (!config.currentModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
+    // what she wears here: this room's own choice (settings), or what she wears as your pet
+    const herModel = roomModel(prefs, config.models, config.currentModel);
+    if (!herModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
     try {
         // her forearms rest on the desk and her hand holds her chin: keeping her arms out of her body would push them off
-        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel), false);
+        await loadModel(stage, herModel, config.physics, chestFor(config, herModel), false);
     } catch (err) {
         console.error(err);
         return message(`她的模型读不了：<br />${String(err)}`);
     }
-    attachParts(stage, partChoiceFor(config, config.currentModel));
+    attachParts(stage, partChoiceFor(config, herModel));
     // her hair and clothes rest on her bed instead of hanging through it
     if (scene.kind === "bedroom") {
         const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes);
@@ -255,7 +261,9 @@ async function boot(): Promise<void> {
     }
 
     // in the mirror: her and what she holds (the cup at her lips, the book, the pen)
-    const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => [...herMeshes, ...propList.flatMap((p) => p.meshes)], camera);
+    const flowerMeshes = flowers ? flowers.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0) : [];
+    if (flowers && "getTotalVertices" in flowers && (flowers as AbstractMesh).getTotalVertices() > 0) flowerMeshes.push(flowers as AbstractMesh);
+    const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => [...herMeshes, ...propList.flatMap((p) => p.meshes), ...flowerMeshes], camera);
 
     // where she sits, and where things are from her seat
     const seatAnchor = anchorOf(scene, "seat")!;
@@ -290,7 +298,11 @@ async function boot(): Promise<void> {
         seatY,
         cupShape: shapes.cup,
         bookShape: shapes.book,
-        penShape: shapes.pen
+        penShape: shapes.pen,
+        // a dressing table: its mirror, her comb, the lip of the vase her flowers are in
+        mirror: mirrorMeshes.length ? fromSeat(centreOf(mirrorMeshes[0]!)) : null,
+        comb: propAt.comb ?? null,
+        vase: flowers ? fromSeat(vaseLip(flowers, U)) : null
     };
     const poser: DeskPoser = createDeskPoser(stage, places);
     // her bed (a bedroom): where her hips lie on it and which way her head is, moved so her head is on the pillow
@@ -352,7 +364,7 @@ async function boot(): Promise<void> {
     let herClock = performance.now();
     const behavior = attachBehavior(stage, {
         clock: () => herClock,
-        armPose: armPoseFor(config, config.currentModel),
+        armPose: armPoseFor(config, herModel),
         // in bed her head turns to you in her own pose (bed.ts), not by looking at the camera
         lookAt: () => (attention > 0.35 && spot === "desk" ? camera.position : null),
         poseLayer: (ctx) => (spot === "bed" && bed ? bed.apply(ctx) : poser.apply(ctx))
@@ -773,6 +785,19 @@ async function boot(): Promise<void> {
     slider("set-brightness", "brightness", (v) => `${Math.round(v * 100)}%`);
     slider("set-warmth", "warmth", (v) => (Math.abs(v) < 0.05 ? "原样" : v > 0 ? "暖" : "冷"));
     slider("set-shadow", "shadow", (v) => `${Math.round(v * 100)}%`);
+    // what she wears in this room (the page starts again with her in it)
+    const modelPick = $<HTMLSelectElement>("set-model");
+    const petName = config.models.find((m) => m.path === config.currentModel)?.name;
+    modelPick.replaceChildren(
+        new Option(petName ? `跟桌宠一样（${petName}）` : "跟桌宠一样", ""),
+        ...config.models.map((m) => new Option(m.name, m.path))
+    );
+    modelPick.value = prefs.model && config.models.some((m) => m.path === prefs.model) ? prefs.model : "";
+    modelPick.addEventListener("change", () => {
+        savePrefs({ model: modelPick.value || null });
+        toast("换好就回来……");
+        window.setTimeout(() => location.reload(), 400);
+    });
     const filmBox = $<HTMLInputElement>("set-film");
     filmBox.checked = prefs.film;
     filmBox.addEventListener("change", () => {

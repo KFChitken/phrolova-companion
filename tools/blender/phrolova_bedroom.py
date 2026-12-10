@@ -18,6 +18,7 @@ from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import home_kit as K
+import flowers as F
 from home_kit import box, cyl, sphere, plane, rod, coll, lathe, model, snap, meshes_of, world_bounds, squash_below, principled, emissive, light, lighting, both, flame_point, split_flames, shadow_through, hdri_world, empty
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
@@ -154,10 +155,15 @@ bpy.context.view_layer.update()
 slo, shi = world_bounds(meshes_of(stool))
 SEAT_Z = shi.z
 print(f"[卧室] 凳面 {SEAT_Z:.3f}")
-# her diary, ink, pen, cup and book where the study's poses expect them
-things = K.desk_set(DESK_Z, (SEAT.x, SEAT.y), 90, props, furn, M)
+# her score (a notebook of staves she revises at night), ink, pen, cup and book where the study's poses expect them
+things = K.desk_set(DESK_Z, (SEAT.x, SEAT.y), 90, props, furn, M, page="score")
 at = K.seat_frame((SEAT.x, SEAT.y), 90)
-model("standing_picture_frame_01", "相框", at(0.62, -0.42, DESK_Z), yaw=-90 - 20, scale=0.8, coll_=furn)
+model("standing_picture_frame_01", "相框", at(0.777, -0.63, DESK_Z), yaw=-90 - 20, scale=0.8, coll_=furn)
+# white wild flowers in a bud vase in front of the mirror's left side, and her wooden comb by her right hand: drawn
+# live (the app shows one bunch a day, she touches them, she combs her hair)
+F.daisies("花_雏菊", at(0.707, -0.27, DESK_Z), props)
+F.gypsophila("花_满天星", at(0.707, -0.27, DESK_Z), props)
+F.comb("梳子", at(0.407, 0.52, DESK_Z + 0.0001), 90 + 25, props)
 candles = model("brass_candleholders", "烛台", at(0.66, 0.40, DESK_Z), yaw=-90, scale=0.8, coll_=furn, only=["candleholder_01"])
 
 # ---- by the window: an armchair turned to the room, a gramophone on a small table beside it

@@ -1031,16 +1031,17 @@ class Shell:
         return 90 + look_deg - 360 * u
 
 # ---------------------------------------------------------------- her pen, cup and book at a desk
-def desk_set(desk_z, seat_xy, seat_yaw_deg, props_coll, furn_coll, M):
+def desk_set(desk_z, seat_xy, seat_yaw_deg, props_coll, furn_coll, M, page="paper"):
     """Builds her open notebook, inkwell, pen, cup and paperback exactly as the study has them in front of her seat
     (her hand poses were tuned on these shapes and places), then moves the lot, as one rigid piece, to a seat at
-    seat_xy facing seat_yaw_deg (0 = facing -Y, -90 = facing -X as in the study). Returns {pen, cup, book}."""
+    seat_xy facing seat_yaw_deg (0 = facing -Y, -90 = facing -X as in the study). `page`: the notebook's paper
+    (M["paper"] ruled, M["score"] staves). Returns {pen, cup, book}."""
     HER = Vector((-0.30, 0.22, 0.0))
     made = []
     # the notebook and the inkwell (in the study's own places)
     nb = Vector((HER.x - 0.50, 0.20, desk_z + 0.004))
     for side, dy in ((0, -0.11), (1, 0.11)):
-        made.append(plane(f"notebook_page{side}", 0.24, 0.21, nb + Vector((0, dy, 0.002 + 0.004 * side)), M["paper"], rot=(0.04 * (1 if side else -1), 0, math.radians(90)), coll=furn_coll))
+        made.append(plane(f"notebook_page{side}", 0.24, 0.21, nb + Vector((0, dy, 0.002 + 0.004 * side)), M[page], rot=(0.04 * (1 if side else -1), 0, math.radians(90)), coll=furn_coll))
     made.append(box("notebook_cover", (0.25, 0.45, 0.006), nb + Vector((0, 0, -0.001)), M["cover"], coll=furn_coll))
     made.append(cyl("inkwell", 0.025, 0.045, Vector((-1.12, 0.05, desk_z + 0.0225)), principled("inkwell_glass", (0.05, 0.05, 0.06), 0.05, transmission=0.6), verts=6, coll=furn_coll))
     made.append(cyl("ink", 0.021, 0.03, Vector((-1.12, 0.05, desk_z + 0.016)), M["ink"], verts=6, coll=furn_coll))

@@ -14,6 +14,8 @@ import {
     coverFit,
     cropFit,
     DESK_ACTIVITY_NAMES,
+    FLOWER_DAYS,
+    flowerOfDay,
     herLevel,
     IDLE_CLOCK,
     isBedActivity,
@@ -22,6 +24,7 @@ import {
     normalizeStudyPrefs,
     parseStudy,
     pickActivity,
+    roomModel,
     plateUv,
     roomSoundLevels,
     spotOf,
@@ -581,7 +584,7 @@ test("in her bedroom she goes to bed late at night and sleeps on; in the study n
     // where she cannot go (no bed marked) she does not
     for (let i = 0; i < 100; i++) assert.ok(!isBedActivity(pickActivity<RoomActivity>(1, "free", [], (a) => !isBedActivity(a), rand, "bedroom")));
     // said the bedroom's way, for the chat and her memory
-    assert.equal(activityInfo("write", "bedroom").doing, "在梳妆台前写日记");
+    assert.equal(activityInfo("write", "bedroom").doing, "在梳妆台前改谱子");
     assert.equal(activityInfo("write", "study").label, "写谱子");
     assert.equal(spotOf("sleep"), "bed");
     assert.equal(spotOf("tea"), "desk");
@@ -658,4 +661,41 @@ test("the mixer: the room's sounds have names, your own levels are kept, a sound
         Object.values(parsed.scene.sounds?.room ?? {}).map((s) => s.label),
         ["雨", "小火炉", "hum"]
     );
+});
+
+test("at a dressing table: her hair at the mirror, combing it (mostly before bed) and her flowers; never at a study desk", () => {
+    for (const a of ["hair", "comb", "flowers"] as const) {
+        assert.equal(activityWeight(a, 22, "free", "study"), 0);
+        assert.ok(activityWeight(a, 22, "free", "bedroom") > 0);
+    }
+    assert.ok(activityWeight("comb", 22, "free", "bedroom") > activityWeight("comb", 14, "free", "bedroom"));
+    assert.equal(activityInfo("write", "bedroom").label, "改谱子");
+});
+
+test("her flowers: the same bunch all day and for a few days, then the next one", () => {
+    const day = (d: number, h = 12): Date => new Date(2026, 11, d, h);
+    assert.equal(flowerOfDay(0, day(1)), -1);
+    assert.equal(flowerOfDay(1, day(1)), 0);
+    assert.equal(flowerOfDay(2, day(10, 1)), flowerOfDay(2, day(10, 23)));
+    const seen = new Set<number>();
+    const runs: number[] = [];
+    let last = -1;
+    for (let d = 1; d <= 30; d++) {
+        const f = flowerOfDay(2, day(d));
+        seen.add(f);
+        if (f === last) runs[runs.length - 1]!++;
+        else runs.push(1);
+        last = f;
+    }
+    assert.deepEqual([...seen].sort(), [0, 1]);
+    assert.ok(runs.slice(1, -1).every((n) => n === FLOWER_DAYS));
+});
+
+test("what she wears in a room: its own model while that is in the wardrobe, otherwise the pet's", () => {
+    const models = [{ path: "/a/原皮.pmx" }, { path: "/a/睡衣.pmx" }];
+    assert.equal(roomModel(normalizeStudyPrefs({}), models, "/a/原皮.pmx"), "/a/原皮.pmx");
+    assert.equal(roomModel(normalizeStudyPrefs({ model: "/a/睡衣.pmx" }), models, "/a/原皮.pmx"), "/a/睡衣.pmx");
+    // taken out of the wardrobe since: back to the pet's
+    assert.equal(roomModel(normalizeStudyPrefs({ model: "/a/旧的.pmx" }), models, "/a/原皮.pmx"), "/a/原皮.pmx");
+    assert.equal(normalizeStudyPrefs({ model: 3 }).model, null);
 });
