@@ -1910,7 +1910,12 @@ try {
             },
             { target, name, b64, type }
         );
-    const chatTurns = async (after) => (await mainHooks("return h.chat.requests()")).slice(after).filter((r) => r.model !== NOTE_MODEL);
+    // her replies only: not the notes, and not folding the talk into memory (it can come in between when old messages
+    // drop out of the history, e.g. after the reply to the picture on the pet is cut short by the next message)
+    const chatTurns = async (after) => {
+        const memoryModel = readConfig().chat?.memoryModel;
+        return (await mainHooks("return h.chat.requests()")).slice(after).filter((r) => r.model !== NOTE_MODEL && r.model !== memoryModel);
+    };
     await mainHooks(`h.chat.script(["〔轻笑〕……这只猫，在发呆。", "〔思考〕窗外？嗯，要下雨了。"])`);
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await dropFile(run.pet, "window", "发呆的猫.png", pngB64, "image/png");
@@ -1955,7 +1960,7 @@ try {
     await history.locator("#text").press("Enter");
     for (let i = 0; i < 100 && !(await chatTurns(reqBefore)).length; i++) await sleep(100);
     picAsk = (await chatTurns(reqBefore))[0]?.messages.at(-1);
-    check(!!picAsk?.image && picAsk.content.includes("对方发来一张图片「窗外.png」") && picAsk.content.trim().endsWith("你看窗外"), "sent, it goes to her with what you wrote");
+    check(!!picAsk?.image && picAsk.content.includes("对方发来一张图片「窗外.png」") && picAsk.content.trim().endsWith("你看窗外"), `sent, it goes to her with what you wrote (${String(picAsk?.content ?? "nothing sent").slice(-60).replace(/\n/g, " / ")})`);
     await history.waitForFunction(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => null);
     check(
         (await history.locator("#attach").isHidden()) && (await history.evaluate(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0))),
