@@ -6,18 +6,24 @@ import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, net, Notification, powerMonitor, screen, shell } from "electron";
+import { BrowserWindow, globalShortcut, ipcMain, type MenuItemConstructorOptions, net, Notification, powerMonitor, screen, shell, systemPreferences } from "electron";
 
-import { type ChatEvent, type ChatSettings, noteModel, type TogetherKind } from "../../shared/chat";
+import type { ComputerStatus } from "../../shared/actions";
+import { type ChatEvent, type ChatSettings, claudeAllowed, noteModel, type TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
 import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
 import type { MemoryStore } from "../chat/memory";
 import type { ProactiveCue } from "../chat/prompt";
-import type { ChatProvider } from "../chat/provider";
+import { type ActReply, type ChatProvider, FakeProvider } from "../chat/provider";
 import type { UsageLedger } from "../chat/usage";
 import { fakeFindSong, findSong } from "../actions/find";
 import { fakeHands, type FakeHandsState, macHands } from "../actions/hands";
+import { forbiddenApp } from "../actions/computer";
+import { setupConsent } from "../actions/consentWindow";
+import { askedByHim, ComputerDesk } from "../actions/desk";
 import { ActionKeeper, isActionCommand } from "../actions/keeper";
+import { fakeMouse, macMouse } from "../actions/mouse";
+import { fakeScreen, macScreen } from "../actions/screen";
 import { MusicLibrary } from "../actions/library";
 import { AVATAR_DIR, AvatarKeeper } from "./avatar";
 import { LifeEngine } from "./engine";
@@ -63,6 +69,12 @@ export interface LifeHost {
     userData: string;
     preload: string;
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
+    /** Running as 弗洛洛.app (level 3 needs her own permissions, not Terminal's) */
+    packaged: boolean;
+    /** Where tools/mac-hands/hands.swift is (inside the app once packaged) */
+    handsSource: string;
+    /** Her window lets every click through, also over her (while she uses the mouse herself) */
+    clickThrough: (on: boolean) => void;
 }
 
 export interface LifeFeature {
@@ -408,7 +420,7 @@ export function setupLife(host: LifeHost): LifeFeature {
 
     // ---------- IPC (the rights page and the snooze bar) ----------
 
-    const status = (): LifeStatus => ({ ...engine.status(new Date()), outings: outings.status(), actions: actions.status() });
+    const status = (): LifeStatus => ({ ...engine.status(new Date()), outings: outings.status(), actions: { ...actions.status(), ...(desk ? { computer: computerStatus() } : {}) } });
     ipcMain.handle("life:status", () => status());
     ipcMain.handle(
         "life:set-settings",
@@ -424,6 +436,7 @@ export function setupLife(host: LifeHost): LifeFeature {
             });
             host.saveConfig();
             engine.settingsChanged();
+            syncStopHotkey();
             if (cur.avatarLocked !== settings().avatarLocked) changedProfile();
             void tick();
             return status();
@@ -516,6 +529,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         notice: notify,
         mark: (kind) => sense.flash(kind),
         recentBrowser: () => sense.recentBrowser(),
+        computer: () => desk,
         changed: broadcast,
         logEvent: host.logEvent,
         log: (m) => console.log(m),
@@ -554,6 +568,119 @@ export function setupLife(host: LifeHost): LifeFeature {
         notice: (text) => notify({ kind: "video", text, level: "notify" }),
         preload: host.preload,
         loadPage: host.loadPage
+    });
+
+    // ---------- level 3: one task at a time with the mouse and keyboard, and the stop hotkey ----------
+
+    const fakeDesk = host.fakeWeb ? { mouse: fakeMouse(), screen: fakeScreen() } : null;
+    const consent = setupConsent({
+        getPet: host.getPet,
+        preload: host.preload,
+        loadPage: host.loadPage,
+        hotkey: () => settings().actions.stopHotkey,
+        onStop: () => desk?.stop("对方点了「停手」")
+    });
+    const chargeComputer = (model: Parameters<typeof host.ledger.charge>[1], usage: Parameters<typeof host.ledger.charge>[2]): number =>
+        host.ledger.charge("computer", model, usage);
+    const desk: ComputerDesk | null = actionsOn
+        ? new ComputerDesk({
+              settings: () => settings().actions,
+              claudeAllowed: () => claudeAllowed(host.chatSettings()),
+              packaged: host.packaged || host.fakeWeb,
+              provider: host.getProvider,
+              mouse: fakeDesk?.mouse ?? macMouse({ source: host.handsSource, dir: join(host.userData, "hands"), log: (m) => console.log(m) }),
+              screen: fakeDesk?.screen ?? macScreen(),
+              charge: chargeComputer,
+              spent: () => host.ledger.purposeUsd("computer"),
+              dayRoom: () => host.chatSettings().dailyBudgetUsd - host.ledger.todayUsd(),
+              asked: (task, text) => askedByHim(host.getProvider(), chargeComputer, task, text),
+              consent: (task) => consent.ask(task),
+              cancelConsent: () => consent.cancel(),
+              working: (p) => {
+                  if (p && p.step === 0) sense.flash("act");
+                  consent.working(p);
+                  if (!p || p.step === 0) broadcast();
+              },
+              clickThrough: host.clickThrough,
+              forbidden: (front) => forbiddenApp(front, { neverApps: settings().sense.neverApps, quietApps: settings().bedtime.quietApps }),
+              blocked: (bundle) => sense.privacyBlock(bundle),
+              report: (what, done) => actions.report(what, done),
+              log: (m) => console.log(m)
+          })
+        : null;
+
+    function computerStatus(): ComputerStatus {
+        const a = settings().actions;
+        const level23 = a.computer || a.webMedia || a.closeTabs;
+        return {
+            unavailable: desk?.unavailable() ?? "只有 Mac 上能用",
+            accessibility: host.fakeWeb ? true : process.platform === "darwin" && host.packaged ? systemPreferences.isTrustedAccessibilityClient(false) : null,
+            spentUsd: host.ledger.purposeUsd("computer"),
+            running: desk?.running() ?? null,
+            hotkey: a.stopHotkey,
+            hotkeyOk: level23 ? hotkeyOn === a.stopHotkey : null
+        };
+    }
+    // the rights page's button: macOS adds 弗洛洛 to the Accessibility list and shows it
+    ipcMain.handle("life:computer-permission", () => {
+        if (process.platform !== "darwin" || host.fakeWeb) return;
+        systemPreferences.isTrustedAccessibilityClient(true);
+        void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+    });
+
+    /** The stop hotkey: she lets go of the mouse at once, and levels 2 and 3 are switched off until you turn them on */
+    function stopHands(): void {
+        const was = desk?.stop("对方按了停手快捷键") ?? false;
+        const cur = settings().actions;
+        const wasOn = cur.computer || cur.webMedia || cur.closeTabs;
+        host.getConfig().life = normalizeLife({ ...settings(), actions: { ...cur, computer: false, webMedia: false, closeTabs: false } });
+        host.saveConfig();
+        syncStopHotkey();
+        broadcast();
+        console.log(`[动手] 停手快捷键${was ? "：停下了正在做的事" : ""}，第 2、3 级已关`);
+        if (was || wasOn)
+            notify({
+                kind: "action",
+                text: `弗洛洛停手了${was ? "，正在做的事没做完" : ""}。网页视频暂停、关标签、用鼠标键盘这几样已经关掉，要用时在「她的权利」里再打开。`,
+                level: "notify",
+                action: "rights"
+            });
+    }
+
+    let hotkeyOn: string | null = null;
+    /** The hotkey is there while level 2 or 3 is on */
+    function syncStopHotkey(): void {
+        const a = settings().actions;
+        const want = actionsOn && (a.computer || a.webMedia || a.closeTabs) ? a.stopHotkey : null;
+        if (want === hotkeyOn) return;
+        if (hotkeyOn) globalShortcut.unregister(hotkeyOn);
+        hotkeyOn = null;
+        if (!want) return;
+        try {
+            if (globalShortcut.register(want, stopHands)) hotkeyOn = want;
+            else console.warn(`[动手] 停手快捷键 ${want} 被别的 App 占用了`);
+        } catch (err) {
+            console.warn(`[动手] 停手快捷键 ${want} 注册不了：${(err as Error).message}`);
+        }
+    }
+    syncStopHotkey();
+    // the Mac locking or going to sleep ends a task: nobody is watching her then
+    const onAway = (): void => void desk?.stop("Mac 锁屏或睡眠了");
+    powerMonitor.on("lock-screen", onAway);
+    powerMonitor.on("suspend", onAway);
+
+    // tests only: the fake mouse and screen, the card beside her, and the hotkey
+    ipcMain.handle("life:test-computer", (_e, patch?: { front?: unknown; at?: unknown; trusted?: boolean; fail?: string | null; hotkey?: boolean; act?: ActReply[] }) => {
+        if (!fakeDesk) return null;
+        const m = fakeDesk.mouse;
+        const provider = host.getProvider();
+        if (Array.isArray(patch?.act) && provider instanceof FakeProvider) provider.actReplies = patch.act;
+        if (patch?.front && typeof patch.front === "object") m.front = { ...m.front, ...(patch.front as object) };
+        if (patch && "at" in patch) m.at = (patch.at as typeof m.at) ?? null;
+        if (typeof patch?.trusted === "boolean") m.trusted = patch.trusted;
+        if (patch && "fail" in patch) m.fail = patch.fail ?? null;
+        if (patch?.hotkey) stopHands();
+        return { calls: m.calls, shots: fakeDesk.screen.shots, consent: consent.state(), running: desk?.running() ?? null, hotkey: hotkeyOn };
     });
 
     return {
@@ -668,6 +795,12 @@ export function setupLife(host: LifeHost): LifeFeature {
             }
         },
         dispose: () => {
+            desk?.stop("App 退出了");
+            consent.dispose();
+            if (hotkeyOn) globalShortcut.unregister(hotkeyOn);
+            hotkeyOn = null;
+            powerMonitor.off("lock-screen", onAway);
+            powerMonitor.off("suspend", onAway);
             outings.dispose();
             if (lookUpTimer) clearInterval(lookUpTimer);
             sense.dispose();

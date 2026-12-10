@@ -633,6 +633,25 @@ export class SenseWatcher {
         }
     }
 
+    /**
+     * Level 3, before each screenshot, click or key: why the window in front (its app's bundle id, from the helper)
+     * must not be looked at or touched now (a meeting, a private window, a never-watch site), or null. Browsers need
+     * 「浏览器当前标签」 on, the same as for a look, so a private window can be told apart.
+     */
+    async privacyBlock(bundleId: string): Promise<string | null> {
+        if (!this.deps.supported) return null;
+        const s = this.deps.settings();
+        if (this.paused()) return "「她能看到的」暂停着";
+        await this.recheck();
+        if (this.inMeeting()) return `你在用 ${this.app!.name}（开会或通话）`;
+        const browser = BROWSERS.find((b) => b.bundleId === bundleId);
+        if (!browser) return null;
+        if (browser.kind === "safari" && !s.safari) return "Safari 没打开看（它的私密窗口认不出来）";
+        if (!s.browser) return "要在「她能看到的」里开着「浏览器当前标签」，她才分得清无痕窗口";
+        if (!this.tab || this.tab.browser.bundleId !== browser.bundleId) return `还没看清 ${browser.name} 开着什么`;
+        return this.hiddenTab(s);
+    }
+
     /** Whether what is heard right now may be kept */
     hearGate(): { ok: true } | { ok: false; why: string } {
         if (!this.hearOn()) return { ok: false, why: "没开" };

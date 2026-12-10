@@ -1,6 +1,17 @@
 // The 「她的权利」 page (chat.html#rights) and the snooze bar shown while the screen dims at bedtime (#snooze).
 import type { CompanionApi } from "../../preload/index";
-import { type ActionLogEntry, type ActionSettings, OWN_MUSIC, type OwnMusic, spotifyUri, VOLUME_CHOICES } from "../../shared/actions";
+import {
+    type ActionLogEntry,
+    type ActionSettings,
+    COMPUTER_CAPS,
+    COMPUTER_MODELS,
+    COMPUTER_STEPS,
+    type ComputerModel,
+    OWN_MUSIC,
+    type OwnMusic,
+    spotifyUri,
+    VOLUME_CHOICES
+} from "../../shared/actions";
 import type { ChatStatus } from "../../shared/chat";
 import {
     BAILIAN_OUTING_MODELS,
@@ -153,7 +164,53 @@ export function setupRights(): void {
     const sysVol = $<HTMLSelectElement>("act-system-volume");
     sysVol.append(new Option("不让她调", "off"));
     for (const v of VOLUME_CHOICES) sysVol.append(new Option(`最多 ${v}` + (v === 50 ? "（推荐）" : ""), String(v)));
+    const pcModel = $<HTMLSelectElement>("act-computer-model");
+    for (const m of COMPUTER_MODELS) pcModel.append(new Option(m.label, m.id));
+    const pcSteps = $<HTMLSelectElement>("act-computer-steps");
+    for (const n of COMPUTER_STEPS) pcSteps.append(new Option(`${n} 步${n === 30 ? "（推荐）" : ""}`, String(n)));
+    const pcCap = $<HTMLSelectElement>("act-computer-cap");
+    for (const c of COMPUTER_CAPS) pcCap.append(new Option(`$${c}${c === 1 ? "（推荐）" : ""}`, String(c)));
     let actionNote = "";
+
+    /** ⌃⌥⎋（Control + Option + Esc） for "Control+Alt+Escape" */
+    function hotkeyText(accel: string): string {
+        const sym: Record<string, string> = { Control: "⌃", Ctrl: "⌃", Alt: "⌥", Option: "⌥", Shift: "⇧", Command: "⌘", Cmd: "⌘", CommandOrControl: "⌘", Escape: "⎋", Esc: "⎋" };
+        const word: Record<string, string> = { Alt: "Option", Escape: "Esc", CommandOrControl: "Command" };
+        const keys = accel.split("+");
+        return `${keys.map((k) => sym[k] ?? k.toUpperCase()).join("")}（${keys.map((k) => word[k] ?? k).join(" + ")}）`;
+    }
+
+    function renderComputer(s: LifeStatus): void {
+        const a = s.settings.actions;
+        const c = s.actions.computer;
+        $<HTMLInputElement>("act-computer").checked = a.computer;
+        $<HTMLInputElement>("act-computer").disabled = !c;
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>(".act-computer"))) el.hidden = !a.computer || !c;
+        pcModel.value = a.computerModel;
+        pcSteps.value = String(a.computerSteps);
+        pcCap.value = String(a.computerCapUsd);
+        const permission = $("act-computer-permission");
+        permission.hidden = true;
+        if (c) {
+            let state: string;
+            if (c.running) state = `正在做：${c.running}`;
+            else if (c.unavailable) state = c.unavailable.replace(/^对方/, "你").replace("把你打包成", "打包成");
+            else if (c.accessibility === false) {
+                state = "还差「辅助功能」权限：系统设置 → 隐私与安全性 → 辅助功能，打开「弗洛洛」。看屏幕还要「屏幕录制」权限（「让她看一眼」用的那个）。";
+                permission.hidden = false;
+            } else state = "可以用。你让她做、或者她来问你时才会动。";
+            $("act-computer-state").textContent = state;
+            $("act-computer-spent").textContent = `今天花了 $${c.spentUsd.toFixed(2)}，也算进每天的总花费上限`;
+        }
+        const hk = c ? hotkeyText(c.hotkey) : "";
+        $("act-hotkey-note").textContent = !c
+            ? "只有 macOS 上能用"
+            : c.hotkeyOk === null
+              ? `${hk}：网页视频、关标签、用鼠标键盘任一打开时生效，按下她立刻停手，并把这三样都关掉。`
+              : c.hotkeyOk
+                ? `${hk}：随时按，她立刻停手，并把网页视频、关标签、用鼠标键盘这三样都关掉（要用时再打开）。`
+                : `${hk} 被别的 App 占用了，现在按不了：先关掉占用它的 App，或者在她旁边的小卡片上点「停手」。`;
+    }
 
     /** Where her song memory goes when you talk about music: the provider in use */
     function renderSongsNote(s: LifeStatus): void {
@@ -204,6 +261,7 @@ export function setupRights(): void {
         $<HTMLInputElement>("act-reminders").checked = a.remindersApp;
         $<HTMLInputElement>("act-calendar").checked = a.calendar;
         $("act-cal-row").hidden = !a.calendar;
+        renderComputer(s);
         $("act-today-note").textContent = !st.supported
             ? "只有 macOS 上能用"
             : actionNote || (st.today.length ? `${st.today.length} 次${st.ownPlays ? `，其中她自己放歌 ${st.ownPlays} 次` : ""}` : "还没有");
@@ -255,6 +313,11 @@ export function setupRights(): void {
     $<HTMLInputElement>("act-links").addEventListener("change", (e) => setAct({ openLinks: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>("act-web-media").addEventListener("change", (e) => setAct({ webMedia: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>("act-close-tabs").addEventListener("change", (e) => setAct({ closeTabs: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>("act-computer").addEventListener("change", (e) => setAct({ computer: (e.target as HTMLInputElement).checked }));
+    pcModel.addEventListener("change", () => setAct({ computerModel: pcModel.value as ComputerModel }));
+    pcSteps.addEventListener("change", () => setAct({ computerSteps: Number(pcSteps.value) }));
+    pcCap.addEventListener("change", () => setAct({ computerCapUsd: Number(pcCap.value) }));
+    $("act-computer-permission").addEventListener("click", () => void life.computerPermission().then(() => setTimeout(() => void life.status().then(render), 1500)));
     $<HTMLInputElement>("act-apps-on").addEventListener("change", (e) => setAct({ openApps: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>("act-apps").addEventListener("change", (e) => setAct({ apps: splitApps((e.target as HTMLInputElement).value) }));
     $<HTMLInputElement>("act-dnd-on").addEventListener("change", (e) => setAct({ dndOn: (e.target as HTMLInputElement).value }));

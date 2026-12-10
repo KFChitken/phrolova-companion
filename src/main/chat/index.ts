@@ -17,6 +17,7 @@ import {
     type ProviderId,
     type TogetherKind,
     activeProvider,
+    claudeAllowed,
     effectiveChatSettings,
     worthRemembering
 } from "../../shared/chat";
@@ -64,6 +65,8 @@ export interface ChatHost {
     preload: string;
     /** Loads a renderer page (e.g. "chat.html") with a hash into a window */
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
+    /** Her window lets every click through, also over her (level 3: while she uses the mouse herself) */
+    clickThrough?: (on: boolean) => void;
 }
 
 /** What the phone page may do with the conversation (see src/main/phone) */
@@ -207,7 +210,12 @@ export function setupChat(host: ChatHost): ChatFeature {
         getSettings: active,
         providerName,
         emit,
-        getLife: () => host.getConfig().life,
+        getLife: () => {
+            const life = host.getConfig().life;
+            // level 3 is offered to her only where it can run: on Claude, as 弗洛洛.app
+            const usable = fake || (process.platform === "darwin" && app.isPackaged && claudeAllowed(active()));
+            return usable || !life.actions.computer ? life : { ...life, actions: { ...life.actions, computer: false } };
+        },
         lifeContext: (cue, viaPhone, talk) => life?.context(cue, viaPhone, talk) ?? [],
         hearing: (text, voice, source) => hearing.hear(text, voice, source, host.getConfig().voice.hearTone),
         listened: () => life?.listened() ?? [],
@@ -259,7 +267,10 @@ export function setupChat(host: ChatHost): ChatFeature {
         fakeWeb: fake,
         userData,
         preload: host.preload,
-        loadPage: host.loadPage
+        loadPage: host.loadPage,
+        packaged: app.isPackaged,
+        handsSource: app.isPackaged ? join(process.resourcesPath, "mac-hands", "hands.swift") : join(app.getAppPath(), "tools", "mac-hands", "hands.swift"),
+        clickThrough: (on) => host.clickThrough?.(on)
     });
 
     // ---- global shortcut ----
