@@ -11,6 +11,7 @@ import { type HomeFeature, setupHome } from "./home";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
 import { type PhoneFeature, setupPhone } from "./phone";
+import { type PresetsFeature, setupPresets } from "./presets";
 import { fakeSpawner, Tailscale } from "./phone/tailscale";
 
 import {
@@ -41,6 +42,7 @@ import { normalizeHome } from "../shared/home";
 import { normalizeIdle } from "../shared/idle";
 import { normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
+import { normalizePresets } from "../shared/presets";
 import { type EnrolReply, type EnrolStep, normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
@@ -118,6 +120,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     merged.idle = normalizeIdle(raw.idle);
     merged.life = normalizeLife(raw.life);
     merged.phone = normalizePhone(raw.phone);
+    merged.presets = normalizePresets(raw.presets);
     return merged;
 }
 
@@ -600,7 +603,9 @@ let lastDragMoveAt = 0;
 /** Snapshots in a row that saw the mouse button up during a drag */
 let buttonUpSnapshots = 0;
 let dragSamples: { t: number; x: number; y: number }[] = [];
-let fall: { x: number; y: number; vx: number; vy: number; last: number; timer: NodeJS.Timeout } | null = null;
+let fall: { x: number; y: number; vx: number; vy: number; last: number; timer: NodeJS.Timeout; cause: FallCause } | null = null;
+/** Why she falls: let go after being carried or clicked, the window she stood on went away, or settling down */
+type FallCause = "drop" | "gone" | "settle";
 let glide: { x: number; y: number; tx: number; ty: number; timer: NodeJS.Timeout } | null = null;
 /** Reported by the pet: feet position as a fraction of the window height, and scene units per screen pixel */
 let metrics = { footRatio: 0.972, worldPerPx: 0.038 };
@@ -679,7 +684,7 @@ function comeOver(): void {
 }
 
 /** Let her fall from where she is, with an initial velocity (a throw) */
-function startFall(vx = 0, vy = 0): void {
+function startFall(vx = 0, vy = 0, cause: FallCause = "settle"): void {
     if (!pet || hidden || dragging) {
         logDrop(`not falling: ${!pet ? "no window" : hidden ? "she is hidden" : "still carried"}`);
         return;
@@ -694,7 +699,7 @@ function startFall(vx = 0, vy = 0): void {
             `ground y=${display.workArea.y + display.workArea.height} on display ${display.id} (bounds ${describeWindow(display.bounds)}); ` +
             `${known ? `${known.length} other windows known` : "window list not read yet"}`
     );
-    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFallSafely, 16) };
+    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFallSafely, 16), cause };
     pet.webContents.send("pet:air", true);
     updateWatcher();
 }
@@ -745,6 +750,7 @@ function stepFall(): void {
     });
     if (landing) {
         const speed = fall.vy;
+        const cause = fall.cause;
         stopFall();
         perch = landing.perch;
         if (landing.perch.kind === "window") {
@@ -752,7 +758,7 @@ function stepFall(): void {
             logDrop(`landed on top of a window of ${w.app ? `"${w.app}"` : "an unnamed app"} (${describeWindow(w)}), feet y=${landing.footY}`);
         } else logDrop(`landed on the bottom of the screen, feet y=${landing.footY}`);
         movePet(nx, landing.footY - fo);
-        pet.webContents.send("pet:land", speed);
+        pet.webContents.send("pet:land", speed, { on: landing.perch.kind === "window" ? "window" : "ground", cause });
         updateWatcher();
         return;
     }
@@ -795,7 +801,7 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
     const update = updatePerch(perch, windows, b.x + b.width / 2);
     if (update.kind === "fall") {
         logDrop("the window she stood on moved away, closed or got covered");
-        startFall();
+        startFall(0, 0, "gone");
         return;
     }
     perch = update.perch;
@@ -822,7 +828,7 @@ function finishDrag(moved: boolean, how: string): void {
     logDrop(`let go (${how}), ${moved ? "carried" : "only clicked"}${config.dropToSurface ? "" : "; 松手后落下 is off, so she stays there"}`);
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
-        startFall(v.vx, v.vy);
+        startFall(v.vx, v.vy, moved ? "drop" : "settle");
     } else updateWatcher();
 }
 
@@ -927,9 +933,13 @@ function bringPetBack(): void {
 }
 
 /** `quiet`: she went home, so no goodbye line (the home greets you instead) */
+/** When she was hidden (for how long she was away, when she comes back) */
+let hiddenAt = 0;
+
 function hidePet(quiet = false): void {
     if (!pet || hidden) return;
     hidden = true;
+    hiddenAt = Date.now();
     stopFall();
     updateWatcher();
     pet.setIgnoreMouseEvents(true, { forward: true });
@@ -953,7 +963,7 @@ function showPet(): void {
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = null;
     bringPetBack();
-    pet.webContents.send("pet:show");
+    pet.webContents.send("pet:show", { awayMs: hiddenAt ? Date.now() - hiddenAt : 0 });
     // the window she stood on may have moved or closed meanwhile
     void settle();
 }
@@ -1327,7 +1337,11 @@ function setSize(preset: SizePreset): void {
     applyFit();
 }
 
+/** When you last dressed her in another outfit (the reloaded pet asks, to say something about it) */
+let woreAt = 0;
+
 function wear(path: string): void {
+    if (config.currentModel !== path) woreAt = Date.now();
     config.currentModel = path;
     saveConfig();
     reloadPet();
@@ -1583,7 +1597,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
     return [
         ...(forTray ? [hideItem, { type: "separator" as const }] : []),
         ...(home ? [...home.menuItems(), { type: "separator" as const }] : []),
-        ...(chat ? [...chat.menuItems(), ...(phone ? [phone.menuItem()] : []), { type: "separator" as const }] : []),
+        ...(chat ? [...chat.menuItems(), ...(presets?.menuItems() ?? []), ...(phone ? [phone.menuItem()] : []), { type: "separator" as const }] : []),
         { label: "添加模型（PMX）…", click: () => void pickModel() },
         { label: "添加文件夹里的全部模型…", click: () => void pickModelFolder() },
         { label: "衣柜", submenu: wardrobeMenu() },
@@ -1680,6 +1694,12 @@ function showMenu(): void {
 // ---------- IPC ----------
 
 function registerIpc(): void {
+    ipcMain.handle("pet:outfit-changed", () => {
+        // once, and only right after the change
+        const fresh = woreAt > 0 && Date.now() - woreAt < 60_000;
+        woreAt = 0;
+        return fresh;
+    });
     ipcMain.handle("config:get", () => config);
     ipcMain.handle("voice:status", () => voiceStatus());
     ipcMain.handle("voice:set", (_e, change: Partial<VoiceSettings>) => updateVoice(change));
@@ -1811,6 +1831,7 @@ let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
 let idle: IdleFeature | null = null;
 let phone: PhoneFeature | null = null;
+let presets: PresetsFeature | null = null;
 let workshop: Workshop | null = null;
 let modelsWin: ModelsWindow | null = null;
 
@@ -1849,7 +1870,28 @@ app.whenReady().then(() => {
             return st?.state === "ready" ? (st.endpoint ?? null) : null;
         },
         preload: join(here, "../preload/index.cjs"),
-        loadPage
+        loadPage,
+        touches: () => presets?.contextLines() ?? [],
+        touchSummary: (upTo) => presets?.summarySince(upTo) ?? ""
+    });
+    presets = setupPresets({
+        getConfig: () => config,
+        saveConfig,
+        voiceDir: join(app.getPath("userData"), "voice"),
+        voice: () => {
+            const st = voice?.status();
+            return st?.state === "ready" ? (st.endpoint ?? null) : null;
+        },
+        voiceFake: process.env["PHROLOVA_VOICE_FAKE"] === "1",
+        mood: () => chat?.life.mood() ?? null,
+        offended: () => chat?.life.offended(),
+        stage: () => chat?.stage() ?? null,
+        meeting: () => !!chat?.life.meeting(),
+        focusing: () => !!chat?.life.focusing(),
+        talking: () => !!chat?.talking(),
+        speakFirst: (cue) => chat?.speakFirst(cue) ?? null,
+        logEvent: (text) => chat?.logEvent(text),
+        dayOf: (t) => chat?.dayOf(t) ?? new Date(t).toISOString().slice(0, 10)
     });
     home = setupHome({
         getConfig: () => config,
@@ -2005,6 +2047,12 @@ function exposeForTests(): void {
             setEnabled: (on: boolean) => phone?.test.setEnabled(on),
             inCall: () => phone?.test.inCall()
         },
+        presets: {
+            reactions: () => presets?.test.reactions() ?? [],
+            status: () => presets?.test.status() ?? null,
+            /** Make the recordings of the lines in these categories (all when none are named) */
+            make: (cats?: string[]) => presets?.test.make(cats ? (l) => cats.includes(l.cat) : undefined)
+        },
         voiceStatus: () => voiceStatus(),
         /** As if the listening shortcut was pressed */
         listen,
@@ -2063,5 +2111,6 @@ app.on("before-quit", (e) => {
     if (quitting || !chat) return;
     quitting = true;
     e.preventDefault();
+    presets?.shutdown();
     void Promise.allSettled([chat.shutdown(), phone?.shutdown()]).finally(() => app.quit());
 });

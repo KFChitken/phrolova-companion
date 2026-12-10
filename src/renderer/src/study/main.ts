@@ -34,7 +34,7 @@ import {
     variantFor,
     herLevel
 } from "../../../shared/study";
-import { revealedLength, type VoiceStatus } from "../../../shared/voice";
+import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
 import { attachParts } from "../modelParts";
@@ -44,6 +44,9 @@ import { attachChatVoice } from "../voice/chatVoice";
 import { setupEars } from "../voice/ears";
 import { attachMouth } from "../voice/mouth";
 import { VoicePlayer } from "../voice/player";
+import { attachPresets } from "../voice/presets";
+import { TouchBody, zoneAt } from "../touch";
+import type { Happening, HeldItem } from "../../../shared/presets";
 import { loadObject } from "../home/room";
 import { createDeskPoser, type DeskPlaces, type DeskPoser } from "./desk";
 import { attachProps, findProps, makePen, prepareProp, type Prop } from "./props";
@@ -70,17 +73,8 @@ const loading = $("loading");
 const fade = $("fade");
 const U = METERS_TO_MMD;
 
-const ARRIVE_LINES = ["……你来了。坐吧。", "欢迎回来。今晚也一起吧。", "灯给你留着呢。"];
-const POKE_LINES = ["……嗯？", "我在写东西呢。", "别闹，墨水要洒了。", "怎么了？"];
-const POKE_FOCUS = ["嘘……专心。", "……先做完这一段。", "我在这儿，你继续。"];
-const FOCUS_START = ["嗯，开始吧。我也写我的。", "好，我陪着你。", "那就安静一会儿。"];
-const FOCUS_END = ["时间到了。休息一下吧。", "辛苦了。起来走走，喝口水。", "……到点了。歇一会儿。"];
-const FOCUS_STOP = ["不学了？也好。", "嗯，先到这里。"];
-/** You ended a focus that counted up: done, not given up */
-const OPEN_DONE = ["学完了？辛苦了。", "嗯，今天就到这里。歇一歇吧。", "辛苦了。……我也写得差不多了。"];
-const BREAK_END = ["休息够了吗？……那继续吧。", "该回来了。"];
-const LEAVE_LINES = ["去吧。我在这儿。", "灯不关了，等你回来。"];
-const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
+// What she says when you arrive, poke her, start or end focus time and leave: her pre-made lines, chosen by the main
+// process (by her mood, how close you are, whether she is busy) and played from their recordings
 
 let toastTimer: number | undefined;
 function toast(text: string, ms = 2200): void {
@@ -348,19 +342,27 @@ async function boot(): Promise<void> {
     const lookAtYou = (ms: number): void => {
         attentionUntil = Math.max(attentionUntil, performance.now() + ms);
     };
-    function speak(text: string): void {
-        // no talking in a room you are not looking at (the end of focus time while you are on another desktop), nor
-        // in the corner window
-        if (!present || mini || chatUi.talking()) return;
-        lookAtYou(2500 + text.length * 180);
-        const ok = voice.speak(text, {
-            onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
-            onEnd: (reason) => {
-                if (reason === "done") chatUi.sayPart(text, 1600);
-                else if (reason === "error") chatUi.say(text);
-            }
-        });
-        if (!ok) chatUi.say(text);
+    // her pre-made lines; no talking in a room you are not looking at (the end of focus time while you are on another
+    // desktop), nor in the corner window
+    const presets = attachPresets({
+        api,
+        voice,
+        place: "study",
+        say: (text) => chatUi.say(text),
+        sayPart: (text, hold) => chatUi.sayPart(text, hold),
+        talking: () => !present || mini || chatUi.talking(),
+        // writing a score, reading, or your focus time: 「她正忙」
+        busy: () => clock.mode === "focus" || poser.activity === "write" || poser.activity === "read",
+        face: (e) => behavior.setEmotion(e),
+        rest: () => behavior.setEmotion("平静"),
+        action: (a) => actor.doAction(a),
+        tilt: () => behavior.poke(),
+        turnAway: () => actor.doAction("别过脸")
+    });
+    function react(what: Happening): void {
+        if (!present || mini) return;
+        lookAtYou(3500);
+        void presets.react(what);
     }
     api.chat.onEvent((e) => {
         if (e.type === "start") voice.stop();
@@ -398,17 +400,26 @@ async function boot(): Promise<void> {
 
     // ---------- clicking her ----------
     const herSet = new Set<AbstractMesh>(herMeshes);
+    const touchBody = TouchBody.of(stage.model);
     canvas.addEventListener("pointerdown", (e) => {
         if (mini) return;
         noteInput();
         const r = canvas.getBoundingClientRect();
         const k = engine.getRenderWidth() / Math.max(1, r.width);
-        const hit = stage.scene.pick((e.clientX - r.left) * k, (e.clientY - r.top) * k, (m) => herSet.has(m));
+        // her, or the cup or book in her hands
+        const inHand = heldProp();
+        const hit = stage.scene.pick((e.clientX - r.left) * k, (e.clientY - r.top) * k, (m) => herSet.has(m) || (!!inHand && inHand.meshes.includes(m)));
         if (!hit?.hit) return;
-        behavior.poke();
-        api.chat.notePoke();
-        speak(pick(clock.mode === "focus" ? POKE_FOCUS : POKE_LINES));
+        if (inHand && hit.pickedMesh && inHand.meshes.includes(hit.pickedMesh)) return react({ kind: "poke", zone: "held", item: inHand.item });
+        // the same point and camera the pick above used
+        react({ kind: "poke", zone: zoneAt(stage, touchBody, (e.clientX - r.left) * k, (e.clientY - r.top) * k, stage.scene.activeCamera ?? stage.camera) });
     });
+    /** The cup (having tea) or the book (reading) she is holding now */
+    function heldProp(): { item: HeldItem; meshes: AbstractMesh[] } | null {
+        const name = poser.activity === "tea" ? "cup" : poser.activity === "read" ? "book" : null;
+        const prop = name ? propList.find((p) => p.name === name) : undefined;
+        return prop && name ? { item: name, meshes: prop.meshes } : null;
+    }
 
     // ---------- studying together ----------
     let focusUntil: number | null = null;
@@ -432,17 +443,17 @@ async function boot(): Promise<void> {
         // a bell from the study you are in or studying in (not from the corner window too)
         const ring = prefs.bells && !mini && (present || staying);
         if (event === "focus-start") {
-            speak(pick(FOCUS_START));
+            react({ kind: "focus", event: "focus_start" });
             if (ring) sound.bell("start");
             // she gets on with her own work
             if (poser.activity !== "write" && poser.activity !== "read") poser.wrapUp();
         } else if (event === "focus-end") {
-            speak(pick(FOCUS_END));
+            react({ kind: "focus", event: "focus_end" });
             if (ring) sound.bell("end");
             poser.wrapUp();
-        } else if (event === "focus-stopped") speak(pick(runningOpen ? OPEN_DONE : FOCUS_STOP));
+        } else if (event === "focus-stopped") react({ kind: "focus", event: runningOpen ? "focus_done_open" : "focus_stop" });
         else if (event === "break-end") {
-            speak(pick(BREAK_END));
+            react({ kind: "focus", event: "break_end" });
             if (ring) sound.bell("break-end");
         }
         // what you have studied today, once a focus is over
@@ -933,7 +944,7 @@ async function boot(): Promise<void> {
         leaving = true;
         toggleSettings(false);
         toggleMixer(false);
-        if (!chatUi.talking()) chatUi.say(pick(LEAVE_LINES), 1800);
+        react({ kind: "leave" });
         sound.setParts({ room: false, her: false }, 1400);
         window.setTimeout(() => {
             fade.classList.add("on");
@@ -977,7 +988,7 @@ async function boot(): Promise<void> {
         backdrop.setPlaying(true);
         updateContext(true);
         api.home.studyActivity(poser.activity);
-        window.setTimeout(() => speak(pick(ARRIVE_LINES)), 900);
+        window.setTimeout(() => react({ kind: "arrive" }), 900);
     });
     api.home.onReloadModel(() => location.reload());
 
@@ -1082,7 +1093,7 @@ async function boot(): Promise<void> {
     tickClock();
     updateContext(true);
     window.setTimeout(() => loading.classList.add("done"), 300);
-    window.setTimeout(() => speak(pick(ARRIVE_LINES)), 1200);
+    window.setTimeout(() => react({ kind: "arrive" }), 1200);
 
     if (api.debug) {
         (window as unknown as { __study: unknown }).__study = {

@@ -199,6 +199,8 @@ interface State {
     managed?: Record<string, string>;
     /** Hash of the newer version last put beside a file the user had edited, so it is offered only once */
     offered?: Record<string, string>;
+    /** How close you two are, as she judged it the last time she reorganised her memory (初识/熟悉/亲近/很亲近) */
+    stage?: string;
 }
 
 export type ManagedOutcome = "created" | "unchanged" | "updated" | "offered" | "kept";
@@ -520,6 +522,17 @@ export class MemoryStore {
     proactiveCount(): number {
         const p = this.readState().proactive;
         return p && p.day === this.today() ? p.count : 0;
+    }
+
+    /** How close she thinks you are (null: she hasn't said yet) */
+    stage(): string | null {
+        return this.readState().stage ?? null;
+    }
+
+    setStage(stage: string): void {
+        const state = this.readState();
+        if (state.stage === stage) return;
+        this.writeState({ ...state, stage });
     }
 
     bumpProactive(): void {
