@@ -426,6 +426,13 @@
       <div class="row"><span id="set-study-length"></span><span class="grow"></span><button id="set-study-pick">改时长…</button></div>
       <div class="note">专注时她不主动说话；时间到了她会叫你休息。点左下角计时器上的时间也能改。</div>
       <div class="row"><label><input type="checkbox" id="set-corner" /> 专注时划到别的桌面，她在屏幕角落的小窗里陪你</label></div>
+      <div id="sky-settings" hidden>
+        <h4>天色跟着哪里</h4>
+        <div class="row"><input id="sky-city" type="text" maxlength="60" class="grow" placeholder="城市，比如 香港" spellcheck="false" /><button id="sky-find">找</button></div>
+        <div class="row" id="sky-results-row" hidden><select id="sky-results" class="grow"></select></div>
+        <div class="note" id="sky-status"></div>
+        <div class="row"><label><input type="checkbox" id="sky-weather" /> 那里下雨这里也下雨（问 Open-Meteo 天气，只发城市的经纬度）</label></div>
+      </div>
       <h4>她在这里穿</h4>
       <div class="row"><select id="set-model" class="grow"></select></div>
       <div class="note">只换这个房间里的她；桌宠和别的房间不变。衣柜里加了新模型（比如睡衣）就能在这里选。</div>

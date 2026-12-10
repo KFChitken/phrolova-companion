@@ -24,6 +24,7 @@ import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
 import type { PresetSettings, PresetStatus, ReactRequest, Reaction } from "../shared/presets";
 import type { GiveInput, GiveResult, SenseSettings, SenseStatus } from "../shared/sense";
 import type { HomePick, HomeState, StudyState } from "../main/home";
+import type { SkyPlace, Weather } from "../shared/sky";
 import type { StudyPrefs } from "../shared/study";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { ModelsWindowState } from "../shared/wardrobe";
@@ -340,6 +341,10 @@ const home = {
     saveStudyPrefs: (prefs: StudyPrefs): void => ipcRenderer.send("home:save-study-prefs", prefs),
     /** What she started doing at her desk (her memory of the visit says what she did) */
     studyActivity: (activity: string): void => ipcRenderer.send("home:study-activity", activity),
+    /** The roof terrace: places by name (Open-Meteo's search; the name is all that is sent) */
+    skyFind: (name: string): Promise<(SkyPlace & { country: string; admin: string })[]> => ipcRenderer.invoke("home:sky-find", name),
+    /** The weather at a place now (only its coordinates are sent), or null */
+    skyWeather: (place: SkyPlace): Promise<Weather | null> => ipcRenderer.invoke("home:sky-weather", place),
     saveLayout: (layout: RoomLayout): void => ipcRenderer.send("home:save-layout", layout),
     /** Replaces the marked points, furniture and door with the room's own suggested layout, and reloads */
     useSuggested: (): void => ipcRenderer.send("home:use-suggested"),

@@ -116,7 +116,7 @@ test("the lighting follows the clock, also across midnight", () => {
     assert.equal(variantFor(variants, 3)!.id, "night");
     assert.equal(variantFor(variants, 6)!.id, "day");
     assert.equal(variantFor(variants, 18)!.id, "day");
-    assert.equal(variantFor([{ id: "only", name: "only", hours: null, ambient: [0, 0, 0], grey: null, sounds: {}, when: null }], 12)!.id, "only");
+    assert.equal(variantFor([{ id: "only", name: "only", hours: null, ambient: [0, 0, 0], grey: null, sounds: {}, when: null, steam: false }], 12)!.id, "only");
     assert.equal(variantFor([], 12), null);
 });
 

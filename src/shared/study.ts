@@ -7,7 +7,7 @@
 // Pure (no Babylon), so the tests can check it.
 // .ts extensions: the Node test runner loads these files directly
 import { METERS_TO_MMD, yawToward } from "./home.ts";
-import { SKY_PHASES, type SkyPhase } from "./sky.ts";
+import { SKY_PHASES, type SkyPhase, type SkyPlace } from "./sky.ts";
 
 export { STUDY_FILE } from "./home.ts";
 export const STUDY_VERSION = 1;
@@ -540,7 +540,7 @@ export function plateUv(view: Pick<StudyView, "camera" | "width" | "height">, p:
  * the one you are on. The first point has to be well inside the picture; the others (her sides) inside it from left
  * to right, so a view with half of her past its edge does not count (above or below it is a close view's framing).
  */
-export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">>(views: V[], at: V3 | V3[], current: V | null): V | null {
+export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">>(views: V[], at: V3 | V3[], current: V | null, keep = 1.6): V | null {
     const [first, ...rest] = isPoint(at) ? [at] : at;
     if (!first) return current ?? views[0] ?? null;
     const frames = (v: V): boolean => {
@@ -558,7 +558,7 @@ export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">
     const framing = views.filter(frames);
     if (!framing.length) return current ?? views[0] ?? null;
     const nearest = framing.reduce((a, b) => (dist(b) < dist(a) ? b : a));
-    if (current && framing.includes(current) && dist(current) <= dist(nearest) * 1.6) return current;
+    if (current && framing.includes(current) && dist(current) <= dist(nearest) * keep) return current;
     return nearest;
 }
 
@@ -1156,6 +1156,13 @@ export interface StudyPrefs {
     bells: boolean;
     /** What she wears in this room: a wardrobe model's path (null = the one she wears as your pet) */
     model: string | null;
+    /**
+     * Out of doors (the roof terrace): where you are, for the sun (its light of day follows the real sun there);
+     * null = the middle of your time zone
+     */
+    place: SkyPlace | null;
+    /** And the real weather there (rain, wind), asked of Open-Meteo with only the place's coordinates */
+    weather: boolean;
 }
 
 export const DEFAULT_STUDY_PREFS: StudyPrefs = {
@@ -1168,7 +1175,9 @@ export const DEFAULT_STUDY_PREFS: StudyPrefs = {
     breakSeconds: 10 * 60,
     countUp: false,
     bells: true,
-    model: null
+    model: null,
+    place: null,
+    weather: false
 };
 
 export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
@@ -1185,8 +1194,18 @@ export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
         breakSeconds: Math.round(num(r["breakSeconds"] ?? (typeof r["breakMinutes"] === "number" ? r["breakMinutes"] * 60 : undefined), d.breakSeconds, 0, 3600)),
         countUp: r["countUp"] === true,
         bells: r["bells"] !== false,
-        model: str(r["model"])
+        model: str(r["model"]),
+        place: placeOf(r["place"]),
+        weather: r["weather"] === true
     };
+}
+
+function placeOf(v: unknown): SkyPlace | null {
+    if (!isObj(v)) return null;
+    const lat = v["lat"];
+    const lon = v["lon"];
+    if (typeof lat !== "number" || typeof lon !== "number" || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+    return { name: (str(v["name"]) ?? "").slice(0, 60), lat, lon };
 }
 
 /** The model she wears in a room: the room's own, while it is still in the wardrobe; otherwise the pet's */

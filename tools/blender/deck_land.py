@@ -105,13 +105,20 @@ def ground(x, y):
     h[sea] = -1.0 - 0.35 * np.minimum(-d[sea], 80)
     # the far shore: a waterfront quay in the town, cliffs on the headland, low rocks to the east; hills behind
     town = smooth(TOWN_Y[0] - 40, TOWN_Y[0] + 20, y) * (1 - smooth(TOWN_Y[1] - 20, TOWN_Y[1] + 60, y))
-    quay = np.where(d < 1.2, 2.0 * smooth(0, 1.2, d), 2.0) + 0.23 * np.maximum(0, d - 14) + 0.06 * np.maximum(0, d - 120) + 0.8 * n3 * smooth(16, 40, d)
+    # (the town climbs its hillside to the top of the houses; above them the hills go on as everywhere else)
+    quay = np.where(d < 1.2, 2.0 * smooth(0, 1.2, d), 2.0) + 0.23 * np.clip(d - 14, 0, 420) + 0.06 * np.clip(d - 120, 0, 300) + 0.8 * n3 * smooth(16, 40, d)
     cliff = 17 * smooth(0, 11, d) + 0.05 * d + 2.5 * n3 * smooth(2, 12, d) + 6 * n2 * smooth(10, 60, d)
     east = 5 * smooth(0, 8, d) + 0.09 * d + 2 * n3 + 4 * n2 * smooth(10, 60, d)
     near = np.where(y < 0, cliff, east)
-    hills = 240 * smooth(260, 1300, d) + 70 * n1 * smooth(150, 900, d)
-    ridge = 1 - np.abs(fbm(x / 1800, y / 1100, 4, 31))
-    far = 420 * smooth(2200, 5200, -x) * (0.40 + 0.60 * ridge) * smooth(-2400, -300, y)
+    hills = 200 * smooth(260, 1300, d) + 70 * n1 * smooth(150, 900, d)
+    # the mountains behind: a range along the coast, well inland (by the distance from the shore, so it is a
+    # rolling ridge and not one peak where two slopes meet), peaks and saddles along it, gullies down its sides
+    ridge = 1 - np.abs(fbm(x / 1500, y / 1500, 4, 31))
+    rough = fbm(x / 420, y / 420, 4, 41)
+    # (they go down again toward the land's far edge, so its end is never seen against the sky)
+    away = 1 - smooth(4300, 6600, -x)
+    far = (280 * smooth(1200, 4200, d) * (0.3 + 0.7 * ridge ** 1.5) + 55 * rough * smooth(500, 1800, d)) * away
+    hills = hills * (0.35 + 0.65 * away)
     hn = town * quay + (1 - town) * near + hills + far
     hn = np.maximum(hn, 0.3 * smooth(0, 3, d))
     # our side: the cliff the house stands on (10 m), rising gently behind
@@ -416,10 +423,10 @@ def facade_mat():
     g.set(b.inputs["Base Color"], col)
     g.set(b.inputs["Roughness"], g.mixf(is_glass, 0.85, 0.08))
     group = g.math("ADD", 2.0, g.math("GREATER_THAN", dice[1], 0.5))
-    lit = g.math("MULTIPLY", g.math("MULTIPLY", is_glass, g.math("LESS_THAN", dice[0], 0.62)), lights_on(g, group))
-    warm = g.mix(g.math("FRACT", g.math("MULTIPLY", dice[0], 13.0)), (1.0, 0.56, 0.24), (1.0, 0.78, 0.52))
+    lit = g.math("MULTIPLY", g.math("MULTIPLY", is_glass, g.math("LESS_THAN", dice[0], 0.42)), lights_on(g, group))
+    warm = g.mix(g.math("FRACT", g.math("MULTIPLY", dice[0], 19.0)), (1.0, 0.56, 0.24), (1.0, 0.78, 0.52))
     g.set(b.inputs["Emission Color"], warm)
-    g.set(b.inputs["Emission Strength"], g.math("MULTIPLY", lit, 9.0))
+    g.set(b.inputs["Emission Strength"], g.math("MULTIPLY", lit, 6.0))
     g.out(haze(g, b.outputs[0]))
     return m
 

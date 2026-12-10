@@ -359,7 +359,11 @@ rain_night = lit("雨夜", "rainNight", "", 1.4, [0.020, 0.021, 0.026], "night",
 
 def sun(name, c, key, energy, colour, size):
     d = W[key][1]
-    return light(name, "SUN", c, (0, 0, 10), energy, colour, size=size, aim=-d)
+    ob = light(name, "SUN", c, (0, 0, 10), energy, colour, size=size, aim=-d)
+    # a wide glow (the sky after sunset, the rain's grey light) must not show as a disc on the sea
+    if size >= 10:
+        ob.visible_glossy = False
+    return ob
 
 
 sun("sun_dawn", dawn, "dawn", 1.6, (1.0, 0.80, 0.66), 3.0)

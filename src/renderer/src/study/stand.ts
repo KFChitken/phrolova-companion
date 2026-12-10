@@ -113,6 +113,10 @@ export interface StandKit {
     bendOf(p: StandPose): StandBend;
     /** A point of her upper body (rest space) where it is in a pose; with `head`, a point of her head */
     posed(v: Vector3, b: StandBend, head?: boolean): Vector3;
+    /** The other way: a point of her space back in her upper body's rest space (an elbow's pole is given there) */
+    unposed(v: Vector3, b: StandBend): Vector3;
+    /** Her upper arm's and forearm's lengths (shoulder to elbow, elbow to wrist) */
+    arm: Record<"R" | "L", { a: number; b: number } | null>;
     /** Rest-space points of her: her head bone, between her eyes, her mouth, her chin, her shoulders (arm roots), her chest */
     rest: { head: Vector3; eyes: Vector3; mouth: Vector3; chin: Vector3; chest: Vector3; shoulder: Record<"R" | "L", Vector3 | null> };
     hand: Record<"R" | "L", HandInfo | null>;
@@ -317,6 +321,8 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         base,
         bendOf,
         posed,
+        unposed,
+        arm: { R: arms.R ? { a: arms.R.a, b: arms.R.b } : null, L: arms.L ? { a: arms.L.a, b: arms.L.b } : null },
         rest: { head: headRest, eyes, mouth, chin, chest, shoulder: { R: arms.R?.S ?? null, L: arms.L?.S ?? null } },
         hand: hands,
         handLength,
