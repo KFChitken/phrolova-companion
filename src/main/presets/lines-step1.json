@@ -1432,10 +1432,10 @@
    "mood": "any",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "头饰别碰。很难戴正的。",
-   "audio": "91ab603adabf",
+   "text": "头饰别碰，戴好很麻烦的。",
+   "audio": "81f75f643612",
    "place": "pet",
-   "mouth": "oiEE-eaaee-"
+   "mouth": "oiEE-aaeAae-"
   },
   {
    "id": "poke.headpiece.002",
@@ -1992,11 +1992,11 @@
    "mood": "any",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "……够了。",
+   "text": "够了。你该停下了。",
    "action": "别过脸",
-   "audio": "60cc6afb4742",
+   "audio": "a5ffa525ba43",
    "place": "pet",
-   "mouth": "--oe-"
+   "mouth": "oe-iaiae-"
   },
   {
    "id": "sensitive.sensitive.009",
@@ -2892,10 +2892,10 @@
    "mood": "低落",
    "feel": "平静",
    "emotion": "平静",
-   "text": "谢谢你来。",
-   "audio": "4e4fceae7ee1",
+   "text": "谢谢你过来。",
+   "audio": "173e62a0c7fe",
    "place": "pet",
-   "mouth": "eeia-"
+   "mouth": "eeioa-"
   },
   {
    "id": "poke.any.080",
@@ -3671,10 +3671,10 @@
    "mood": "any",
    "feel": "惊讶",
    "emotion": "惊讶",
-   "text": "等等……停一下。",
-   "audio": "d1f61f5a81fc",
+   "text": "等一下，先停下来。",
+   "audio": "13e47354db8b",
    "place": "pet",
-   "mouth": "ee--iia-"
+   "mouth": "eia-eiaa-"
   },
   {
    "id": "drag.shake.004",
@@ -3697,10 +3697,10 @@
    "mood": "any",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "别晃了。",
-   "audio": "63ac7f396f14",
+   "text": "别再摇了。",
+   "audio": "b65804306591",
    "place": "pet",
-   "mouth": "Eae-"
+   "mouth": "Eaae-"
   },
   {
    "id": "drag.shake.006",
@@ -4764,11 +4764,11 @@
    "mood": "生气",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "……干嘛。",
+   "text": "干嘛？别来烦我。",
    "place": "pet",
    "legacy": true,
-   "audio": "1f4dc6efcddd",
-   "mouth": "--aA-"
+   "audio": "812408d4f2ae",
+   "mouth": "aA-Eaao-"
   },
   {
    "id": "poke.any.092",
@@ -5128,11 +5128,11 @@
    "mood": "忙",
    "feel": "平静",
    "emotion": "平静",
-   "text": "嘘……专心。",
+   "text": "……专心一点。",
    "place": "study",
    "legacy": true,
-   "audio": "380b57de93e4",
-   "mouth": "u--ai-"
+   "audio": "ca119e85cf3b",
+   "mouth": "--aiie-"
   },
   {
    "id": "poke.any.107",
