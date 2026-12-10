@@ -8,9 +8,14 @@ the app generated when it started this process.
                       {"type": "audio", "sampleRate", "pcm": base64 int16 mono, "subtitles": [...]}
                       ... then {"type": "end", "audioSeconds", "firstAudioMs", "totalMs"}
                       or {"type": "error", "message"}
-    POST /stt?rate=16000  raw 16-bit mono PCM -> {"text", "emotion", "event", "lang", "seconds", "ms", "raw"}
-                          (names from words.txt spelt right in "text"; "raw" is what was recognised, if different)
+    POST /stt?rate=16000  raw 16-bit mono PCM -> {"text", "emotion", "event", "lang", "seconds", "ms", "raw",
+                          "tone", "speaker", "emotion2"}
+                          (names from words.txt spelt right in "text"; "raw" is what was recognised, if different;
+                          tone = loudness/pitch/pauses (tone.py); speaker = {"score", "verdict"} once his voiceprint
+                          is set; emotion2 = emotion2vec+'s guess when that model is on; each null when not known)
     POST /stt/warm        someone started talking: load the recogniser now (204)
+    POST /speaker/embed?rate=16000  raw PCM -> {"embedding": [192 floats], "speech": seconds} (enrolment)
+    POST /speaker/profile {"embedding": [...] | null, "you"?, "other"?} his voiceprint, kept in memory only (204)
 
 Closing the connection cancels synthesis; the app does that to interrupt her.
 """
@@ -32,13 +37,21 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .emotion import EmotionModel
 from .engine import MAX_TEXT, Engine
-from .stt import MAX_SECONDS, Stt
+from .speaker import SpeakerJudge
+from .stt import MAX_SECONDS, Stt, pcm16_to_float
 from .terms import TermsFile, fix_terms
 
 log = logging.getLogger(__name__)
 
 TOKEN_HEADER = "X-Voice-Token"
+
+
+class ProfileRequest(BaseModel):
+    embedding: list[float] | None = Field(default=None, max_length=1024)
+    you: float | None = Field(default=None, ge=-1, le=1)
+    other: float | None = Field(default=None, ge=-1, le=1)
 
 
 class SpeakRequest(BaseModel):
@@ -55,7 +68,31 @@ def _line(obj: dict) -> bytes:
 _NO_FILE = TermsFile(None)
 
 
-def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsFile | None = None) -> FastAPI:
+def listen_more(heard: dict, pcm: bytes, rate: int, speaker: SpeakerJudge | None, emotion: EmotionModel | None) -> dict:
+    """What else the sentence says besides its words: how it sounded, whose voice, which emotion."""
+    from .tone import measure
+
+    audio = pcm16_to_float(pcm)
+    try:
+        tone = measure(audio, rate)
+    except Exception:
+        log.exception("measuring the tone failed")
+        tone = None
+    heard["tone"] = tone.to_json() if tone else None
+    check = speaker.check(audio, tone.speech if tone else 0.0, rate) if speaker and rate == 16000 else None
+    heard["speaker"] = check.to_json() if check else None
+    guess = None
+    if emotion is not None and heard.get("text"):
+        try:
+            guess = emotion.classify(audio, rate)
+        except Exception:
+            log.exception("the emotion model failed")
+    heard["emotion2"] = guess.to_json() if guess else None
+    return heard
+
+
+def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsFile | None = None,
+               speaker: SpeakerJudge | None = None, emotion: EmotionModel | None = None) -> FastAPI:
     if not token:
         raise ValueError("a token is required")
     app = FastAPI(title="phrolova-voice", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
@@ -86,12 +123,52 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
             **engine.info(),
             "stt": stt.state if stt else "off",
             "sttError": stt.error if stt else None,
+            "speaker": speaker.state if speaker else "off",
+            "voiceprint": bool(speaker and speaker.profile),
+            "emotion2": emotion.state if emotion else "off",
+            "emotion2Error": emotion.error if emotion else None,
         }
 
     @app.post("/stt/warm", status_code=204)
     def warm() -> None:
         if stt is not None:
             stt.warm()
+        if emotion is not None:
+            emotion.warm()
+
+    @app.post("/speaker/profile", status_code=204)
+    def set_profile(req: ProfileRequest) -> None:
+        if speaker is None:
+            raise HTTPException(status_code=503, detail="voiceprints are off")
+        try:
+            speaker.set_profile(req.embedding, req.you, req.other)
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err)) from err
+
+    @app.post("/speaker/embed")
+    async def embed(request: Request, rate: int = 16000):
+        if speaker is None or speaker.model is None or speaker.state != "ready":
+            raise HTTPException(status_code=503, detail=f"the voiceprint model is {speaker.state if speaker else 'off'}")
+        if rate != 16000:
+            raise HTTPException(status_code=400, detail="rate must be 16000")
+        pcm = await request.body()
+        if len(pcm) > rate * 2 * MAX_SECONDS:
+            raise HTTPException(status_code=413, detail=f"at most {MAX_SECONDS} s of audio")
+        from .tone import measure
+
+        audio = pcm16_to_float(pcm)
+        tone = measure(audio, rate)
+        if tone is None or tone.speech < 1.0:
+            raise HTTPException(status_code=422, detail="too little speech")
+        loop = asyncio.get_running_loop()
+        try:
+            vec = await loop.run_in_executor(None, speaker.model.embed, audio, rate)
+        except ValueError as err:
+            raise HTTPException(status_code=422, detail=str(err)) from err
+        except Exception as err:
+            log.exception("voiceprint failed")
+            raise HTTPException(status_code=500, detail=f"{type(err).__name__}: {err}") from err
+        return {"embedding": [round(float(x), 6) for x in vec], "speech": tone.speech}
 
     @app.post("/stt")
     async def recognise(request: Request, rate: int = 16000):
@@ -111,7 +188,7 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
         fixed = fix_terms(heard.text, (terms or _NO_FILE).get())
         if fixed != heard.text:
             heard = replace(heard, text=fixed, raw=heard.text)
-        return heard.to_json()
+        return await loop.run_in_executor(None, listen_more, heard.to_json(), pcm, rate, speaker, emotion)
 
     @app.post("/tts/stream")
     async def tts_stream(req: SpeakRequest):

@@ -322,7 +322,11 @@ export type LifeCommand =
     /** Do Not Disturb, through your shortcut (「勿扰」「勿扰=关」) */
     | { kind: "dnd"; on: boolean }
     /** An event in Calendar (「日历=2026-12-10 15:00 看牙」, an hour unless it says 「，90分钟」) */
-    | { kind: "calendar"; at: string; minutes: number; text: string };
+    | { kind: "calendar"; at: string; minutes: number; text: string }
+    /** Videos and sounds in your browser's pages (「网页视频=暂停」「网页视频=继续」) */
+    | { kind: "web_media"; op: "pause" | "resume" }
+    /** Close the tab in front (「关标签」) or the tabs whose title or address has these words (「关标签=B站」) */
+    | { kind: "close_tab"; match: string | null };
 
 export type PlayerOp = "pause" | "resume" | "next" | "previous" | "shuffle_on" | "shuffle_off" | "repeat_on" | "repeat_off";
 
@@ -377,7 +381,7 @@ export function prettyAt(at: string): string {
 
 /** Something she tells you outside the chat bubble. The desktop acts on the level (say = the bubble is enough,
  *  notify = a system notification too, dim / screen_off = the bedtime steps); the phone listens to the same stream */
-export type NoticeKind = "bedtime" | "reminder" | "break" | "share" | "avatar" | "action";
+export type NoticeKind = "bedtime" | "reminder" | "break" | "share" | "avatar" | "action" | "video";
 export type NoticeLevel = "say" | "notify" | "dim" | "screen_off";
 export interface LifeNotice {
     kind: NoticeKind;

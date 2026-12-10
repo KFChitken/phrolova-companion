@@ -108,7 +108,9 @@ describe("deciding first whether she wants to speak", () => {
         }
         for (const reason of ["startup", "return", "late_night"] as const) expect(judged({ reason })).toBe(true);
         expect(judged({ reason: "sense", what: "在听歌" })).toBe(true);
-        expect(judged({ reason: "watch", what: "B站" })).toBe(true);
+        expect(judged({ reason: "watch", what: "B站", note: "两个人在吵架。", moment: "" })).toBe(true);
+        expect(judged({ reason: "watched", what: "B站", minutes: 20, summary: "一部短片。", file: false })).toBe(true);
+        expect(judged({ reason: "watched", what: "短片.mp4", minutes: 20, summary: "一部短片。", file: true })).toBe(false);
 
         const t = setup({ replies: ["〔平静〕三点了，交作业。"] });
         t.core.proactive({ reason: "reminder", kind: "remind", text: "交作业", at: "2026-12-09T20:00", lateMs: 0 }, { count: false });
@@ -151,16 +153,17 @@ describe("deciding first whether she wants to speak", () => {
         expect(readVerdict({ speak: false }).speak).toBe(false);
     });
 
-    it("shows the picture to the one deciding when she is keeping you company watching (陪你看)", async () => {
+    it("陪你看: the one deciding reads the notes of the last few minutes (no picture: the notes stand for them)", async () => {
         const t = setup();
         t.provider.decideReplies.push({ speak: false, why: "没什么好说的" });
-        t.core.proactive({ reason: "watch", what: "B站的窗口" }, { count: false, shot: shot() });
+        t.core.proactive({ reason: "watch", what: "B站的窗口", note: "主角在雨里把伞扔了。", moment: "扔伞那一下" }, { count: false });
         await waitFor(() => t.ends().length === 1);
-        const content = t.provider.decideRequests[0]!.messages[0]!.content as { type: string }[];
-        expect(content[0]!.type).toBe("image");
-        expect(JSON.stringify(content)).toContain("陪你看");
-        // the picture's own little cost counts toward the cap on pictures
-        expect(t.images.length).toBe(1);
+        const content = t.provider.decideRequests[0]!.messages[0]!.content as { type: string; text?: string }[];
+        expect(content.some((c) => c.type === "image")).toBe(false);
+        const text = JSON.stringify(content);
+        expect(text).toContain("陪你看");
+        expect(text).toContain("主角在雨里把伞扔了");
+        expect(t.images.length).toBe(0);
     });
 
     it("sees what was said lately without the program's context blocks", () => {

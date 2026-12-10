@@ -9,12 +9,30 @@ import type { ChatSource } from "../../src/shared/chat";
 import { DEFAULT_LIFE, type LifeNotice } from "../../src/shared/life";
 import { DEFAULT_SENSE } from "../../src/shared/sense";
 import { fakeFindSong, findSong, pickItunes, readOdesli } from "../../src/main/actions/find";
-import { asString, dateLines, eventScript, fakeHands, parseSpotifyNow, reminderScript, spotifyOpScript, spotifyPlayScript, SPOTIFY_NOW_SCRIPT } from "../../src/main/actions/hands";
+import {
+    asString,
+    type BrowserTab,
+    closeTabsScript,
+    dateLines,
+    eventScript,
+    fakeHands,
+    inTabsScript,
+    parseInTabs,
+    parseSpotifyNow,
+    parseTabs,
+    PAUSE_JS,
+    reminderScript,
+    spotifyOpScript,
+    spotifyPlayScript,
+    SPOTIFY_NOW_SCRIPT,
+    tabRef,
+    tabsScript
+} from "../../src/main/actions/hands";
 import { ActionKeeper, aboutMusic, OWN_PLAYS_PER_DAY } from "../../src/main/actions/keeper";
 import { MusicLibrary, splitQuery } from "../../src/main/actions/library";
 import { actionRules, lifeRules } from "../../src/main/chat/prompt";
 import { parseSentence, readSeek, readVolume } from "../../src/main/chat/text";
-import { SEP } from "../../src/main/sense/probes";
+import { BROWSERS, SEP } from "../../src/main/sense/probes";
 
 const NOW = new Date("2026-12-09T20:00:00");
 const cmds = (raw: string) => parseSentence(raw, null, NOW).commands;
@@ -57,6 +75,15 @@ describe("her action tags", () => {
         expect(cmds("〔平静·日历=明天 看牙〕")).toEqual([]);
     });
 
+    it("reads the browser tags: a web video paused or played again, a tab closed", () => {
+        expect(cmds("〔平静·网页视频=暂停〕停了。")).toEqual([{ kind: "web_media", op: "pause" }]);
+        expect(cmds("〔平静·网页视频=继续〕")).toEqual([{ kind: "web_media", op: "resume" }]);
+        expect(cmds("〔平静·网页视频=快进〕")).toEqual([]);
+        expect(cmds("〔平静·关标签〕关了。")).toEqual([{ kind: "close_tab", match: null }]);
+        expect(cmds("〔平静·关标签=「B站」〕")).toEqual([{ kind: "close_tab", match: "B站" }]);
+        expect(parseSentence("〔平静·关标签=bilibili〕好。", null, NOW).display).toBe("好。");
+    });
+
     it("volume and time words", () => {
         expect(readVolume("大一点")).toEqual({ value: 10, relative: true });
         expect(readVolume("小点")).toEqual({ value: -10, relative: true });
@@ -96,6 +123,9 @@ describe("her action settings", () => {
         expect(a.dndOn).toBe("勿扰开");
         expect(a.remindersApp).toBe(true);
         expect(a.calendar).toBe(false);
+        expect(a.webMedia).toBe(true);
+        expect(a.closeTabs).toBe(true);
+        expect(normalizeActions({ webMedia: false, closeTabs: false })).toMatchObject({ webMedia: false, closeTabs: false });
         expect(normalizeActions({ ownMusic: "sometimes" }).ownMusic).toBe("ask");
     });
 
@@ -121,6 +151,38 @@ describe("the scripts her hands run", () => {
         expect(eventScript("看牙", NOW, 90, "")).not.toContain("whose name is");
         expect(dateLines("dueAt", NOW)).toContain(`set time of dueAt to ${20 * 3600}`);
         expect(dateLines("dueAt", NOW).indexOf("set day of dueAt to 1")).toBeLessThan(dateLines("dueAt", NOW).indexOf("set month of dueAt"));
+    });
+
+    it("the browser scripts: tabs listed front window first, fixed JavaScript, closing; ids are checked", () => {
+        const [chrome, , , arc, safari] = BROWSERS;
+        for (const b of [chrome!, arc!, safari!]) {
+            const all = [tabsScript(b), inTabsScript(b, [], PAUSE_JS), closeTabsScript(b, [])];
+            for (const x of all) expect(x).not.toMatch(/\bset (st|nd|rd|th) to\b/);
+            expect(tabsScript(b)).toContain(`if application "${b.app}" is not running then return "not_running"`);
+        }
+        expect(tabsScript(chrome!)).toContain("mode of w");
+        expect(tabsScript(arc!)).toContain("incognito of w");
+        expect(tabsScript(safari!)).toContain("current tab of w");
+        const RS = "\u001e";
+        const out = ["1" + SEP + "11" + SEP + "normal" + SEP + "1" + SEP + "雨 - YouTube" + SEP + "https://www.youtube.com/watch?v=x" + SEP + "0", "2" + SEP + "21" + SEP + "incognito" + SEP + "1" + SEP + "秘密" + SEP + "https://a.example" + SEP + "1", ""].join(RS) + "\n";
+        const tabs = parseTabs(out);
+        expect(tabs).toEqual([
+            { window: "1", tab: "11", private: "no", active: true, title: "雨 - YouTube", url: "https://www.youtube.com/watch?v=x", order: 0 },
+            { window: "2", tab: "21", private: "yes", active: true, title: "秘密", url: "https://a.example", order: 1 }
+        ]);
+        expect(tabRef(chrome!, tabs[0]!)).toBe("tab id 11 of window id 1");
+        // nothing she could slip a script into
+        expect(tabRef(chrome!, { ...tabs[0]!, tab: '1" & (do shell script "x") & "' })).toBeNull();
+        expect(tabRef(safari!, { ...tabs[0]!, tab: "3" })).toBe("tab 3 of window id 1");
+        expect(tabRef(arc!, { ...tabs[0]!, tab: "AB-12", window: "W1" })).toBe('tab id "AB-12" of window id "W1"');
+        const js = inTabsScript(chrome!, [tabs[0]!], PAUSE_JS);
+        expect(js).toContain("execute (tab id 11 of window id 1) javascript ");
+        expect(js).toContain("m.pause()");
+        expect(inTabsScript(safari!, [{ ...tabs[0]!, tab: "2" }], PAUSE_JS)).toContain("do JavaScript ");
+        expect(parseInTabs(["ok:2", "err:12 Executing JavaScript through AppleScript is turned off.", ""].join(RS), 3)).toEqual({ results: ["2", null, null], jsOff: true });
+        // Safari's tabs close by place, the last first
+        const close = closeTabsScript(safari!, [{ ...tabs[0]!, tab: "2" }, { ...tabs[0]!, tab: "5" }]);
+        expect(close.indexOf("tab 5 of")).toBeLessThan(close.indexOf("tab 2 of"));
     });
 
     it("reads what Spotify says", () => {
@@ -223,7 +285,7 @@ describe("finding a song she never heard here", () => {
 
 // ---------- the keeper ----------
 
-function setup(over: Partial<ActionSettings> = {}, opts: { meeting?: boolean; supported?: boolean } = {}) {
+function setup(over: Partial<ActionSettings> = {}, opts: { meeting?: boolean; supported?: boolean; recent?: string } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "act-"));
     const settings: ActionSettings = { ...DEFAULT_ACTIONS, ...over };
     const sense = { ...DEFAULT_SENSE, neverSites: ["bank.example.com"] };
@@ -249,6 +311,7 @@ function setup(over: Partial<ActionSettings> = {}, opts: { meeting?: boolean; su
         mark: (k) => marks.push(k),
         changed: () => undefined,
         logEvent: (text) => events.push(text),
+        recentBrowser: () => opts.recent ?? null,
         now: () => clock.now,
         pollMs: 5,
         checkMs: 1
@@ -415,6 +478,99 @@ describe("what she does when you ask", () => {
     });
 });
 
+describe("your browser (level 2)", () => {
+    const tab = (window: string, id: string, title: string, url: string, more: Partial<BrowserTab> & { playing?: boolean; started?: boolean } = {}) => ({
+        window,
+        tab: id,
+        private: "no" as const,
+        active: false,
+        title,
+        url,
+        order: 0,
+        ...more
+    });
+
+    it("pauses the videos playing in your browser's tabs and plays those again; never in private windows or on sites she never looks at", async () => {
+        const t = setup();
+        t.state.browsers["Google Chrome"] = [
+            tab("1", "11", "雨 - YouTube", "https://www.youtube.com/watch?v=x", { active: true, playing: true }),
+            tab("1", "12", "新闻", "https://news.example.com/", {}),
+            tab("2", "21", "秘密", "https://www.bilibili.com/video/BV1", { private: "yes", playing: true, order: 1 }),
+            tab("1", "13", "网银", "https://bank.example.com/", { playing: true })
+        ];
+        await t.reply(["〔平静·网页视频=暂停〕"]);
+        expect(t.state.calls).toEqual(["js pause Google Chrome 11,12"]);
+        expect(t.keeper.status().today.at(-1)).toMatchObject({ ok: true, what: "暂停了网页里在放的视频（1 个标签）" });
+        expect(t.marks).toEqual(["act"]);
+        await t.reply(["〔平静·网页视频=继续〕"]);
+        expect(t.state.calls.at(-1)).toBe("js resume Google Chrome 11");
+        expect(t.keeper.status().today.at(-1)).toMatchObject({ ok: true });
+        // nothing paused by her: the tab in front plays again if its video was started before
+        t.state.browsers["Google Chrome"]![0]!.playing = false;
+        t.state.browsers["Google Chrome"]![0]!.started = true;
+        await t.reply(["〔平静·网页视频=继续〕"]);
+        expect(t.state.calls.at(-1)).toBe("js play Google Chrome 11");
+        expect(t.keeper.status().today.at(-1)).toMatchObject({ ok: true, what: "让 Chrome 里的视频接着放了" });
+        await t.reply(["〔平静·网页视频=暂停〕"]);
+        await t.reply(["〔平静·网页视频=暂停〕"]);
+        expect(t.keeper.status().today.at(-1)?.note).toContain("没有在放的视频");
+    });
+
+    it("tells you how to let scripts into the browser when it doesn't; switched off, nothing happens", async () => {
+        const t = setup();
+        t.state.browsers["Safari"] = [tab("1", "1", "雨", "https://www.youtube.com/", { active: true, playing: true })];
+        t.state.jsOff = ["Safari"];
+        await t.reply(["〔平静·网页视频=暂停〕"]);
+        expect(t.notices).toHaveLength(1);
+        expect(t.notices[0]!.text).toContain("允许 Apple 事件中的 JavaScript");
+        const off = setup({ webMedia: false, closeTabs: false });
+        off.state.browsers["Safari"] = [tab("1", "1", "雨", "https://www.youtube.com/", { active: true, playing: true })];
+        await off.reply(["〔平静·网页视频=暂停〕", "〔平静·关标签〕"]);
+        expect(off.state.calls).toEqual([]);
+        const told = off.keeper.contextLines(null)[0]!;
+        expect(told).toContain("没让你暂停或播放网页里的视频");
+        expect(told).toContain("没让你关浏览器的标签");
+        const none = setup();
+        await none.reply(["〔平静·网页视频=暂停〕"]);
+        expect(none.keeper.status().today.at(-1)?.note).toBe("没有开着的浏览器");
+    });
+
+    it("closes the tab in front of the browser you used last, or the tabs with your words in them (ten at most)", async () => {
+        const t = setup({}, { recent: "com.apple.Safari" });
+        t.state.browsers["Google Chrome"] = [tab("1", "11", "知乎", "https://www.zhihu.com/", { active: true })];
+        t.state.browsers["Safari"] = [tab("1", "1", "雨 - YouTube", "https://www.youtube.com/", { active: true, private: "unknown" }), tab("1", "2", "地图", "https://maps.example/", { private: "unknown" })];
+        await t.reply(["〔平静·关标签〕"]);
+        expect(t.state.calls).toEqual(["close Safari 1"]);
+        // Safari can't say whether a window is private: no title
+        expect(t.keeper.status().today.at(-1)?.what).toBe("关掉了 Safari 前面的标签");
+
+        const many = setup();
+        many.state.browsers["Google Chrome"] = [
+            ...Array.from({ length: 12 }, (_, i) => tab("1", String(100 + i), `B站视频 ${i}`, `https://www.bilibili.com/video/${i}`, { active: i === 0 })),
+            tab("1", "200", "B站私信", "https://message.bilibili.com/", { private: "yes" }),
+            tab("1", "201", "Gmail", "https://mail.example.com/", {})
+        ];
+        many.state.browsers["Safari"] = [tab("1", "1", "知乎", "https://www.zhihu.com/", { active: true })];
+        await many.reply(["〔平静·关标签=bilibili〕"]);
+        expect(many.state.calls).toEqual([`close Google Chrome ${Array.from({ length: 10 }, (_, i) => 100 + i).join(",")}`]);
+        const done = many.keeper.status().today.at(-1)!;
+        expect(done.what).toContain("关掉了 10 个标签：「B站视频 0」");
+        expect(done.what).toContain("还有 2 个没关");
+        // two browsers and no word: she asks which
+        await many.reply(["〔平静·关标签〕"]);
+        expect(many.keeper.status().today.at(-1)?.note).toContain("开着好几个浏览器");
+        await many.reply(["〔平静·关标签=淘宝〕"]);
+        expect(many.keeper.status().today.at(-1)?.note).toContain("没找到");
+    });
+
+    it("never when she speaks first", async () => {
+        const t = setup();
+        t.state.browsers["Google Chrome"] = [tab("1", "11", "雨", "https://www.youtube.com/", { active: true, playing: true })];
+        await t.reply(["〔平静·网页视频=暂停〕", "〔平静·关标签〕"], { proactive: true });
+        expect(t.state.calls).toEqual([]);
+    });
+});
+
 describe("what she does on her own", () => {
     it("asks first by default: a song in a turn where she speaks first isn't played", async () => {
         const t = setup();
@@ -484,7 +640,10 @@ describe("what she knows about music", () => {
     });
 
     it("her rules list only what you allowed", () => {
-        expect(actionRules({ ...DEFAULT_ACTIONS, music: false, systemVolume: false, openLinks: false, openApps: false })).toEqual([]);
+        expect(actionRules({ ...DEFAULT_ACTIONS, music: false, systemVolume: false, openLinks: false, openApps: false, webMedia: false, closeTabs: false })).toEqual([]);
+        const web = actionRules({ ...DEFAULT_ACTIONS, music: false }).join("\n");
+        expect(web).toContain("网页视频=暂停");
+        expect(web).toContain("关标签=");
         const all = actionRules({ ...DEFAULT_ACTIONS, dndOn: "勿扰开", calendar: true, remindersApp: true, playlists: [{ mood: "学习", uri: "spotify:playlist:x1234567" }] }).join("\n");
         for (const s of ["放歌=", "歌单=心情", "学习", "暂停", "最多 60", "电脑音量=", "打开=https://", "打开=备忘录", "「勿扰」打开", "日历=", "提醒事项", "先问一句"]) expect(all).toContain(s);
         expect(all).not.toContain("勿扰=关");

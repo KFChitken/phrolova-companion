@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, screen, shell, systemPreferences, Tray } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, protocol, safeStorage, screen, shell, systemPreferences, Tray } from "electron";
 import { createReadStream, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
 import { Readable } from "node:stream";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -41,10 +41,11 @@ import { normalizeHome } from "../shared/home";
 import { normalizeIdle } from "../shared/idle";
 import { normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
-import { normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
+import { type EnrolReply, type EnrolStep, normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
 import { VoiceService } from "./voice/service";
+import { NEED_CLIPS, VoiceprintStore } from "./voice/voiceprint";
 import { WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
 import { readModelInfo, scanModels } from "./modelScan";
@@ -174,10 +175,45 @@ function watchConfig(): void {
 // ---------- Her voice: the local voice service (voice-service/, Python) ----------
 
 let voice: VoiceService | null = null;
+let voiceprints: VoiceprintStore | null = null;
 
 function voiceStatus(): VoiceStatus {
     const status = voice?.status() ?? { state: "off" as const, stt: "off" as const, settings: config.voice };
-    return { ...status, listenHotkeyOk };
+    const vp = voiceprints?.get() ?? null;
+    return { ...status, listenHotkeyOk, voiceprint: vp ? { at: vp.at, clips: vp.clips } : null, hearing: chat?.hearing.status() };
+}
+
+/** Recording his voiceprint: the sentences read so far (voiceprint numbers only, never the audio) */
+let enrolClips: number[][] = [];
+
+async function enrol(step: EnrolStep): Promise<EnrolReply> {
+    const reply = (r: Partial<EnrolReply> & { ok: boolean }): EnrolReply => ({ count: enrolClips.length, need: NEED_CLIPS, ...r });
+    if (!voice || !voiceprints) return reply({ ok: false, why: "not-running" });
+    switch (step.kind) {
+        case "start":
+        case "cancel":
+            enrolClips = [];
+            return reply({ ok: true });
+        case "clip": {
+            const raw: unknown = step.pcm;
+            const pcm =
+                raw instanceof ArrayBuffer ? raw : ArrayBuffer.isView(raw) ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer) : null;
+            if (!pcm || pcm.byteLength > 16000 * 2 * 30) return reply({ ok: false, why: "bad-audio" });
+            const got = await voice.embedVoice(pcm);
+            if (!got.ok) return reply({ ok: false, why: got.why });
+            enrolClips.push(got.embedding);
+            return reply({ ok: true });
+        }
+        case "finish": {
+            const saved = voiceprints.save(enrolClips);
+            if (!saved.ok) return reply({ ok: false, why: saved.why });
+            const count = enrolClips.length;
+            enrolClips = [];
+            await voice.pushVoiceprint();
+            sendVoiceStatus();
+            return { ok: true, count, need: NEED_CLIPS, done: true };
+        }
+    }
 }
 
 function sendVoiceStatus(): void {
@@ -188,11 +224,24 @@ function sendVoiceStatus(): void {
 }
 
 function startVoice(): void {
+    // tests on Linux have no keyring: encrypt with an in-memory key there
+    if (process.env["PHROLOVA_VOICE_FAKE"] === "1" && process.platform === "linux" && !safeStorage.isEncryptionAvailable()) {
+        safeStorage.setUsePlainTextEncryption(true);
+    }
+    voiceprints = new VoiceprintStore(join(app.getPath("userData"), "voiceprint.bin"), {
+        available: () => safeStorage.isEncryptionAvailable(),
+        encrypt: (text) => safeStorage.encryptString(text),
+        decrypt: (data) => safeStorage.decryptString(data)
+    });
     voice = new VoiceService({
         projectDir: app.isPackaged ? join(process.resourcesPath, "voice-service") : join(app.getAppPath(), "voice-service"),
         voiceDir: join(app.getPath("userData"), "voice"),
         settings: () => config.voice,
-        fake: process.env["PHROLOVA_VOICE_FAKE"] === "1"
+        fake: process.env["PHROLOVA_VOICE_FAKE"] === "1",
+        voiceprint: () => {
+            const vp = voiceprints?.get();
+            return vp ? { embedding: vp.embedding, you: vp.you, other: vp.other } : null;
+        }
     });
     voice.on("status", sendVoiceStatus);
     writeSttWords();
@@ -278,7 +327,14 @@ protocol.registerSchemesAsPrivileged([
 
 function allowedRoots(): string[] {
     const paths = [...config.models.map((m) => m.path), config.idleMotion].filter((p): p is string => !!p);
-    return [...paths.map((p) => resolve(dirname(p))), ...(home?.roots() ?? []), ...(idle?.roots() ?? [])];
+    // a video file she is watching by herself: that one file, only while she watches it
+    const watching = chat?.life.watchingFile() ?? null;
+    return [
+        ...paths.map((p) => resolve(dirname(p))),
+        ...(home?.roots() ?? []),
+        ...(idle?.roots() ?? []),
+        ...(watching ? [resolve(watching)] : [])
+    ];
 }
 
 function registerLocalProtocol(): void {
@@ -291,13 +347,15 @@ function registerLocalProtocol(): void {
         if (!ok || !existsSync(filePath)) {
             return new Response("not found", { status: 404 });
         }
-        // videos (the study's moving backgrounds) are read in parts, so they can loop and seek
+        // videos (the study's moving backgrounds, a video she watches) are read in parts, so they can loop and seek;
+        // the page that watches a video reads its pictures and sound, which a browser allows only with this header
         const range = request.headers.get("range");
         const type = mediaType(filePath);
-        if (range && type?.startsWith("video/")) {
+        if (type?.startsWith("video/")) {
             const size = statSync(filePath).size;
-            const part = parseRange(range, size);
-            if (part === "bad") return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+            const cors = { "Access-Control-Allow-Origin": "*" };
+            const part = range ? parseRange(range, size) : null;
+            if (part === "bad") return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}`, ...cors } });
             if (part) {
                 const stream = Readable.toWeb(createReadStream(filePath, { start: part.start, end: part.end })) as ReadableStream;
                 return new Response(stream, {
@@ -306,10 +364,13 @@ function registerLocalProtocol(): void {
                         "Content-Type": type,
                         "Accept-Ranges": "bytes",
                         "Content-Length": String(part.end - part.start + 1),
-                        "Content-Range": `bytes ${part.start}-${part.end}/${size}`
+                        "Content-Range": `bytes ${part.start}-${part.end}/${size}`,
+                        ...cors
                     }
                 });
             }
+            const whole = Readable.toWeb(createReadStream(filePath)) as ReadableStream;
+            return new Response(whole, { status: 200, headers: { "Content-Type": type, "Accept-Ranges": "bytes", "Content-Length": String(size), ...cors } });
         }
         return net.fetch(pathToFileURL(filePath).toString());
     });
@@ -1618,6 +1679,19 @@ function registerIpc(): void {
     ipcMain.handle("voice:status", () => voiceStatus());
     ipcMain.handle("voice:set", (_e, change: Partial<VoiceSettings>) => updateVoice(change));
     ipcMain.handle("voice:mic-access", () => micAccess());
+    ipcMain.handle("voice:enrol", (_e, step: EnrolStep) => enrol(step));
+    ipcMain.handle("voice:voiceprint-clear", async () => {
+        voiceprints?.clear();
+        enrolClips = [];
+        await voice?.pushVoiceprint();
+        sendVoiceStatus();
+        return voiceStatus();
+    });
+    ipcMain.handle("voice:hearing-forget", () => {
+        chat?.hearing.forget();
+        sendVoiceStatus();
+        return voiceStatus();
+    });
     ipcMain.on("voice:open-mic-settings", () => {
         if (process.platform === "darwin") void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
     });

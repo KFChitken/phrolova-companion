@@ -187,6 +187,8 @@ export function setupRights(): void {
             sysVol.value = String(a.maxSystemVolume);
         }
         $<HTMLInputElement>("act-links").checked = a.openLinks;
+        $<HTMLInputElement>("act-web-media").checked = a.webMedia;
+        $<HTMLInputElement>("act-close-tabs").checked = a.closeTabs;
         $<HTMLInputElement>("act-apps-on").checked = a.openApps;
         $("act-apps-row").hidden = !a.openApps;
         const apps = $<HTMLInputElement>("act-apps");
@@ -251,6 +253,8 @@ export function setupRights(): void {
     });
     sysVol.addEventListener("change", () => setAct(sysVol.value === "off" ? { systemVolume: false } : { systemVolume: true, maxSystemVolume: Number(sysVol.value) }));
     $<HTMLInputElement>("act-links").addEventListener("change", (e) => setAct({ openLinks: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>("act-web-media").addEventListener("change", (e) => setAct({ webMedia: (e.target as HTMLInputElement).checked }));
+    $<HTMLInputElement>("act-close-tabs").addEventListener("change", (e) => setAct({ closeTabs: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>("act-apps-on").addEventListener("change", (e) => setAct({ openApps: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>("act-apps").addEventListener("change", (e) => setAct({ apps: splitApps((e.target as HTMLInputElement).value) }));
     $<HTMLInputElement>("act-dnd-on").addEventListener("change", (e) => setAct({ dndOn: (e.target as HTMLInputElement).value }));
