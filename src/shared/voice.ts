@@ -131,6 +131,8 @@ export interface VoiceStatus {
     stt: SttState;
     /** The voiceprint model (same states as speech recognition; "off" while the service is not running) */
     speaker?: SttState;
+    /** Why the voiceprint model failed (the service's words, in English), when speaker is "error" */
+    speakerError?: string;
     /** emotion2vec+ when 「更准地听情绪」 is on ("off" otherwise) */
     emotion2?: SttState;
     /** His voiceprint, if he recorded one (only when it was recorded, never the numbers) */
@@ -158,6 +160,18 @@ export const ENROL_LINES = [
     "我们一起把这首曲子听完吧。"
 ];
 export const NEED_CLIPS = 6;
+
+/** What went wrong with the voiceprint model, in his words, from the service's (English) reason */
+export function voiceprintTrouble(error: string | undefined): string {
+    const e = error ?? "";
+    if (/could not download/i.test(e)) {
+        // every source answered but the files didn't match: not a network problem
+        const reached = !/(Connection|Timeout|timed out|SSL|HTTPError|ProxyError|resolve|refused|unreachable)/i.test(e);
+        return reached && /checksum/i.test(e) ? "声纹模型下载下来的文件不对" : "声纹模型没下载下来，可能是连不上下载的网站";
+    }
+    if (/Protobuf|onnx|load model|failed to load/i.test(e)) return "声纹模型的文件坏了，已经删掉，再试会重新下载";
+    return "声纹模型出错了";
+}
 
 /** How you usually sound is compared with only after this many sentences, over this many days */
 export const HEAR_NEED_SAMPLES = 30;
