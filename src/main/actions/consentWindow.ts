@@ -18,7 +18,8 @@ export interface ConsentHost {
 
 export interface Consent {
     /** Asks; true only for 允许 (不要, no answer in `seconds`, or cancel() are all no) */
-    ask: (task: string, seconds?: number) => Promise<boolean>;
+    /** `own`: something she wants for herself (「借电脑」), said so on the card */
+    ask: (task: string, own?: boolean, seconds?: number) => Promise<boolean>;
     /** Takes the question away: the answer is no */
     cancel: () => void;
     /** While she works: what she is doing; null puts the card away */
@@ -144,11 +145,11 @@ export function setupConsent(host: ConsentHost): Consent {
     ipcMain.on("consent:size", onSize);
 
     return {
-        ask: (task, seconds = ASK_SECONDS) => {
+        ask: (task, own = false, seconds = ASK_SECONDS) => {
             settle(false);
             return new Promise<boolean>((resolve) => {
                 pending = { resolve, timer: setTimeout(() => settle(false), seconds * 1000) };
-                show({ mode: "ask", task, seconds, hotkey: host.hotkey() });
+                show({ mode: "ask", task, seconds, hotkey: host.hotkey(), ...(own ? { own: true } : {}) });
             });
         },
         cancel: () => settle(false),
@@ -157,7 +158,7 @@ export function setupConsent(host: ConsentHost): Consent {
                 if (state?.mode === "work") hide();
                 return;
             }
-            show({ mode: "work", task: p.task, step: p.step, maxSteps: p.maxSteps, usd: p.usd, last: p.last, hotkey: host.hotkey() });
+            show({ mode: "work", task: p.task, step: p.step, maxSteps: p.maxSteps, usd: p.usd, last: p.last, hotkey: host.hotkey(), ...(p.own ? { own: true } : {}) });
         },
         state: () => state,
         dispose: () => {

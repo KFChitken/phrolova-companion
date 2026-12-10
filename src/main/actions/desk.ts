@@ -59,8 +59,8 @@ export interface DeskDeps {
     dayRoom: () => number;
     /** Whether his message asks for this task (a cheap model reads it; false when unsure) */
     asked: (task: string, userText: string) => Promise<boolean>;
-    /** Asks him beside her: 允许 / 不要; no answer in time counts as no */
-    consent: (task: string) => Promise<boolean>;
+    /** Asks him beside her: 允许 / 不要; no answer in time counts as no (`own`: she wants it for herself) */
+    consent: (task: string, own: boolean) => Promise<boolean>;
     /** Takes the question away (the stop hotkey) */
     cancelConsent: () => void;
     /** While she works: the task, the step and a 停 button; null when it is over */
@@ -81,9 +81,12 @@ export interface DeskRequest {
     heAsked: boolean;
     /** His message she was answering ("" when she spoke first) */
     userText: string;
+    /** 「借电脑」: something she wants for herself (always asked first) */
+    own?: boolean;
 }
 
-const describe = (task: string): string => `用鼠标键盘做「${task}」`;
+/** How a task is written down, in the rights page's log and for her next message */
+export const describeTask = (task: string, own = false): string => (own ? `借电脑做「${task}」` : `用鼠标键盘做「${task}」`);
 
 export class ComputerDesk {
     private task: ComputerTask | null = null;
@@ -113,7 +116,7 @@ export class ComputerDesk {
     }
 
     async request(r: DeskRequest): Promise<void> {
-        const what = describe(r.task);
+        const what = describeTask(r.task, r.own);
         const no = this.unavailable();
         if (no) return this.deps.report(what, { ok: false, why: no });
         if (this.task) return this.deps.report(what, { ok: false, why: `你还在做「${this.task.task}」` });
@@ -124,7 +127,7 @@ export class ComputerDesk {
         this.calledOff = null;
         let go = false;
         try {
-            if (r.heAsked) {
+            if (r.heAsked && !r.own) {
                 try {
                     go = await this.deps.asked(r.task, r.userText);
                 } catch {
@@ -133,7 +136,7 @@ export class ComputerDesk {
                 if (!go) this.deps.log?.(`[动手] 看不出对方让你做「${r.task}」，先问对方`);
             }
             if (!go) {
-                go = await this.deps.consent(r.task);
+                go = await this.deps.consent(r.task, !!r.own);
                 if (!go) return this.deps.report(what, { ok: false, why: this.calledOff ?? "对方没答应（点了「不要」，或者没理）" });
             }
         } finally {
@@ -142,11 +145,11 @@ export class ComputerDesk {
         // the world may have changed meanwhile (the hotkey, the settings, the money)
         const later = this.calledOff ?? this.unavailable() ?? (this.running() ? `你还在做「${this.running()}」` : null) ?? (this.room() < MIN_ROOM_USD ? "今天让你动电脑的钱到上限了" : null);
         if (later) return this.deps.report(what, { ok: false, why: later });
-        await this.run(r.task, r.userText);
+        await this.run(r.task, r.userText, !!r.own);
     }
 
-    private async run(task: string, userText: string): Promise<void> {
-        const what = describe(task);
+    private async run(task: string, userText: string, own: boolean): Promise<void> {
+        const what = describeTask(task, own);
         const provider = this.deps.provider();
         if (!provider?.act) return this.deps.report(what, { ok: false, why: "现在的接口不能用鼠标键盘（只有 Claude 能）" });
         const s = this.deps.settings();
@@ -168,10 +171,11 @@ export class ComputerDesk {
                 ...(this.deps.sleep ? { sleep: this.deps.sleep } : {})
             },
             task,
-            userText ? `他说：「${userText.slice(0, 300)}」` : ""
+            userText ? `他说：「${userText.slice(0, 300)}」` : "",
+            own
         );
         this.task = t;
-        this.deps.log?.(`[动手] 开始用鼠标键盘：${task}`);
+        this.deps.log?.(`[动手] ${own ? "借电脑" : "开始用鼠标键盘"}：${task}`);
         this.deps.clickThrough(true);
         let end: TaskEnd;
         try {

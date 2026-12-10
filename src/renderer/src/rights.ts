@@ -189,6 +189,7 @@ export function setupRights(): void {
         pcModel.value = a.computerModel;
         pcSteps.value = String(a.computerSteps);
         pcCap.value = String(a.computerCapUsd);
+        $<HTMLInputElement>("act-computer-own").checked = a.computerOwn;
         const permission = $("act-computer-permission");
         permission.hidden = true;
         if (c) {
@@ -317,6 +318,7 @@ export function setupRights(): void {
     pcModel.addEventListener("change", () => setAct({ computerModel: pcModel.value as ComputerModel }));
     pcSteps.addEventListener("change", () => setAct({ computerSteps: Number(pcSteps.value) }));
     pcCap.addEventListener("change", () => setAct({ computerCapUsd: Number(pcCap.value) }));
+    $<HTMLInputElement>("act-computer-own").addEventListener("change", (e) => setAct({ computerOwn: (e.target as HTMLInputElement).checked }));
     $("act-computer-permission").addEventListener("click", () => void life.computerPermission().then(() => setTimeout(() => void life.status().then(render), 1500)));
     $<HTMLInputElement>("act-apps-on").addEventListener("change", (e) => setAct({ openApps: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>("act-apps").addEventListener("change", (e) => setAct({ apps: splitApps((e.target as HTMLInputElement).value) }));

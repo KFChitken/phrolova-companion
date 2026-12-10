@@ -1478,6 +1478,26 @@ try {
         const pcUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
         check(pcUser.includes("记好了，在备忘录最上面"), `the next message tells her what came of it (${pcUser.slice(0, 300).replace(/\n/g, " / ")})`);
     }
+    // 借电脑: something she wants for herself, asked on the same card and said to be hers; 不要 is no
+    if (consentCard) {
+        const ownBefore = (await mainHooks("return h.chat.requests()")).length;
+        await mainHooks(`h.chat.script(["〔期待·借电脑=去 B 站看看最近有没有人画我〕……能借我一下电脑吗？"])`);
+        await history.locator("#text").fill("在干嘛");
+        await history.locator("#text").press("Enter");
+        for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= ownBefore; i++) await sleep(100);
+        await consentCard.waitForSelector("#ask:not([hidden])", { timeout: 5000 }).catch(() => undefined);
+        const ownTitle = await consentCard.locator("#ask-title").innerText().catch(() => "");
+        const ownTask = await consentCard.locator("#ask-task").innerText().catch(() => "");
+        check(ownTitle.includes("做她自己的事") && ownTask.includes("有没有人画我"), `her own wish is asked on the same card, as hers (${ownTitle} · ${ownTask})`);
+        await consentCard.locator("#no").click();
+        await rights.waitForFunction(() => document.getElementById("act-log")?.textContent?.includes("借电脑"), null, { timeout: 5000 }).catch(() => undefined);
+        const pcOwn = await rights.evaluate(() => window.companion.life.testComputer());
+        check(
+            pcOwn.calls.length === 3 && !pcOwn.consent && (await rights.locator("#act-log").innerText()).includes("借电脑做「去 B 站看看最近有没有人画我」"),
+            "不要 is no: nothing is touched, and it is written down as borrowing"
+        );
+        check(await rights.locator("#act-computer-own").isChecked(), "borrowing it for herself is on by default, with its switch on the rights page");
+    }
     // the stop hotkey: no more mouse, and levels 2 and 3 are switched off
     await rights.evaluate(() => window.companion.life.testComputer({ hotkey: true }));
     await sleep(300);
