@@ -34,19 +34,35 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
 
     // ---- where on her: find her head and face on screen from the live bones, then click there for real ----
     const st = await hooks("return h.state()");
-    // a spot well inside the zone, where she is drawn (a click elsewhere goes through the window): the middle one
+    // the spot of the zone farthest from any other zone, where she is drawn (a click elsewhere goes through the
+    // window): she breathes and sways, so a spot near an edge can be the next zone by the time of the click
     const findZone = (zone) =>
         run.pet.evaluate((z) => {
             const p = window.__phrolova;
-            const ok = (x, y) => p.zoneAt(x, y) === z && p.onHer(x, y);
-            const spots = [];
-            for (let y = 8; y < window.innerHeight - 8; y += 4)
-                for (let x = 8; x < window.innerWidth - 8; x += 4) if (ok(x, y) && ok(x - 8, y) && ok(x + 8, y) && ok(x, y - 8) && ok(x, y + 8)) spots.push({ x, y });
-            if (!spots.length) return null;
-            const ys = [...new Set(spots.map((s) => s.y))];
-            const y = ys[Math.floor(ys.length / 2)];
-            const row = spots.filter((s) => s.y === y);
-            return row[Math.floor(row.length / 2)];
+            const step = 4;
+            const W = Math.floor(window.innerWidth / step);
+            const H = Math.floor(window.innerHeight / step);
+            const inZone = [];
+            for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) inZone.push(p.zoneAt(i * step, j * step) === z && p.onHer(i * step, j * step));
+            let best = null;
+            let bestMargin = 0;
+            for (let j = 0; j < H; j++)
+                for (let i = 0; i < W; i++) {
+                    if (!inZone[j * W + i]) continue;
+                    // how many steps out before leaving the zone (in the four directions, up to 10)
+                    let m = 0;
+                    while (m < 10) {
+                        const k = m + 1;
+                        const ok = [[i - k, j], [i + k, j], [i, j - k], [i, j + k]].every(([x, y]) => x >= 0 && y >= 0 && x < W && y < H && inZone[y * W + x]);
+                        if (!ok) break;
+                        m = k;
+                    }
+                    if (m > bestMargin) {
+                        bestMargin = m;
+                        best = { x: i * step, y: j * step };
+                    }
+                }
+            return bestMargin >= 2 ? best : null;
         }, zone);
     const headAt = await findZone("head");
     const faceAt = await findZone("face");
@@ -148,7 +164,7 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     const run8 = await since(n2);
     const inputOpen = await run.pet.evaluate(() => window.__phrolova.chatUi.input.isOpen());
     const eighth = run8.at(-1)?.reaction;
-    check(run8.length === 8 && !!eighth?.turnAwayMs, `the 8th poke in a row: she turns away for ${Math.round((eighth?.turnAwayMs ?? 0) / 1000)} s (${run8.map((r) => `${r.what.what.zone ?? r.what.what.kind}:${r.reaction.kind}`).join(" ")}${inputOpen ? "; two clicks were taken for a double-click" : ""})`);
+    check(run8.length === 8 && !!eighth?.turnAwayMs, `the 8th poke in a row: she turns away for ${Math.round((eighth?.turnAwayMs ?? 0) / 1000)} s (${run8.map((r) => `${r.what.what.zone ?? r.what.what.kind}:${r.reaction.kind}`).join(" ")}${run8.length < 8 && inputOpen ? "; two clicks were taken for a double-click" : ""})`);
     const away = await run.pet.evaluate(() => window.__phrolova.turnedAway());
     check(away, "she has her back to you");
     // (the flat test model's back is not drawn, so a real click there would go through the window: poke her in code)
@@ -176,9 +192,14 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     check(ctx.includes("连着戳了你 8 下"), "after the 8th poke she was asked whether to add a word of her own");
 
     // ---- the settings window ----
-    const opening = run.app.waitForEvent("window", { predicate: (w) => w.url().includes("#settings"), timeout: 10_000 }).catch(() => null);
+    // (found among the app's windows: a new window's address can still be blank when it is first announced, and
+    // one already open is only brought to the front)
     await run.pet.evaluate(() => window.companion.chat.openWindow("settings"));
-    const settingsPage = await opening;
+    let settingsPage = null;
+    for (let i = 0; i < 60 && !settingsPage; i++) {
+        settingsPage = run.app.windows().find((w) => w.url().includes("#settings")) ?? null;
+        if (!settingsPage) await sleep(250);
+    }
     if (!settingsPage) {
         check(false, "the settings window opens");
         return;
