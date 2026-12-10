@@ -56,7 +56,8 @@ export interface StudySoundLevels {
     musicOn: boolean;
     /**
      * Each sound on its own, 0..1: "room:<id>" one of the room's (left out = as loud as the time of day has it),
-     * "mine:<file name>" one of your own sounds (left out = not playing)
+     * "mine:<file name>" one of your own sounds (left out = not playing), "her:<id>" one of hers or the bell
+     * (left out = as loud as recorded; see HER_MIX)
      */
     mix: Record<string, number>;
 }
@@ -144,7 +145,7 @@ function mixLevels(v: unknown): Record<string, number> {
     const out: Record<string, number> = {};
     if (!isObj(v)) return out;
     for (const [k, x] of Object.entries(v).slice(0, 300)) {
-        if (/^(room|mine):./.test(k) && typeof x === "number" && Number.isFinite(x)) out[k] = Math.max(0, Math.min(1, x));
+        if (/^(room|mine|her):./.test(k) && typeof x === "number" && Number.isFinite(x)) out[k] = Math.max(0, Math.min(1, x));
     }
     return out;
 }

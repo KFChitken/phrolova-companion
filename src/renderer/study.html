@@ -110,9 +110,8 @@
         position: fixed; top: 70px; right: 18px; width: 300px; max-height: calc(100vh - 170px); overflow: auto;
         padding: 16px 16px 14px; border-radius: 10px; display: none; z-index: 11;
       }
-      .panel::before {
-        content: ""; position: absolute; inset: 4px; border: 1px solid var(--brass-faint); border-radius: 7px; pointer-events: none;
-      }
+      /* the inner frame is an outline: it stays put while a long panel scrolls */
+      .panel { outline: 1px solid var(--brass-faint); outline-offset: -5px; }
       .panel.show { display: block; }
       .panel::-webkit-scrollbar { width: 8px; }
       .panel::-webkit-scrollbar-thumb { background: var(--brass-faint); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
@@ -182,6 +181,7 @@
       .panel .mix-row button.auto { padding: 3px 0; font-size: 11px; letter-spacing: 0; }
       .panel .mix-row.following input[type="range"]::-webkit-slider-thumb { background: radial-gradient(circle at 34% 28%, #d9c79c, #a48a5a 52%, #6f5a36); }
       .panel .mix-row.off .name { color: var(--ink-dim); }
+      .panel .mix-group { margin: 10px 0 2px; font-size: 11px; color: var(--brass); letter-spacing: 0.12em; }
       .panel .now-playing { margin: 2px 0 4px; color: var(--brass-hi); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .panel .now-playing:empty { display: none; }
 
@@ -443,9 +443,13 @@
       <div class="note">跟着时段：早晨有鸟、午后有海、夜里下雨。拉一下滑块，就一直按你拉的这么响。</div>
       <div class="mix" id="mix-room"></div>
       <div class="row" id="mix-room-foot"><span class="grow"></span><button id="mix-room-reset">全部跟着时段</button></div>
+      <h4>她的动静</h4>
+      <div class="note">每种单独调，100% 是录下来的大小；松开滑块会响一下给你听。</div>
+      <div class="mix" id="mix-her"></div>
       <h4>我的声音</h4>
       <div class="mix" id="mix-mine"></div>
-      <div class="row"><span class="note grow" id="mix-mine-status"></span><button id="set-sound-folder">选文件夹…</button></div>
+      <div class="row"><span class="note grow" id="mix-mine-status"></span><button id="mix-mine-off">全部不放</button></div>
+      <div class="row"><span class="grow"></span><button id="set-sound-folder">选文件夹…</button></div>
       <h4>音乐</h4>
       <div class="row"><label><input type="checkbox" id="set-music-on" /> 放我的音乐</label><span class="grow"></span><button id="music-skip" title="换下一首">下一首</button></div>
       <div class="now-playing" id="music-now"></div>

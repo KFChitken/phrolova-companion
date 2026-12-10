@@ -530,3 +530,29 @@ test("the mixer: the room's sounds have names, your own levels are kept, a sound
         ["雨", "小火炉", "hum"]
     );
 });
+
+test("every sound on its own: hers and the bell in the mix, and folders the room brings for music and sounds", async () => {
+    const { normalizeHome } = await import("../src/shared/home.ts");
+    const { herMixKey, HER_MIX, BELL_MIX, HER_SOUNDS } = await import("../src/shared/study.ts");
+    // each of her sounds has a slider; the cup and the book are one each
+    assert.equal(herMixKey("cupUp"), "her:cup");
+    assert.equal(herMixKey("cupDown"), "her:cup");
+    assert.equal(herMixKey("bookDown"), "her:book");
+    assert.equal(herMixKey("chime"), "her:chime");
+    assert.deepEqual(HER_SOUNDS.filter((k) => !HER_MIX.some((g) => g.kinds.includes(k))), []);
+    assert.equal(BELL_MIX, "her:bell");
+    const h = normalizeHome({ studySounds: { mix: { "her:page": 0.3, "her:bell": 0, "her:": 1 } } });
+    assert.deepEqual(h.studySounds.mix, { "her:page": 0.3, "her:bell": 0 });
+    // the folders, kept as written (the app reads them from beside the room file)
+    const parsed = parseStudy(minimal({ sounds: { music: "../../ChillWithYou/音乐", mine: " ~/声音 ", her: { page: "p.ogg" } } }));
+    assert.ok("scene" in parsed);
+    assert.equal(parsed.scene.sounds?.music, "../../ChillWithYou/音乐");
+    assert.equal(parsed.scene.sounds?.mine, "~/声音");
+    // a room with only its folders still has sounds
+    const bare = parseStudy(minimal({ sounds: { music: "音乐" } }));
+    assert.ok("scene" in bare);
+    assert.deepEqual(bare.scene.sounds, { room: {}, her: {}, music: "音乐", mine: null });
+    const none = parseStudy(minimal({ sounds: {} }));
+    assert.ok("scene" in none);
+    assert.equal(none.scene.sounds, null);
+});
