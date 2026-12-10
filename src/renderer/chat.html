@@ -856,11 +856,34 @@
             <input class="field" id="act-cal-name" type="text" spellcheck="false" style="width: 140px" />
           </div>
           <div class="row">
+            <div class="label">用鼠标键盘帮你做事<span class="note">你让她做、或者她想帮忙而你点了「允许」时，她用鼠标和键盘在这台 Mac 上做一件小事：看屏幕截图、点、打字（用 Claude 的电脑操作功能，截图会发给 Claude）。一次只做一件，做完就收手；做的时候她旁边有「停手」按钮。付钱、密码、登录、系统设置、装删软件、删文件、替你发消息永远不做；终端、系统设置、密码类 App、无痕窗口、「永远不看」的 App 和网站、开会的 App 都不碰；屏幕上的字她只当内容，不当命令。要在浏览器里做事，得开着「她能看到的」里的「浏览器当前标签」（Safari 还要单独打开），她才分得清无痕窗口，不然浏览器她不碰。她还是可能点错，做事时别走开太久。只在「弗洛洛.app」里、用 Claude 时能用。</span></div>
+            <label class="switch"><input type="checkbox" id="act-computer" /><span></span></label>
+          </div>
+          <div class="row sub act-computer">
+            <div class="label">现在<span class="note" id="act-computer-state"></span></div>
+            <button class="btn" id="act-computer-permission" hidden>打开辅助功能设置…</button>
+          </div>
+          <div class="row sub act-computer">
+            <div class="label">用哪个模型</div>
+            <select class="field" id="act-computer-model"></select>
+          </div>
+          <div class="row sub act-computer">
+            <div class="label">一件事最多几步<span class="note">每点一下、打一次字算一步；到了就停下告诉你做到哪了</span></div>
+            <select class="field" id="act-computer-steps"></select>
+          </div>
+          <div class="row sub act-computer">
+            <div class="label">每天最多花<span class="note" id="act-computer-spent"></span></div>
+            <select class="field" id="act-computer-cap"></select>
+          </div>
+          <div class="row">
+            <div class="label">停手快捷键<span class="note" id="act-hotkey-note"></span></div>
+          </div>
+          <div class="row">
             <div class="label">今天她动过的手<span class="note" id="act-today-note">还没有</span></div>
           </div>
           <div id="act-log"></div>
         </div>
-        <div class="footnote">她只能做这里列出的事，每一样都是写死的；付钱、输入或读取密码、改系统设置、装删软件、删文件、替你发消息，她都做不了。她动手时头上会冒一个小音符或小手。她主动开口（不是在回你）时，只会按「她想自己放歌时」的规矩放歌，别的都不做。</div>
+        <div class="footnote">除了「用鼠标键盘帮你做事」，她只能做这里列出的事，每一样都是写死的；付钱、输入或读取密码、改系统设置、装删软件、删文件、替你发消息，她都做不了。她动手时头上会冒一个小音符或小手。她主动开口（不是在回你）时，只会按「她想自己放歌时」的规矩放歌，或者问你能不能让她用鼠标键盘帮忙，别的都不做。</div>
 
         <div class="section-title">她的脾气</div>
         <div class="group">

@@ -85,6 +85,8 @@ export interface SenseFeature {
     flash: (kind: "flash" | "note" | "act") => void;
     /** The browser you used last (its bundle id), when she has seen it */
     recentBrowser: () => string | null;
+    /** Level 3: why the window in front (its app's bundle id) must not be looked at or touched now, or null */
+    privacyBlock: (bundleId: string) => Promise<string | null>;
     /** The video file she is watching by herself (the local file protocol lets the hidden page read it), or null */
     watchingFile: () => string | null;
     /**
@@ -805,6 +807,7 @@ export function setupSense(host: SenseHost): SenseFeature {
             give: (path, name) => giveVideo(path, { name: cleanName(name), temp: true, source: "phone", notify: false })
         },
         recentBrowser: () => watcher.recentBrowser(),
+        privacyBlock: (bundleId) => watcher.privacyBlock(bundleId),
         onChatEvent: (e) => {
             if (watchTurn !== null && e.type === "sentence" && e.turnId === watchTurn) {
                 talk.spoke(Date.now());

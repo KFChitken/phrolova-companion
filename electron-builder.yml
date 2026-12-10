@@ -23,6 +23,8 @@ extraResources:
       - "!**/*.pyc"
   - from: tools/mac-sense
     to: mac-sense
+  - from: tools/mac-hands
+    to: mac-hands
 npmRebuild: false
 mac:
   target: dir

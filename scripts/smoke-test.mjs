@@ -1362,6 +1362,87 @@ try {
     await rights.evaluate(() => document.getElementById("act-music").click());
     await sleep(300);
     check(readConfig().life?.actions?.music === true, "and back on");
+
+    // level 3: she asks beside her, you allow, she uses the (fake) mouse and keyboard; the stop hotkey takes it all back
+    check(!sys0.includes("动手=要做的事"), "level 3 is off by default: her rules don't offer it");
+    await rights.evaluate(() => document.getElementById("act-computer").click());
+    await sleep(300);
+    check(readConfig().life?.actions?.computer === true, "level 3 can be switched on, and it is saved");
+    await rights.waitForFunction(() => document.getElementById("act-computer-state")?.textContent?.includes("可以用"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await rights.locator("#act-computer-state").innerText()).includes("可以用") && !(await rights.locator("#act-computer-model").isHidden()), "the rights page says it can be used, with its model, steps and cap");
+    check((await rights.locator("#act-hotkey-note").innerText()).includes("⌃⌥⎋"), "the rights page shows the stop hotkey");
+    await rights.evaluate(() =>
+        window.companion.life.testComputer({
+            // not a browser: telling a private window apart needs 「她能看到的」, which is off here
+            front: { bundle: "com.apple.Notes", app: "备忘录", role: "AXTextArea", subrole: "" },
+            act: [
+                { content: [{ type: "text", text: "先看看。" }, { type: "tool_use", id: "toolu_1", name: "screenshot", input: {}, toolset_name: "computer" }], stop_reason: "tool_use", usage: { input_tokens: 3000, output_tokens: 50 } },
+                {
+                    content: [
+                        { type: "tool_use", id: "toolu_2", name: "left_click", input: { coordinate: [640, 400] }, toolset_name: "computer" },
+                        { type: "tool_use", id: "toolu_3", name: "type", input: { text: "买牛奶" }, toolset_name: "computer" },
+                        { type: "tool_use", id: "toolu_4", name: "key", input: { text: "Return" }, toolset_name: "computer" }
+                    ],
+                    stop_reason: "tool_use",
+                    usage: { input_tokens: 4000, output_tokens: 80 }
+                },
+                { content: [{ type: "text", text: "记好了，在备忘录最上面。" }], stop_reason: "end_turn", usage: { input_tokens: 4500, output_tokens: 20 } }
+            ]
+        })
+    );
+    const pcBefore = (await mainHooks("return h.chat.requests()")).length;
+    await mainHooks(`h.chat.script(["〔微笑·想动手=在备忘录里记一下买牛奶〕要我帮你记上吗？"])`);
+    await history.locator("#text").fill("明天要买牛奶");
+    await history.locator("#text").press("Enter");
+    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= pcBefore; i++) await sleep(100);
+    check((await mainHooks("return h.chat.requests()")).at(-1).system[0].text.includes("「动手=要做的事」"), "switched on, her rules tell her about 动手 and 想动手");
+    let consentCard = null;
+    for (let i = 0; i < 100 && !consentCard; i++) {
+        consentCard = run.app.windows().find((p) => p.url().includes("consent.html")) ?? null;
+        if (!consentCard) await sleep(100);
+    }
+    check(!!consentCard, "her 想动手 brings up the small card beside her");
+    if (consentCard) {
+        run.watch(consentCard, "consent");
+        await consentCard.waitForSelector("#ask:not([hidden])", { timeout: 5000 });
+        check((await consentCard.locator("#ask-task").innerText()).includes("在备忘录里记一下买牛奶") && (await consentCard.locator("#ask-left").innerText()).includes("秒后当作不要"), "the card says what she wants to do, and that no answer is no");
+        const cardBox = await run.app.evaluate(({ BrowserWindow }) => {
+            const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes("consent.html"));
+            return w ? { ...w.getBounds(), top: w.isAlwaysOnTop(), focused: w.isFocused() } : null;
+        });
+        check(!!cardBox && cardBox.top && cardBox.height < 200 && !cardBox.focused, `the card floats on top, fits its content and doesn't take the keyboard (${JSON.stringify(cardBox)})`);
+        if (shots) await consentCard.screenshot({ path: join(shots, "consent-ask.png") });
+        let pc = await rights.evaluate(() => window.companion.life.testComputer());
+        check(pc.calls.length === 0, "nothing is touched before you answer");
+        await consentCard.locator("#yes").click();
+        for (let i = 0; i < 100 && (pc.calls.length < 3 || pc.running); i++) {
+            await sleep(100);
+            pc = await rights.evaluate(() => window.companion.life.testComputer());
+        }
+        check(
+            JSON.stringify(pc.calls) === JSON.stringify([{ op: "click", x: 720, y: 450, button: "left", count: 1 }, { op: "type", text: "买牛奶" }, { op: "key", combo: "Return", repeat: 1 }]) && pc.shots === 1,
+            `after 允许 she looks, clicks where Claude pointed (scaled to points) and types (${JSON.stringify(pc.calls)})`
+        );
+        for (let i = 0; i < 30 && pc.consent; i++) {
+            await sleep(100);
+            pc = await rights.evaluate(() => window.companion.life.testComputer());
+        }
+        check(!pc.consent && !(await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((x) => x.webContents.getURL().includes("consent.html") && x.isVisible()))), "the card goes away when she is done");
+        await rights.waitForFunction(() => document.getElementById("act-log")?.textContent?.includes("鼠标键盘"), null, { timeout: 5000 }).catch(() => undefined);
+        check((await rights.locator("#act-log").innerText()).includes("用鼠标键盘做「在备忘录里记一下买牛奶」"), "the rights page lists the task with what she did today");
+        const pcNext = (await mainHooks("return h.chat.requests()")).length;
+        await history.locator("#text").fill("好了吗");
+        await history.locator("#text").press("Enter");
+        for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= pcNext; i++) await sleep(100);
+        const pcUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
+        check(pcUser.includes("记好了，在备忘录最上面"), `the next message tells her what came of it (${pcUser.slice(0, 300).replace(/\n/g, " / ")})`);
+    }
+    // the stop hotkey: no more mouse, and levels 2 and 3 are switched off
+    await rights.evaluate(() => window.companion.life.testComputer({ hotkey: true }));
+    await sleep(300);
+    const afterStop = readConfig().life?.actions ?? {};
+    check(afterStop.computer === false && afterStop.webMedia === false && afterStop.closeTabs === false, "the stop hotkey switches off web videos, closing tabs and the mouse and keyboard");
+    await rights.evaluate(() => window.companion.life.setSettings({ actions: { webMedia: true, closeTabs: true } }));
     if (shots) {
         for (const theme of ["light", "dark"]) {
             await rights.emulateMedia({ colorScheme: theme });
@@ -1829,7 +1910,12 @@ try {
             },
             { target, name, b64, type }
         );
-    const chatTurns = async (after) => (await mainHooks("return h.chat.requests()")).slice(after).filter((r) => r.model !== NOTE_MODEL);
+    // her replies only: not the notes, and not folding the talk into memory (it can come in between when old messages
+    // drop out of the history, e.g. after the reply to the picture on the pet is cut short by the next message)
+    const chatTurns = async (after) => {
+        const memoryModel = readConfig().chat?.memoryModel;
+        return (await mainHooks("return h.chat.requests()")).slice(after).filter((r) => r.model !== NOTE_MODEL && r.model !== memoryModel);
+    };
     await mainHooks(`h.chat.script(["〔轻笑〕……这只猫，在发呆。", "〔思考〕窗外？嗯，要下雨了。"])`);
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await dropFile(run.pet, "window", "发呆的猫.png", pngB64, "image/png");
@@ -1874,7 +1960,7 @@ try {
     await history.locator("#text").press("Enter");
     for (let i = 0; i < 100 && !(await chatTurns(reqBefore)).length; i++) await sleep(100);
     picAsk = (await chatTurns(reqBefore))[0]?.messages.at(-1);
-    check(!!picAsk?.image && picAsk.content.includes("对方发来一张图片「窗外.png」") && picAsk.content.trim().endsWith("你看窗外"), "sent, it goes to her with what you wrote");
+    check(!!picAsk?.image && picAsk.content.includes("对方发来一张图片「窗外.png」") && picAsk.content.trim().endsWith("你看窗外"), `sent, it goes to her with what you wrote (${String(picAsk?.content ?? "nothing sent").slice(-60).replace(/\n/g, " / ")})`);
     await history.waitForFunction(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0), null, { timeout: 5000 }).catch(() => null);
     check(
         (await history.locator("#attach").isHidden()) && (await history.evaluate(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0))),
