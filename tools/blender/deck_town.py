@@ -174,7 +174,7 @@ def facade_mat():
     power = mul(lit, g.mixf(below, g.mixf(fract(mul(d[0], 37.0)), 0.40, 1.0), 1.3))
     rooms = g.mix(1.0, warm, grey(power), "MULTIPLY")
     # ---- and the street lamps' light on the walls (group 1): pools of warm light round where a lamp stands,
-    # brightest from the pavement to the lamp's height and fading out by the fifth floor (the lanes are narrow, so
+    # brightest from the pavement to the lamp's height and fading out by the seventh floor (the lanes are narrow, so
     # what the lamps light bounces from wall to wall; and from across the bay it is the upper floors that show).
     # It is painted on: hundreds of real lamps in lanes nobody sees into would only bring noise, and this glow on
     # the walls is what makes a town look warm at night, more than its windows do.
@@ -184,7 +184,7 @@ def facade_mat():
     pool = g.smooth(0.74, 0.25, near.outputs["Distance"])
     # (a gable's triangle has no storeys of its own: it is as high up as the wall under it)
     up = g.mixf(gt(kind, 1.5), v, add(ns, 0.5))
-    rise = g.math("POWER", inv(g.smooth(1.0, 5.0, up)), 1.5)
+    rise = g.math("POWER", inv(g.smooth(1.0, 7.0, up)), 1.5)
     facing = g.mixf(front, 0.6, 1.0)          # the fronts stand on the street, the other walls on alleys
     # (fewer lamps up the hill, where the houses stand in their gardens)
     town = g.mixf(g.smooth(100.0, 150.0, g.sep(pos)[2]), 1.0, 0.45)
