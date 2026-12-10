@@ -406,7 +406,7 @@ cam1 = K.camera("并肩", tuple(BESIDE), BESIDE + look(7, 0.03), lens=26, focus=
 K.camera("远景", (2.70, 5.00, 1.68), Vector((2.70, 5.00, 1.68)) + Vector((-0.64, -0.77, -0.07)), lens=28, focus=(0.2, 0.4, 1.3), fstop=8.0)
 # close, when she turns to talk to you: her face from out over the balustrade, the lemon tree and the town soft
 # behind her
-K.camera("近景", (0.95, -0.58, 1.40), HEAD + Vector((0.0, 0.0, -0.02)), lens=42, focus=HEAD, fstop=2.0)
+K.camera("近景", (0.95, -0.58, 1.42), HEAD + Vector((0.0, 0.0, 0.02)), lens=38, focus=HEAD, fstop=2.0)
 # at the bench: her face, the table in front, the balustrade and the town behind
 SEAT_HEAD = SEAT + Vector((0.05, 0, 0.72))
 K.camera("长椅", (-0.15, 2.25, 1.22), SEAT_HEAD + Vector((0, 0.12, -0.22)), lens=32, focus=SEAT_HEAD, fstop=4.0)
