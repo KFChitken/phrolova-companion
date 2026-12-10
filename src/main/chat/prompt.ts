@@ -138,7 +138,7 @@ const OWN_MUSIC_RULE: Record<OwnMusic, string> = {
 
 /** The rules for the things she may do on your Mac (「她能动手的」); empty when every switch is off */
 export function actionRules(a: ActionSettings): string[] {
-    const any = a.music || a.systemVolume || a.openLinks || a.openApps || !!a.dndOn || !!a.dndOff || a.calendar || a.remindersApp || a.webMedia || a.closeTabs;
+    const any = a.music || a.systemVolume || a.openLinks || a.openApps || !!a.dndOn || !!a.dndOff || a.calendar || a.remindersApp || a.webMedia || a.closeTabs || a.computer;
     if (!any) return [];
     const lines = [
         "",
@@ -164,8 +164,15 @@ export function actionRules(a: ActionSettings): string[] {
     if (a.dndOn || a.dndOff) lines.push(`- 勿扰模式：${[a.dndOn ? "「勿扰」打开" : "", a.dndOff ? "「勿扰=关」关掉" : ""].filter(Boolean).join("，")}。`);
     if (a.calendar) lines.push("- 往对方的日历里加一件事：「日历=2026-12-10 15:00 看牙」（默认一小时，别的长度在后面写「，90分钟」）。只在对方让你记进日历时用；到时候要你提醒的，用「提醒」。");
     if (a.remindersApp) lines.push("- 你用「提醒」记下的事，程序也会加进对方手机能看到的「提醒事项」。");
+    if (a.computer) {
+        lines.push(
+            "- 用鼠标键盘替对方在电脑上做一件小事（上面那些标签做不到的才用）：对方明确让你做时写「动手=要做的事」，例：〔平静·动手=在 B 站搜「弗洛洛 二创」，打开播放最多的那个〕我来找。对方没开口、是你自己想帮忙时写「想动手=要做的事」，程序会在你旁边弹出「允许 / 不要」问对方，点了允许才做；聊着聊着觉得你动手更方便时可以这样提。",
+            "- 要做的事写成一件事、一句话（200 字以内），写清楚在哪个 App 或网站做什么。做的是另一个程序：它看屏幕、点、打字，做完把结果告诉你，下一条消息的 <context> 里能看到；说那句话时还没做，别说已经做好了。一次只做一件，做的时候对方随时能叫停。",
+            "- 这些永远不做，也别答应：付钱下单、输密码或验证码、登录注册、改系统设置、装或删软件、删文件、替对方发消息/邮件/评论、碰网银医疗和工作账号。对方在用手机和你聊时不动电脑。"
+        );
+    }
     lines.push(
-        `- 这些只在对方让你做、或你问了对方说好时才用。你主动开口（不是在回对方的话）时，${a.music && a.ownMusic === "play" ? "只有放歌、切歌、调 Spotify 音量会执行" : "程序什么都不会替你做"}。做没做成，下一条消息的 <context> 会告诉你；没做成就照实说，别假装做了。`
+        `- 这些只在对方让你做、或你问了对方说好时才用。你主动开口（不是在回对方的话）时，${a.music && a.ownMusic === "play" ? "只有放歌、切歌、调 Spotify 音量会执行" : "程序什么都不会替你做"}${a.computer ? "（「想动手」除外：它会先问对方）" : ""}。做没做成，下一条消息的 <context> 会告诉你；没做成就照实说，别假装做了。`
     );
     return lines;
 }

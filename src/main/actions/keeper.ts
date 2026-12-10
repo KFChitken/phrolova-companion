@@ -17,11 +17,12 @@ import { dayKey } from "../chat/memory";
 import { hostOf, matchesApp, matchesSite } from "../sense/watcher";
 import type { FoundSong } from "./find";
 import { BROWSERS, type BrowserInfo } from "../sense/probes";
+import type { ComputerDesk } from "./desk";
 import { type BrowserTab, type Done, type MacHands, PAUSE_JS, PLAY_JS, RESUME_JS } from "./hands";
 import { type MusicLibrary, norm, type SeenTrack } from "./library";
 
-export type ActionCommand = Extract<LifeCommand, { kind: "play" | "playlist" | "player" | "seek" | "volume" | "open" | "dnd" | "calendar" | "web_media" | "close_tab" }>;
-const ACTION_KINDS = new Set<LifeCommand["kind"]>(["play", "playlist", "player", "seek", "volume", "open", "dnd", "calendar", "web_media", "close_tab"]);
+export type ActionCommand = Extract<LifeCommand, { kind: "play" | "playlist" | "player" | "seek" | "volume" | "open" | "dnd" | "calendar" | "web_media" | "close_tab" | "computer" }>;
+const ACTION_KINDS = new Set<LifeCommand["kind"]>(["play", "playlist", "player", "seek", "volume", "open", "dnd", "calendar", "web_media", "close_tab", "computer"]);
 export const isActionCommand = (c: LifeCommand): c is ActionCommand => ACTION_KINDS.has(c.kind);
 
 /** Commands that start music: they wait until she has said her line */
@@ -87,6 +88,8 @@ export interface KeeperDeps {
     changed: () => void;
     /** The browser you used last (its bundle id, from 「她能看到的」), when known */
     recentBrowser?: () => string | null;
+    /** Level 3: tasks with the mouse and keyboard (absent or null: not offered) */
+    computer?: () => ComputerDesk | null;
     /** A line in the chat log, so her diary knows the music she put on */
     logEvent?: (text: string) => void;
     log?: (m: string) => void;
@@ -128,6 +131,8 @@ export class ActionKeeper {
     private paused: { app: string; tab: BrowserTab; at: number }[] = [];
     /** Whether the latest message sounded like him (spoken messages with a voiceprint recorded) */
     private lastNotHim = false;
+    /** His latest message (a level 3 task checks that he asked for it) */
+    private lastUserText = "";
 
     constructor(private readonly deps: KeeperDeps) {
         this.day = dayKey(this.now());
@@ -177,6 +182,7 @@ export class ActionKeeper {
             if (e.source === "call") this.lastCallAt = this.now().getTime();
             this.userSpoke++;
             this.lastNotHim = e.speaker === "other";
+            this.lastUserText = e.text;
             return;
         }
         if (e.type === "start") {
@@ -225,6 +231,11 @@ export class ActionKeeper {
                 this.result(this.describe(c), { ok: false, why: refused }, isMusic(c));
                 continue;
             }
+            if (c.kind === "computer") {
+                // a task takes a while: it runs beside the small actions, not in their queue
+                void this.deps.computer?.()?.request({ task: c.task, heAsked: !t.proactive && !c.ask, userText: t.proactive ? "" : this.lastUserText });
+                continue;
+            }
             if (startsMusic(c) && !t.ended) t.queue.push(c);
             else this.enqueue(c, t);
         }
@@ -244,6 +255,12 @@ export class ActionKeeper {
         const s = this.settings;
         if (!this.deps.supported) return "只有 Mac 上能做";
         if (t.notHim) return "那句话听声音不是对方本人说的，你没有照着做（只照对方本人的话动电脑）";
+        if (c.kind === "computer") {
+            // when it is her idea, the desk asks him first (允许 / 不要)
+            if (!this.deps.computer?.()) return "这里不能用鼠标键盘";
+            if (t.source === "phone" || t.source === "call") return "对方在用手机和你聊，不在电脑前，不动电脑";
+            return null;
+        }
         if (isMusic(c) && !s.music) return "对方没让你动 Spotify（「她能动手的」里关着）";
         if (t.proactive) {
             if (!isMusic(c)) return "你自己开口时不做这些，等对方让你做";
@@ -289,6 +306,8 @@ export class ActionKeeper {
                 return c.op === "pause" ? "暂停网页里的视频" : "让网页里的视频接着放";
             case "close_tab":
                 return c.match ? `关掉「${c.match}」的标签` : "关掉前面那个标签";
+            case "computer":
+                return `用鼠标键盘做「${c.task}」`;
         }
     }
 
@@ -329,6 +348,9 @@ export class ActionKeeper {
                 return c.op === "pause" ? this.pauseWeb() : this.resumeWeb();
             case "close_tab":
                 return this.closeTab(c.match);
+            case "computer":
+                // handed to the desk in onCommands, never queued here
+                return;
         }
     }
 
@@ -603,6 +625,12 @@ export class ActionKeeper {
                 .finally(resolve);
         });
         return p;
+    }
+
+    /** A level 3 task's outcome (from the desk), like any other action's */
+    report(what: string, done: Done): void {
+        this.rollDay();
+        this.result(what, done, false);
     }
 
     /** Written down, told to her next time, shown on the pages; anything you need to fix comes to you */

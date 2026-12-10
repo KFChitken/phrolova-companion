@@ -83,7 +83,7 @@ export interface ParsedSentence {
 
 /** 〔…〕 can hold a reminder or a web address, so it may be long; other brackets are ordinary punctuation more often than tags */
 const TAG_RE = /〔([^〔〕]{1,240})〕|[【［\[]([^〔〕【】［］\[\]]{1,24})[】］\]]/g;
-const KEYED = /^(提醒|问|睡觉|专注|心情|去查|放歌|歌单|电脑音量|音量|跳到|随机|循环|打开|勿扰|日历|网页视频|关标签)[=＝:：]\s*(.+)$/;
+const KEYED = /^(提醒|问|睡觉|专注|心情|去查|放歌|歌单|电脑音量|音量|跳到|随机|循环|打开|勿扰|日历|网页视频|关标签|想动手|动手)[=＝:：]\s*(.+)$/;
 const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像", "暂停", "继续放", "下一首", "上一首", "勿扰", "关标签"]);
 /** Spotify's buttons as tags of their own */
 const PLAYER_FLAGS: Record<string, LifeCommand> = {
@@ -189,6 +189,14 @@ function readCommand(key: string, value: string, now: Date): LifeCommand | null 
     if (key === "关标签") {
         const match = Array.from(value.trim().replace(/^[「『《"]|[」』》"]$/g, "")).slice(0, 40).join("").trim();
         return match ? { kind: "close_tab", match } : null;
+    }
+    if (key === "动手" || key === "想动手") {
+        // a task in a sentence or two (the tag's own brackets can't be in it); quotes around the whole of it go
+        let raw = value.trim();
+        const wrapped = /^「([^「」]*)」$|^『([^『』]*)』$|^"([^"]*)"$/.exec(raw);
+        if (wrapped) raw = wrapped[1] ?? wrapped[2] ?? wrapped[3] ?? "";
+        const task = Array.from(raw).slice(0, 200).join("").trim();
+        return task ? { kind: "computer", task, ask: key === "想动手" } : null;
     }
     if (key === "日历") {
         const m = value.match(/^(\S+(?:\s+|T)\d{1,2}[:：]\d{2})\s*(.*)$/);
