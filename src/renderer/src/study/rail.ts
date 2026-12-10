@@ -115,16 +115,16 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         kit.place(p, "L", forearmOn(p, "L", 2.1 * s, 1.2 * s, V(-0.55, -0.04, -0.83), LOOSE), k);
     };
     /** Her hands on the coping (standing straighter), palms down, a shoulder's width apart */
-    const handsOn = (p: StandPose, side: "R" | "L", k: number, spread = 1): void => {
+    const handsOn = (p: StandPose, side: "R" | "L", k: number, spread = 1, into = 1.4): void => {
         const sign = side === "R" ? -1 : 1;
         const cz = capInner(p);
         const along = V(sign * -0.08, -0.12, -0.99).normalize();
         const palm = kit.flatten(V(0, -1, 0), along);
-        const contact = V(sign * 2.5 * s * spread, capY + 0.1 * s, cz - 1.4 * s);
+        const contact = V(sign * 2.5 * s * spread, capY + 0.1 * s, cz - into * s);
         kit.place(p, side, kit.hand_(side, kit.wristAt(side, contact, along, palm), along, palm, SHAPE.relaxed, V(sign, -0.3, 0.6)), k);
     };
     /** Her head lifted against her bend, so her face looks out level and not down at the coping */
-    const level = (p: StandPose, k = 0.85): Vector3 => V(-(p.lean + p.lean2) * k, 0, 0);
+    const level = (p: StandPose, k = 1.15): Vector3 => V(-(p.lean + p.lean2) * k, 0, 0);
     /** Looking out: the sea straight ahead, now and then one of the far things, slowly */
     const lookOut = (p: StandPose, t: number, k: number, seed: number): void => {
         const n = farOff.length;
@@ -163,8 +163,8 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const seed = seedOf(t);
         const p = atRail();
         const k = span(t, 0, 2, T - 2, T);
-        leanOn(p, k, restLean - 0.12);
-        lookOut(p, t * 0.6, 0.6, seed);
+        leanOn(p, k, restLean - 0.04);
+        lookOut(p, t * 0.6, 0.9, seed);
         p.head = p.head.add(V(0, 0, 0.12 * k));
         const b = kit.bendOf(p);
         const chin = kit.posed(kit.rest.chin, b, true);
@@ -172,8 +172,8 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const L = kit.handLength("R");
         const along = V(0.25, 0.9, 0.15).normalize();
         const palm = kit.flatten(V(0.5, 0.1, -0.85), along);
-        const under = chin.add(V(-0.1 * s, -0.25 * s, -0.15 * s));
-        const wrist = under.subtract(along.scale(0.85 * L)).subtract(palm.scale(0.1 * L));
+        const under = chin.add(V(-0.1 * s, -0.12 * s, -0.15 * s));
+        const wrist = under.subtract(along.scale(0.55 * L)).subtract(palm.scale(0.1 * L));
         const arm = kit.arm.R;
         const S0 = kit.rest.shoulder.R;
         const pole = arm && S0 ? kit.unposed(V(-1.6 * s, capY, capInner(p) - 1.2 * s), b).subtract(S0) : V(-0.6, -1, -0.4);
@@ -240,9 +240,10 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const p = atRail();
         const k = span(t, 0, 2, T - 2, T);
         p.lean = lerp(p.lean, 0.06, k);
-        p.hips = p.hips.add(V(0, 0, 0.2 * s * k));
-        handsOn(p, "R", k, 1.15);
-        handsOn(p, "L", k, 1.15);
+        p.hips = p.hips.add(V(0, 0, 0.08 * s * k));
+        // her hands just over the coping's edge: she stands back a little, her head back
+        handsOn(p, "R", k, 1.15, 0.4);
+        handsOn(p, "L", k, 1.15, 0.4);
         const sky = V(18 * s * Math.sin(t * 0.05 + seed), 600 * s, -420 * s);
         kit.lookAt(p, kit.local(p, sky), k, V(0.28 * k, 0, 0));
         p.sway = lerp(p.sway, 0.4, k);
