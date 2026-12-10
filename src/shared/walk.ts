@@ -221,6 +221,8 @@ export class StrollClock {
 export const ASIDE_DWELL_MS = 2000;
 /** …moving at least this many times meanwhile (a mouse left lying there is not busy) */
 export const ASIDE_MOVES = 3;
+/** The mouse still for this long (ms): it was left lying there, and its next move starts counting afresh */
+export const ASIDE_STILL_MS = 1500;
 /** She doesn't step aside again sooner than this (ms) */
 export const ASIDE_COOLDOWN_MS = 15_000;
 /** Back to where she stood once the mouse has been away from there this long (ms) */
@@ -234,6 +236,7 @@ export class AsideWatch {
     private since: number | null = null;
     private moves = 0;
     private last = "";
+    private movedAt = 0;
     private fired = -Infinity;
 
     /** true when she should step aside now */
@@ -249,11 +252,17 @@ export class AsideWatch {
             this.since = now;
             this.moves = 0;
             this.last = key;
+            this.movedAt = now;
             return false;
         }
         if (key !== this.last) {
-            this.moves++;
+            // left lying there a while: this move starts it again
+            if (now - this.movedAt > ASIDE_STILL_MS) {
+                this.since = now;
+                this.moves = 0;
+            } else this.moves++;
             this.last = key;
+            this.movedAt = now;
         }
         if (now - this.since < ASIDE_DWELL_MS || this.moves < ASIDE_MOVES || now - this.fired < ASIDE_COOLDOWN_MS) return false;
         this.fired = now;

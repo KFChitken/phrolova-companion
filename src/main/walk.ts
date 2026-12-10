@@ -48,8 +48,8 @@ export interface WalkHost {
     quiet: () => boolean;
     /** The app in front fills the screen (a video, a full-screen app) */
     fullScreenInFront: () => Promise<boolean>;
-    /** Jump down off the window she stands on, toward `dir` */
-    hop: (dir: 1 | -1) => void;
+    /** Jump down off the window she stands on, toward `dir`, her middle clearing `clear` px to the side */
+    hop: (dir: 1 | -1, clear: number) => void;
 }
 
 /** Why she walks (in the log) */
@@ -86,6 +86,8 @@ export interface WalkFeature {
 const READY_MS = 1500;
 /** She is there when this close (px) */
 const NEAR_PX = 4;
+/** Hopping off a window, her middle lands this far (px) past its edge */
+const HOP_CLEAR_PX = 30;
 /** A hop off a window: she lands and goes on within this long (ms), or forgets where she was going */
 const HOP_GOES_ON_MS = 4000;
 
@@ -130,10 +132,25 @@ export function setupWalk(host: WalkHost): WalkFeature {
 
     const laneNow = (pet: BrowserWindow, surf: WalkSurface): Lane => laneOn(surf.span, pet.getBounds().width, surf.kind);
 
+    /** Off the window's edge: far enough to the side that she lands past it, not back on it */
+    const hopOff = (dir: 1 | -1): void => {
+        const pet = host.getPet();
+        const surf = host.surface();
+        if (!pet || pet.isDestroyed() || surf?.kind !== "window") return;
+        const b = pet.getBounds();
+        const mid = b.x + b.width / 2;
+        const edge = dir > 0 ? surf.span.x + surf.span.width : surf.span.x;
+        log(`跳下窗口（往${dir > 0 ? "右" : "左"}）`);
+        host.hop(dir, Math.abs(edge - mid) + HOP_CLEAR_PX);
+    };
+
     const walkTo = (targetX: number, why: WalkWhy, opts: { asked?: boolean } = {}): Promise<boolean> => {
         const pet = host.getPet();
         const surf = host.surface();
-        if (!pet || pet.isDestroyed() || !surf || !host.free()) return Promise.resolve(false);
+        if (!pet || pet.isDestroyed() || !surf || !host.free()) {
+            if (opts.asked) log(`${why}：现在走不了（${!surf ? "脚下没有站稳" : "被拎着、在落下或藏起来了"}）`);
+            return Promise.resolve(false);
+        }
         if (cur) finish(false, "换了地方去");
         const b = pet.getBounds();
         const lane = laneOn(surf.span, b.width, surf.kind);
@@ -147,7 +164,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
         if (Math.abs(target - b.x) < NEAR_PX) {
             if (hopAfter) {
                 goingOn = { x: targetX, why, asked: !!opts.asked, until: Date.now() + HOP_GOES_ON_MS };
-                host.hop(hopAfter);
+                hopOff(hopAfter);
             }
             return Promise.resolve(true);
         }
@@ -174,7 +191,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
         }).then((ok) => {
             if (ok && hopAfter) {
                 goingOn = { x: targetX, why, asked: !!opts.asked, until: Date.now() + HOP_GOES_ON_MS };
-                host.hop(hopAfter);
+                hopOff(hopAfter);
             }
             return ok;
         });
@@ -323,8 +340,17 @@ export function setupWalk(host: WalkHost): WalkFeature {
         const g = goingOn;
         goingOn = null;
         if (!g || Date.now() > g.until || on !== "ground") return;
-        // a moment to land and straighten up first
-        setTimeout(() => void walkTo(g.x, g.why, { asked: g.asked }), 450);
+        // a moment to land and straighten up first (her knees still bent: she isn't ready yet, so a few more tries)
+        const pet = host.getPet();
+        const landedAt = pet && !pet.isDestroyed() ? pet.getBounds().x : null;
+        const attempt = (n: number): void => {
+            void walkTo(g.x, g.why, { asked: g.asked }).then((ok) => {
+                const p = host.getPet();
+                const still = !!p && !p.isDestroyed() && p.getBounds().x === landedAt;
+                if (!ok && still && !cur && host.free() && n < 5) setTimeout(() => attempt(n + 1), 400);
+            });
+        };
+        setTimeout(() => attempt(1), 600);
     };
 
     // ---- asked from the menus ----

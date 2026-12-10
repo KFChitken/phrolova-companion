@@ -200,6 +200,11 @@ test("step aside: the mouse busy behind her for 2 s (not on her, not at the edge
     // lying still in the middle: not busy
     run(3000, () => ({ x: 150, y: 300 }));
     assert.equal(fired, 0);
+    // nudged now and then, with long stills between: not busy either
+    for (let k = 0; k < 4; k++) {
+        run(1700, () => ({ x: 150 + k, y: 300 }));
+        assert.equal(fired, 0);
+    }
     // moving there: after about 2 s
     const start = t;
     let at = -1;

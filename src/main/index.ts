@@ -2162,7 +2162,13 @@ app.whenReady().then(() => {
             const d = screen.getDisplayMatching(front).bounds;
             return front.x <= d.x + 1 && front.y <= d.y + 1 && front.width >= d.width - 2 && front.height >= d.height - 2;
         },
-        hop: (dir) => startFall(dir * 220, -260, "hop")
+        hop: (dir, clear) => {
+            // a small hop up and to the side: fast enough sideways that she is past the window's edge when her feet
+            // are back at its height (the sideways speed fades a little in the air, hence the extra)
+            const up = 300;
+            const airborne = (2 * up) / gravityPx();
+            startFall(dir * Math.max(200, (clear / airborne) * 1.2), -up, "hop");
+        }
     });
     createPetWindow();
     createTray();

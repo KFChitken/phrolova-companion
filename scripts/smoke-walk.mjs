@@ -170,9 +170,17 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
 
         // ---- stepping aside: the mouse busy in her window, but not on her ----
         st = await state();
-        const behind = { x: st.bounds.x + Math.round(w * 0.22), y: st.bounds.y + Math.round(st.bounds.height * 0.55) };
-        const onHer = await p("return p.onHer(a.x, a.y)", { x: behind.x - st.bounds.x, y: behind.y - st.bounds.y });
-        check(!onHer, "the test's mouse is beside her, not on her");
+        // a spot in the middle part of her window that is not on her (beside her waist, or between her arm and body)
+        const spotOff = await p(`
+            for (const fy of [0.55, 0.45, 0.65, 0.35, 0.75])
+                for (const fx of [0.2, 0.8, 0.25, 0.75, 0.3, 0.7, 0.35, 0.65]) {
+                    const x = Math.round(innerWidth * fx), y = Math.round(innerHeight * fy);
+                    if (!p.onHer(x, y) && !p.onHer(x + 6, y + 3) && !p.onHer(x - 2, y - 3)) return { x, y };
+                }
+            return null;
+        `);
+        check(!!spotOff, `there is a spot in her window beside her, not on her (${JSON.stringify(spotOff)})`);
+        const behind = { x: st.bounds.x + (spotOff?.x ?? Math.round(w * 0.2)), y: st.bounds.y + (spotOff?.y ?? Math.round(st.bounds.height * 0.55)) };
         const start = st.bounds.x;
         for (let i = 0; i < 30 && !(await walkState()).walking; i++) {
             await h("h.setFakeCursor(a)", { x: behind.x + (i % 5), y: behind.y + (i % 3) });
@@ -225,8 +233,11 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         const laneMax = Math.round(area.x + area.width - 0.25 * w - w / 2);
         check(near(st.bounds.x, Math.min(far, laneMax), 2), `and goes on to where she was going (x ${st.bounds.x}, wanted ${Math.min(far, laneMax)})`);
         await h("h.setFakeWindows(a)", []);
+        await sleep(1500);
 
         // ---- bedtime: she walks over to the middle ----
+        await waitFor(async () => (await h("return h.walk.perch()")) === "ground" && !(await state()).falling, 5000);
+        await sleep(800);
         await h("h.walk.comeOver()");
         await waitFor(async () => (await walkState()).walking, 2000, 50);
         await standStill();
