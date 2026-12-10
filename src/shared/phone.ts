@@ -47,6 +47,14 @@ export interface PhoneStatus {
     canCall: boolean;
     /** A video call is on right now */
     inCall: boolean;
+    /** The Mac takes pictures and videos from the phone (older Macs don't: the page hides the button) */
+    canGive?: boolean;
+}
+
+/** What /api/send and /api/video answer when a picture or a video couldn't be given to her */
+export interface GiveRefusal {
+    ok: false;
+    why: string;
 }
 
 /** One message on the event stream */

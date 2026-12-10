@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import type { ChatEvent, LogEntry, SendMeta } from "../../src/shared/chat";
 import type { PhoneEvent } from "../../src/shared/phone";
 import { splitSse } from "../../src/shared/phone";
 import { DeviceStore, Pairing } from "../../src/main/phone/devices";
-import { hostAllowed, PhoneServer } from "../../src/main/phone/server";
+import { hostAllowed, type PhoneBackend, PhoneServer } from "../../src/main/phone/server";
 import type { CallBackend, CallSink } from "../../src/main/phone/call";
 import { CallKind, CallReader, packControl, packVideo } from "../../src/shared/call";
 
@@ -33,6 +33,8 @@ async function setup(
         avatar?: { key: () => string | null; picture: (what: "avatar" | number) => Buffer | null };
         call?: CallBackend;
         canCall?: () => boolean;
+        givePicture?: PhoneBackend["givePicture"];
+        video?: PhoneBackend["video"];
     } = {}
 ) {
     const dir = mkdtempSync(join(tmpdir(), "phrolova-phone-"));
@@ -61,7 +63,9 @@ async function setup(
             voice: () => fake.voice,
             sttReady: () => fake.stt,
             avatarKey: opts.avatar?.key,
-            picture: opts.avatar?.picture
+            picture: opts.avatar?.picture,
+            givePicture: opts.givePicture,
+            video: opts.video
         },
         devices,
         pairing,
@@ -185,7 +189,8 @@ describe("the phone service", () => {
             device: "iPhone",
             avatar: null,
             canCall: false,
-            inCall: false
+            inCall: false,
+            canGive: false
         });
         // the token itself is never written down, only its hash
         const saved = readFileSync(join(t.dir, "phone-devices.json"), "utf8");
@@ -228,7 +233,7 @@ describe("the phone service", () => {
         expect(t.fake.sent).toEqual([{ text: "我出门了", meta: { userEmotion: "开心" }, via: "phone" }]);
         await t.call("/api/send", { token, body: { text: "长".repeat(5000) } });
         expect(t.fake.sent[1]!.text.length).toBe(4000);
-        expect((await t.call("/api/send", { token, body: { text: "x".repeat(70 * 1024) } })).status).toBe(413);
+        expect((await t.call("/api/send", { token, body: { text: "x".repeat(6 * 1024 * 1024) } })).status).toBe(413);
         await t.call("/api/interrupt", { token, body: {} });
         expect(t.fake.interrupts).toBe(1);
     });
@@ -573,5 +578,106 @@ describe("the phone page's files", () => {
         const r = await t.call("/");
         expect(r.status).toBe(503);
         expect(r.text).toContain("build:phone");
+    });
+});
+
+describe("pictures and videos from the phone", () => {
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+
+    it("a picture goes to her with what was written; the phone hears why when she can't take it", async () => {
+        const got: { data: Uint8Array; name: string; text: string }[] = [];
+        let refuse: string | null = null;
+        const t = await setup({
+            givePicture: async (data, name, text) => {
+                got.push({ data, name, text });
+                return refuse ? { ok: false, why: refuse } : { ok: true, kind: "picture", turnId: 9 };
+            }
+        });
+        const token = await t.pair();
+        expect((await t.call("/api/status", { token })).json["canGive"]).toBe(true);
+        const r = await t.call("/api/send", { token, body: { text: " 好看吗 ", picture: { data: png.toString("base64"), name: "猫.png" } } });
+        expect(r.json).toEqual({ turnId: 9 });
+        expect(Buffer.from(got[0]!.data).equals(png)).toBe(true);
+        expect(got[0]!.name).toBe("猫.png");
+        expect(got[0]!.text).toBe("好看吗");
+        // without words is fine; without a picture it isn't
+        expect((await t.call("/api/send", { token, body: { text: "", picture: { data: png.toString("base64"), name: "" } } })).json).toEqual({ turnId: 9 });
+        expect((await t.call("/api/send", { token, body: { text: "x", picture: { data: "", name: "a.png" } } })).status).toBe(400);
+        refuse = "今天看图片和画面的花费到上限了（$1）";
+        expect((await t.call("/api/send", { token, body: { text: "", picture: { data: png.toString("base64"), name: "a.png" } } })).json).toEqual({ ok: false, why: refuse });
+        // nothing is sent to the chat as plain text
+        expect(t.fake.sent).toEqual([]);
+    });
+
+    it("an older Mac without pictures says so", async () => {
+        const t = await setup();
+        const token = await t.pair();
+        expect((await t.call("/api/send", { token, body: { text: "", picture: { data: png.toString("base64"), name: "a.png" } } })).status).toBe(404);
+        expect((await t.call("/api/video/check", { token, body: { name: "a.mp4", size: 10 } })).status).toBe(404);
+    });
+
+    it("checks a video first, then keeps it in her folder and hands it to her", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "phrolova-videos-"));
+        const given: { path: string; name: string; bytes: Buffer }[] = [];
+        let busy = false;
+        const t = await setup({
+            video: {
+                check: (name) => (busy ? { ok: false, why: `她还在看「${name}」` } : { ok: true }),
+                dir: () => dir,
+                give: async (path, name) => {
+                    given.push({ path, name, bytes: readFileSync(path) });
+                    return { ok: true, kind: "video", minutes: 3 };
+                }
+            }
+        });
+        const token = await t.pair();
+        const check = (body: unknown) => t.call("/api/video/check", { token, body });
+        expect((await check({ name: "雨天.MOV", size: 1000 })).json).toEqual({ ok: true });
+        expect((await check({ name: "说明.pdf", size: 1000 })).json["ok"]).toBe(false);
+        expect((await check({ name: "a.mp4", size: 0 })).json["ok"]).toBe(false);
+        expect(String((await check({ name: "a.mp4", size: 3 * 1024 ** 3 })).json["why"])).toContain("太大");
+        busy = true;
+        expect((await check({ name: "a.mp4", size: 10 })).json).toEqual({ ok: false, why: "她还在看「a.mp4」" });
+        busy = false;
+
+        const clip = Buffer.alloc(300_000, 7);
+        const res = await fetch(`${t.base}/api/video?name=${encodeURIComponent("../雨天 短片.MOV")}`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+            body: clip
+        });
+        expect(await res.json()).toEqual({ ok: true, kind: "video", minutes: 3 });
+        expect(given).toHaveLength(1);
+        expect(given[0]!.name).toBe(".._雨天 短片.MOV");
+        expect(given[0]!.path.startsWith(dir)).toBe(true);
+        expect(given[0]!.path.endsWith(".mov")).toBe(true);
+        expect(given[0]!.bytes.equals(clip)).toBe(true);
+
+        // a token is needed, and the type is checked again before anything is written
+        expect((await fetch(`${t.base}/api/video?name=a.mp4`, { method: "POST", body: clip })).status).toBe(401);
+        const pdf = await fetch(`${t.base}/api/video?name=a.pdf`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: Buffer.alloc(10) }).catch(() => null);
+        if (pdf) expect((await pdf.json())["ok"]).toBe(false);
+        expect(given).toHaveLength(1);
+    });
+
+    it("a video that stops halfway is thrown away", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "phrolova-videos-"));
+        let given = 0;
+        const t = await setup({ video: { check: () => ({ ok: true }), dir: () => dir, give: async () => (given++, { ok: true, kind: "video", minutes: 1 }) } });
+        const token = await t.pair();
+        await new Promise<void>((resolve) => {
+            const req = request(`${t.base}/api/video?name=a.mp4`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Length": "100000" } });
+            req.on("error", () => resolve());
+            req.write(Buffer.alloc(1000));
+            setTimeout(() => {
+                req.destroy();
+                resolve();
+            }, 150);
+        });
+        await new Promise((r) => setTimeout(r, 200));
+        expect(given).toBe(0);
+        expect(readdirSync(dir)).toEqual([]);
+        // and the next one can come
+        expect((await t.call("/api/video/check", { token, body: { name: "b.mp4", size: 10 } })).json).toEqual({ ok: true });
     });
 });

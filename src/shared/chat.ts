@@ -42,7 +42,8 @@ export interface Playback {
 }
 
 export type ChatEvent =
-    | { type: "user"; text: string; source: ChatSource; speaker?: SpeakerVerdict }
+    /** `picture`: the name of a picture you gave her with it (`text` may then be empty) */
+    | { type: "user"; text: string; source: ChatSource; speaker?: SpeakerVerdict; picture?: string }
     /** `source`: where the message she is answering came from (null when she speaks first) */
     | { type: "start"; turnId: number; proactive: boolean; source: ChatSource | null }
     | {
@@ -233,6 +234,14 @@ export interface LogEntry {
     links?: { title: string; url: string; source: string }[];
     /** Event only: time you two spent together, which her memory keeps even when nothing was said */
     together?: TogetherKind;
+    /** User only: a picture you gave her with the message (its name; the picture itself is not kept) */
+    picture?: string;
+}
+
+/** A message with a picture, in words (for her memory and the history she reads): 「（发来一张图片「猫.png」）好看吗」 */
+export function withPicture(text: string, picture: string | undefined): string {
+    if (picture === undefined) return text;
+    return `（发来一张图片${picture ? `「${picture}」` : ""}，图没有留下）${text}`;
 }
 
 /**

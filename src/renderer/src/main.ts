@@ -3,9 +3,11 @@ import type { Emotion } from "../../shared/chat";
 import { armPoseFor, chestFor, partChoiceFor } from "../../shared/config";
 import type { MoodView } from "../../shared/life";
 import type { Happening } from "../../shared/presets";
+import { fileKind } from "../../shared/sense";
 import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
 import { attachParts } from "./modelParts";
+import { shrinkPicture } from "./picture";
 import { attachFit, startFrame } from "./fit";
 import { attachIdle, type IdleDirector } from "./idle";
 import { attachMotion, type Motion } from "./motion";
@@ -400,8 +402,8 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         e.preventDefault();
         api.showMenu();
     });
-    // A video file dropped on her: she watches it by herself (the window takes the drop only over her body, as
-    // it takes clicks; anything else dropped is ignored, never opened in the window)
+    // A picture dropped on her: she looks at it and says something. A video file: she watches it by herself. (The
+    // window takes the drop only over her body, as it takes clicks; nothing dropped is ever opened in the window.)
     window.addEventListener("dragover", (e) => {
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = e.dataTransfer.types.includes("Files") ? "copy" : "none";
@@ -409,10 +411,20 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     window.addEventListener("drop", (e) => {
         e.preventDefault();
         const file = e.dataTransfer?.files[0];
-        const path = file ? api.sense.pathOf(file) : "";
-        if (path) void api.sense.watchFile(path);
+        if (file) void giveToHer(file);
     });
     empty.addEventListener("click", () => api.pickModel());
+}
+
+/** A file dropped on her: a picture is shrunk here first (the Mac reads what the page can't, like HEIC) */
+async function giveToHer(file: File): Promise<void> {
+    const path = api.sense.pathOf(file);
+    const kind = fileKind(file.name || path) ?? (file.type.startsWith("image/") ? "picture" : null);
+    if (kind === "picture") {
+        const shrunk = await shrinkPicture(file);
+        if (shrunk) return void api.sense.give({ data: shrunk.data, name: file.name }, { notify: true });
+    }
+    if (path || kind === "picture") void api.sense.give({ path, name: file.name }, { notify: true });
 }
 
 /** Hide (fade out, then the main process hides the window) and come back */
