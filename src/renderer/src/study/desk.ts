@@ -21,12 +21,12 @@ const qX = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Right(), a
 const qY = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Up(), a);
 const qZ = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Forward(), a);
 /** A rotation from (pitch about X, yaw about Y, roll about Z): roll, then pitch, then yaw */
-const qPYR = (v: Vector3): Quaternion => qY(v.y).multiply(qX(v.x)).multiply(qZ(v.z));
+export const qPYR = (v: Vector3): Quaternion => qY(v.y).multiply(qX(v.x)).multiply(qZ(v.z));
 const FORWARD = new Vector3(0, 0, -1); // she faces -Z; her left is +X
 
 // ---------- hand shapes (curl of thumb, index, middle, ring, little) ----------
-type Curl = [number, number, number, number, number];
-const SHAPE: Record<"relaxed" | "flat" | "pen" | "cup" | "book" | "fist" | "chin" | "laced" | "pinch", Curl> = {
+export type Curl = [number, number, number, number, number];
+export const SHAPE: Record<"relaxed" | "flat" | "pen" | "cup" | "book" | "fist" | "chin" | "laced" | "pinch", Curl> = {
     relaxed: [0.2, 0.25, 0.3, 0.36, 0.42],
     flat: [0.08, 0.06, 0.08, 0.1, 0.14],
     pen: [0.45, 0.42, 0.58, 0.78, 0.88],
@@ -89,6 +89,8 @@ export interface DeskPose {
     book: Held;
     /** Her pen: 0 on the desk, 1 in her right hand */
     pen: number;
+    /** Her comb (a dressing table): 0 on the table, 1 in her right hand */
+    comb: number;
     /** What can be heard of what she does */
     sound: DeskSound;
 }
@@ -138,11 +140,11 @@ const mixProfile = (a: HandPose["profile"], b: HandPose["profile"], t: number): 
     return out;
 };
 /** A finger's joint angles for a curl, shared out by a profile (degrees, knuckle first) */
-const jointAngles = (finger: Finger, curl: number, joints: number, profile?: readonly number[]): number[] => {
+export const jointAngles = (finger: Finger, curl: number, joints: number, profile?: readonly number[]): number[] => {
     const angles = curlAngles(finger, curl, joints);
     return profile ? angles.map((d, j) => d * (profile[j + 3 - angles.length] ?? 1)) : angles;
 };
-const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
+export const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
     at: mixV(a.at, b.at, t),
     pole: mixV(a.pole, b.pole, t),
     wrist: mixV(a.wrist, b.wrist, t),
@@ -166,6 +168,7 @@ export function mixPose(a: DeskPose, b: DeskPose, t: number): DeskPose {
         cup: mixHeld(a.cup, b.cup, t),
         book: mixHeld(a.book, b.book, t),
         pen: t < 0.5 ? a.pen : b.pen,
+        comb: t < 0.5 ? a.comb : b.comb,
         // the one being left goes quiet, but what is still off the desk keeps its place until it is down
         sound: { ...QUIET, cup: lerp(a.sound.cup, b.sound.cup, t), book: lerp(a.sound.book, b.sound.book, t), ...(t < 0.5 ? {} : { pen: b.sound.pen, page: b.sound.page, sip: b.sound.sip, tap: b.sound.tap }) }
     };
@@ -189,10 +192,14 @@ export interface DeskPlaces {
     bookShape?: { w: number; h: number; t: number; across: Vector3 } | null;
     /** The pen's radius at its grip and its barrel, and its length */
     penShape?: { r: number; R: number; length: number } | null;
+    /** A dressing table's: the middle of its mirror, its comb (middle) and the lip of the vase of flowers on it */
+    mirror?: Vector3 | null;
+    comb?: Vector3 | null;
+    vase?: Vector3 | null;
 }
 
 // ---------- the model ----------
-interface Arm {
+export interface Arm {
     arm: IMmdRuntimeBone;
     elbow: IMmdRuntimeBone;
     wrist: IMmdRuntimeBone | null;
@@ -205,7 +212,7 @@ interface Arm {
     n0: Vector3;
 }
 
-function frameRotation(from: Vector3, to: Vector3, n0: Vector3, n1: Vector3): Quaternion {
+export function frameRotation(from: Vector3, to: Vector3, n0: Vector3, n1: Vector3): Quaternion {
     const q1 = new Quaternion();
     Quaternion.FromUnitVectorsToRef(from, to, q1);
     const turned = n0.rotateByQuaternionToRef(q1, new Vector3());
@@ -214,7 +221,7 @@ function frameRotation(from: Vector3, to: Vector3, n0: Vector3, n1: Vector3): Qu
 }
 
 /** Two-bone IK in her rest space: rotations for the upper arm and the elbow that put the wrist at `target` */
-function reach(arm: Arm, target: Vector3, pole: Vector3): { arm: Quaternion; elbow: Quaternion } {
+export function reach(arm: Arm, target: Vector3, pole: Vector3): { arm: Quaternion; elbow: Quaternion } {
     const d = target.subtract(arm.S);
     const len = d.length() || 1e-6;
     const dist = clamp(len, Math.abs(arm.a - arm.b) * 1.05 + 1e-4, (arm.a + arm.b) * 0.985);
@@ -819,6 +826,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         cup: { held: 0, at: cupHome, turn: Quaternion.Identity(), grip: { R: 0, L: 0 } },
         book: { held: 0, at: bookHome, turn: Quaternion.Identity(), grip: { R: 0, L: 0 } },
         pen: 0,
+        comb: 0,
         sound: { ...QUIET }
     });
     /** The cup hand is the one on its side; it holds the cup from the outside */
@@ -1164,11 +1172,108 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         return p;
     };
 
-    const TIMELINES: Record<DeskActivity, Timeline> = { write, read, tea, chin, window: outside, stretch, nap, tap };
+    // ---------- at a dressing table ----------
+    /** Her head turned to the mirror in front of her (a little up), or ahead */
+    const toMirror = (p: DeskPose, k: number, extra: Vector3): void => {
+        const m = places.mirror ? lookToward(places.mirror) : { yaw: 0, pitch: 0.12 };
+        const pitch = clamp(m.pitch, -0.2, 0.3);
+        const yaw = clamp(m.yaw, -0.5, 0.5);
+        p.lean = lerp(p.lean, -0.04, k);
+        p.lean2 = lerp(p.lean2, -0.02, k);
+        p.neck = mixV(p.neck, V(pitch * 0.4, yaw * 0.3 + extra.y * 0.4, extra.z * 0.4), k);
+        p.head = mixV(p.head, V(pitch * 0.5 + extra.x, yaw * 0.35 + extra.y * 0.6, extra.z * 0.6), k);
+    };
+
+    // her fringe over her right eye, put right at the mirror: her fingertips stroke it from her parting out and down
+    // along its edge three times, tuck a strand back toward her ear and rest there a moment; her head a little to her
+    // left to see her right side
+    const hair: Timeline = (t, T) => {
+        const p = base();
+        const k = seg(t, 0, 1.5) * (1 - seg(t, T - 1.5, T));
+        toMirror(p, k, V(0.02, 0.14, -0.08));
+        const b = bendOf(p);
+        const brow = posed(eyes, b, true);
+        const ph = Math.max(0, t - 1.5);
+        // two and a half strokes, ending out at her temple: from there to her ear and back, never across her face
+        const stroke = ph < 6.25 ? (1 - Math.cos((ph / 2.5) * 2 * Math.PI)) / 2 : 1;
+        const tuck = seg(ph, 6.25, 7.75) * (1 - seg(t, T - 3, T - 1.5));
+        const L = handLength("R");
+        // from high on her forehead out to her temple; the tuck behind it toward her ear
+        const sweep = Vector3.Lerp(V(-0.2 * s, 1.3 * s, -0.6 * s), V(-1.0 * s, 0.55 * s, -0.4 * s), stroke);
+        const tips = brow.add(Vector3.Lerp(sweep, V(-1.25 * s, 0.45 * s, 0.1 * s), tuck));
+        // fingers up and in over her brow, her palm to her face; her fingertips (not her palm) on her hair
+        const along = V(0.35, 0.85, 0.2).normalize();
+        const palm = flatten(V(0.75, -0.1, 0.65), along);
+        const hand: HandPose = { at: wristAt("R", tips.subtract(along.scale(1.2 * L)), along, palm), pole: V(-1, -0.6, 0.3), wrist: V(0, 0, 0), curl: [0.3, 0.22, 0.28, 0.4, 0.5], aim: { along, palm, w: 1 } };
+        p.R = mixHand(p.R, hand, k);
+        return p;
+    };
+
+    // combing her hair before bed: her comb from the table, then slow strokes down her right side, from above her ear
+    // down the long lock to in front of her shoulder, her head tipped a little that way; the comb back on the table
+    const combHome = places.comb ?? D.add(V(-3.2 * s, 0, -0.5 * s));
+    const comb: Timeline = (t, T) => {
+        const p = base();
+        const reach = seg(t, 0, 1.2) * (1 - seg(t, T - 1.2, T));
+        const up = seg(t, 1.3, 2.5) * (1 - seg(t, T - 2.6, T - 1.4));
+        p.comb = t > 1.1 && t < T - 1.3 ? 1 : 0;
+        toMirror(p, up, V(0.04, 0.1, 0.16));
+        const b = bendOf(p);
+        const head = posed(headRest, b, true);
+        const L = handLength("R");
+        // taking it: her hand over it, palm down
+        const pickAlong = V(0.15, -0.35, -1).normalize();
+        const pickPalm = flatten(V(0, -1, 0), pickAlong);
+        const pick: HandPose = { at: wristAt("R", combHome.add(V(0, 0.35 * s, 0)), pickAlong, pickPalm), pole: V(-1, -0.8, 0.4), wrist: V(0, 0, 0), curl: SHAPE.pinch, aim: { along: pickAlong, palm: pickPalm, w: 1 } };
+        // a stroke: 2.4 s down along her hair, 0.9 s out and back up to the top
+        const c = Math.max(0, t - 2.5) % 3.3;
+        const down = c < 2.4 ? ease(c / 2.4) : 1 - ease((c - 2.4) / 0.9);
+        const out = c < 2.4 ? 0 : Math.sin(((c - 2.4) / 0.9) * Math.PI);
+        const top = head.add(V(-1.0 * s, 0.9 * s, 0.1 * s));
+        const bottom = head.add(V(-1.05 * s, -2.2 * s, -0.35 * s));
+        const onHair = Vector3.Lerp(top, bottom, down).add(V(-0.45 * s * out, 0, -0.2 * s * out));
+        // held at its back between her thumb and fingers, its length along her fingers (ahead at the top, turning in
+        // toward her front lower down), its teeth out of her palm into her hair
+        const along = Vector3.Lerp(V(0.12, -0.12, -1), V(0.6, -0.3, -0.75), down).normalize();
+        const palm = flatten(V(1, 0, 0.25), along);
+        const stroke: HandPose = { at: wristAt("R", onHair.subtract(palm.scale(0.5 * L)), along, palm), pole: V(-1, -0.9, 0.2), wrist: V(0, 0, 0), curl: SHAPE.pinch, aim: { along, palm, w: 1 } };
+        p.R = mixHand(mixHand(p.R, pick, reach), stroke, up);
+        return p;
+    };
+
+    // her flowers: leaning to them, her left hand at a bloom on the near side, nudging it into place, twice, her
+    // eyes on them
+    const flowers: Timeline = (t, T) => {
+        const p = base();
+        const vase = places.vase ?? D.add(V(3.5 * s, 1.6 * s, -2.5 * s));
+        const k = seg(t, 0, 1.6) * (1 - seg(t, T - 1.6, T));
+        const bloomsAt = vase.add(V(0, 1.6 * s, 0));
+        const look = lookToward(bloomsAt);
+        p.lean = lerp(p.lean, -0.32, k);
+        p.lean2 = lerp(p.lean2, -0.1, k);
+        p.twist = lerp(p.twist, -clamp(look.yaw, -0.6, 0.6) * 0.25, k);
+        p.neck = mixV(p.neck, V(clamp(look.pitch, -0.4, 0.2) * 0.4, look.yaw * 0.25, 0), k);
+        p.head = mixV(p.head, V(clamp(look.pitch, -0.4, 0.2) * 0.5, look.yaw * 0.3, -0.08), k);
+        const ph = Math.max(0, t - 1.6);
+        const nudge = ph < 7 ? 0.5 - 0.5 * Math.cos((ph / 3.5) * 2 * Math.PI) : 0;
+        const toHer = flatten(V(-vase.x, 0, -vase.z), UP);
+        const across = Vector3.Cross(UP, toHer).normalize();
+        const L = handLength("L");
+        const bloom = bloomsAt.add(toHer.scale(0.8 * s)).add(across.scale(0.25 * s * nudge)).add(V(0, 0.2 * s * nudge, 0));
+        // fingers out toward the flowers, a little up; her palm to the side, pinching
+        const along = toHer.scale(-1).add(V(0, 0.35, 0)).normalize();
+        const palm = flatten(across.scale(-1).add(V(0, -0.4, 0)), along);
+        const hand: HandPose = { at: wristAt("L", bloom.subtract(along.scale(0.5 * L)), along, palm), pole: V(1, -0.7, 0.3), wrist: V(0, 0, 0), curl: SHAPE.pinch, aim: { along, palm, w: 1 } };
+        p.L = mixHand(p.L, hand, k);
+        p.eyes = 0.2 * k;
+        return p;
+    };
+
+    const TIMELINES: Record<DeskActivity, Timeline> = { write, read, tea, chin, window: outside, stretch, nap, tap, hair, comb, flowers };
     /** The shortest each one can be (what she picks up has to be put back) */
-    const MIN: Record<DeskActivity, number> = { write: 6, read: 9, tea: 14, chin: 4, window: 6, stretch: 6, nap: 8, tap: 3 };
+    const MIN: Record<DeskActivity, number> = { write: 6, read: 9, tea: 14, chin: 4, window: 6, stretch: 6, nap: 8, tap: 3, hair: 12, comb: 10, flowers: 8 };
     /** When an activity can be cut short: from here on it puts things back */
-    const ENDING: Record<DeskActivity, number> = { write: 2.4, read: 3.2, tea: 6.2, chin: 1.7, window: 2.5, stretch: 2.5, nap: 3.3, tap: 1.1 };
+    const ENDING: Record<DeskActivity, number> = { write: 2.4, read: 3.2, tea: 6.2, chin: 1.7, window: 2.5, stretch: 2.5, nap: 3.3, tap: 1.1, hair: 1.6, comb: 2.7, flowers: 1.7 };
 
     let current: DeskActivity = "write";
     let time = 0;
@@ -1260,6 +1365,9 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         can(a: DeskActivity): boolean {
             if (a === "tea") return !!places.cup;
             if (a === "read") return !!places.book;
+            if (a === "hair") return !!places.mirror;
+            if (a === "comb") return !!places.mirror && !!places.comb;
+            if (a === "flowers") return !!places.vase;
             return true;
         },
         start(a: DeskActivity, seconds: number): void {

@@ -4,7 +4,7 @@
 // The room's recordings and hers are short files decoded once (each looped room sound is made seamless here, so
 // any recording loops without a click); your music streams. Everything is quieter while she talks.
 import { audioName, type StudySoundLevels } from "../../../shared/home";
-import { type HerSound, roomSoundLevels, type StudySounds, type StudyVariant } from "../../../shared/study";
+import { BELL_MIX, type HerSound, herMixKey, roomSoundLevels, type StudySounds, type StudyVariant } from "../../../shared/study";
 import { toLocalUrl } from "../stage";
 import type { DeskSound } from "./desk";
 
@@ -33,6 +33,8 @@ export interface Soundscape {
     autoLevel(id: string): number;
     /** A bell: a focus starts, it ends (twice), the break ends */
     bell(kind: BellKind): void;
+    /** Let one of hers (or the bell) be heard once as loud as the mixer has it now, wherever she is */
+    preview(kind: HerSound | "bell"): void;
     /** The piece of your music playing (its file name), or null */
     readonly piece: string | null;
     /** On to another piece */
@@ -231,6 +233,8 @@ export function createSoundscape(
     };
 
     // ---------- the levels ----------
+    /** One of hers (or the bell) as set in the mixer: as recorded unless you moved it */
+    const herMix = (kind: HerSound): number => lv.mix[herMixKey(kind)] ?? 1;
     const ramp = (p: AudioParam, v: number, ms: number): void => {
         const t = ctx.currentTime;
         p.cancelScheduledValues(t);
@@ -256,7 +260,8 @@ export function createSoundscape(
 
     // ---------- bells: a focus starts, it ends, the break ends ----------
     const bellBus = ctx.createGain();
-    bellBus.gain.value = BELL;
+    const bellLevel = (): number => BELL * (lv.mix[BELL_MIX] ?? 1);
+    bellBus.gain.value = bellLevel();
     bellBus.connect(master);
     let ringingUntil = 0;
     // a small bell of its own, for a room whose clock has no recording of its strike
@@ -286,7 +291,7 @@ export function createSoundscape(
         window.setTimeout(() => g.disconnect(), (at - ctx.currentTime + 3.5) * 1000);
     };
     const ring = (kind: BellKind): void => {
-        if (!lv.on || disposed) return;
+        if (!lv.on || disposed || bellLevel() <= 0) return;
         const strokes = kind === "end" ? 2 : 1;
         // the start and the end of the break a little higher and lighter than the end of the focus
         const rate = kind === "end" ? 1 : 1.12;
@@ -296,7 +301,7 @@ export function createSoundscape(
         const t = now();
         if (!file) {
             for (let i = 0; i < strokes; i++) synthBell(ctx.currentTime + 0.05 + i * STRIKE, 880 * rate);
-            log?.push({ t, kind: "her", sound: "chime", file: "(bell)", gain: BELL, rate });
+            log?.push({ t, kind: "her", sound: "chime", file: "(bell)", gain: bellLevel(), rate });
             return;
         }
         void load(file, false).then((buf) => {
@@ -309,7 +314,7 @@ export function createSoundscape(
                 src.connect(bellBus);
                 src.start(at + i * STRIKE);
                 src.onended = () => src.disconnect();
-                log?.push({ t: t + i * STRIKE, kind: "her", sound: "chime", file, gain: BELL, rate });
+                log?.push({ t: t + i * STRIKE, kind: "her", sound: "chime", file, gain: bellLevel(), rate });
             }
         });
     };
@@ -320,7 +325,8 @@ export function createSoundscape(
         // the clock striking is the room's, not hers; and its bell is the same bell each stroke
         const clock = kind === "chime";
         const bus = clock ? roomBus : herBus;
-        if (!files?.length || (clock ? roomLevel() : herLevel()) <= 0) return;
+        const mixed = herMix(kind);
+        if (!files?.length || (clock ? roomLevel() : herLevel()) <= 0 || mixed <= 0) return;
         const file = files[Math.floor(Math.random() * files.length)]!;
         void load(file, false).then((buf) => {
             if (!buf || disposed) return;
@@ -331,7 +337,7 @@ export function createSoundscape(
                 src.buffer = buf;
                 const rate = clock ? 1 : 0.94 + Math.random() * 0.12;
                 const g = ctx.createGain();
-                g.gain.value = clock ? 1 : 0.8 + Math.random() * 0.2;
+                g.gain.value = (clock ? 1 : 0.8 + Math.random() * 0.2) * mixed;
                 src.playbackRate.value = rate;
                 src.connect(g);
                 g.connect(bus);
@@ -368,7 +374,7 @@ export function createSoundscape(
         }
         const t = ctx.currentTime;
         // quick to start, a little slower to stop (the pen leaving the paper)
-        penGain.gain.setTargetAtTime(level, t, level > penLevel ? 0.012 : 0.04);
+        penGain.gain.setTargetAtTime(level * herMix("pen"), t, level > penLevel ? 0.012 : 0.04);
         if (log && Math.abs(level - penLogged) > 0.05) {
             log.push({ t: now(), kind: "pen", level });
             penLogged = level;
@@ -440,6 +446,7 @@ export function createSoundscape(
             if (mixed) {
                 applyVariant(400);
                 applyMine(400);
+                ramp(bellBus.gain, bellLevel(), 250);
             }
         },
         setParts(next, ms = 1500) {
@@ -486,6 +493,26 @@ export function createSoundscape(
         },
         bell(kind) {
             ring(kind);
+        },
+        preview(kind) {
+            if (kind === "bell") return ring("start");
+            const file = sounds?.her[kind]?.[0];
+            const level = (kind === "chime" ? lv.room : lv.her * (opts.herGain ?? 1)) * herMix(kind);
+            if (!file || !lv.on || disposed || level <= 0) return;
+            ringingUntil = Math.max(ringingUntil, performance.now() + 4000);
+            if (ctx.state === "suspended") void ctx.resume();
+            void load(file, kind === "pen").then((buf) => {
+                if (!buf || disposed) return;
+                const src = ctx.createBufferSource();
+                src.buffer = buf;
+                const g = ctx.createGain();
+                g.gain.value = level;
+                src.connect(g);
+                g.connect(master);
+                // the pen is a long recording of writing: a moment of it
+                src.start(ctx.currentTime + 0.02, 0, kind === "pen" ? Math.min(1.5, buf.duration) : undefined);
+                src.onended = () => g.disconnect();
+            });
         },
         get piece() {
             return lastPiece ? audioName(lastPiece) : null;
