@@ -205,3 +205,18 @@ test("the settings show the same built-in names the voice service spells right",
     const tuple = /^BUILT_IN = \(([^)]*)\)/m.exec(py)?.[1] ?? "";
     assert.deepEqual([...tuple.matchAll(/"([^"]+)"/g)].map((m) => m[1]), STT_BUILT_IN_WORDS);
 });
+
+test("the emotion model: its own package extra and flag, only when switched on", () => {
+    const base = { projectDir: "/p", voiceDir: "/v", fake: false, port: 1, parentPid: 1 };
+    const off = serveArgs({ ...base, settings: { device: "cpu", bert: true } });
+    assert.ok(!off.includes("emotion") && !off.includes("--emotion-model"));
+    const on = serveArgs({ ...base, settings: { device: "cpu", bert: true, emotionModel: true } });
+    assert.deepEqual(on.slice(on.indexOf("stt") + 1, on.indexOf("stt") + 3), ["--extra", "emotion"]);
+    assert.ok(on.includes("--emotion-model"));
+    const fake = serveArgs({ ...base, fake: true, settings: { device: "cpu", bert: true, emotionModel: true } });
+    assert.ok(!fake.includes("--extra") && fake.includes("--emotion-model") && fake.includes("--fake"));
+    assert.equal(DEFAULT_VOICE.hearTone, true);
+    assert.equal(DEFAULT_VOICE.emotionModel, false);
+    assert.equal(normalizeVoice({ hearTone: "no", emotionModel: true }).hearTone, true);
+    assert.equal(normalizeVoice({ hearTone: false, emotionModel: true }).emotionModel, true);
+});

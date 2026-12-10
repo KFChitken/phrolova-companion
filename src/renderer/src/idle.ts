@@ -63,6 +63,8 @@ export interface IdleDirector {
     setArmPose(pose: ArmPose): void;
     /** A gesture, conducting or a dance is playing */
     readonly acting: boolean;
+    /** Acting, or still fading out of it (her arms are on their way back): not the time to measure her standing */
+    readonly posed: boolean;
     /** Hidden: the music stops */
     pause(): void;
     /** Tests */
@@ -462,6 +464,11 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         },
         get acting(): boolean {
             return !!planner.action;
+        },
+        get posed(): boolean {
+            if (planner.action) return true;
+            for (const [name, weight] of mixer.weights()) if (name.startsWith("act:") && weight > 0.01) return true;
+            return false;
         },
         pause(): void {
             if (planner.interrupt(Date.now())) runAll([{ type: "stop" }]);

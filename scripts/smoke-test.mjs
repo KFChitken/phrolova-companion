@@ -109,11 +109,14 @@ function writeConfig(extra) {
     );
 }
 
-/** A 16 kHz mono WAV: quiet, about a second of syllable-like sound, quiet (Chromium's fake microphone loops it) */
+/**
+ * A 16 kHz mono WAV: quiet, ten syllable-like sounds (2.4 s), quiet (Chromium's fake microphone loops it).
+ * Long enough for the voice service to measure how it sounds and take a voiceprint from it (over a second of speech).
+ */
 function makeSpeechWav(path) {
     const rate = 16000;
     const quiet = (s) => new Float32Array(Math.round(s * rate));
-    const syllables = new Float32Array(Math.round(1.2 * rate));
+    const syllables = new Float32Array(Math.round(2.4 * rate));
     for (let i = 0; i < syllables.length; i++) {
         const t = i / rate;
         const syl = Math.floor(t / 0.24);
@@ -1905,6 +1908,41 @@ try {
     check(!!heardLine && heardLine.includes('"voice"'), `the heard sentence is in the chat log as a voice message (${heardLine?.slice(0, 120)})`);
     check(/"role":"assistant"/.test(heardLog.split("今天下雪了")[1] ?? ""), "her answer to it is in the chat log");
     check(!!heardLine && heardLine.includes("弗洛洛，今天下雪了"), "her name, heard as 福罗罗, is spelt right");
+    // how it sounded reaches her (the fake recognizer hears it as happy), and she starts learning how he usually sounds
+    const heardReq = (await voiceHooks("return h.chat.requests()")).find((r) => JSON.stringify(r.messages.at(-1)?.content ?? "").includes("今天下雪了"));
+    const heardCtx = JSON.stringify(heardReq?.messages.at(-1)?.content ?? "");
+    check(heardCtx.includes("对方是开口说的，听起来：语气开心"), `she is told how the spoken sentence sounded (${heardCtx.match(/对方是开口说的[^。]*/)?.[0] ?? "nothing"})`);
+    vs = await voiceHooks("return h.voiceStatus()");
+    check(vs?.settings?.hearTone === true && vs?.settings?.emotionModel === false, "hearing how he sounds is on by default, the big emotion model off");
+    check(vs?.speaker === "ready" && vs?.voiceprint === null, `the voiceprint model is ready, and no voiceprint is kept yet (${vs?.speaker}, ${JSON.stringify(vs?.voiceprint)})`);
+    check(vs?.hearing?.samples === 1 && vs?.hearing?.ready === false, `she starts learning how he usually sounds (${JSON.stringify(vs?.hearing)})`);
+    check(existsSync(join(userData, "voice-tone.json")) && !readFileSync(join(userData, "voice-tone.json"), "utf8").includes("今天下雪了"), "what she learns is kept as numbers, without the words");
+
+    // recording his voiceprint in the chat settings: he reads the sentences (the fake microphone plays one each time)
+    const hearWinPromise = run.app.waitForEvent("window");
+    await run.pet.evaluate(() => window.companion.chat.openWindow("settings"));
+    const hearWin = await hearWinPromise;
+    run.watch(hearWin, "settings");
+    await hearWin.waitForSelector("#vp-start:not([disabled])", { timeout: 15_000 });
+    check((await hearWin.locator("#vp-status").textContent()) === "还没录", `the settings say no voiceprint is recorded (${await hearWin.locator("#vp-status").textContent()})`);
+    check((await hearWin.locator("#hear-baseline").textContent())?.includes("1/30"), `the settings say how far she is in learning his voice (${await hearWin.locator("#hear-baseline").textContent()})`);
+    await hearWin.locator("label:has(#hear-tone)").click();
+    await sleep(400);
+    check(readConfig().voice?.hearTone === false, "hearing how he sounds can be switched off, and is saved");
+    await hearWin.locator("label:has(#hear-tone)").click();
+    await sleep(400);
+    await hearWin.locator("#vp-start").click();
+    check(await hearWin.locator("#vp-panel").isVisible(), "recording shows the sentence to read");
+    const enrolLine = await hearWin.locator("#vp-line").textContent();
+    await hearWin.waitForFunction(() => document.getElementById("vp-msg")?.textContent?.includes("录好了") || document.getElementById("vp-msg")?.classList.contains("warn"), null, { timeout: 120_000 }).catch(() => undefined);
+    const enrolMsg = await hearWin.locator("#vp-msg").textContent();
+    check(enrolMsg?.includes("录好了：6 句"), `six sentences make his voiceprint (first: ${enrolLine}; ${enrolMsg})`);
+    await hearWin.waitForFunction(() => document.getElementById("vp-status")?.textContent?.startsWith("已经录好"), null, { timeout: 5000 }).catch(() => undefined);
+    check((await hearWin.locator("#vp-status").textContent())?.includes("6 句") && (await hearWin.locator("#vp-start").textContent()) === "重新录", `the settings say it is recorded (${await hearWin.locator("#vp-status").textContent()})`);
+    vs = await voiceHooks("return h.voiceStatus()");
+    check(vs?.voiceprint?.clips === 6, `the voiceprint is kept (${JSON.stringify(vs?.voiceprint)})`);
+    const vpFile = join(userData, "voiceprint.bin");
+    check(existsSync(vpFile) && !readFileSync(vpFile).toString("latin1").includes("embedding"), "it is kept encrypted");
     // the words typed in the settings reach the voice service's word file
     await voiceHooks("h.updateVoice({ sttWords: '今汐\\n布里兹=Breeze' })");
     const wordsFile = join(userData, "voice", "words.txt");
@@ -1924,8 +1962,10 @@ try {
         });
         // wait for her answer to end too, or it would still be under way when her voice is switched off
         rec.unlisten = window.companion.chat.onEvent((e) => {
-            if (e.type === "user" && e.source === "voice") rec.turn = "next";
-            else if (e.type === "start" && rec.turn === "next") rec.turn = e.turnId;
+            if (e.type === "user" && e.source === "voice") {
+                rec.turn = "next";
+                rec.speaker = e.speaker ?? null;
+            } else if (e.type === "start" && rec.turn === "next") rec.turn = e.turnId;
             else if (e.type === "end" && e.turnId === rec.turn) rec.ended = e.reason;
         });
     });
@@ -1944,7 +1984,7 @@ try {
         const rec = window.__pauseRec;
         rec.unwatch();
         rec.unlisten?.();
-        return { phases: rec.phases, placeholders: rec.placeholders, ended: rec.ended };
+        return { phases: rec.phases, placeholders: rec.placeholders, ended: rec.ended, speaker: rec.speaker };
     });
     const pauseOrder = ["waiting", "speech", "thinking", "idle"].map((ph) => byPause.phases.indexOf(ph));
     check(
@@ -1952,6 +1992,27 @@ try {
         `with "停一下自动发" a pause sends it without a second press (${byPause.phases.join(", ")}; answer ${byPause.ended})`
     );
     check(readConfig().voice?.listenEnd === "pause" && readConfig().voice?.listenPause === 1, "the way a sentence ends is saved");
+    check(byPause.speaker === "you", `with his voiceprint recorded, a sentence in his voice is known to be his (${byPause.speaker})`);
+    vs = await voiceHooks("return h.voiceStatus()");
+    check(vs?.hearing?.samples === 2, `each sentence of his teaches her a bit more of how he usually sounds (${vs?.hearing?.samples})`);
+
+    // the bigger emotion model: the service restarts with it (a stand-in here, no 1 GB download)
+    await hearWin.locator("label:has(#emotion-model)").click();
+    await sleep(400);
+    check(readConfig().voice?.emotionModel === true, "the emotion model can be switched on, and is saved");
+    vs = await voiceHooks("return h.voiceStatus()");
+    for (let i = 0; i < 240 && !(vs?.state === "ready" && vs?.emotion2 === "ready") && vs?.state !== "error"; i++) {
+        await sleep(500);
+        vs = await voiceHooks("return h.voiceStatus()");
+    }
+    check(vs?.state === "ready" && vs?.emotion2 === "ready", `the voice service comes back with the emotion model (${vs?.state}, ${vs?.emotion2})`);
+    await hearWin.waitForFunction(() => document.getElementById("emotion-model-note")?.textContent === "现在在用。", null, { timeout: 5000 }).catch(() => undefined);
+    check((await hearWin.locator("#emotion-model-note").textContent()) === "现在在用。", `the settings say it is in use (${await hearWin.locator("#emotion-model-note").textContent()})`);
+    check(vs?.voiceprint?.clips === 6, "the voiceprint is still there after the restart");
+    // forgetting the voiceprint
+    await hearWin.locator("#vp-clear").click();
+    await hearWin.waitForFunction(() => document.getElementById("vp-status")?.textContent === "还没录", null, { timeout: 5000 }).catch(() => undefined);
+    check(!existsSync(vpFile) && (await voiceHooks("return h.voiceStatus()"))?.voiceprint === null, "deleting the voiceprint removes it");
 
     // switching her voice off: the service stops, lines show as text straight away, and it is saved
     await voiceHooks("h.updateVoice({ enabled: false })");

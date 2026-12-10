@@ -147,6 +147,13 @@
       .spend-table .empty-line { color: var(--dim); font-size: 12px; }
       .row.stack { flex-direction: column; align-items: stretch; }
       #stt-words { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.5; }
+      .vp-panel { padding: 12px 14px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+      .vp-panel[hidden] { display: none; }
+      .vp-hint { font-size: 12px; color: var(--dim); }
+      .vp-line { font-size: 18px; line-height: 1.5; font-weight: 600; }
+      .vp-progress { display: flex; align-items: center; gap: 10px; font: 12px/1.5 var(--mono); color: var(--dim); }
+      .vp-level { flex: 1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+      .vp-level i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.06s linear; }
       .msgline { font-size: 12px; margin: 6px 4px 0; }
       .key-group + .msgline + .key-group, .key-group + .key-group { margin-top: 10px; }
       .key-name { font-weight: 600; margin-right: 6px; }
@@ -334,6 +341,37 @@
         <div class="msgline" id="hotkey-msg"></div>
         <div class="msgline" id="listen-hotkey-msg"></div>
         <div class="footnote">催你睡觉、约定和提醒、专注陪伴、她怼不怼你，在 <a id="open-rights">她的权利</a> 里调。</div>
+
+        <div class="section-title">她听你的声音</div>
+        <div class="group" id="hearing">
+          <div class="row">
+            <div class="label">听你的语气<span class="note">你开口说话时，她能知道你笑了、咳嗽了、带着哭腔；听你说上一阵子以后，还能听出你今天比平时说得慢、声音低沉、停顿多。全在这台 Mac 上算，录音不保存也不上传，记下的只有每句话的音高、语速这些数字。</span></div>
+            <label class="switch"><input type="checkbox" id="hear-tone" /><span></span></label>
+          </div>
+          <div class="row" id="hear-baseline-row">
+            <div class="label stat" id="hear-baseline"></div>
+            <button class="btn" id="hear-forget">忘掉，重新熟悉</button>
+          </div>
+          <div class="row">
+            <div class="label">更准地听情绪<span class="note">再用一个专门听情绪的本机模型（emotion2vec+），它和语音识别听出来的一样，才告诉她；这样「难过」也能告诉她了。第一次打开要下载约 1.1 GB 的模型和一批 Python 包，要等几分钟；之后多占约 1 GB 内存。<span id="emotion-model-note"></span></span></div>
+            <label class="switch"><input type="checkbox" id="emotion-model" /><span></span></label>
+          </div>
+          <div class="row stack">
+            <div class="label">认得你的声音<span class="note">念几句话，记下你的声纹：一串描述你声音的数字，加密存在这台 Mac 上，不存录音，也不上传。之后听到不像你的声音，她会知道可能是别人在说，也不会照着那句话动你的电脑。只记你一个人的。很短的话（「嗯」）不判断；用你的录音也能骗过它，别把它当密码。</span></div>
+            <div class="label stat" id="vp-status"></div>
+          </div>
+          <div class="row">
+            <button class="btn primary" id="vp-start">录我的声音</button>
+            <button class="btn" id="vp-clear">删掉声纹</button>
+          </div>
+          <div class="vp-panel" id="vp-panel" hidden>
+            <div class="vp-hint" id="vp-hint">找个安静的地方，用平常说话的声音念出来，念完停一下：</div>
+            <div class="vp-line" id="vp-line"></div>
+            <div class="vp-progress"><span id="vp-progress"></span><span class="vp-level"><i id="vp-level"></i></span></div>
+            <div class="row"><button class="btn" id="vp-cancel">不录了</button></div>
+          </div>
+        </div>
+        <div class="msgline" id="vp-msg"></div>
 
         <div class="section-title">花费</div>
         <div class="group">

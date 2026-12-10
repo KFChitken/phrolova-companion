@@ -16,6 +16,15 @@ export interface VoiceServiceOptions {
     settings: () => VoiceSettings;
     /** PHROLOVA_VOICE_FAKE=1: tones instead of her voice, no downloads (tests) */
     fake: boolean;
+    /** His voiceprint, handed to the service whenever it starts (null: none recorded) */
+    voiceprint?: () => VoiceprintProfile | null;
+}
+
+/** What the service needs to tell his voice from others (see src/main/voice/voiceprint.ts) */
+export interface VoiceprintProfile {
+    embedding: number[];
+    you: number;
+    other: number;
 }
 
 /** First start installs the Python packages (torch is large), so allow a while before giving up */
@@ -29,6 +38,10 @@ interface Health {
     error?: string | null;
     stt?: string;
     sttError?: string | null;
+    speaker?: string;
+    voiceprint?: boolean;
+    emotion2?: string;
+    emotion2Error?: string | null;
 }
 
 const STT_STATES: SttState[] = ["off", "missing", "downloading", "loading", "ready", "error"];
@@ -55,6 +68,8 @@ export class VoiceService extends EventEmitter {
     private state: VoiceState = "off";
     private message: string | undefined;
     private stt: SttState = "off";
+    private speaker: SttState = "off";
+    private emotion2: SttState = "off";
     private generation = 0;
     private crashes: number[] = [];
     private log: WriteStream | null = null;
@@ -74,6 +89,8 @@ export class VoiceService extends EventEmitter {
             state: this.state,
             message: this.message,
             stt: this.proc ? this.stt : "off",
+            speaker: this.proc ? this.speaker : "off",
+            emotion2: this.proc ? this.emotion2 : "off",
             endpoint: this.state === "ready" && this.endpoint ? this.endpoint : undefined,
             settings: this.opts.settings()
         };
@@ -82,23 +99,68 @@ export class VoiceService extends EventEmitter {
     private set(state: VoiceState, message?: string): void {
         this.state = state;
         this.message = message;
-        if (state !== "ready" && state !== "loading" && state !== "starting") this.stt = "off";
+        if (state !== "ready" && state !== "loading" && state !== "starting") this.stt = this.speaker = this.emotion2 = "off";
         this.emit("status", this.status());
     }
 
     private setStt(health: Health): void {
-        const next = STT_STATES.includes(health.stt as SttState) ? (health.stt as SttState) : "off";
-        if (next === this.stt) return;
-        this.stt = next;
-        if (next === "error") this.writeLog(`[stt] ${health.sttError ?? "failed"}\n`);
+        const read = (v: unknown): SttState => (STT_STATES.includes(v as SttState) ? (v as SttState) : "off");
+        const next = { stt: read(health.stt), speaker: read(health.speaker), emotion2: read(health.emotion2) };
+        if (next.stt === this.stt && next.speaker === this.speaker && next.emotion2 === this.emotion2) return;
+        if (next.stt === "error" && this.stt !== "error") this.writeLog(`[stt] ${health.sttError ?? "failed"}\n`);
+        if (next.emotion2 === "error" && this.emotion2 !== "error") this.writeLog(`[emotion2] ${health.emotion2Error ?? "failed"}\n`);
+        this.stt = next.stt;
+        this.speaker = next.speaker;
+        this.emotion2 = next.emotion2;
         this.emit("status", this.status());
     }
 
-    /** Settings changed (volume only, or on/off, device, BERT): restart only when the engine changed */
+    /** Hands his voiceprint (or none) to the running service; false when it isn't running or didn't take it */
+    async pushVoiceprint(): Promise<boolean> {
+        const ep = this.endpoint;
+        if (!ep || !this.proc) return false;
+        const p = this.opts.voiceprint?.() ?? null;
+        try {
+            const res = await fetch(`${ep.url}/speaker/profile`, {
+                method: "POST",
+                headers: { "X-Voice-Token": ep.token, "Content-Type": "application/json" },
+                body: JSON.stringify(p ? { embedding: p.embedding, you: p.you, other: p.other } : { embedding: null }),
+                signal: AbortSignal.timeout(5000)
+            });
+            return res.ok;
+        } catch {
+            return false;
+        }
+    }
+
+    /** One sentence of his voice turned into voiceprint numbers (recording his voiceprint) */
+    async embedVoice(pcm: ArrayBuffer): Promise<{ ok: true; embedding: number[]; speech: number } | { ok: false; why: string }> {
+        const ep = this.endpoint;
+        if (!ep || !this.proc) return { ok: false, why: "not-running" };
+        if (this.speaker !== "ready") return { ok: false, why: this.speaker === "downloading" ? "downloading" : "not-ready" };
+        try {
+            const res = await fetch(`${ep.url}/speaker/embed?rate=16000`, {
+                method: "POST",
+                headers: { "X-Voice-Token": ep.token, "Content-Type": "application/octet-stream" },
+                body: new Uint8Array(pcm),
+                signal: AbortSignal.timeout(20_000)
+            });
+            if (res.status === 422) return { ok: false, why: "too-short" };
+            if (!res.ok) return { ok: false, why: `service ${res.status}` };
+            const body = (await res.json()) as { embedding?: unknown; speech?: unknown };
+            const embedding = Array.isArray(body.embedding) ? body.embedding.filter((x): x is number => typeof x === "number" && Number.isFinite(x)) : [];
+            if (embedding.length < 16) return { ok: false, why: "bad answer" };
+            return { ok: true, embedding, speech: typeof body.speech === "number" ? body.speech : 0 };
+        } catch (err) {
+            return { ok: false, why: (err as Error).message };
+        }
+    }
+
+    /** Settings changed (volume only, or on/off, device, BERT, the emotion model): restart only when the service changed */
     applySettings(prev: VoiceSettings): void {
         const next = this.opts.settings();
         if (!next.enabled) return this.stop("off");
-        if (!prev.enabled || prev.device !== next.device || prev.bert !== next.bert) return void this.restart();
+        if (!prev.enabled || prev.device !== next.device || prev.bert !== next.bert || prev.emotionModel !== next.emotionModel) return void this.restart();
         this.emit("status", this.status());
     }
 
@@ -175,13 +237,16 @@ export class VoiceService extends EventEmitter {
                 continue;
             }
             this.setStt(health);
+            // a new process knows no voiceprint: hand it over as soon as it answers
+            if (health.voiceprint === false && this.opts.voiceprint?.()) await this.pushVoiceprint();
             if (health.state === "ready") {
                 if (this.state !== "ready") {
                     this.crashes = [];
                     this.set("ready");
                 }
-                // keep watching only until listening has settled (its model may still be downloading)
-                if (this.stt !== "downloading" && this.stt !== "loading") return;
+                // keep watching only until listening (and its voiceprint and emotion models) has settled
+                const settling = (s: SttState): boolean => s === "downloading" || s === "loading";
+                if (!settling(this.stt) && !settling(this.speaker) && !settling(this.emotion2)) return;
                 continue;
             }
             if (health.state === "error") return this.fail(gen, health.error ?? "模型加载失败");

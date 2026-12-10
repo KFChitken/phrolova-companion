@@ -275,6 +275,50 @@ def stt_installed(layout: Layout) -> bool:
     return all((layout.stt_models / f).is_file() and (layout.stt_models / f).stat().st_size > 0 for f in STT_FILES)
 
 
+# Voiceprints: 3D-Speaker's CAM++ (Chinese, 16 kHz; Apache-2.0), as converted to ONNX by sherpa-onnx.
+SPEAKER_MODEL_REPO = "csukuangfj/speaker-embedding-models"
+SPEAKER_MODEL_FILE = "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+SPEAKER_MODEL_SHA256 = "f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11"
+
+
+def fetch_speaker_model(layout: Layout, get: Callable[..., object] | None = None,
+                        sha256: str = SPEAKER_MODEL_SHA256) -> Path:
+    """Download the voiceprint model (about 28 MB) unless it is already there."""
+    import hashlib
+
+    dest = layout.speaker_model
+    if dest.is_file() and dest.stat().st_size > 0:
+        return dest
+    if get is None:
+        import requests
+
+        get = requests.get
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    last: Exception | None = None
+    for endpoint in HF_ENDPOINTS:
+        url = f"{endpoint or 'https://huggingface.co'}/{SPEAKER_MODEL_REPO}/resolve/main/{SPEAKER_MODEL_FILE}"
+        fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=".model.", suffix=".onnx")
+        try:
+            digest = hashlib.sha256()
+            log.info("downloading the voiceprint model: %s", url)
+            with os.fdopen(fd, "wb") as f:
+                resp = get(url, timeout=60, stream=True)
+                resp.raise_for_status()  # type: ignore[attr-defined]
+                for block in resp.iter_content(1 << 20):  # type: ignore[attr-defined]
+                    digest.update(block)
+                    f.write(block)
+            if digest.hexdigest() != sha256:
+                raise ValueError("the voiceprint model download is damaged (checksum mismatch)")
+            os.replace(tmp, dest)
+            return dest
+        except Exception as err:
+            log.warning("voiceprint model download from %s failed: %s", endpoint or "huggingface.co", err)
+            last = err
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+    raise RuntimeError(f"could not download the voiceprint model: {last}")
+
+
 def fetch_stt_model(layout: Layout, get: Callable[..., object] | None = None, url: str = STT_PACKAGE_URL,
                     sha256: str = STT_PACKAGE_SHA256) -> Path:
     """Download the speech recognition model (about 160 MB) unless it is already there."""

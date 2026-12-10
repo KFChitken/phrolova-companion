@@ -26,6 +26,10 @@ gsv = [
 # Speech recognition (SenseVoice through sherpa-onnx; ONNX Runtime, no PyTorch needed).
 stt = ["sherpa-onnx==2.0.3"]
 
+# A second opinion on emotion (emotion2vec+ base through FunASR; needs PyTorch from gsv). Only
+# installed when 「更准地听情绪」 is switched on.
+emotion = ["funasr==1.4.29"]
+
 [project.scripts]
 phrolova-voice = "phrolova_voice.cli:main"
 

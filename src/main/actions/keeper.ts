@@ -88,6 +88,8 @@ export interface KeeperDeps {
 interface TurnInfo {
     proactive: boolean;
     source: ChatSource | null;
+    /** The message she answers didn't sound like him (his voiceprint): nothing is done on the Mac */
+    notHim?: boolean;
     /** Music waiting for her to finish this turn */
     queue: ActionCommand[];
     ended: boolean;
@@ -111,6 +113,8 @@ export class ActionKeeper {
     private lastCallAt = -Infinity;
     /** You said something new: music still waiting goes on now */
     private userSpoke = 0;
+    /** Whether the latest message sounded like him (spoken messages with a voiceprint recorded) */
+    private lastNotHim = false;
 
     constructor(private readonly deps: KeeperDeps) {
         this.day = dayKey(this.now());
@@ -159,11 +163,12 @@ export class ActionKeeper {
         if (e.type === "user") {
             if (e.source === "call") this.lastCallAt = this.now().getTime();
             this.userSpoke++;
+            this.lastNotHim = e.speaker === "other";
             return;
         }
         if (e.type === "start") {
             if (e.source === "call") this.lastCallAt = this.now().getTime();
-            this.turns.set(e.turnId, { proactive: e.proactive, source: e.source, queue: [], ended: false });
+            this.turns.set(e.turnId, { proactive: e.proactive, source: e.source, notHim: !e.proactive && this.lastNotHim, queue: [], ended: false });
             // keep the last few
             for (const id of this.turns.keys()) if (this.turns.size > 20) this.turns.delete(id);
             return;
@@ -225,6 +230,7 @@ export class ActionKeeper {
     private refuse(c: ActionCommand, t: TurnInfo): string | null {
         const s = this.settings;
         if (!this.deps.supported) return "只有 Mac 上能做";
+        if (t.notHim) return "那句话听声音不是对方本人说的，你没有照着做（只照对方本人的话动电脑）";
         if (isMusic(c) && !s.music) return "对方没让你动 Spotify（「她能动手的」里关着）";
         if (t.proactive) {
             if (!isMusic(c)) return "你自己开口时不做这些，等对方让你做";

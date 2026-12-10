@@ -21,7 +21,7 @@ import {
     pcm16ToFloat,
     validDistance
 } from "../shared/call";
-import { cleanHeard, Downsampler, FRAME_SAMPLES, type Heard, inSpokenLanguage, LISTEN_RATE, rms, toPcm16, userEmotionFrom, Vad } from "../shared/listen";
+import { cleanHeard, Downsampler, FRAME_SAMPLES, type Heard, heardVoice, type HeardVoice, inSpokenLanguage, LISTEN_RATE, rms, toPcm16, userEmotionFrom, Vad } from "../shared/listen";
 import { api, ApiError, auth } from "./api";
 import { microphoneOn } from "./session";
 
@@ -148,7 +148,7 @@ export class PhoneCall {
                 void api("/api/interrupt", {}).catch(() => undefined);
                 this.hush();
             },
-            onHeard: (text, emotion) => this.heard(text, emotion),
+            onHeard: (text, emotion, voice) => this.heard(text, emotion, voice),
             onLevel: (v) => ui.mute.style.setProperty("--level", String(v))
         });
         ui.hangUp.addEventListener("click", () => this.hangUp());
@@ -465,14 +465,14 @@ export class PhoneCall {
 
     // ---- what you said ----
 
-    private async heard(text: string, emotion: string | undefined): Promise<void> {
+    private async heard(text: string, emotion: string | undefined, voice: HeardVoice): Promise<void> {
         // her own voice coming back through the microphone (no headphones) is not you talking
         const said = this.herRecent.map((r) => r.text).join("");
         if (said && echoOf(text, said) >= 0.75) return;
         this.showMe(text);
         this.stats.sent.push(text);
         try {
-            await api("/api/send", { text, via: "call", ...(emotion ? { userEmotion: emotion } : {}) });
+            await api("/api/send", { text, via: "call", ...(emotion ? { userEmotion: emotion } : {}), voice });
         } catch (err) {
             if (err instanceof ApiError && err.status === 401) return this.hooks.unpaired();
             this.ui.toast("没发出去：和 Mac 的连接断了");
@@ -560,7 +560,7 @@ class CallEars {
             /** She is there to hear it: what is said before the Mac has her ready is not sent */
             ready: () => boolean;
             onBargeIn: () => void;
-            onHeard: (text: string, emotion: string | undefined) => void;
+            onHeard: (text: string, emotion: string | undefined, voice: HeardVoice) => void;
             onLevel: (level: number) => void;
         }
     ) {}
@@ -704,7 +704,7 @@ class CallEars {
             const heard = (await res.json()) as Heard;
             const text = cleanHeard(heard.text ?? "");
             if (!text || !inSpokenLanguage(heard.lang)) return;
-            this.o.onHeard(text, userEmotionFrom(heard.emotion));
+            this.o.onHeard(text, userEmotionFrom(heard.emotion), heardVoice(heard));
         } catch {
             // not heard: the Mac's listening is busy or the connection blinked
         }
