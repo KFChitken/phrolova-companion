@@ -51,6 +51,21 @@
 #   Steam          a lighting with the custom property steam = 1 is the same hours with the room steamed up (the
 #                  shower running a while: fogged glass and mirror, haze); the app fades to it and back.
 #   Floor height   scene custom property floor (metres; default 0).
+#   Light of day   a lighting's custom properties phase = "dawn" / "day" / "golden" / "blue" / "night" (the app picks
+#                  it by where the sun really is, not by the clock) and weather = "rain" (picked when it rains there).
+#   Grey ball      by default where her chest is on the 座位; scene custom properties probe = the name of another of
+#                  her spots and probe_up = how far above it (metres) put it elsewhere (at a balustrade she stands at).
+#   Masks          a room with things far away (objects with the custom property far = 1, the sea with sea = 1, or
+#                  scene custom property masks = 1) gets one more small picture per camera, <camera>-mask.png:
+#                  red = the sea, green = the sky, blue = anything farther than 40 m. The app puts its live sea
+#                  glints, gulls and lighthouse beam only there.
+#   Night lights   scene custom property light_groups = N, and a lighting with the custom property lights = 1: for
+#                  each camera in that lighting, N more pictures <camera>-<lighting>-lights<k>.png with only group k
+#                  of the night lights on, on black (the scene custom property "lights" is set to k while it renders:
+#                  emissive materials read it with an Attribute node; lamps with the custom property lights_group = k
+#                  are on, every other lamp, the sky and the lightings' own lights are off). The plates themselves
+#                  are rendered with lights = 0 and those lamps off. The app adds the layers over the plate, one group
+#                  after another, as the evening goes on.
 #   Sounds         the room's "sounds" (and each lighting's) are written into the .study.json by hand; a new
 #                  export keeps them.
 import json
@@ -66,7 +81,7 @@ import bpy
 
 VERSION = 1
 ANCHOR_NAMES = {"座位", "seat", "书桌", "桌面", "desk", "窗", "窗边", "window", "你", "you", "床", "bed", "枕头", "pillow", "床边", "bedside",
-                "洗手台", "sink", "水池", "basin", "淋浴", "shower", "花洒", "showerhead"}
+                "洗手台", "sink", "水池", "basin", "淋浴", "shower", "花洒", "showerhead", "栏杆", "rail", "扶手", "railing"}
 
 
 def args():
@@ -225,9 +240,13 @@ def main():
             "steam": bool(c.get("steam")),
             "world": c.get("world"),
             "collection": c,
+            "phase": str(c.get("phase")) if c.get("phase") else None,
+            "weather": str(c.get("weather")) if c.get("weather") else None,
+            "lights": bool(c.get("lights")),
         })
     if not variants:
-        variants.append({"id": "default", "name": "默认", "hours": None, "when": None, "steam": False, "world": None, "collection": None})
+        variants.append({"id": "default", "name": "默认", "hours": None, "when": None, "steam": False, "world": None,
+                         "collection": None, "phase": None, "weather": None, "lights": False})
     for v in variants:
         w = bpy.data.worlds.get(v["world"]) if v["world"] else scene.world
         given = v["collection"].get("ambient") if v["collection"] else None
@@ -299,12 +318,22 @@ def main():
             pass
     if opt["force"]:
         greys = {k: g for k, g in greys.items() if lightings and k not in lightings}
+    # where her chest will be (the app works out her key light from there, and so does this): 40 cm over her seat,
+    # or 1.25 m over the floor where she stands at the basin; a room may name its own spot (scene "probe", "probe_up")
+    probe_name = str(scene.get("probe") or "")
+    probe = next((o for o in scene.objects if o.type == "EMPTY" and o.name == probe_name), None) if probe_name else None
     seat = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("座位", "seat")), None)
     stand = next((o for o in scene.objects if o.type == "EMPTY" and o.name in ("洗手台", "sink")), None)
-    # where her chest will be (the app works out her key light from there, and so does this): 40 cm over her seat,
-    # or 1.25 m over the floor where she stands at the basin
-    spot, up = (seat, 0.40) if seat else (stand, 1.25)
+    spot, up = (probe, float(scene.get("probe_up", 0.40))) if probe else (seat, 0.40) if seat else (stand, 1.25)
     chest = (spot.matrix_world.translation.x, spot.matrix_world.translation.y, spot.matrix_world.translation.z + up) if spot else None
+    groups = int(scene.get("light_groups", 0) or 0)
+    want_masks = bool(scene.get("masks")) or any(o.get("far") or o.get("sea") for o in scene.objects)
+    # lamps that belong to the night lights: off in the plates, on in their own layer
+    group_lamps = [(o, o.hide_render) for o in scene.objects if o.type == "LIGHT" and o.get("lights_group")]
+    for o, _ in group_lamps:
+        o.hide_render = True
+    lights0 = scene.get("lights", 0)
+    scene["lights"] = 0
 
     # ---- the pictures ----
     hidden_colls = [(c, c.hide_render) for c in proxy_colls + prop_colls]
@@ -338,7 +367,8 @@ def main():
                 continue
             have = os.path.exists(base + ext) and not opt["force"]
             need_share = render.engine == "CYCLES" and chest and key_light(lights, v["id"], chest) and (not os.path.exists(base + "-share.png") or opt["force"])
-            if have and (cam != cams[0] or v["id"] in greys) and not need_share:
+            need_lights = bool(groups and v["lights"] and not loops and (opt["force"] or any(not os.path.exists(f"{base}-lights{k}.png") for k in range(1, groups + 1))))
+            if have and (cam != cams[0] or v["id"] in greys) and not need_share and not need_lights:
                 print(f"[书房] 已经有了，跳过：{rel}")
                 continue
             for other in variants:
@@ -362,13 +392,35 @@ def main():
             if key and render.engine == "CYCLES" and (not os.path.exists(share_file) or opt["force"]):
                 print(f"[书房] 影子图 {cam.name} · {v['name']}（{key['name']}）…", flush=True)
                 share_map(scene, key["name"], share_file)
-            if cam == cams[0] and seat is not None:
-                g = grey_probe(scene, cam, seat, plates_dir)
+            if cam == cams[0] and spot is not None:
+                g = grey_probe(scene, cam, spot, plates_dir, up)
                 if g is not None:
                     greys[v["id"]] = g
                     print(f"[书房] 灰球亮度 {v['name']}：{g}", flush=True)
+            if groups and v["lights"] and not loops:
+                light_layers(scene, v, base, groups, excluded, opt["force"])
+        mask_rel = None
+        if want_masks and opt["only"] != "json":
+            mbase = os.path.join(plates_dir, f"{safe(cam.name)}-mask.png")
+            if not os.path.exists(mbase) or opt["force"]:
+                scene.camera = cam
+                print(f"[书房] 遮罩 {cam.name} …", flush=True)
+                mask_render(scene, mbase)
+            mask_rel = os.path.relpath(mbase, out).replace(os.sep, "/")
+        elif want_masks and os.path.exists(os.path.join(plates_dir, f"{safe(cam.name)}-mask.png")):
+            mask_rel = os.path.relpath(os.path.join(plates_dir, f"{safe(cam.name)}-mask.png"), out).replace(os.sep, "/")
+        if groups:
+            for plate in plates:
+                v = next(x for x in variants if x["id"] == plate["variant"])
+                if not v["lights"]:
+                    continue
+                stem_ = re.sub(r"\.(png|mp4)$", "", plate["file"])
+                files = [f"{stem_}-lights{k}.png" for k in range(1, groups + 1)]
+                if all(os.path.exists(os.path.join(out, f)) for f in files):
+                    plate["lights"] = files
         views.append({
             "id": safe(cam.name),
+            **({"mask": mask_rel} if mask_rel else {}),
             "name": str(cam.get("名字") or cam.name),
             "camera": {
                 "matrix": matrix_rows(cam),
@@ -395,6 +447,9 @@ def main():
         c.hide_render = h
     for lc, ex in excluded.values():
         lc.exclude = ex
+    for o, h in group_lamps:
+        o.hide_render = h
+    scene["lights"] = lights0
     scene.world = world0
     scene.camera = camera0
     scene.view_settings.exposure = exposure0
@@ -406,6 +461,9 @@ def main():
         d = {k: v[k] for k in ("id", "name", "hours", "ambient")}
         if v["when"]:
             d["when"] = v["when"]
+        for k in ("phase", "weather"):
+            if v[k]:
+                d[k] = v[k]
         if v["steam"]:
             d["steam"] = True
         if v["id"] in greys:
@@ -520,7 +578,7 @@ def share_map(scene, key, path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def grey_probe(scene, cam, seat, folder):
+def grey_probe(scene, cam, seat, folder, up=0.40):
     """How bright a grey ball (18 % grey, matt) where her chest will be, 40 cm over her seat, looks from the camera
     in the lighting that is on: rendered in a small crop of the picture with everything else hidden from the camera
     (but still lighting it and casting shadows), the mean brightness of its middle as shown, 0..1. None if the
@@ -530,7 +588,7 @@ def grey_probe(scene, cam, seat, folder):
     import bmesh
 
     r = 0.07
-    at = seat.matrix_world.translation + Vector((0, 0, 0.40))
+    at = seat.matrix_world.translation + Vector((0, 0, up))
     c = world_to_camera_view(scene, cam, at)
     if c.z <= 0 or not (0 < c.x < 1 and 0 < c.y < 1):
         return None
@@ -604,6 +662,95 @@ def grey_probe(scene, cam, seat, folder):
         bpy.data.materials.remove(mat)
         if os.path.exists(path):
             os.remove(path)
+
+
+def light_layers(scene, v, base, groups, excluded, force):
+    """The night lights of one lighting from the current camera, one group at a time, on black (see the top)"""
+    render = scene.render
+    todo = [k for k in range(1, groups + 1) if force or not os.path.exists(f"{base}-lights{k}.png")]
+    if not todo:
+        return
+    lamps = [(o, o.hide_render) for o in scene.objects if o.type == "LIGHT"]
+    src = bpy.data.worlds.get(v["world"]) if v["world"] else scene.world
+    black = bpy.data.worlds.new("_夜灯")
+    black.use_nodes = True
+    bg = next(n for n in black.node_tree.nodes if n.type == "BACKGROUND")
+    bg.inputs["Color"].default_value = (0, 0, 0, 1)
+    # the air still dims faraway lights as much as in the plate, but adds no light of its own
+    if src is not None and "haze_dist" in src:
+        black["haze_dist"] = src["haze_dist"]
+    black["haze_color"] = (0.0, 0.0, 0.0)
+    saved = (scene.world, scene.cycles.samples, render.filepath, scene.get("lights", 0))
+    states = {k: (lc, lc.exclude) for k, (lc, _) in excluded.items()}
+    try:
+        for lc, _ in states.values():
+            lc.exclude = True
+        scene.world = black
+        scene.cycles.samples = min(saved[1], 64)
+        set_still(scene)
+        for k in todo:
+            for o, _ in lamps:
+                o.hide_render = int(o.get("lights_group") or 0) != k
+            scene["lights"] = k
+            render.filepath = f"{base}-lights{k}.png"
+            print(f"[书房] 夜灯 {scene.camera.name} · {v['name']} · 第 {k} 组 …", flush=True)
+            bpy.ops.render.render(write_still=True)
+    finally:
+        for o, h in lamps:
+            o.hide_render = h
+        for lc, ex in states.values():
+            lc.exclude = ex
+        scene.world, scene.cycles.samples, render.filepath, scene["lights"] = saved
+        bpy.data.worlds.remove(black)
+
+
+def mask_render(scene, path):
+    """Red = the sea (objects with sea = 1), green = the sky, blue = farther than 40 m (or objects with far = 1)"""
+    render = scene.render
+    vl = bpy.context.view_layer
+    mat = bpy.data.materials.new("_遮罩")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    N, L = nt.nodes, nt.links
+    for n in list(N):
+        if n.type != "OUTPUT_MATERIAL":
+            N.remove(n)
+    out = next(n for n in N if n.type == "OUTPUT_MATERIAL")
+    sea = N.new("ShaderNodeAttribute"); sea.attribute_type = "OBJECT"; sea.attribute_name = "sea"
+    lp = N.new("ShaderNodeLightPath")
+    far = N.new("ShaderNodeMath"); far.operation = "GREATER_THAN"; far.inputs[1].default_value = 40.0
+    L.new(lp.outputs["Ray Length"], far.inputs[0])
+    comb = N.new("ShaderNodeCombineColor")
+    L.new(sea.outputs["Fac"], comb.inputs[0])
+    L.new(far.outputs[0], comb.inputs[2])
+    em = N.new("ShaderNodeEmission")
+    L.new(comb.outputs[0], em.inputs["Color"])
+    L.new(em.outputs[0], out.inputs["Surface"])
+    sky = bpy.data.worlds.new("_遮罩天")
+    sky.use_nodes = True
+    bg = next(n for n in sky.node_tree.nodes if n.type == "BACKGROUND")
+    bg.inputs["Color"].default_value = (0, 1, 0, 1)
+    vs = scene.view_settings
+    saved = (vl.material_override, scene.world, vs.view_transform, vs.look, vs.exposure, vs.gamma, scene.cycles.samples,
+             scene.cycles.use_denoising, render.filepath, render.film_transparent)
+    try:
+        vl.material_override = mat
+        scene.world = sky
+        vs.view_transform = "Standard"
+        vs.look = "None"
+        vs.exposure = 0.0
+        vs.gamma = 1.0
+        scene.cycles.samples = 16
+        scene.cycles.use_denoising = False
+        render.film_transparent = False
+        set_still(scene)
+        render.filepath = path
+        bpy.ops.render.render(write_still=True)
+    finally:
+        (vl.material_override, scene.world, vs.view_transform, vs.look, vs.exposure, vs.gamma, scene.cycles.samples,
+         scene.cycles.use_denoising, render.filepath, render.film_transparent) = saved
+        bpy.data.materials.remove(mat)
+        bpy.data.worlds.remove(sky)
 
 
 def use_gpu(scene):

@@ -18,6 +18,7 @@ import {
     anchorOf,
     anchorPose,
     BELL_MIX,
+    cameraPose,
     clockText,
     type ClockEvent,
     cornerCrop,
@@ -26,12 +27,16 @@ import {
     type HerSound,
     IDLE_CLOCK,
     isBedActivity,
+    isDeskActivity,
+    isRailActivity,
     isStandingSpot,
     isWashActivity,
     lengthText,
     pickActivity,
     type RoomActivity,
     roomModel,
+    sightsOf,
+    type SkyNow,
     type Spot,
     spotOf,
     stepClock,
@@ -46,6 +51,7 @@ import {
     viewFor,
     herLevel
 } from "../../../shared/study";
+import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
 import { revealedLength, type VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
@@ -61,6 +67,7 @@ import { TouchBody, zoneAt } from "../touch";
 import type { Happening, HeldItem } from "../../../shared/presets";
 import { loadObject } from "../home/room";
 import { createBedPoser } from "./bed";
+import { createDeckFx } from "./deck";
 import { attachShoes } from "./shoes";
 import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
 import { attachProps, centreOf, findProps, makePen, prepareProp, type Prop, showFlowers, vaseLip } from "./props";
@@ -68,11 +75,13 @@ import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setu
 import { addRestingFurniture } from "./furniture";
 import { isMirror, setupMirrors } from "./mirror";
 import { createSoundscape } from "./sounds";
+import { railActivities, type RailPlaces, type RailSight } from "./rail";
 import { createStandPoser, type StandPoser } from "./stand";
 import { createSteamLayer, HIDDEN_LAYER, isFrosted, setupFrosted } from "./steam";
 import { attachWashProps, washActivities, type WashPlaces } from "./wash";
 import { createWaterSounds } from "./water";
 import { makeWheel } from "./wheel";
+import { createWind } from "./wind";
 
 declare global {
     interface Window {
@@ -99,6 +108,19 @@ const U = METERS_TO_MMD;
 const BED_ARRIVE = ["……你来了。今天也辛苦了。", "嗯……还没睡，在等你。", "灯留着呢。过来吧。"];
 const BED_POKE = ["……嗯？", "别闹……要睡了。", "怎么了？"];
 const WOKEN = ["……唔……你来了啊。", "嗯……？我睡着了吗……", "……几点了？"];
+/** On the roof terrace, pointing something out to you across the bay (her own words, said in her voice) */
+const SIGHT_LINES: Record<string, string[]> = {
+    灯塔: ["你看，岬角上那座灯塔。", "那边的灯塔，晚上会一直转。"],
+    钟楼: ["那个钟楼，整点会敲钟。", "看，那边的钟楼。"],
+    教堂: ["山坡上那个圆顶，是小城的教堂。"],
+    港口: ["港口那边，船都回来了。", "你看港口，船好多。"],
+    灯桩: ["防波堤尽头那盏小红灯，是给船看的。"]
+};
+const SIGHT_LINES_DARK: Record<string, string[]> = {
+    灯塔: ["灯塔又亮了。你看它转。", "那道光，是灯塔。"],
+    钟楼: ["钟楼也点灯了。"],
+    港口: ["港口的灯都亮了。"]
+};
 // in the shower, through the glass and the water
 const SHOWER_ARRIVE = ["……我在洗澡。在外面等我一下。", "听到了。马上就好。", "门关着呢……你先坐会儿。"];
 const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
@@ -151,14 +173,32 @@ async function boot(): Promise<void> {
     // a washroom has no seat: she stands at its basin (the mark where she stands takes the seat's place)
     const washroom = scene.kind === "washroom" && !!anchorOf(scene, "sink");
     const homeAnchor: StudyAnchor = washroom ? anchorOf(scene, "sink")! : anchorOf(scene, "seat")!;
-    const startSpot: Spot = startInBed ? "bed" : washroom ? "sink" : "desk";
+    // a roof terrace: she stands at its balustrade looking out (or sits on its bench: her desk there)
+    const deck = scene.kind === "deck" && !!anchorOf(scene, "rail");
+    const startSpot: Spot = startInBed ? "bed" : washroom ? "sink" : deck ? "rail" : "desk";
     /** Rooms whose views each show one part of them: the view cuts to where she is */
-    const cutsToHer = scene.kind === "bedroom" || washroom;
+    const cutsToHer = scene.kind === "bedroom" || washroom || deck;
+
+    // ---------- the sky (out of doors: the roof terrace) ----------
+    // its lightings follow the real sun where you are (worked out here), and the rain there when you allow asking
+    const outdoors = scene.variants.some((v) => !!v.phase);
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const skyPlace = (): SkyPlace => prefs.place ?? placeForZone(zone, -new Date().getTimezoneOffset());
+    let weather: Weather | null = null;
+    /** Tests and pictures: the light of day (and rain) held, whatever the real sky is */
+    let skyHold: SkyNow | null = null;
+    const HELD_SUN: Record<SkyPhase, [number, boolean]> = { dawn: [4, true], day: [40, false], golden: [3, false], blue: [-4, false], night: [-25, false] };
+    const sunNow = (): { phase: SkyPhase; elevation: number; rising: boolean } => {
+        if (!skyHold) return phaseAt(Date.now(), skyPlace());
+        const [elevation, rising] = HELD_SUN[skyHold.phase];
+        return { phase: skyHold.phase, elevation, rising };
+    };
+    const skyNow = (): SkyNow | null => (outdoors ? (skyHold ?? { phase: sunNow().phase, rain: !!weather && isRain(weather.code) }) : null);
     /** A point of her at a spot, for choosing the view: her chest at her desk or on her feet, her head on the pillow */
     const spotPoint = (at: Spot): V3 => {
         const a = at === "bed" ? (anchorOf(scene, "pillow") ?? anchorOf(scene, "bed")) : null;
         if (a) return anchorPose(a).pos;
-        const standing = at === "shower" ? anchorOf(scene, "shower") : at === "sink" ? anchorOf(scene, "sink") : null;
+        const standing = at === "shower" ? anchorOf(scene, "shower") : at === "sink" ? anchorOf(scene, "sink") : at === "rail" ? anchorOf(scene, "rail") : null;
         if (standing) {
             const p = anchorPose(standing).pos;
             return [p[0], p[1] + 1.25 * U, p[2]];
@@ -184,9 +224,19 @@ async function boot(): Promise<void> {
         return [h, [h[0] + r, h[1], h[2]], [h[0] - r, h[1], h[2]], [h[0], h[1], h[2] + r], [h[0], h[1], h[2] - r]];
     };
     const preferred = scene.views.find((v) => v.id === prefs.view) ?? scene.views[0]!;
-    // a bedroom's (a washroom's) views each show one part of it: the one that shows where she is
-    let view: StudyView = cutsToHer ? (viewFor(scene.views, spotBody(startSpot), preferred) ?? preferred) : preferred;
-    let variant = variantFor(scene.variants, hour0);
+    /**
+     * The view that shows her at a spot. At the terrace's balustrade: the one you chose (side by side with her, the
+     * whole bay, her face) whenever it shows her there, however far it is
+     */
+    const viewAt = (at: Spot, current: StudyView): StudyView => {
+        if (deck && at === "rail") return viewFor(scene.views, spotBody(at), scene.views.find((v) => v.id === prefs.view) ?? scene.views[0]!, Infinity) ?? current;
+        return viewFor(scene.views, spotBody(at), current) ?? current;
+    };
+    // a bedroom's (a washroom's, a terrace's) views each show one part of it: the one that shows where she is
+    let view: StudyView = cutsToHer ? viewAt(startSpot, preferred) : preferred;
+    let variant = variantFor(scene.variants, hour0, false, false, skyNow());
+    /** The night-light pictures of a view in this lighting (one per group of lights) */
+    const lightsFor = (v: StudyView): string[] => v.plates.find((p) => p.variant === variant?.id)?.lights ?? [];
     const plateFor = (v: StudyView): string | null => (v.plates.find((p) => p.variant === variant?.id) ?? v.plates[0])?.file ?? null;
     // a washroom's steamed-up picture of the same hour (laid over the plain one as steamy as the room is after a shower)
     const steamyFor = (v: StudyView): string | null => {
@@ -195,6 +245,9 @@ async function boot(): Promise<void> {
     };
     const backdrop = createBackdrop(stage.scene, state.dir);
     const steamLayer = washroom && scene.variants.some((v) => v.steam) ? createSteamLayer(stage.scene, state.dir) : null;
+    // out of doors: the town's lights coming on, the lighthouse, gulls, rain
+    const sights = sightsOf(scene);
+    const fx = outdoors ? createDeckFx(stage.scene, state.dir, sights.find((x) => x.name === "灯塔")?.pos ?? null) : null;
     // the stand-ins read the room's share map at the picture's place, so they follow its fit too (once they exist)
     let fitTo: ((scale: [number, number], offset: [number, number]) => void) | null = null;
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
@@ -205,6 +258,7 @@ async function boot(): Promise<void> {
         const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900, cropFor(view));
         backdrop.fit(fit.scale, fit.offset);
         steamLayer?.fit(fit.scale, fit.offset);
+        fx?.fit(fit.scale, fit.offset);
         lastFit = fit;
         fitTo?.(fit.scale, fit.offset);
     };
@@ -218,6 +272,7 @@ async function boot(): Promise<void> {
     }
     fitView();
     void steamLayer?.show(steamyFor(view));
+    fx?.showLights(lightsFor(view), 0);
     window.addEventListener("resize", () => window.setTimeout(fitView, 0));
 
     const join = (file: string): string => state.dir.replace(/[\\/]+$/, "") + "/" + file;
@@ -317,7 +372,7 @@ async function boot(): Promise<void> {
     // without a 书桌 mark: a desk about 30 cm above the seat, 60 cm in front
     const deskSpot = deskAnchor ? fromSeat(anchorPose(deskAnchor).pos) : new Vector3(0, seatY + 3.6, -7.5);
     // a room without a pen gets a plain one beside her page (a washroom has no desk)
-    if (!washroom && !propList.some((p) => p.name === "pen")) {
+    if (!washroom && !deck && !propList.some((p) => p.name === "pen")) {
         const local = deskSpot.add(new Vector3(-2.4, 0, 1.2));
         const t = seat.yaw * (Math.PI / 180);
         const world = new Vector3(seatOrigin[0] + local.x * Math.cos(t) + local.z * Math.sin(t), floorY + local.y, seatOrigin[2] - local.x * Math.sin(t) + local.z * Math.cos(t));
@@ -373,6 +428,18 @@ async function boot(): Promise<void> {
     const sinkSpot = washroom ? standSpot(homeAnchor) : null;
     const showerSpot = washroom ? standSpot(anchorOf(scene, "shower")) : null;
     const fromSpot = (sp: { origin: V3; yaw: number }, p: V3): Vector3 => new Vector3(...toHerSpace(sp.origin, sp.yaw, p));
+    // a roof terrace: where she stands at the balustrade, its top in front of her, what can be seen from there
+    const railSpot = deck ? standSpot(anchorOf(scene, "rail")) : null;
+    const railPlaces: RailPlaces | null = railSpot
+        ? {
+              top: ((a) => (a ? fromSpot(railSpot, anchorPose(a).pos) : new Vector3(0, 1.0 * U, -0.55 * U)))(anchorOf(scene, "railTop")),
+              depth: 0.32 * U,
+              sights: sights.map((x) => ({ name: x.name, at: fromSpot(railSpot, x.pos) })),
+              target: null
+          }
+        : null;
+    /** The space of a spot she stands at */
+    const spotSpace = (at: Spot): { origin: V3; yaw: number } | null => (at === "shower" ? showerSpot : at === "sink" ? sinkSpot : at === "rail" ? railSpot : null);
     /** A point of a spot's space in the room (the other way from `fromSpot`) */
     const toRoom = (sp: { origin: V3; yaw: number }, v: Vector3): Vector3 => {
         const t = sp.yaw * (Math.PI / 180);
@@ -421,7 +488,9 @@ async function boot(): Promise<void> {
               washPlaces = places;
               return washActivities(kit, places);
           })
-        : null;
+        : railPlaces
+          ? createStandPoser(stage, (kit) => railActivities(kit, railPlaces))
+          : null;
     // her toothbrush in her hand (it lies by the basin otherwise)
     const washProps = stand ? attachWashProps(stage, () => (spot === "sink" ? stand : null), brushProp) : null;
     let spot: Spot = "desk";
@@ -435,7 +504,7 @@ async function boot(): Promise<void> {
     };
     /** On her feet at the basin or in the shower: where she has stepped to and which way she has turned there */
     const placeStanding = (): void => {
-        const sp = spot === "shower" ? showerSpot : sinkSpot;
+        const sp = spotSpace(spot);
         if (!sp || !stand) return;
         body.position.copyFrom(toRoom(sp, stand.pose.step));
         body.rotation.y = sp.yaw * (Math.PI / 180) + stand.pose.turn;
@@ -453,7 +522,7 @@ async function boot(): Promise<void> {
     };
     /** Puts her at her desk (sitting), on her bed (on her back or a side, turned round her hips), or on her feet */
     const placeAt = (to: Spot): void => {
-        if (isStandingSpot(to) && stand && (to === "sink" ? sinkSpot : showerSpot)) {
+        if (isStandingSpot(to) && stand && spotSpace(to)) {
             spot = to;
             lieNode.position.set(0, 0, 0);
             lieNode.rotationQuaternion = Quaternion.Identity();
@@ -551,11 +620,34 @@ async function boot(): Promise<void> {
     let doing: RoomActivity = "write";
     /** Set up: the light and the sounds can follow what she does */
     let ready = false;
+    /** At the terrace's balustrade, talking: the view you were on (her face is shown while you talk), and when you last talked */
+    let chatCut: StudyView | null = null;
+    let lastTalk = 0;
+    /** Pointing something out across the bay: the view you were on (she is watched from behind her meanwhile) */
+    let pointCut: StudyView | null = null;
     let lastContext = "";
     // a washroom: she may decide to have a shower when you suggest it (or come out of it), by its name
     const washFurniture = washroom ? [...(showerSpot ? ["淋浴"] : []), "洗手台"] : null;
+    /** Out of doors: the light of day, the weather and what is in front of her, for the chat */
+    const skyWords = (): string => {
+        const sky = skyNow();
+        if (!sky) return "";
+        const w = weather ? weatherWords(weather) : sky.rain ? "下着雨" : "";
+        const seen =
+            sky.phase === "golden"
+                ? "太阳正往海里落，对岸小城被照成金色"
+                : sky.phase === "blue"
+                  ? "天刚暗下来，对岸小城的灯一盏盏亮起来"
+                  : sky.phase === "night"
+                    ? "对岸小城的灯火，岬角上灯塔的光一圈圈转"
+                    : sky.phase === "dawn"
+                      ? "海面刚亮起来，对岸小城还很安静"
+                      : "对岸山坡上的小城、钟楼和圆顶教堂，港口，岬角上的灯塔";
+        const pointing = doing === "point" && railPlaces?.target ? `；她正指着${railPlaces.target.name}给对方看` : "";
+        return `（${[SKY_PHASE_WORDS[sky.phase], w].filter(Boolean).join("，")}；眼前：${seen}${pointing}）`;
+    };
     const updateContext = (force = false): void => {
-        const place = studyPlaceText(scene.name, doing, clock.mode, scene.kind);
+        const place = studyPlaceText(scene.name, doing, clock.mode, scene.kind) + skyWords();
         if (!force && place === lastContext) return;
         lastContext = place;
         if (present || staying) api.chat.setContext({ place, furniture: washFurniture });
@@ -583,12 +675,63 @@ async function boot(): Promise<void> {
             if (a === "mirror") return mirrorMeshes.length > 0;
             return true;
         }
-        return !washroom && poser.can(a as DeskActivity);
+        // the balustrade: not in the corner window, nor while you study elsewhere (it shows her bench)
+        if (isRailActivity(a)) return !!railSpot && !!stand && !mini && !staying;
+        return !washroom && isDeskActivity(a) && poser.can(a);
+    };
+    /** When she last said something about what she pointed at (performance.now()) */
+    let lastSightLine = -Infinity;
+    /** Something to point out across the bay: one she has not just pointed at */
+    const pickSight = (): RailSight | null => {
+        const list = (railPlaces?.sights ?? []).filter((x) => x.name !== "海" && x.name !== "小城" && x.name !== railPlaces?.target?.name);
+        return list.length ? list[Math.floor(Math.random() * list.length)]! : (railPlaces?.target ?? null);
+    };
+    /**
+     * Watching her point across the bay: from beside her (on her left) what she points at, all of it to her right,
+     * turns her back to you and hides her arm; a view from behind her shows her arm out toward it. null: none
+     */
+    const pointView = (): StudyView | null => {
+        const rail = anchorOf(scene, "rail");
+        const top = anchorOf(scene, "railTop");
+        if (!rail || !top) return null;
+        const a = anchorPose(rail).pos;
+        const b = anchorPose(top).pos;
+        const f = [b[0] - a[0], b[2] - a[2]];
+        const fl = Math.hypot(f[0]!, f[1]!) || 1;
+        const behind = scene.views.filter((v) => {
+            const fw = cameraPose(v.camera).forward;
+            return (fw[0] * f[0]! + fw[2] * f[1]!) / fl > 0.4;
+        });
+        return behind.length ? viewFor(behind, spotBody("rail"), null) : null;
     };
     const begin = (a: RoomActivity, seconds: number): void => {
+        if (pointCut && a !== "point") {
+            const back = pointCut;
+            pointCut = null;
+            if (spot === "rail" && !chatCut) void showView(back, 1200);
+        }
         doing = a;
         if (isBedActivity(a)) bed!.start(a, seconds);
-        else if (isWashActivity(a)) {
+        else if (isRailActivity(a)) {
+            if (a === "point" && railPlaces) {
+                railPlaces.target = pickSight();
+                const name = railPlaces.target?.name ?? "";
+                const dark = sunNow().elevation < -2;
+                const lines = (dark ? SIGHT_LINES_DARK[name] : null) ?? SIGHT_LINES[name];
+                const from = present && !mini && !moving && !chatCut && spot === "rail" ? pointView() : null;
+                if (from && from !== view) {
+                    pointCut = pointCut ?? view;
+                    void showView(from, 900);
+                }
+                if (lines && performance.now() - lastSightLine > 4 * 60_000 && Math.random() < 0.6) {
+                    lastSightLine = performance.now();
+                    window.setTimeout(() => {
+                        if (doing === "point") speak(pick(lines));
+                    }, 2800);
+                }
+            }
+            stand!.start(a, seconds);
+        } else if (isWashActivity(a)) {
             stand!.start(a, seconds);
             if (a === "shower") {
                 lastShower = performance.now();
@@ -601,7 +744,7 @@ async function boot(): Promise<void> {
         if (recent.length > 6) recent.shift();
         updateContext();
         if (ready) updateVariant(a === "sleep" ? 5000 : 2500);
-        if (api.debug) console.info(`[书房] ${activityInfo(a, scene.kind).label}，${Math.round(isBedActivity(a) ? bed!.length : isWashActivity(a) ? stand!.length : poser.length)} 秒`);
+        if (api.debug) console.info(`[书房] ${activityInfo(a, scene.kind).label}，${Math.round(isBedActivity(a) ? bed!.length : isWashActivity(a) || isRailActivity(a) ? stand!.length : poser.length)} 秒`);
     };
     // moving between her desk and her bed: the room goes dark, the view cuts to where she is now, her hair and
     // clothes start again from there (no walking across the room)
@@ -618,7 +761,9 @@ async function boot(): Promise<void> {
             () => {
                 placeAt(to);
                 // the view that shows her there, then what she does there (the light may change with it: at once)
-                view = (cutsToHer ? viewFor(scene.views, spotBody(spot), view) : null) ?? view;
+                view = cutsToHer ? viewAt(spot, view) : view;
+                chatCut = null;
+                pointCut = null;
                 cutting = true;
                 then();
                 cutting = false;
@@ -655,6 +800,7 @@ async function boot(): Promise<void> {
     };
     if (startInBed && bedPlace) begin("lie", 60 + Math.random() * 60);
     else if (washroom && stand) begin(mirrorMeshes.length ? "tidy" : "wash", 18 + Math.random() * 10);
+    else if (deck && stand) begin("gaze", 40 + Math.random() * 40);
     else begin("write", 40 + Math.random() * 60);
     poser.update(0);
     bed?.update(0);
@@ -753,7 +899,10 @@ async function boot(): Promise<void> {
             noteInput();
             wake(false);
         }
-        if (e.type === "start" || e.type === "sentence" || e.type === "user") lookAtYou(4000);
+        if (e.type === "start" || e.type === "sentence" || e.type === "user") {
+            lookAtYou(4000);
+            cutToFace();
+        }
         // a washroom: she said she will have a shower (her own choice, when you suggested it), or come out of it
         if (e.type === "sentence" && e.goTo && washroom && stand && !mini) {
             if (e.goTo === "淋浴" && spot !== "shower" && showerSpot && !staying && performance.now() - lastShower > 10 * 60_000) {
@@ -979,6 +1128,7 @@ async function boot(): Promise<void> {
         view = v;
         const file = plateFor(v);
         void steamLayer?.show(steamyFor(v));
+        fx?.showLights(lightsFor(v), ms);
         if (file) await backdrop.show(file, ms);
         fitView();
         relight();
@@ -986,7 +1136,7 @@ async function boot(): Promise<void> {
     /** The lighting for the hour, or the lamps out while she sleeps (a bedroom that has that lighting) */
     function updateVariant(fadeMs = 6000): void {
         const ms = cutting ? 0 : fadeMs;
-        const next = variantFor(scene.variants, new Date().getHours(), doing === "sleep");
+        const next = variantFor(scene.variants, new Date().getHours(), doing === "sleep", false, skyNow());
         if (next?.id === variant?.id) return;
         variant = next;
         sound.setVariant(next, ms);
@@ -997,6 +1147,45 @@ async function boot(): Promise<void> {
         void showView(view, ms);
     }
     window.setInterval(() => updateVariant(6000), 60_000);
+
+    // ---------- the roof terrace: the real weather, her face while you talk, a glance your way ----------
+    const fetchWeather = async (): Promise<void> => {
+        const had = weather;
+        weather = outdoors && prefs.weather ? await api.home.skyWeather(skyPlace()).catch(() => null) : null;
+        if (had?.code !== weather?.code) updateVariant(6000);
+        updateContext();
+    };
+    if (outdoors) {
+        void fetchWeather();
+        window.setInterval(() => void fetchWeather(), 15 * 60_000);
+        // the light of day changes what she sees (the chat is told)
+        window.setInterval(() => updateContext(), 60_000);
+    }
+    /** Talking to her at the balustrade: the view of her face (the one you chose comes back once you have stopped a while) */
+    function cutToFace(): void {
+        lastTalk = performance.now();
+        if (!deck || mini || moving || spot !== "rail" || chatCut) return;
+        // where she really is (leaning over the coping her chest and head are well in front of her mark)
+        const c = chest();
+        const close = viewFor(scene.views, [[c.x, c.y + 0.3 * U, c.z], c.asArray() as V3], null);
+        if (!close || close === view) return;
+        // pointing, watched from behind her: to her face, and from there back to the view you were on
+        chatCut = pointCut ?? view;
+        pointCut = null;
+        void showView(close, 900);
+    }
+    if (deck) {
+        window.setInterval(() => {
+            if (!present || mini) return;
+            if (chatCut && !chatUi.talking() && performance.now() - lastTalk > 25_000 && !moving) {
+                const back = chatCut;
+                chatCut = null;
+                if (spot === "rail") void showView(back, 1500);
+            }
+            // looking out, now and then she glances at you
+            if (spot === "rail" && doing === "gaze" && !chatUi.talking() && Math.random() < 0.07) lookAtYou(1800 + Math.random() * 1500);
+        }, 5000);
+    }
 
     // ---------- settings ----------
     const panel = $("settings-panel");
@@ -1028,6 +1217,56 @@ async function boot(): Promise<void> {
         toast("换好就回来……");
         window.setTimeout(() => location.reload(), 400);
     });
+    // out of doors: the place the sky follows (the sun worked out here; its weather asked for only when you tick it)
+    if (outdoors) {
+        $("sky-settings").hidden = false;
+        const city = $<HTMLInputElement>("sky-city");
+        const results = $<HTMLSelectElement>("sky-results");
+        const status = $("sky-status");
+        const weatherBox = $<HTMLInputElement>("sky-weather");
+        let found: SkyPlace[] = [];
+        const showPlace = (): void => {
+            const p = skyPlace();
+            const sun = sunNow();
+            status.textContent = `${prefs.place ? `跟着${p.name || "你选的地方"}` : `没选城市：按你的时区${p.name ? `（${p.name}）` : ""}`}，现在是${SKY_PHASE_WORDS[sun.phase]}${weather ? `，${weatherWords(weather)}` : ""}。`;
+        };
+        city.value = prefs.place?.name ?? "";
+        weatherBox.checked = prefs.weather;
+        showPlace();
+        const use = (p: SkyPlace | null): void => {
+            savePrefs({ place: p });
+            townAt = -Infinity;
+            updateVariant(4000);
+            void fetchWeather().then(showPlace);
+            showPlace();
+        };
+        const find = async (): Promise<void> => {
+            const name = city.value.trim();
+            if (!name) return use(null);
+            status.textContent = "找……";
+            const list = await api.home.skyFind(name);
+            found = list;
+            $("sky-results-row").hidden = list.length < 2;
+            results.replaceChildren(...list.map((p, i) => new Option([p.name, p.admin, p.country].filter(Boolean).join("，"), String(i))));
+            if (!list.length) {
+                status.textContent = "没找到这个地方（要联网）。";
+                return;
+            }
+            use({ name: list[0]!.name, lat: list[0]!.lat, lon: list[0]!.lon });
+        };
+        $("sky-find").addEventListener("click", () => void find());
+        city.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") void find();
+        });
+        results.addEventListener("change", () => {
+            const p = found[Number(results.value)];
+            if (p) use({ name: p.name, lat: p.lat, lon: p.lon });
+        });
+        weatherBox.addEventListener("change", () => {
+            savePrefs({ weather: weatherBox.checked });
+            void fetchWeather().then(showPlace);
+        });
+    }
     const filmBox = $<HTMLInputElement>("set-film");
     filmBox.checked = prefs.film;
     filmBox.addEventListener("change", () => {
@@ -1455,6 +1694,8 @@ async function boot(): Promise<void> {
     const viewBtn = $("btn-view");
     viewBtn.hidden = scene.views.length < 2;
     viewBtn.addEventListener("click", () => {
+        chatCut = null;
+        pointCut = null;
         const i = scene.views.indexOf(view);
         const next = scene.views[(i + 1) % scene.views.length]!;
         savePrefs({ view: next.id });
@@ -1498,7 +1739,7 @@ async function boot(): Promise<void> {
         sound.setParts({ room: staying, her: false }, staying ? 800 : 1500);
         if (staying) {
             // studying together while you are away: she gets on with her own work at her desk
-            const work = (["write", "read"] as const).filter((a) => canDo(a));
+            const work = ((deck ? ["read", "tea"] : ["write", "read"]) as DeskActivity[]).filter((a) => canDo(a));
             if (work.length && !(work as readonly RoomActivity[]).includes(doing)) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 300);
             updateContext(true);
         } else api.chat.setContext(null);
@@ -1570,6 +1811,24 @@ async function boot(): Promise<void> {
             water?.sing();
         }
     };
+    // ---------- out of doors: the town's lights, the lighthouse, gulls, rain, the wind ----------
+    const wind = deck ? createWind(stage) : null;
+    let townLevels: [number, number, number] = [0, 0, 0];
+    let townAt = -Infinity;
+    const deckFrame = (dt: number): void => {
+        if (!fx) return;
+        const now = performance.now();
+        const sun = sunNow();
+        if (now - townAt > 2000) {
+            townAt = now;
+            townLevels = townLights(sun.elevation, sun.rising, new Date().getHours());
+        }
+        const rain = variant?.weather === "rain" ? 1 : 0;
+        const day = sun.phase === "day" || sun.phase === "dawn" ? 1 : sun.phase === "golden" ? 0.6 : 0;
+        const speed = (weather?.wind ?? SEA_BREEZE.wind) + rain * 2;
+        wind?.update(dt, SEA_BREEZE.windFrom, speed);
+        fx.update(dt, { view, lights: townLevels, gulls: day * (1 - rain), rain, wind: wind?.push ?? 0 });
+    };
     let frozen = false;
     const frame = (dt: number): void => {
         const now = performance.now();
@@ -1599,6 +1858,7 @@ async function boot(): Promise<void> {
         behavior.setEyesClosed((spot === "bed" && bed ? bed.pose.eyes : isStandingSpot(spot) && stand ? stand.pose.eyes : poser.pose.eyes) > 0.6);
         sound.hear(spot === "desk" ? poser.pose.sound : QUIET, voice.speaking);
         washFrame(dt);
+        deckFrame(dt);
         mirrors.update(dt);
         stage.scene.render();
         if (physicsReset > 0 && --physicsReset === 0) stage.model?.initializePhysics();
@@ -1670,7 +1930,7 @@ async function boot(): Promise<void> {
             if (document.body.classList.contains("talking") && performance.now() > talkUntil && !text.value && !chatUi.talking()) closeTalk();
         }, 3000);
         // she gets on with her own work at her desk
-        const work = (["write", "read"] as const).filter((a) => canDo(a));
+        const work = ((deck ? ["read", "tea"] : ["write", "read"]) as DeskActivity[]).filter((a) => canDo(a));
         if (work.length) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 200 + Math.random() * 200);
     }
 
@@ -1710,6 +1970,20 @@ async function boot(): Promise<void> {
             water,
             washPlaces: () => washPlaces,
             steam: () => ({ steam, level: steamLevel(), flow, wet }),
+            // a roof terrace
+            fx,
+            wind,
+            railPlaces,
+            sky: () => ({ ...skyNow(), sun: sunNow(), weather, town: townLevels, place: skyPlace() }),
+            /** Tests and pictures: hold the light of day (and rain); null = the real sky */
+            setSky: (s: SkyNow | null) => {
+                skyHold = s;
+                townAt = -Infinity;
+                updateVariant(0);
+                updateContext();
+            },
+            chatCut: () => chatCut?.id ?? null,
+            pointCut: () => pointCut?.id ?? null,
             /** Tests and pictures: hold the room this steamy (null: as her shower makes it) */
             setSteam: (v: number | null) => {
                 steamHold = v;

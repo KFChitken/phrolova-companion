@@ -6,7 +6,7 @@
 // in userData/rooms/ with its interaction points, placed furniture, door and lighting. A room may come with a
 // suggested layout beside it ("<room>.home.json", furniture paths relative to the room's folder): it is used
 // until something is marked, and the layout mode can switch to it.
-import { app, BrowserWindow, dialog, ipcMain, Menu, type MenuItemConstructorOptions, screen, systemPreferences } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, type MenuItemConstructorOptions, net, screen, systemPreferences } from "electron";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -50,6 +50,7 @@ import {
     visitEndText,
     visitStartText
 } from "../shared/study";
+import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, type SkyPlace, type Weather } from "../shared/sky";
 
 export interface HomeHost {
     getConfig: () => AppConfig;
@@ -769,6 +770,40 @@ export function setupHome(host: HomeHost): HomeFeature {
     ipcMain.on("home:study-activity", (e, a: unknown) => {
         if (!(fromHome(e) || fromMini(e)) || !visit || !isRoomActivity(a)) return;
         noteVisitActivity(visit, a, Date.now());
+    });
+    // the roof terrace's sky: a place found by its name, the weather there now. Open-Meteo (free, no account) is
+    // asked only for the name you typed or the place's coordinates; nothing about you goes with it
+    const weatherCache = new Map<string, Weather>();
+    const getJson = async (url: string): Promise<unknown> => {
+        const res = await net.fetch(url, { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+    };
+    ipcMain.handle("home:sky-find", async (e, name: unknown) => {
+        if (!fromHome(e) || typeof name !== "string" || !name.trim() || name.length > 80) return [];
+        try {
+            return parseGeocode(await getJson(geocodeUrl(name)));
+        } catch (err) {
+            console.warn("[观景台] 找不到地方：", String(err));
+            return [];
+        }
+    });
+    ipcMain.handle("home:sky-weather", async (e, raw: unknown) => {
+        if (!(fromHome(e) || fromMini(e)) || !raw || typeof raw !== "object") return null;
+        const { lat, lon } = raw as Partial<SkyPlace>;
+        if (typeof lat !== "number" || typeof lon !== "number" || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+        const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+        const now = Date.now();
+        const cached = weatherCache.get(key);
+        if (cached && now - cached.at < 10 * 60_000) return cached;
+        try {
+            const w = parseForecast(await getJson(forecastUrl({ name: "", lat, lon })), now);
+            if (w) weatherCache.set(key, w);
+            return w ?? cached ?? null;
+        } catch (err) {
+            console.warn("[观景台] 天气拿不到：", String(err));
+            return cached ?? null;
+        }
     });
     ipcMain.on("home:save-study-prefs", (e, raw: unknown) => {
         const room = currentRoom();

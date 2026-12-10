@@ -16,6 +16,10 @@
 //   already, on her back with her head on the pillow, the view on the bed; asleep the lamps go out and her eyes
 //   close; you talk, she wakes (lamps on); to her dressing table: the view cuts back to it and she sits there; her
 //   memory says it was the bedroom
+// A roof terrace (deckSmoke): a .study.json with a balustrade. She stands at it, her forearms on its top, looking
+//   out; the lighting follows the light of day (held here: night, then day): at night the town's lights are added
+//   over the picture, by day they go; the wind blows her hair; she points at the lighthouse; to the bench for tea:
+//   the view cuts to it and she sits; the chat knows where she is and what the sky is like
 // A washroom (washroomSmoke): a .study.json with a basin and a shower and no seat. She stands at the basin; her
 //   toothbrush comes up into her hand; she goes into the shower: nothing of her is drawn (only a blur on the frosted
 //   glass), the water runs and the room starts to steam up, the chat knows she is showering, dressed, you outside;
@@ -23,7 +27,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { makeTestBedroom, makeTestStudy, makeTestWashroom, TEST_BEDROOM, TEST_STUDY, TEST_WASHROOM } from "./make-test-study.mjs";
+import { makeTestBedroom, makeTestDeck, makeTestStudy, makeTestWashroom, TEST_BEDROOM, TEST_DECK, TEST_STUDY, TEST_WASHROOM } from "./make-test-study.mjs";
 
 export async function studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, shots, userData }) {
     const studyPath = makeTestStudy(join(work, "study"));
@@ -555,6 +559,122 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
             `her memory: the visit was to the bedroom, and what she did there (${visits.map((e) => e.text).join(" / ")})`
         );
     }
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+}
+
+export async function deckSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work }) {
+    const roomPath = makeTestDeck(join(work, "deck"));
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "测试模型（有腿）", path: modelPath }], currentModel: modelPath, home: { rooms: [{ name: "测试观景台", path: roomPath }], currentRoom: roomPath } }, null, 2)
+    );
+    const run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    const hooks = (fn) => run.app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
+    const opened = run.app.waitForEvent("window");
+    await hooks("h.home.open()");
+    const page = await opened;
+    run.watch(page, "deck");
+    await page.waitForFunction(() => !!window.__study || document.getElementById("message")?.style.display === "block", null, { timeout: 90_000 });
+    const msg = await page.evaluate(() => (window.__study ? null : document.getElementById("message").innerText));
+    check(!msg, `a .study.json with a balustrade opens as a roof terrace${msg ? `: ${msg}` : ""}`);
+    if (msg) {
+        await run.app.close();
+        return;
+    }
+    await sleep(1500);
+    await page.evaluate(() => window.__study.freeze(true));
+    const run_ = (seconds, dt = 0.25) =>
+        page.evaluate(
+            async ([s, d]) => {
+                for (let t = 0; t < s; t += d) {
+                    window.__study.step(d);
+                    await new Promise((r) => requestAnimationFrame(() => r()));
+                }
+            },
+            [seconds, dt]
+        );
+    const state = () =>
+        page.evaluate(() => {
+            const S = window.__study;
+            const world = (name) => {
+                const b = S.stage.model.runtimeBones.find((x) => x.name === name);
+                const m = b.worldMatrix;
+                const v = new S.stage.camera.position.constructor(m[12], m[13], m[14]);
+                return v.constructor.TransformCoordinates(v, S.stage.mesh.getWorldMatrix()).asArray();
+            };
+            return {
+                kind: S.scene.kind,
+                spot: S.spot(),
+                doing: S.doing(),
+                view: S.view(),
+                variant: S.variant(),
+                context: S.context(),
+                body: S.body.position.asArray(),
+                wristR: world("右手首"),
+                wristL: world("左手首"),
+                hip: world("左足"),
+                fx: S.fx.debug,
+                push: S.wind.push,
+                marks: S.stand ? Object.keys(S.stand.pose.marks).filter((k) => S.stand.pose.marks[k]) : []
+            };
+        });
+    const U = 12.5;
+    // Blender (x, y, z) → the app's (-x, z, -y), in MMD units
+    const app = (p) => [-p[0] * U, p[2] * U, -p[1] * U];
+    await run_(3);
+    let st = await state();
+    const rail = app(TEST_DECK.rail);
+    const topY = TEST_DECK.top[2] * U;
+    check(st.kind === "deck" && st.spot === "rail" && st.doing === "gaze" && st.view === "栏杆边", `she starts at the balustrade, looking out, the view on her there (${st.spot}, ${st.doing}, ${st.view})`);
+    // she stands a little nearer the balustrade than the mark (toward Blender -Y = app +Z)
+    const off = [st.body[0] - rail[0], st.body[2] - rail[2]];
+    check(Math.abs(off[0]) < 0.5 && off[1] >= -0.1 && off[1] < 0.45 * U, `on her feet at the balustrade (${off.map((v) => v.toFixed(1))} from the mark)`);
+    check(
+        [st.wristR, st.wristL].every((w) => w[1] > topY - 0.12 * U && w[1] < topY + 0.3 * U),
+        `her forearms rest on its top (wrists ${((st.wristR[1] - topY) / U).toFixed(2)} m, ${((st.wristL[1] - topY) / U).toFixed(2)} m above it)`
+    );
+    check(st.push > 0, `the sea breeze blows (${st.push.toFixed(3)} of gravity sideways)`);
+    check(st.context.includes("观景台") && /眼前/.test(st.context), `the chat knows she is on the terrace and what she sees (${st.context})`);
+
+    // the light of day, held: night has the town's lights over the picture, day has none
+    await page.evaluate(() => window.__study.setSky({ phase: "night", rain: false }));
+    await sleep(1500);
+    await run_(1);
+    st = await state();
+    check(st.variant === "夜里" && st.fx.lights.filter(Boolean).length === 3 && st.fx.levels[0] === 1, `night: its lighting, the town's three light pictures added at full (${st.variant}, ${JSON.stringify(st.fx)})`);
+    check(st.context.includes("夜里"), `the chat is told it is night (${st.context})`);
+    const layers = await page.evaluate(() => window.__study.stage.scene.layers.filter((l) => l.isEnabled && l.name.startsWith("deck-lights")).length);
+    check(layers === 3, `the lights are drawn (${layers} layers)`);
+    await page.evaluate(() => window.__study.setSky({ phase: "day", rain: false }));
+    await sleep(1000);
+    await run_(2);
+    st = await state();
+    check(st.variant === "白天" && st.fx.lights.every((f) => !f) && st.fx.levels[0] === 0, `day: the day's lighting, no town lights (${st.variant}, ${JSON.stringify(st.fx)})`);
+
+    // pointing at the lighthouse
+    await page.evaluate(() => window.__study.start("point", 12));
+    await run_(4);
+    st = await state();
+    check(st.doing === "point" && st.marks.includes("pointing"), `she points something out across the bay (${st.doing}, ${st.marks})`);
+    check(st.context.includes("指着灯塔"), `the chat knows what she points at (${st.context})`);
+
+    // to the bench for tea: the view cuts to it and she sits
+    await page.evaluate(() => window.__study.freeze(false));
+    await page.evaluate(() => window.__study.start("tea", 30));
+    await sleep(2500);
+    await page.evaluate(() => window.__study.freeze(true));
+    await run_(2);
+    st = await state();
+    const seatTop = TEST_STUDY.seat[2] * U;
+    check(st.spot === "desk" && st.doing === "tea" && st.view === "书桌旁", `to the bench for tea: the view cuts there (${st.spot}, ${st.doing}, ${st.view})`);
+    check(st.hip[1] > seatTop && st.hip[1] < seatTop + 3, `she sits on it (hips ${(st.hip[1] - seatTop).toFixed(1)} above it)`);
+    check(st.context.includes("长椅"), `said the terrace's way (${st.context})`);
+
+    await page.evaluate(() => window.__study.freeze(false));
+    const closed = page.waitForEvent("close", { timeout: 40_000 });
+    await page.locator("#btn-out").click();
+    await closed;
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 }
