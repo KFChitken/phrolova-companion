@@ -12,10 +12,14 @@
 //   her light comes from the scene's own lamp; 出门 closes the window
 //   her memory: the visit (how long, what she did at her desk) and the focus time go into the chat log as time spent
 //   together (PHROLOVA_STUDY_VISIT_MS shortens the minute a visit needs to count)
+// A bedroom (bedroomSmoke): a .study.json with a bed. At 11 at night (the app's clock set by TZ) she is in bed
+//   already, on her back with her head on the pillow, the view on the bed; asleep the lamps go out and her eyes
+//   close; you talk, she wakes (lamps on); to her dressing table: the view cuts back to it and she sits there; her
+//   memory says it was the bedroom
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { makeTestStudy, TEST_STUDY } from "./make-test-study.mjs";
+import { makeTestBedroom, makeTestStudy, TEST_BEDROOM, TEST_STUDY } from "./make-test-study.mjs";
 
 export async function studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, shots, userData }) {
     const studyPath = makeTestStudy(join(work, "study"));
@@ -370,6 +374,148 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
         check(
             focusLog.length === 2 && focusLog[0].text.startsWith("对方开始专注") && focusLog[1].text.startsWith("对方提前结束了专注"),
             `her memory gets the focus time, started and ended early (${focusLog.map((e) => e.text).join(" / ")})`
+        );
+    }
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+}
+
+/** A time zone in which it is now about `hour` o'clock (the app's own clock; the test machine's stays as it is) */
+function zoneAt(hour) {
+    const now = new Date();
+    for (let n = -14; n <= 12; n++) {
+        // Etc/GMT+n is n hours behind UTC
+        if ((((now.getUTCHours() - n) % 24) + 24) % 24 === hour) return `Etc/GMT${n >= 0 ? "+" : "-"}${Math.abs(n)}`;
+    }
+    return "UTC";
+}
+
+export async function bedroomSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, userData }) {
+    const roomPath = makeTestBedroom(join(work, "bedroom"));
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "测试模型（有腿）", path: modelPath }], currentModel: modelPath, home: { rooms: [{ name: "测试卧室", path: roomPath }], currentRoom: roomPath } }, null, 2)
+    );
+    const run = await launch({ PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STUDY_VISIT_MS: "2000", TZ: zoneAt(23) });
+    const hooks = (fn) => run.app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
+    const opened = run.app.waitForEvent("window");
+    await hooks("h.home.open()");
+    const page = await opened;
+    run.watch(page, "bedroom");
+    await page.waitForFunction(() => !!window.__study || document.getElementById("message")?.style.display === "block", null, { timeout: 90_000 });
+    const msg = await page.evaluate(() => (window.__study ? null : document.getElementById("message").innerText));
+    check(!msg, `a .study.json with a bed opens as a bedroom${msg ? `: ${msg}` : ""}`);
+    if (msg) {
+        await run.app.close();
+        return;
+    }
+    await sleep(1500);
+    await page.evaluate(() => window.__study.freeze(true));
+    const run_ = (seconds, dt = 0.25) =>
+        page.evaluate(
+            async ([s, d]) => {
+                for (let t = 0; t < s; t += d) {
+                    window.__study.step(d);
+                    await new Promise((r) => requestAnimationFrame(() => r()));
+                }
+            },
+            [seconds, dt]
+        );
+    const state = () =>
+        page.evaluate(() => {
+            const S = window.__study;
+            const head = S.stage.model.runtimeBones.find((x) => x.name === "頭");
+            const hip = S.stage.model.runtimeBones.find((x) => x.name === "左足");
+            const world = (b) => {
+                const m = b.worldMatrix;
+                const v = new S.stage.camera.position.constructor(m[12], m[13], m[14]);
+                return v.constructor.TransformCoordinates(v, S.stage.mesh.getWorldMatrix()).asArray();
+            };
+            return {
+                kind: S.scene.kind,
+                spot: S.spot(),
+                doing: S.doing(),
+                view: S.view(),
+                variant: S.variant(),
+                context: S.context(),
+                eyes: S.bed ? S.bed.pose.eyes : null,
+                head: world(head),
+                hip: world(hip),
+                // lying down turns her a quarter round X (on her back), then round her length (onto a side)
+                lie: ((n) => (n.rotationQuaternion ? n.rotationQuaternion.toEulerAngles().x : n.rotation.x))(S.stage.scene.getTransformNodeByName("her-lie")),
+                roll: S.bed ? S.bed.pose.roll : 0
+            };
+        });
+    await run_(1);
+    let st = await state();
+    const U = 12.5;
+    // Blender (x, y, z) → the app's (-x, z, -y), in MMD units
+    const pillow = [-TEST_BEDROOM.pillow[0] * U, TEST_BEDROOM.pillow[2] * U, -TEST_BEDROOM.pillow[1] * U];
+    const mattress = TEST_BEDROOM.bed[2] * U;
+    check(st.kind === "bedroom" && st.spot === "bed" && st.doing === "lie", `at 11 at night she is in bed already, awake (${st.kind}, ${st.spot}, ${st.doing})`);
+    check(Math.abs(st.lie - Math.PI / 2) < 1e-6 && st.view === "床边", `on her back, the view on the bed (${st.lie.toFixed(2)}, ${st.view})`);
+    const headOff = Math.hypot(st.head[0] - pillow[0], st.head[2] - pillow[2]);
+    check(headOff < 2.5 && st.head[1] > mattress && st.hip[1] > mattress && st.hip[1] < mattress + 3, `her head on the pillow, her hips on the bed (head ${headOff.toFixed(1)} from the pillow; hips ${(st.hip[1] - mattress).toFixed(1)} above the mattress)`);
+    check(st.context.includes("卧室") && st.context.includes("躺在床上"), `the chat knows she is lying in bed (${st.context})`);
+
+    await page.evaluate(() => window.__study.start("sleep", 900));
+    await run_(4);
+    st = await state();
+    check(st.doing === "sleep" && st.variant === "熄灯" && st.eyes === 1, `asleep: the lamps go out, her eyes close (${st.doing}, ${st.variant}, eyes ${st.eyes})`);
+    check(st.context.includes("睡着了"), `the chat knows she is asleep (${st.context})`);
+    // she turns over onto her right side (a turn takes about 3 s), still on the bed
+    await page.evaluate(() => (window.__study.bed.turns = [{ at: window.__study.bed.time + 0.5, to: "right" }]));
+    await run_(4.5);
+    st = await state();
+    check(Math.abs(st.roll - 0.46 * Math.PI) < 0.02 && st.hip[1] > mattress && st.hip[1] < mattress + 4, `asleep she turns onto her side, still on the bed (roll ${st.roll.toFixed(2)}, hips ${(st.hip[1] - mattress).toFixed(1)} above the mattress)`);
+
+    await page.evaluate(() => window.__study.freeze(false));
+    await page.locator("#chat-text").fill("睡了吗？");
+    await page.locator("#chat-text").press("Enter");
+    await sleep(1500);
+    await page.evaluate(() => window.__study.freeze(true));
+    await run_(4);
+    st = await state();
+    check(st.doing === "lie" && st.variant === "夜里" && st.eyes < 0.2, `you talk, she wakes: the lamp on, her eyes open (${st.doing}, ${st.variant}, eyes ${st.eyes?.toFixed(2)})`);
+
+    await page.evaluate(() => window.__study.start("write", 30));
+    // the room goes dark, she is at the dressing table, it comes back
+    await page.evaluate(() => window.__study.freeze(false));
+    await sleep(2000);
+    await page.evaluate(() => window.__study.freeze(true));
+    await run_(2);
+    st = await state();
+    const seatTop = TEST_STUDY.seat[2] * U;
+    check(st.spot === "desk" && st.doing === "write" && st.view === "书桌旁" && Math.abs(st.lie) < 1e-6, `to her dressing table: the view cuts there (${st.spot}, ${st.doing}, ${st.view})`);
+    check(st.hip[1] > seatTop && st.hip[1] < seatTop + 3, `she sits on the seat (hips ${(st.hip[1] - seatTop).toFixed(1)} above it)`);
+    check(st.context.includes("梳妆台前改谱子"), `said the bedroom's way (${st.context})`);
+    const mirror = await page.evaluate(() => {
+        const S = window.__study;
+        const m = S.stage.scene.meshes.find((x) => /^镜面/.test(x.name) || /^镜面/.test(x.parent?.name ?? ""));
+        return { count: S.mirrors.count, on: !!m?.isEnabled(), drawn: S.stage.scene.customRenderTargets.length, group: m?.renderingGroupId };
+    });
+    check(mirror.count === 1 && mirror.on && mirror.drawn === 1 && mirror.group === 1, `the mirror over her desk shows her reflection (${JSON.stringify(mirror)})`);
+
+    await page.evaluate(() => window.__study.freeze(false));
+    const closed = page.waitForEvent("close", { timeout: 40_000 });
+    await page.locator("#btn-out").click();
+    await closed;
+    if (userData) {
+        await sleep(500);
+        const logDir = join(userData, "弗洛洛的记忆", "聊天记录");
+        // in time order, not by file: this run's clock (her 23:00) can put the visit on an earlier day's file than
+        // the study run before it wrote to
+        const visits = (existsSync(logDir) ? readdirSync(logDir) : [])
+            .filter((f) => f.endsWith(".jsonl"))
+            .flatMap((f) => readFileSync(join(logDir, f), "utf8").split("\n"))
+            .filter((l) => l.trim())
+            .map((l) => JSON.parse(l))
+            .filter((e) => e.role === "event" && e.together === "study")
+            .sort((a, b) => new Date(a.t).getTime() - new Date(b.t).getTime())
+            .slice(-2);
+        check(
+            visits.length === 2 && visits[0].text.startsWith("对方打开了卧室") && visits[1].text.startsWith("对方离开了卧室") && /睡觉|躺着发呆/.test(visits[1].text),
+            `her memory: the visit was to the bedroom, and what she did there (${visits.map((e) => e.text).join(" / ")})`
         );
     }
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
