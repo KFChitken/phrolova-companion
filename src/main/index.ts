@@ -337,6 +337,7 @@ function startEars(): void {
             locked: screenLocked,
             call: phone?.test.inCall() ?? false,
             meeting: chat?.life.meeting() ?? false,
+            working: chat?.life.working() ?? false,
             busy: chat?.busy() ?? false
         }),
         called,
