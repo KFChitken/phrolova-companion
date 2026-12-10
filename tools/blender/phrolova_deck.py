@@ -1,6 +1,7 @@
 # Phrolova's roof terrace (观景台): the flat roof of the same old house, stone balustrades on the two sides that
 # look out to sea, a bench against the north balustrade with a little table (tea, a book, a lantern), a lemon tree
-# in a pot and a string of café lights; below and beyond, the bay (deck_land.py): the open sea to the west where
+# in a pot and a string of café lights; below and beyond, the bay (deck_land.py, with the town's houses from
+# deck_town.py and everything that grows from deck_green.py): the open sea to the west where
 # the sun goes down, the town across the bay to the north with its bell tower, dome and harbour, the lighthouse on
 # the headland to the north-west.
 # Built from free Poly Haven assets (CC0: https://polyhaven.com/license) and shapes made here.
