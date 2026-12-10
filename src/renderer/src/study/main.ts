@@ -18,6 +18,7 @@ import {
     anchorOf,
     anchorPose,
     BELL_MIX,
+    cameraPose,
     clockText,
     type ClockEvent,
     cornerCrop,
@@ -622,6 +623,8 @@ async function boot(): Promise<void> {
     /** At the terrace's balustrade, talking: the view you were on (her face is shown while you talk), and when you last talked */
     let chatCut: StudyView | null = null;
     let lastTalk = 0;
+    /** Pointing something out across the bay: the view you were on (she is watched from behind her meanwhile) */
+    let pointCut: StudyView | null = null;
     let lastContext = "";
     // a washroom: she may decide to have a shower when you suggest it (or come out of it), by its name
     const washFurniture = washroom ? [...(showerSpot ? ["淋浴"] : []), "洗手台"] : null;
@@ -683,7 +686,30 @@ async function boot(): Promise<void> {
         const list = (railPlaces?.sights ?? []).filter((x) => x.name !== "海" && x.name !== "小城" && x.name !== railPlaces?.target?.name);
         return list.length ? list[Math.floor(Math.random() * list.length)]! : (railPlaces?.target ?? null);
     };
+    /**
+     * Watching her point across the bay: from beside her (on her left) what she points at, all of it to her right,
+     * turns her back to you and hides her arm; a view from behind her shows her arm out toward it. null: none
+     */
+    const pointView = (): StudyView | null => {
+        const rail = anchorOf(scene, "rail");
+        const top = anchorOf(scene, "railTop");
+        if (!rail || !top) return null;
+        const a = anchorPose(rail).pos;
+        const b = anchorPose(top).pos;
+        const f = [b[0] - a[0], b[2] - a[2]];
+        const fl = Math.hypot(f[0]!, f[1]!) || 1;
+        const behind = scene.views.filter((v) => {
+            const fw = cameraPose(v.camera).forward;
+            return (fw[0] * f[0]! + fw[2] * f[1]!) / fl > 0.4;
+        });
+        return behind.length ? viewFor(behind, spotBody("rail"), null) : null;
+    };
     const begin = (a: RoomActivity, seconds: number): void => {
+        if (pointCut && a !== "point") {
+            const back = pointCut;
+            pointCut = null;
+            if (spot === "rail" && !chatCut) void showView(back, 1200);
+        }
         doing = a;
         if (isBedActivity(a)) bed!.start(a, seconds);
         else if (isRailActivity(a)) {
@@ -692,6 +718,11 @@ async function boot(): Promise<void> {
                 const name = railPlaces.target?.name ?? "";
                 const dark = sunNow().elevation < -2;
                 const lines = (dark ? SIGHT_LINES_DARK[name] : null) ?? SIGHT_LINES[name];
+                const from = present && !mini && !moving && !chatCut && spot === "rail" ? pointView() : null;
+                if (from && from !== view) {
+                    pointCut = pointCut ?? view;
+                    void showView(from, 900);
+                }
                 if (lines && performance.now() - lastSightLine > 4 * 60_000 && Math.random() < 0.6) {
                     lastSightLine = performance.now();
                     window.setTimeout(() => {
@@ -732,6 +763,7 @@ async function boot(): Promise<void> {
                 // the view that shows her there, then what she does there (the light may change with it: at once)
                 view = cutsToHer ? viewAt(spot, view) : view;
                 chatCut = null;
+                pointCut = null;
                 cutting = true;
                 then();
                 cutting = false;
@@ -1137,7 +1169,9 @@ async function boot(): Promise<void> {
         const c = chest();
         const close = viewFor(scene.views, [[c.x, c.y + 0.3 * U, c.z], c.asArray() as V3], null);
         if (!close || close === view) return;
-        chatCut = view;
+        // pointing, watched from behind her: to her face, and from there back to the view you were on
+        chatCut = pointCut ?? view;
+        pointCut = null;
         void showView(close, 900);
     }
     if (deck) {
@@ -1661,6 +1695,7 @@ async function boot(): Promise<void> {
     viewBtn.hidden = scene.views.length < 2;
     viewBtn.addEventListener("click", () => {
         chatCut = null;
+        pointCut = null;
         const i = scene.views.indexOf(view);
         const next = scene.views[(i + 1) % scene.views.length]!;
         savePrefs({ view: next.id });
@@ -1951,6 +1986,7 @@ async function boot(): Promise<void> {
                 updateContext();
             },
             chatCut: () => chatCut?.id ?? null,
+            pointCut: () => pointCut?.id ?? null,
             steam: () => ({ steam, level: steamLevel(), flow, wet }),
             /** Tests and pictures: hold the room this steamy (null: as her shower makes it) */
             setSteam: (v: number | null) => {
