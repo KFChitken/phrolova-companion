@@ -1533,16 +1533,11 @@ async function boot(): Promise<void> {
     // (behind the shower's glass: none)
     stage.scene.onBeforeRenderObservable.add(() => proxies.setCapsules(capsuleData, spot === "shower" ? 0 : capsules.update(capsuleData)));
     // ---------- a washroom's water, steam and glass ----------
-    /** The shower's water on its glass (0..1), how wet the glass is */
+    /** How hard the shower runs (0..1): heard, never drawn */
     let flow = 0;
-    let wet = 0;
     /** Tests and pictures: the room held this steamy */
     let steamHold: number | null = null;
     let drawing = false;
-    const showerHeadAt = ((): Vector3 | null => {
-        const a = anchorOf(scene, "showerhead");
-        return a ? new Vector3(...anchorPose(a).pos) : null;
-    })();
     const washFrame = (dt: number): void => {
         if (!washroom) return;
         const heard = stand && isStandingSpot(spot) ? stand.pose.sound : {};
@@ -1551,13 +1546,12 @@ async function boot(): Promise<void> {
         // the room steams up over a couple of minutes of hot water, and clears far more slowly
         if (steamHold !== null) steam = steamHold;
         else steam = running > 0.5 ? Math.min(1, steam + dt / 150) : Math.max(0, steam - dt / 420);
-        wet = flow > 0.3 ? Math.min(1, wet + dt / 40) : Math.max(0, wet - dt / 600);
         const level = steamLevel();
         steamLayer?.setLevel(level);
         steamLayer?.keepOnTop();
         // the mirror mists over with the room; a wiped patch mists again while it is steamy
         mirrors.setFog(level, backdrop.texture, steam > 0.3 ? 0.02 : 0.004);
-        frosted?.update({ her: spot === "shower", water: flow, steam: level, wet, head: showerHeadAt, time: herClock / 1000 });
+        frosted?.update({ her: spot === "shower", steam: level });
         // her hand wiping the misted mirror, her fingertip drawing on it
         if (spot === "sink" && stand && sinkSpot) {
             const mk = stand.pose.marks;
@@ -1713,7 +1707,7 @@ async function boot(): Promise<void> {
             steamLayer,
             water,
             washPlaces: () => washPlaces,
-            steam: () => ({ steam, level: steamLevel(), flow, wet }),
+            steam: () => ({ steam, level: steamLevel(), flow }),
             /** Tests and pictures: hold the room this steamy (null: as her shower makes it) */
             setSteam: (v: number | null) => {
                 steamHold = v;
