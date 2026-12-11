@@ -136,6 +136,10 @@ export interface LifeFeature {
     onStatus: (listener: () => void) => () => void;
     /** A meeting app was in front at the last look (every 30 s; only when meeting apps are listed) */
     meeting: () => boolean;
+    /** 陪你看 is on: she doesn't walk about meanwhile */
+    watchingTogether: () => boolean;
+    /** Her settings were changed elsewhere (the pet's menu): the rights page shows them again */
+    settingsChanged: () => void;
     /** She is using the mouse and keyboard for you right now (level 3) */
     working: () => boolean;
     menuItems: () => MenuItemConstructorOptions[];
@@ -448,7 +452,15 @@ export function setupLife(host: LifeHost): LifeFeature {
     ipcMain.handle("life:status", () => status());
     ipcMain.handle(
         "life:set-settings",
-        (_e, patch: Partial<LifeSettings> & { bedtime?: Partial<LifeSettings["bedtime"]>; outings?: Partial<LifeSettings["outings"]>; actions?: Partial<LifeSettings["actions"]> }) => {
+        (
+            _e,
+            patch: Partial<LifeSettings> & {
+                bedtime?: Partial<LifeSettings["bedtime"]>;
+                outings?: Partial<LifeSettings["outings"]>;
+                actions?: Partial<LifeSettings["actions"]>;
+                walk?: Partial<LifeSettings["walk"]>;
+            }
+        ) => {
             const cur = settings();
             const p = patch ?? {};
             host.getConfig().life = normalizeLife({
@@ -456,7 +468,8 @@ export function setupLife(host: LifeHost): LifeFeature {
                 ...p,
                 bedtime: { ...cur.bedtime, ...(p.bedtime ?? {}) },
                 outings: { ...cur.outings, ...(p.outings ?? {}) },
-                actions: { ...cur.actions, ...(p.actions ?? {}) }
+                actions: { ...cur.actions, ...(p.actions ?? {}) },
+                walk: { ...cur.walk, ...(p.walk ?? {}) }
             });
             host.saveConfig();
             engine.settingsChanged();
@@ -780,6 +793,8 @@ export function setupLife(host: LifeHost): LifeFeature {
         settings,
         focusing: () => engine.focusing(new Date()),
         meeting: () => lastMeeting,
+        watchingTogether: () => sense.watchingTogether(),
+        settingsChanged: broadcast,
         working: () => !!desk?.running(),
         onStatus: (l) => {
             statusListeners.add(l);

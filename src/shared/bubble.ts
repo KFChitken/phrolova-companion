@@ -81,5 +81,6 @@ export function placeBubble(o: { pet: Rect; anchor: HeadAnchor; area: Rect; box:
     const boxTop = tipY - TAIL.dy - boxH;
     if (boxTop < o.area.y) y += o.area.y - boxTop;
 
-    return { x: Math.round(x), y: Math.round(y), side };
+    // `|| 0`: never -0, which Electron refuses as a window position
+    return { x: Math.round(x) || 0, y: Math.round(y) || 0, side };
 }

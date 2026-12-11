@@ -32,8 +32,10 @@ class ClipSpan extends MmdAnimationSpan {
 interface Clip {
     span: ClipSpan;
     animation: MmdAnimation;
-    /** Length in frames (30 per second) */
+    /** Length in frames (30 per second); a looping clip with a range: the range's length */
     frames: number;
+    /** A looping clip loops over frames [from, from + frames) */
+    from: number;
     loop: boolean;
     target: number;
     rate: number;
@@ -73,12 +75,18 @@ export class Mixer {
         return true;
     }
 
-    /** A motion already read (and maybe changed: kept in place, mouth shapes left out) or made in code */
-    addAnimation(name: string, animation: MmdAnimation, loop: boolean): void {
+    /**
+     * A motion already read (and maybe changed: kept in place, mouth shapes left out) or made in code. `range`: a
+     * looping clip loops over just these frames (one stride of a walk that sets off and stops)
+     */
+    addAnimation(name: string, animation: MmdAnimation, loop: boolean, range?: { from: number; to: number }): void {
         this.remove(name);
         const span = new ClipSpan(animation, undefined, undefined, 0, 0);
+        const from = range ? Math.max(0, range.from) : 0;
+        const frames = range ? Math.max(1, range.to - from) : Math.max(1, animation.endFrame);
+        span.localFrame = from;
         this.composite.addSpan(span);
-        this.clips.set(name, { span, animation, frames: Math.max(1, animation.endFrame), loop, target: 0, rate: 1, run: false });
+        this.clips.set(name, { span, animation, frames, from, loop, target: 0, rate: 1, run: false });
     }
 
     /** Forget a clip (another folder, a motion file removed) */
@@ -128,7 +136,7 @@ export class Mixer {
         const animation = new MmdAnimation(name, boneTracks, movableTracks, [], new MmdPropertyAnimationTrack(0, []), new MmdCameraAnimationTrack(0));
         const span = new ClipSpan(animation, 0, 1, 0, 0);
         this.composite.addSpan(span);
-        this.clips.set(name, { span, animation, frames: 1, loop: false, target: 0, rate: 1, run: false });
+        this.clips.set(name, { span, animation, frames: 1, from: 0, loop: false, target: 0, rate: 1, run: false });
     }
 
     /** New arm rotations for a rest pose made with addRestPose (the tuning panel's sliders) */
@@ -188,7 +196,7 @@ export class Mixer {
         for (const [n, c] of this.clips) c.target = n === name ? 1 : 0;
         if (opts.rate !== undefined) clip.rate = opts.rate;
         clip.run = !!opts.run;
-        if (opts.restart && clip.span.weight === 0) clip.span.localFrame = 0;
+        if (opts.restart && clip.span.weight === 0) clip.span.localFrame = clip.from;
         if (opts.frame !== undefined) clip.span.localFrame = Math.max(0, Math.min(clip.frames, opts.frame));
     }
 
@@ -217,7 +225,7 @@ export class Mixer {
             c.span.weight = w < 1e-3 ? 0 : w;
             if (name === this.base) c.span.weight = Math.max(c.span.weight, BASE_WEIGHT);
             total += c.span.weight;
-            if (c.loop && c.span.weight > 0) c.span.localFrame = (c.span.localFrame + dt * 30 * c.rate) % c.frames;
+            if (c.loop && c.span.weight > 0) c.span.localFrame = c.from + ((Math.max(0, c.span.localFrame - c.from) + dt * 30 * c.rate) % c.frames);
             else if (c.run && c.span.weight > 0) c.span.localFrame = Math.min(c.frames, c.span.localFrame + dt * 30 * c.rate);
         }
         // weights always add up to one, so no blend with the rest pose (a T-pose) creeps in

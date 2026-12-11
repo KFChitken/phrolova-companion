@@ -8,7 +8,7 @@ import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
 import { attachParts } from "./modelParts";
 import { shrinkPicture } from "./picture";
-import { attachFit, startFrame } from "./fit";
+import { attachFit, measureModel, startFrame } from "./fit";
 import { attachIdle, type IdleDirector } from "./idle";
 import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
@@ -21,6 +21,7 @@ import { attachMouth } from "./voice/mouth";
 import { reportSpeaking, VoicePlayer } from "./voice/player";
 import { attachPresets } from "./voice/presets";
 import { TouchBody, zoneAt } from "./touch";
+import { attachWalk, type Walker } from "./walk";
 
 declare global {
     interface Window {
@@ -36,6 +37,8 @@ const empty = document.getElementById("empty") as HTMLDivElement;
 let currentBehavior: Behavior | null = null;
 /** What she does on her own (gestures, conducting, dances); null before she has loaded */
 let currentIdle: IdleDirector | null = null;
+/** Walking on the desktop (set off by the main process); null before she has loaded */
+let walker: Walker | null = null;
 const chatUi = setupChatUi({
     bubble,
     form: document.getElementById("chat-input") as HTMLFormElement,
@@ -106,8 +109,11 @@ function turnAway(ms: number): void {
     if (!m || turnedAway) return;
     turnedAway = true;
     const before = (-m.yaw * 180) / Math.PI;
+    // her skirt swings out as she turns: room for it
+    walker?.roomFor(3000);
     m.rotateTo(before + 160);
     window.setTimeout(() => {
+        walker?.roomFor(3000);
         m.rotateTo(before);
         window.setTimeout(() => (turnedAway = false), 1500);
     }, ms);
@@ -291,10 +297,12 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
         if (p.x < 0 || p.y < 0 || p.x >= window.innerWidth || p.y >= window.innerHeight) {
             setIgnore(true);
             hover = null;
+            walker?.noteCursor(p, false);
             return;
         }
         setIgnore(!(isUi(document.elementFromPoint(p.x, p.y)) || (stage && isOverModel(stage, p.x, p.y))));
         noteHover(p.x, p.y);
+        walker?.noteCursor(p, !ignoring);
     });
     window.addEventListener("mousedown", (e) => {
         if (e.button !== 0 || ignoring || isUi(e.target)) return;
@@ -337,6 +345,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             if (clickTimer !== undefined) {
                 window.clearTimeout(clickTimer);
                 clickTimer = undefined;
+                walker?.halt();
                 chatUi.input.open();
             } else {
                 clickTimer = window.setTimeout(() => {
@@ -521,9 +530,20 @@ async function boot(): Promise<void> {
         armPose: armPoseFor(config, config.currentModel),
         motion,
         lookWeight: idle ? () => idle.lookWeight() : undefined,
-        bodyAction: (a) => idle?.bodyAction(a)
+        bodyAction: (a) => idle?.bodyAction(a),
+        poseLayer: (ctx) => walker?.poseLayer(ctx)
     });
     currentBehavior = behavior;
+    let armNow = armPoseFor(config, config.currentModel);
+    walker = attachWalk(stage, {
+        motion,
+        idle,
+        armPose: () => armNow,
+        held: moving,
+        busy: () => chatUi.talking() || chatUi.input.isOpen() || atHome || turnedAway || (idle?.acting ?? false),
+        inputOpen: () => chatUi.input.isOpen(),
+        reach: () => measureModel(stage)?.radius ?? null
+    });
     if (restingFace() !== "平静") behavior.setEmotion(restingFace());
     const mouth = attachMouth(stage, behavior, voice);
     setupPointer(stage, behavior, motion);
@@ -536,9 +556,10 @@ async function boot(): Promise<void> {
     const greeted = await api.chat.petReady().catch(() => false);
     if (!greeted) react(wore ? { kind: "outfit" } : { kind: "greet" });
 
-    // Turning, falling and landing (driven by the main process). Turned away from you, her turn isn't saved.
+    // Turning, falling and landing (driven by the main process). Turned away from you, or turned for a walk, her turn
+    // isn't saved.
     motion.onRotationSettled((degrees) => {
-        if (!turnedAway) api.reportRotation(degrees);
+        if (!turnedAway && !walker?.turning) api.reportRotation(degrees);
     });
     api.onRotateTo((degrees) => motion.rotateTo(degrees));
     api.onAir((on) => motion.setAir(on));
@@ -555,6 +576,7 @@ async function boot(): Promise<void> {
 
     // Tuning panel: apply slider changes live, and report status once a second
     api.onArmPose((pose) => {
+        armNow = pose;
         behavior.setArmPose(pose);
         idle?.setArmPose(pose);
     });
@@ -571,7 +593,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway , measure: () => measureModel(stage) };
 }
 
 void boot();
