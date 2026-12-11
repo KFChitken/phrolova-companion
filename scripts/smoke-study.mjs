@@ -19,7 +19,10 @@
 // A roof terrace (deckSmoke): a .study.json with a balustrade. She stands at it, her forearms on its top, looking
 //   out; the lighting follows the light of day (held here: night, then day): at night the town's lights are added
 //   over the picture, by day they go; the wind blows her hair; she points at the lighthouse; to the bench for tea:
-//   the view cuts to it and she sits; the chat knows where she is and what the sky is like
+//   the view cuts to it and she sits; the chat knows where she is and what the sky is like. On the bench's table: a
+//   stand-in that is a box in a box darkens no more than the bare table (her shadow on the face the camera sees
+//   only); her cup lying there is lit by the light the room measured there, not by her lamps, and keeps a little
+//   light off the table round it; from the balustrade's camera (focused on her) it is not drawn at all
 // A washroom (washroomSmoke): a .study.json with a basin and a shower and no seat. She stands at the basin; her
 //   toothbrush comes up into her hand; she goes into the shower: nothing of her is drawn (only a blur on the frosted
 //   glass), the water runs and the room starts to steam up, the chat knows she is showering, dressed, you outside;
@@ -126,6 +129,10 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
 
     const props = await page.evaluate(() => [...window.__study.props.props.values()].map((p) => `${p.name}${p.made ? "(made)" : ""}`).sort());
     check(props.join(",") === "book,cup,pen(made)", `her cup and book are found, and she gets a pen (${props.join(", ")})`);
+    // this room's camera is focused close to its lens: the desk is out of focus in such a picture. Only a room that
+    // measured the light where her things lie leaves them out there (a roof terrace); this one draws them as it always has
+    const lying = await page.evaluate(() => ["cup", "book"].map((n) => window.__study.props.props.get(n).meshes.every((m) => m.isVisible)));
+    check(lying.every(Boolean), `her cup and book are drawn on the desk though this camera's picture is out of focus there (${lying})`);
 
     // tea: the cup in her hand a few seconds in, back on the desk at the end
     await page.evaluate(() => window.__study.start("tea", 15));
@@ -665,6 +672,102 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     await run.app.close();
 }
 
+/**
+ * A look at the roof terrace's picture on the screen. `look(dt, want)` draws the next frame `dt` seconds on (the
+ * clock is stopped) and reads it back, in parts of the room's picture well to either side of her (TEST_DECK's rows
+ * and columns): how bright each is (`mean`), how many of its pixels differ from the frame looked at before by more
+ * than a few levels (`changed` of `n`), by how much at most (`max`); with `want`, how bright the room's own picture
+ * is in the same places. Also the lantern's flame then, and how strong each of her lamps is.
+ */
+function deckLook(page) {
+    const { rows, lit } = TEST_DECK;
+    const sides = [
+        [6, lit - 22],
+        [320 - lit + 22, 314]
+    ];
+    const parts = {
+        sky: { rows: [3, rows.far - 3], cols: sides },
+        // (the sky over the columns the lantern lights)
+        skyLit: { rows: [3, rows.far - 3], cols: [sides[0]] },
+        // (gulls fly over the upper part by day)
+        seaTop: { rows: [rows.sea + 3, 89], cols: sides },
+        seaLow: { rows: [96, rows.near - 3], cols: sides },
+        lit: { rows: [rows.near + 6, 174], cols: [sides[0]] },
+        still: { rows: [rows.near + 6, 174], cols: [sides[1]] }
+    };
+    return (dt, want = false) =>
+        page.evaluate(
+            async ([d, withWant, parts]) => {
+                const S = window.__study;
+                S.step(d);
+                // (read in the same breath: the frame is gone once the page has shown it)
+                const gl = S.stage.engine._gl;
+                const w = gl.drawingBufferWidth;
+                const h = gl.drawingBufferHeight;
+                const px = new Uint8Array(w * h * 4);
+                const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+                if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, bound);
+                const before = window.__deckLook?.length === px.length ? window.__deckLook : null;
+                window.__deckLook = px;
+                const flame = S.fx.flame(0);
+                const on = S.scene.lights.filter((l) => l.variant === null || l.variant === S.variant());
+                const lamps = Object.fromEntries(S.lights.lights.map((l) => [on[Number(l.name.slice("study-".length))]?.name ?? l.name, l.intensity]));
+                const plate = S.stage.scene.layers.filter((l) => l.name.startsWith("plate-") && l.texture).pop();
+                const size = plate.texture.getSize();
+                const m = plate.texture.getTextureMatrix().m;
+                let own = null;
+                if (withWant) {
+                    const img = new Image();
+                    img.crossOrigin = "anonymous";
+                    img.src = plate.texture.url;
+                    await img.decode();
+                    const c = document.createElement("canvas");
+                    c.width = img.naturalWidth;
+                    c.height = img.naturalHeight;
+                    const g = c.getContext("2d");
+                    g.drawImage(img, 0, 0);
+                    own = g.getImageData(0, 0, c.width, c.height).data;
+                }
+                const out = {};
+                for (const name of Object.keys(parts)) out[name] = { n: 0, mean: 0, want: 0, changed: 0, max: 0 };
+                for (let y = 1; y < h; y += 2) {
+                    for (let x = 1; x < w; x += 2) {
+                        // the picture's own place at this pixel of the window (the window may show less than all of it)
+                        const u = (x + 0.5) / w;
+                        const v = (y + 0.5) / h;
+                        const col = (m[0] * u + m[4] * v + m[8]) * size.width;
+                        const row = (1 - (m[1] * u + m[5] * v + m[9])) * size.height;
+                        for (const name in parts) {
+                            const p = parts[name];
+                            if (row < p.rows[0] || row >= p.rows[1] || !p.cols.some((c) => col >= c[0] && col < c[1])) continue;
+                            const o = out[name];
+                            const i = (y * w + x) * 4;
+                            o.n++;
+                            o.mean += (px[i] + px[i + 1] + px[i + 2]) / 3;
+                            if (own) {
+                                const j = (Math.floor(row) * size.width + Math.floor(col)) * 4;
+                                o.want += (own[j] + own[j + 1] + own[j + 2]) / 3;
+                            }
+                            if (before) {
+                                const diff = Math.max(Math.abs(px[i] - before[i]), Math.abs(px[i + 1] - before[i + 1]), Math.abs(px[i + 2] - before[i + 2]));
+                                if (diff > 12) o.changed++;
+                                if (diff > o.max) o.max = diff;
+                            }
+                        }
+                    }
+                }
+                for (const o of Object.values(out)) {
+                    o.mean /= o.n || 1;
+                    o.want /= o.n || 1;
+                }
+                return { flame, lamps, parts: out, size: [w, h] };
+            },
+            [dt, want, parts]
+        );
+}
+
 export async function deckSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work }) {
     const roomPath = makeTestDeck(join(work, "deck"));
     writeFileSync(
@@ -730,6 +833,11 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     const rail = app(TEST_DECK.rail);
     const topY = TEST_DECK.top[2] * U;
     check(st.kind === "deck" && st.spot === "rail" && st.doing === "gaze" && st.view === "栏杆边", `she starts at the balustrade, looking out, the view on her there (${st.spot}, ${st.doing}, ${st.view})`);
+    // this camera is focused on her: her cup on the table behind, out of focus in such a picture, is not drawn
+    const cupDrawn = () => page.evaluate(() => window.__study.props.props.get("cup").meshes.map((m) => m.isVisible));
+    await run_(0.25);
+    let drawn = await cupDrawn();
+    check(drawn.length > 0 && drawn.every((v) => !v), `her cup lying where this camera's picture is out of focus is not drawn (${drawn})`);
     // she stands a little nearer the balustrade than the mark (toward Blender -Y = app +Z)
     const off = [st.body[0] - rail[0], st.body[2] - rail[2]];
     check(Math.abs(off[0]) < 0.5 && off[1] >= -0.1 && off[1] < 0.45 * U, `on her feet at the balustrade (${off.map((v) => v.toFixed(1))} from the mark)`);
@@ -749,11 +857,79 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     check(st.context.includes("夜里"), `the chat is told it is night (${st.context})`);
     const layers = await page.evaluate(() => window.__study.stage.scene.layers.filter((l) => l.isEnabled && l.name.startsWith("deck-lights")).length);
     check(layers === 3, `the lights are drawn (${layers} layers)`);
+
+    // The picture is alive (deck.ts): the room's picture, each group of lights and the lighthouse are drawn with
+    // their own shaders, the windows' pictures cut into their lights (the pictures are read a moment after they load)
+    const living = async (want, ms = 60_000) => {
+        const until = Date.now() + ms;
+        for (;;) {
+            await run_(0.25);
+            const l = (await state()).fx.living;
+            if (want(l) || Date.now() > until) return l;
+            await sleep(250);
+        }
+    };
+    const brief = (l) => JSON.stringify({ plates: l.plates, lights: l.lights, beams: l.beams, cut: l.cut, share: l.share, shaders: l.shaders });
+    let alive = await living((l) => l.shaders && l.plates === 1 && l.lights === 3 && l.beams === 1 && l.cut === 2 && l.share === 1);
+    check(alive.shaders && alive.plates === 1 && alive.lights === 3 && alive.beams === 1, `the picture is drawn alive: the room's picture, its three groups of lights, the lighthouse's beam (${brief(alive)})`);
+    check(alive.cut === 2 && alive.share === 1, `the windows' two pictures are cut into their lights (each shimmers on its own), the night's picture has the lantern's share of its light (${brief(alive)})`);
+    check(alive.sea.wobble === 1 && alive.sea.level === TEST_DECK.sea[2] && alive.blur["栏杆边"] === 0, `the sea is where the room marks it, the view in focus (${JSON.stringify(alive.sea)}, ${JSON.stringify(alive.blur)})`);
+    // … and what is on the screen (the film's grain off: it changes every pixel every frame)
+    await page.evaluate(() => window.__study.film.setOn(false));
+    const look = deckLook(page);
+    const seen = [await look(0.25, true), await look(0.6)];
+    // (until the lantern's flame has wavered a little: it does all the time, by a tenth or so)
+    const flames = () => seen.map((l) => l.flame);
+    while (seen.length < 14 && Math.max(...flames()) - Math.min(...flames()) < 0.03) seen.push(await look(0.37));
+    const parts = (l) => JSON.stringify(Object.fromEntries(Object.entries(l.parts).map(([k, v]) => [k, `${v.changed}/${v.n} ≤${v.max}`])));
+    check(seen[1].parts.seaTop.n > 200 && seen[1].parts.still.n > 200 && seen[1].parts.lit.n > 200, `the look takes in the sea and the terrace to either side of her (${parts(seen[1])})`);
+    check(seen[1].parts.seaTop.changed >= 12 && seen[1].parts.seaLow.changed >= 12, `night: the lights on the water break up and the streaks lying on it move (${parts(seen[1])})`);
+    // (her own soft shadow on the floor may come and go by a level or two there; the sea's changes are tens of levels)
+    const still = Math.max(...seen.slice(1).map((l) => l.parts.still.max));
+    check(still <= 6 && Math.abs(seen[0].parts.still.mean - seen[0].parts.still.want) < 3, `… the terrace itself keeps still, and is the room's own picture (changes by ${still} at most; ${seen[0].parts.still.mean.toFixed(1)} for ${seen[0].parts.still.want.toFixed(1)})`);
+    const lo = seen.reduce((a, b) => (b.flame < a.flame ? b : a));
+    const hi = seen.reduce((a, b) => (b.flame > a.flame ? b : a));
+    const waver = (1 + hi.flame) / (1 + lo.flame);
+    check(
+        waver > 1.01 && Math.abs(hi.parts.lit.mean / lo.parts.lit.mean - waver) < 0.012,
+        `the lantern's flame wavers, and what it lights in the picture with it (${(hi.parts.lit.mean / lo.parts.lit.mean).toFixed(4)} for ${waver.toFixed(4)}, ${seen.length} looks)`
+    );
+    // The picture of the lantern's share is white up those columns, sky and all (a real room's is: by night the
+    // haze in front of the sky is lit by the lantern). A sky must not go dim with a flame, so only the terrace
+    // wavers. Told with the flame held low, then high (the picture's own value for it, whatever the clock says):
+    // the sky is dark and has stars and lights that shimmer on their own, the flame's few hundredths would not show
+    const holdFlame = (value) =>
+        page.evaluate((f) => {
+            const plate = window.__study.stage.scene.layers.filter((l) => l.name.startsWith("plate-") && l.texture).pop();
+            if (f === null) Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, writable: true, value: 0 });
+            else Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, get: () => f, set: () => undefined });
+        }, value);
+    await holdFlame(-0.25);
+    const low = await look(0.25);
+    await holdFlame(0.1);
+    const high = await look(0.25);
+    await holdFlame(null);
+    const held = (part) => high.parts[part].mean / low.parts[part].mean;
+    check(
+        high.parts.skyLit.n > 200 && Math.abs(held("lit") - 1.1 / 0.75) < 0.03 && Math.abs(held("skyLit") - 1) < 0.03,
+        `… the terrace only, not the sky over it (flame held at -0.25 and 0.1: the terrace ${held("lit").toFixed(3)} for ${(1.1 / 0.75).toFixed(3)}, the sky ${held("skyLit").toFixed(3)})`
+    );
+    check(
+        lo.lamps["灯笼"] > 0 && Math.abs(hi.lamps["灯笼"] / lo.lamps["灯笼"] - waver) < 1e-4 && Object.keys(lo.lamps).every((k) => k === "灯笼" || lo.lamps[k] === hi.lamps[k]),
+        `… and its light on her (${JSON.stringify(lo.lamps)}, ${JSON.stringify(hi.lamps)})`
+    );
+
     await page.evaluate(() => window.__study.setSky({ phase: "day", rain: false }));
     await sleep(1000);
     await run_(2);
     st = await state();
     check(st.variant === "白天" && st.fx.lights.every((f) => !f) && st.fx.levels[0] === 0, `day: the day's lighting, no town lights (${st.variant}, ${JSON.stringify(st.fx)})`);
+    alive = await living((l) => l.shaders && l.plates === 1 && l.lights === 0 && l.beams === 0 && l.share === 0);
+    check(alive.shaders && alive.plates === 1 && alive.lights === 0 && alive.beams === 0 && alive.share === 0, `by day the lights' layers, the lighthouse's beam and the lantern are gone (${brief(alive)})`);
+    const day = [await look(0.25, true), await look(0.6)];
+    check(day[1].parts.seaLow.changed >= 12, `day: the sea's ripples travel (${parts(day[1])})`);
+    check(day[1].parts.still.max <= 6 && Math.abs(day[0].parts.still.mean - day[0].parts.still.want) < 3, `… the terrace keeps still (${day[1].parts.still.max}; ${day[0].parts.still.mean.toFixed(1)} for ${day[0].parts.still.want.toFixed(1)})`);
+    await page.evaluate(() => window.__study.film.setOn(window.__study.prefs().film));
 
     // pointing at the lighthouse (she names it most times: here every time)
     const beforeSight = await lastReaction(hooks);
@@ -785,6 +961,102 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     check(st.spot === "desk" && st.doing === "tea" && st.view === "书桌旁", `to the bench for tea: the view cuts there (${st.spot}, ${st.doing}, ${st.view})`);
     check(st.hip[1] > seatTop && st.hip[1] < seatTop + 3, `she sits on it (hips ${(st.hip[1] - seatTop).toFixed(1)} above it)`);
     check(st.context.includes("长椅"), `said the terrace's way (${st.context})`);
+
+    // ---- what stands and lies on the bench's table ----
+    // (the film's grain off: it changes every pixel every frame)
+    await page.evaluate(() => window.__study.film.setOn(false));
+    /** One frame on, then the colour on the screen at each point of the room (app space): the mean of 3 x 3 pixels */
+    const coloursAt = (points, dt = 1 / 30) =>
+        page.evaluate(
+            async ([pts, d]) => {
+                const S = window.__study;
+                const scene = S.stage.scene;
+                S.step(d);
+                const gl = S.stage.engine._gl;
+                const w = gl.drawingBufferWidth;
+                const h = gl.drawingBufferHeight;
+                const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+                if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                const V = S.stage.camera.position.constructor;
+                const eng = scene.getEngine();
+                const rw = eng.getRenderWidth();
+                const rh = eng.getRenderHeight();
+                const cam = scene.activeCamera ?? S.stage.camera;
+                const one = S.stage.mesh.getWorldMatrix().constructor.Identity();
+                const out = pts.map((p) => {
+                    const at = V.Project(new V(...p), one, scene.getTransformMatrix(), cam.viewport.toGlobal(rw, rh));
+                    const b = new Uint8Array(4 * 9);
+                    gl.readPixels(Math.round((at.x / rw) * w) - 1, Math.round((1 - at.y / rh) * h) - 1, 3, 3, gl.RGBA, gl.UNSIGNED_BYTE, b);
+                    const c = [0, 0, 0];
+                    for (let i = 0; i < b.length; i += 4) for (let k = 0; k < 3; k++) c[k] += b[i + k] / 9;
+                    return c;
+                });
+                if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, bound);
+                return out;
+            },
+            [points, dt]
+        );
+    const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    const rgb = (c) => c.map((x) => Math.round(x)).join(",");
+    // her shadow darkens only the stand-in face the camera sees: with the same darkening on every face drawn, the pot
+    // (a box in a box: four faces behind one another) is left as bright as the bare table beside it
+    const { pot, bare, cupLight } = TEST_DECK;
+    const table = [app(pot), app(bare)];
+    const nearest = await page.evaluate(() => window.__study.proxies.nearest);
+    const asIs = await coloursAt(table);
+    await page.evaluate(() => window.__study.proxies.setFlat(0.5));
+    const darkened = await coloursAt(table);
+    await page.evaluate(() => window.__study.proxies.setFlat(0));
+    const left = darkened.map((c, i) => lum(c) / Math.max(1, lum(asIs[i])));
+    check(
+        nearest === true && Math.abs(left[0] - left[1]) < 0.04 && left[1] > 0.2 && left[1] < 0.36,
+        `her shadow darkens the stand-in face the camera sees only: a pot that is a box in a box as much as the bare table (${left.map((x) => x.toFixed(3))} of the light left)`
+    );
+
+    // her cup put down: lying there it is lit by what the room measured there (green from above, red from the
+    // sides), not by her lamps; and it is drawn again from this camera
+    await page.evaluate(() => window.__study.start("stretch", 30));
+    const cupDown = async () => {
+        for (let i = 0; i < 40; i++) {
+            await run_(0.25);
+            if (await page.evaluate(() => window.__study.props.props.get("cup").meshes[0].position.length() < 1e-3)) return true;
+        }
+        return false;
+    };
+    const down = await cupDown();
+    await run_(3);
+    drawn = await cupDrawn();
+    const cup = TEST_STUDY.cup;
+    // the middle of its side facing the camera, the middle of its top, and the table just in front of it
+    const cupSpots = [app([cup[0], cup[1] - 0.04, cup[2] + 0.045]), app([cup[0], cup[1], cup[2] + 0.09]), app([cup[0], cup[1] - 0.055, cup[2]])];
+    const inRoom = await coloursAt(cupSpots);
+    // as shown: (the measured light, as much more as the cup is whiter than the measuring cube) squeezed toward white
+    const shown = (v, albedo) => {
+        const l = ((v / (1 - v)) * albedo) / 0.8;
+        const s = l / (1 + l);
+        return 255 * (s <= 0.0031308 ? 12.92 * s : 1.055 * s ** (1 / 2.4) - 0.055);
+    };
+    const wantSide = [shown(cupLight.side[0], 0.9), shown(cupLight.side[1], 0.9), shown(cupLight.side[2], 0.88)];
+    const wantTop = [shown(cupLight.up[0], 0.9), shown(cupLight.up[1], 0.9), shown(cupLight.up[2], 0.88)];
+    const apart = (c, want) => Math.max(...c.map((x, k) => Math.abs(x - want[k])));
+    check(down && drawn.every((v) => v), `her cup is back on the table, and drawn from this camera (down ${down}, drawn ${drawn})`);
+    check(
+        apart(inRoom[0], wantSide) < 8 && apart(inRoom[1], wantTop) < 8,
+        `lying there it is lit by the light the room measured there: its side ${rgb(inRoom[0])} for ${rgb(wantSide)}, its top ${rgb(inRoom[1])} for ${rgb(wantTop)}`
+    );
+    // without the room's light it is lit as she is (no green top), and the table in front of it is no longer shaded by it
+    await page.evaluate(() => window.__study.props.setRoomLight("cup", null));
+    await run_(5);
+    const byHer = await coloursAt(cupSpots);
+    check(
+        byHer[1][1] < 1.5 * byHer[1][0] && apart(byHer[0], wantSide) > 30,
+        `… and by her lamps when the room measured none (its side ${rgb(byHer[0])}, its top ${rgb(byHer[1])})`
+    );
+    check(
+        lum(inRoom[2]) < 0.94 * lum(byHer[2]),
+        `lying in the room's light it keeps a little light off the table round it (${lum(inRoom[2]).toFixed(1)} in front of it; ${lum(byHer[2]).toFixed(1)} without)`
+    );
+    await page.evaluate(() => window.__study.film.setOn(window.__study.prefs().film));
 
     await page.evaluate(() => window.__study.freeze(false));
     const closed = page.waitForEvent("close", { timeout: 40_000 });

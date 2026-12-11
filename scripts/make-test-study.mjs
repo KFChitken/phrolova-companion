@@ -230,7 +230,9 @@ export function makeTestStudy(dir) {
             {
                 id: "书桌旁",
                 name: "书桌旁",
-                camera: { matrix: lookAt([1.2, -2.0, 1.25], [0.2, 0, 0.85]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+                // (focused on something close to the lens, wide open: the desk is well out of focus. This room measured
+                // no light where her things lie, so they are drawn there all the same)
+                camera: { matrix: lookAt([1.2, -2.0, 1.25], [0.2, 0, 0.85]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO", focus: 0.6, fstop: 1.4 },
                 width: 320,
                 height: 180,
                 plates: [
@@ -338,55 +340,93 @@ export const TEST_DECK = {
     // the balustrade a metre and a half in front of the desk's camera side, its top a metre up; she stands 50 cm back from it
     rail: [0, -1.6, 0],
     top: [0, -2.1, 1.0],
-    lighthouse: [-200, -300, 20]
+    lighthouse: [-200, -300, 20],
+    // the sea ten metres below, and a lantern on the balustrade beside her
+    sea: [0, -60, -10],
+    lantern: [0.7, -2.0, 1.25],
+    // The balustrade view's pictures (320 x 180), from the top: sky down to row `far`, the far shore to `sea`, the
+    // sea to `near` (the horizon is at row 53), the terrace itself below. The lantern lights what is left of
+    // column `lit` (it stands at the picture's left; she is in the middle)
+    rows: { far: 40, sea: 60, near: 120 },
+    lit: 80,
+    // a pot standing on the bench's table (a stand-in that is a box in a box: its outside and its inside), and a
+    // bare spot of the table beside it
+    pot: [0.8, 0.36, 0.87],
+    bare: [0.8, -0.42, 0.75],
+    // the light where her cup rests, measured by day (as shown): green from above, red from every side
+    cupLight: { up: [0.05, 0.5, 0.05], side: [0.3, 0.05, 0.05] }
 };
 
 /**
  * The test study made a roof terrace (into the same folder): a balustrade marked, a second camera on it, a
  * lighthouse to point at, its lightings by the light of day (the night one with the town's lights, three
- * pictures added to it). Returns the .study.json path.
+ * pictures added to it), the sea marked and a picture of what is where in the view, and a lantern with the
+ * picture of what it lights. Its stand-ins take her shadow on the face the camera sees only (a pot on the table is a
+ * box in a box), the light where her cup rests was measured by day, and the balustrade's camera is focused on her
+ * (the table behind is out of focus there), the one by the table on the table. Returns the .study.json path.
  */
 export function makeTestDeck(dir) {
     const study = JSON.parse(readFileSync(makeTestStudy(dir), "utf8"));
     study.views[0].plates = study.views[0].plates.filter((p) => p.variant !== "下雨");
-    const { rail, top, lighthouse } = TEST_DECK;
+    const { rail, top, lighthouse, sea, lantern, rows, lit, pot, cupLight } = TEST_DECK;
     const plate = (name, at) => writeFileSync(join(dir, "plates", name), png(320, 180, at));
-    const shade = (base) => (x, y) => base.map((c) => Math.round(c * (0.5 + y / 180)));
+    const shade = (base) => (x, y) => base.map((c) => Math.min(255, Math.round(c * (0.5 + y / 180))));
+    const water = (y) => y >= rows.sea && y < rows.near;
     plate("书桌旁-白天.png", shade([140, 150, 170]));
-    plate("栏杆边-白天.png", shade([120, 160, 200]));
-    plate("栏杆边-夜里.png", shade([20, 25, 45]));
-    // the town's lights: warm dots, a different few in each group
+    // by day the sea has ripples (short dashes, lighter than the water)
+    const day = shade([120, 160, 200]);
+    plate("栏杆边-白天.png", (x, y) => day(x, y).map((c) => (water(y) && ((x >> 2) * 5 + y * 3) % 7 === 0 ? Math.min(255, c + 45) : c)));
+    // by night a few stars, and streaks of light lying on the water
+    const night = shade([20, 25, 45]);
+    plate("栏杆边-夜里.png", (x, y) => (y < rows.far && (x * 13 + y * 29) % 211 === 0 ? [230, 230, 255] : water(y) && x % 37 < 2 ? [200, 160, 90] : night(x, y)));
+    // the town's lights: warm dots, a different few in each group (the lower ones lie on the water)
     for (const k of [1, 2, 3]) plate(`栏杆边-夜里-lights${k}.png`, (x, y) => ((x * 7 + y * 3 + k * 11) % 53 === 0 && y < 90 ? [255, 200, 120] : [0, 0, 0]));
+    // what is where: the sky green, the far shore blue, the sea red (and blue: it is far too), the terrace black
+    plate("栏杆边-mask.png", (x, y) => (y < rows.far ? [0, 255, 0] : y < rows.sea ? [0, 0, 255] : y < rows.near ? [255, 0, 255] : [0, 0, 0]));
+    // how much of the night's light is the lantern's: all of it at the left, none elsewhere
+    plate("栏杆边-夜里-share.png", (x) => (x < lit ? [255, 255, 255] : [0, 0, 0]));
     writeFileSync(
         join(dir, "proxies.glb"),
         glb([
             { name: "OCC_desk_top", boxes: [[[0.3, -0.6, 0.73], [0.9, 0.6, 0.75]]] },
             { name: "OCC_chair_seat", boxes: [[[-0.2, -0.2, 0.42], [0.2, 0.2, 0.46]]] },
+            { name: "dress_pot", boxes: [[[pot[0] - 0.06, pot[1] - 0.06, 0.75], [pot[0] + 0.06, pot[1] + 0.06, pot[2]]], [[pot[0] - 0.04, pot[1] - 0.04, 0.77], [pot[0] + 0.04, pot[1] + 0.04, pot[2] - 0.02]]] },
             { name: "rail", boxes: [[[-1.5, top[1] - 0.16, 0], [1.5, top[1] + 0.16, top[2]]]] },
             { name: "floor", boxes: [[[-3, -3, -0.02], [3, 3, 0]]] }
         ])
     );
     study.name = "测试观景台";
     study.kind = "deck";
+    study.proxyShadow = "nearest";
+    const cup = TEST_STUDY.cup;
+    study.propLight = [
+        { name: "杯子", at: [cup[0], cup[1], cup[2] + 0.045], size: 0.03, lights: { 白天: { key: null, all: [cupLight.side, cupLight.side, cupLight.side, cupLight.side, cupLight.up, cupLight.side] } } }
+    ];
     study.variants = [
         { id: "夜里", name: "夜里", hours: [19, 5], ambient: [0.02, 0.02, 0.04], sounds: { rain: 0.3 }, phase: "night" },
         { id: "白天", name: "白天", hours: [5, 19], ambient: [0.3, 0.3, 0.32], sounds: {}, phase: "day" }
     ];
     study.views[0].plates.push({ variant: "白天", file: "plates/书桌旁-白天.png" });
+    // (the camera by the table is focused on the table here: her cup is sharp in its picture)
+    study.views[0].camera.focus = 1.96;
     study.views.push({
         id: "栏杆边",
         name: "栏杆边",
-        camera: { matrix: lookAt([1.6, -0.2, 1.4], [0, -1.7, 1.1]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+        // (focused on her at the balustrade, its lens wide open: the table is out of focus from here)
+        camera: { matrix: lookAt([1.6, -0.2, 1.4], [0, -1.7, 1.1]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO", focus: 2.15, fstop: 1.4 },
         width: 320,
         height: 180,
         plates: [
-            { variant: "夜里", file: "plates/栏杆边-夜里.png", lights: [1, 2, 3].map((k) => `plates/栏杆边-夜里-lights${k}.png`) },
+            { variant: "夜里", file: "plates/栏杆边-夜里.png", share: "plates/栏杆边-夜里-share.png", shareLight: "灯笼", lights: [1, 2, 3].map((k) => `plates/栏杆边-夜里-lights${k}.png`) },
             { variant: "白天", file: "plates/栏杆边-白天.png" }
-        ]
+        ],
+        mask: "plates/栏杆边-mask.png"
     });
+    study.lights.push({ name: "灯笼", type: "POINT", variant: "夜里", matrix: trs(lantern), color: [1, 0.62, 0.3], energy: 25, radius: 0.03 });
     study.anchors["栏杆"] = { matrix: trs(rail) };
     study.anchors["扶手"] = { matrix: trs(top) };
     study.anchors["景_灯塔"] = { matrix: trs(lighthouse) };
+    study.anchors["景_海"] = { matrix: trs(sea) };
     const path = join(dir, "测试观景台.study.json");
     writeFileSync(path, JSON.stringify(study, null, 1));
     return path;

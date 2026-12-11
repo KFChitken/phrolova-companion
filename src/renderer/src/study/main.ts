@@ -2,6 +2,7 @@
 // her own things — writing, reading, tea, looking out of the window — and studying with you: focus time with a
 // timer, quiet while you work, a break after it. Talking, her voice and listening work as in the walk-around home.
 // The same page is the corner window (mini): while you study on another desktop, just her at her desk, quietly.
+import type { Light } from "@babylonjs/core/Lights/light";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Viewport } from "@babylonjs/core/Maths/math.viewport";
@@ -37,6 +38,7 @@ import {
     isStandingSpot,
     isWashActivity,
     lengthText,
+    lightsFor as lampsFor,
     pickActivity,
     type RoomActivity,
     roomModel,
@@ -57,10 +59,13 @@ import {
     variantFor,
     viewFor,
     herExposure,
+    thingLeftOut,
+    thingLight,
     herLevel,
     lookTuning,
     probeOf
 } from "../../../shared/study";
+import { isFlame } from "../../../shared/living";
 import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
 import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
@@ -84,7 +89,7 @@ import { attachShoes } from "./shoes";
 import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
 import { attachProps, centreOf, findProps, makePen, prepareProp, type Prop, showFlowers, vaseLip } from "./props";
 import { type HerLook, setupHerLook } from "./look";
-import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
+import { createBackdrop, herCapsules, MAX_CAPSULES, MAX_SLABS, MAX_THINGS, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
 import { addRestingFurniture } from "./furniture";
 import { isMirror, setupMirrors } from "./mirror";
 import { createSoundscape } from "./sounds";
@@ -249,11 +254,11 @@ async function boot(): Promise<void> {
         const s = variantFor(scene.variants, new Date().getHours(), false, true);
         return s?.steam ? (v.plates.find((p) => p.variant === s.id)?.file ?? null) : null;
     };
-    const backdrop = createBackdrop(stage.scene, state.dir);
+    // out of doors: the sea moving in the room's own pictures, the town's lights coming on, the lighthouse, gulls, rain
+    const fx = outdoors ? createDeckFx(stage.scene, state.dir, scene) : null;
+    const backdrop = createBackdrop(stage.scene, state.dir, fx ? (name, file) => fx.plateLayer(name, file) : undefined);
     const steamLayer = washroom && scene.variants.some((v) => v.steam) ? createSteamLayer(stage.scene, state.dir) : null;
-    // out of doors: the town's lights coming on, the lighthouse, gulls, rain
     const sights = sightsOf(scene);
-    const fx = outdoors ? createDeckFx(stage.scene, state.dir, sights.find((x) => x.name === "灯塔")?.pos ?? null) : null;
     // the stand-ins read the room's share map at the picture's place, so they follow its fit too (once they exist)
     let fitTo: ((scale: [number, number], offset: [number, number]) => void) | null = null;
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
@@ -297,7 +302,7 @@ async function boot(): Promise<void> {
     // frosted glass: the blur of her behind it is drawn on it
     const mirrorMeshes = proxyMeshes.filter(isMirror);
     const frostedMeshes = proxyMeshes.filter((m) => isFrosted(m) && !isMirror(m));
-    const proxies = setupProxies(stage.scene, proxyMeshes.filter((m) => !isMirror(m) && !isFrosted(m)), prefs.shadow);
+    const proxies = setupProxies(stage.scene, proxyMeshes.filter((m) => !isMirror(m) && !isFrosted(m)), prefs.shadow, scene.proxyShadow === "nearest");
     fitTo = (scale, offset) => proxies.setFit(scale, offset);
     fitTo(lastFit.scale, lastFit.offset);
 
@@ -308,7 +313,7 @@ async function boot(): Promise<void> {
         try {
             const obj = await loadObject(stage.scene, join(scene.props), "study-props");
             const found = findProps(obj.root);
-            for (const [name, meshes] of found) propList.push(prepareProp(name, meshes));
+            for (const [name, f] of found) propList.push(prepareProp(name, f.meshes, false, f.node));
             for (const m of obj.meshes) m.renderingGroupId = 1;
             flowers = showFlowers(obj.root, new Date());
         } catch (err) {
@@ -632,10 +637,24 @@ async function boot(): Promise<void> {
         if (stage.hemi.excludedMeshes.length !== unlit.length) stage.hemi.excludedMeshes = unlit;
         proxies.setStrength(prefs.shadow);
         proxies.setLamp(lights.lamp);
-        // the room's own share map, when it was made for the lamp she is lit by
+        // her things lying on the desk: lit by the room where it measured the light there (a roof terrace), not by her lamps
+        let thingLamp: string | null = null;
+        for (const p of props.props.values()) {
+            const measured = scene.propLight.find((e) => e.name === p.node);
+            if (!measured) continue;
+            const light = thingLight(measured, variant?.id ?? null, scene.lights);
+            props.setRoomLight(p.name, light);
+            thingLamp ??= light?.lamp?.name ?? null;
+        }
+        // the room's own share map, when it was made for the lamp she is lit by (or the one her things are)
         const plate = view.plates.find((p) => p.variant === variant?.id);
-        proxies.setShareMap(plate?.share && plate.shareLight === lights.key ? toLocalUrl(join(plate.share)) : null);
+        const forHer = !!plate?.share && plate.shareLight === lights.key;
+        const forThings = !!plate?.share && thingLamp !== null && plate.shareLight === thingLamp;
+        proxies.setShareMap(plate?.share && (forHer || forThings) ? toLocalUrl(join(plate.share)) : null, forHer);
+        thingShare = forThings ? "map" : thingLamp !== null && lights.lamp && thingLamp === lights.key ? "hers" : null;
     };
+    /** Where the share of the light of her things' lamp is known from (their shadow on the desk is as dark as that) */
+    let thingShare: "map" | "hers" | null = null;
     // where she is on the screen, each frame: the room's picture round her lights her from there
     const lookHead = stage.model!.runtimeBones.find((b) => b.name === "頭" || b.name === "头") ?? null;
     const screen = new Viewport(0, 0, 1, 1);
@@ -1913,6 +1932,18 @@ async function boot(): Promise<void> {
     const capsuleData = new Float32Array(MAX_CAPSULES * 8);
     // (behind the shower's glass: none)
     stage.scene.onBeforeRenderObservable.add(() => proxies.setCapsules(capsuleData, spot === "shower" ? 0 : capsules.update(capsuleData)));
+    // her things lying on the desk in the room's light keep its lamp's light off the desk too; where that room's picture
+    // is out of focus they are not drawn at all (sharp, they would stand out of it)
+    const thingData = new Float32Array(MAX_THINGS * 8);
+    const slabData = new Float32Array(MAX_SLABS * 8);
+    const lampSize = (name: string): number => (scene.lights.find((l) => l.name === name)?.radius ?? 0.05) * U;
+    const ahead = new Vector3();
+    stage.scene.onBeforeRenderObservable.add(() => {
+        camera.getDirectionToRef(Axis.Z, ahead);
+        for (const p of props.props.values()) props.setBlurred(p.name, thingLeftOut(scene, p.node, view.camera, Vector3.Dot(p.pivot.subtract(camera.position), ahead) / U));
+        const t = props.shadows(thingData, slabData);
+        proxies.setThings(thingData, t.capsules, slabData, t.slabs, t.lamp ? { at: new Vector3(...t.lamp.at), sun: t.lamp.sun, size: lampSize(t.lamp.name) } : null, thingShare);
+    });
     // ---------- a washroom's water, steam and glass ----------
     /** How hard the shower runs (0..1): heard, never drawn; how wet its glass is (a few drops on it) */
     let flow = 0;
@@ -1955,6 +1986,9 @@ async function boot(): Promise<void> {
     const wind = deck ? createWind(stage) : null;
     let townLevels: [number, number, number] = [0, 0, 0];
     let townAt = -Infinity;
+    /** Her lights that are a flame's (a lantern's), each with its steady strength: they waver as the picture's does */
+    let flames: { light: Light; steady: number; n: number }[] = [];
+    let flamesOf: Light[] | null = null;
     const deckFrame = (dt: number): void => {
         if (!fx) return;
         const now = performance.now();
@@ -1967,7 +2001,27 @@ async function boot(): Promise<void> {
         const day = sun.phase === "day" || sun.phase === "dawn" ? 1 : sun.phase === "golden" ? 0.6 : 0;
         const speed = (weather?.wind ?? SEA_BREEZE.wind) + rain * 2;
         wind?.update(dt, SEA_BREEZE.windFrom, speed);
-        fx.update(dt, { view, lights: townLevels, gulls: day * (1 - rain), rain, wind: wind?.push ?? 0 });
+        fx.update(dt, { view, lights: townLevels, gulls: day * (1 - rain), rain, wind: wind?.push ?? 0, phase: sun.phase, elevation: sun.elevation, windSpeed: speed });
+        // the lanterns' light on her (her lights are made anew whenever the light changes: `study-<i>` is the i-th
+        // lamp of this lighting). The one the picture has its share of first: the two waver as one
+        if (lights.lights !== flamesOf) {
+            flamesOf = lights.lights;
+            const lamps = lampsFor(scene.lights, variant?.id ?? null);
+            const shared = view.plates.find((p) => p.variant === variant?.id)?.shareLight ?? null;
+            let n = 0;
+            flames = [];
+            const which = new Map<string, number>();
+            for (const light of flamesOf) {
+                const lamp = lamps[Number(light.name.slice("study-".length))];
+                if (!lamp || !isFlame(lamp.name)) continue;
+                flames.push({ light, steady: light.intensity, n: lamp.name === shared ? 0 : ++n });
+                which.set(lamp.name, flames[flames.length - 1]!.n);
+            }
+            // her things lying by a lantern waver with it too (the same flame as its light on her)
+            const deckFx = fx;
+            props.flame = (name) => (isFlame(name) ? deckFx.flame(which.get(name) ?? (name === shared ? 0 : 1)) : 0);
+        }
+        for (const f of flames) f.light.intensity = f.steady * (1 + fx.flame(f.n));
     };
     let frozen = false;
     const frame = (dt: number): void => {
@@ -2090,6 +2144,7 @@ async function boot(): Promise<void> {
             scene,
             poser,
             props,
+            proxies,
             backdrop,
             lights,
             film,

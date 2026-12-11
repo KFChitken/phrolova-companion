@@ -60,6 +60,9 @@ export interface StudyCamera {
     sensorWidth: number;
     sensorHeight: number;
     sensorFit: SensorFit;
+    /** With depth of field: how far it is focused (metres along its view) and its f-stop; without: everything sharp */
+    focus?: number;
+    fstop?: number;
 }
 
 export interface StudyPlate {
@@ -177,12 +180,42 @@ export interface StudyScene {
     anchors: Record<string, StudyAnchor>;
     /** Stand-ins for the furniture (glTF, relative): hide her behind them, catch her shadow */
     proxies: string | null;
+    /**
+     * Which stand-in faces her shadow darkens. "stacked": every one it falls on, the hidden ones too when they are
+     * drawn first (a box's top is as dark as two, boxes one on another go black). "nearest": only the face the
+     * camera sees, as dark as a box's top has been: for rooms whose stand-ins are more than plain boxes side by side
+     * (copies of what stands on a table, a table top on its frame)
+     */
+    proxyShadow: "stacked" | "nearest";
     /** Things she picks up or touches, drawn live (glTF, relative): 笔, 书, 杯子 … */
     props: string | null;
+    /** The light where those things rest, measured in the room (none: they are lit as she is) */
+    propLight: StudyPropLight[];
     /** Height of the floor (Blender z, metres) */
     floor: number;
     /** What the room sounds like, and the sounds of what she does; null = a quiet room */
     sounds: StudySounds | null;
+}
+
+/**
+ * The light where one of her things rests, measured when the room was rendered (study_export.py, thing_light): how
+ * a small matt white cube there (it reflects 80 %) looks on each of its sides, as shown (linear, 0..1)
+ */
+export interface StudyPropLight {
+    /** The thing's name in the room (its object in Blender, its node in the props file) */
+    name: string;
+    /** The middle of the thing where it rests (Blender space) */
+    at: V3;
+    /** By lighting (a variant id) */
+    lights: Record<string, StudyPropLighting>;
+}
+
+export interface StudyPropLighting {
+    /** The lamp that lights that spot most (null: none reaches it) */
+    key: string | null;
+    /** The cube's sides +x, -x, +y, -y, +z, -z (Blender's axes) with all the light, and with that lamp off */
+    all: V3[];
+    rest: V3[] | null;
 }
 
 // ---------- sounds ----------
@@ -298,6 +331,11 @@ const num = (v: unknown, fallback: number, min = -Infinity, max = Infinity): num
 };
 const vec3 = (v: unknown, fallback: V3): V3 =>
     Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number" && Number.isFinite(x)) ? (v as V3) : fallback;
+/** Six colours (a cube's sides), each channel 0..1 */
+const sides6 = (v: unknown): V3[] | null =>
+    Array.isArray(v) && v.length === 6 && v.every((c) => Array.isArray(c) && c.length === 3 && c.every((x) => typeof x === "number" && Number.isFinite(x)))
+        ? (v as number[][]).map((c) => c.map((x) => Math.min(1, Math.max(0, x))) as V3)
+        : null;
 const mat = (v: unknown): M4 | null => (Array.isArray(v) && v.length === 16 && v.every((x) => typeof x === "number" && Number.isFinite(x)) ? [...(v as number[])] : null);
 /** A file inside the scene's folder: relative, no going up out of it */
 const relFile = (v: unknown): string | null => {
@@ -372,7 +410,8 @@ export function parseStudy(raw: unknown): StudyParse {
                     lens: num(c["lens"], 50, 1, 5000),
                     sensorWidth: num(c["sensorWidth"], 36, 1, 500),
                     sensorHeight: num(c["sensorHeight"], 24, 1, 500),
-                    sensorFit: fit === "HORIZONTAL" || fit === "VERTICAL" ? fit : "AUTO"
+                    sensorFit: fit === "HORIZONTAL" || fit === "VERTICAL" ? fit : "AUTO",
+                    ...(typeof c["focus"] === "number" && typeof c["fstop"] === "number" && c["focus"] > 0 && c["fstop"] > 0 ? { focus: c["focus"], fstop: c["fstop"] } : {})
                 },
                 width: Math.round(num(v["width"], 1920, 16, 16384)),
                 height: Math.round(num(v["height"], 1080, 16, 16384)),
@@ -408,6 +447,27 @@ export function parseStudy(raw: unknown): StudyParse {
                 spotBlend: num(l["spotBlend"], 0.15, 0, 1),
                 radius: num(l["radius"], 0.1, 0)
             });
+        }
+    }
+
+    const propLight: StudyPropLight[] = [];
+    if (Array.isArray(raw["propLight"])) {
+        for (const t of raw["propLight"]) {
+            if (!isObj(t) || !isObj(t["lights"])) continue;
+            const name = str(t["name"]);
+            const at = vec3(t["at"], [NaN, NaN, NaN]);
+            if (!name || Number.isNaN(at[0]) || propLight.some((x) => x.name === name)) continue;
+            const by: Record<string, StudyPropLighting> = {};
+            for (const [id, m] of Object.entries(t["lights"])) {
+                const all = isObj(m) ? sides6(m["all"]) : null;
+                if (!isObj(m) || !all || !variants.some((x) => x.id === id)) continue;
+                // the lamp it was measured without has to be one of the room's (else: all its light as measured, no lamp)
+                const rest = sides6(m["rest"]);
+                const named = rest ? str(m["key"]) : null;
+                const key = named && lights.some((l) => l.name === named) ? named : null;
+                by[id] = { key, all, rest: key ? rest : null };
+            }
+            if (Object.keys(by).length) propLight.push({ name, at: [at[0], at[1], at[2]], lights: by });
         }
     }
 
@@ -447,7 +507,9 @@ export function parseStudy(raw: unknown): StudyParse {
             lights,
             anchors,
             proxies: relFile(raw["proxies"]),
+            proxyShadow: raw["proxyShadow"] === "nearest" ? "nearest" : "stacked",
             props: relFile(raw["props"]),
+            propLight,
             floor: num(raw["floor"], 0),
             sounds: parseSounds(raw["sounds"], warnings)
         },
@@ -805,6 +867,117 @@ export function keyLight(lights: StudyLight[], at: V3): StudyLight | null {
         }
     }
     return best;
+}
+
+// ---------- the light where her things rest ----------
+
+/**
+ * What a screen shows (0..1) to a measure that light adds up in, and back. The room's pictures squeeze bright
+ * things toward white (a table three times nearer its lantern is not shown three times as bright): the light of
+ * her things is worked out in this measure and squeezed the same way.
+ */
+export const shownToLight = (v: number): number => {
+    const c = Math.min(0.98, Math.max(0, v));
+    return c / (1 - c);
+};
+export const lightToShown = (v: number): number => (v <= 0 ? 0 : v / (1 + v));
+
+/** How much of the light the measuring cube reflects (study_export.py) */
+export const THING_WHITE = 0.8;
+
+/** The light on one of her things where it rests, for the app to draw it by (app space; `shownToLight`'s measure) */
+export interface ThingLight {
+    /** Where it was measured */
+    at: V3;
+    /** What a white side gets from each way that is not straight from the key lamp: +x, -x, +y, -y, +z, -z */
+    sides: [V3, V3, V3, V3, V3, V3];
+    /** What a white side square to the key lamp gets straight from it, where it was measured */
+    key: V3;
+    /** The key lamp: where it is, or for a sun the way to it; null: none */
+    lamp: { name: string; sun: boolean; at: V3 } | null;
+}
+
+const CUBE_SIDES: V3[] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+
+/**
+ * The light on one of her things in a lighting, from what was measured where it rests: the key lamp's own part of
+ * each side (what goes when the lamp is off) is split into what comes straight from it (as much as every side
+ * facing it has: that part turns with the thing's faces, falls off with the distance and wavers with a flame) and
+ * the rest, which stays with the side it was measured on, like the light of the other lamps and the sky.
+ * null: nothing was measured for this thing in this lighting.
+ */
+export function thingLight(entry: StudyPropLight, variant: string | null, lights: StudyLight[]): ThingLight | null {
+    const m = variant === null ? undefined : entry.lights[variant];
+    if (!m) return null;
+    const all = m.all.map((c) => c.map(shownToLight) as V3);
+    const def = m.key && m.rest ? (lights.find((l) => l.name === m.key) ?? null) : null;
+    const key: V3 = [0, 0, 0];
+    let sides = all;
+    let lamp: ThingLight["lamp"] = null;
+    if (def && m.rest) {
+        const rest = m.rest.map((c) => c.map(shownToLight) as V3);
+        const { pos, dir } = lightPose(def);
+        const sun = def.type === "SUN";
+        const to: V3 = sun ? [-dir[0], -dir[1], -dir[2]] : norm(sub(pos, entry.at));
+        const cos = CUBE_SIDES.map((n) => Math.max(0, dot(n, to)));
+        for (let c = 0; c < 3; c++) {
+            let least = Infinity;
+            for (let i = 0; i < 6; i++) if (cos[i]! >= 0.3) least = Math.min(least, Math.max(0, all[i]![c]! - rest[i]![c]!) / cos[i]!);
+            key[c] = Number.isFinite(least) ? least : 0;
+        }
+        sides = all.map((a, i) => a.map((x, c) => Math.max(0, x - key[c]! * cos[i]!)) as V3);
+        lamp = { name: def.name, sun, at: sun ? blenderDir(to) : blenderPoint(pos) };
+    }
+    // Blender's +x -x +y -y +z -z are the app's -x +x -z +z +y -y
+    const o = [1, 0, 4, 5, 3, 2].map((i) => sides[i]!) as ThingLight["sides"];
+    return { at: blenderPoint(entry.at), sides: o, key, lamp };
+}
+
+/**
+ * What a matt side of a thing shows (linear 0..1): facing `normal` at `at` (app space), reflecting `albedo` of the
+ * light, by a thing's light (the shader in props.ts does the same). `flame`: how much brighter the key lamp is now.
+ */
+export function thingShade(light: ThingLight, normal: V3, at: V3, albedo: number, flame = 0): V3 {
+    const n = norm(normal);
+    const out: V3 = [0, 0, 0];
+    let direct = 0;
+    if (light.lamp) {
+        const to = light.lamp.sun ? light.lamp.at : sub(light.lamp.at, at);
+        const here = dot(to, to);
+        const there = light.lamp.sun ? here : dot(sub(light.lamp.at, light.at), sub(light.lamp.at, light.at));
+        direct = Math.max(0, dot(n, norm(to))) * Math.min(THING_NEAR, there / Math.max(here, 1e-6)) * (1 + flame);
+    }
+    for (let c = 0; c < 3; c++) {
+        const side = n[0] * n[0] * light.sides[n[0] >= 0 ? 0 : 1][c]! + n[1] * n[1] * light.sides[n[1] >= 0 ? 2 : 3][c]! + n[2] * n[2] * light.sides[n[2] >= 0 ? 4 : 5][c]!;
+        out[c] = lightToShown(((side + light.key[c]! * direct) * albedo) / THING_WHITE);
+    }
+    return out;
+}
+
+/** The key lamp's light on a thing nearer to it than where it was measured grows no more than this many times */
+export const THING_NEAR = 9;
+
+/**
+ * How blurred a room's picture is `depth` metres in front of its camera: the width of the blur of a point there, as
+ * a share of the picture's width (0: the camera has no depth of field)
+ */
+export function blurAt(cam: StudyCamera, depth: number): number {
+    if (!cam.focus || !cam.fstop || depth <= 0) return 0;
+    const f = cam.lens / 1000;
+    const s = Math.max(cam.focus, f * 1.5);
+    return (f * f * Math.abs(depth - s)) / (cam.fstop * depth * (s - f)) / (cam.sensorWidth / 1000);
+}
+
+/** Her things are not drawn lying where the picture is blurred more than this (a share of its width): sharp, they would stand out */
+export const THING_BLUR = 0.004;
+
+/**
+ * Whether one of her things (by its name in the room's props) lying `depth` metres in front of a camera is left out
+ * of the picture: where the picture is too blurred for it, and only in a room that measured the light where it rests
+ * (that room seats it in its picture). Every other room draws her things wherever they lie, as it always has.
+ */
+export function thingLeftOut(scene: Pick<StudyScene, "propLight">, node: string, cam: StudyCamera, depth: number): boolean {
+    return scene.propLight.some((e) => e.name === node) && blurAt(cam, depth) > THING_BLUR;
 }
 
 // ---------- her light, matched to the room's ----------
