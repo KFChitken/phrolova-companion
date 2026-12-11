@@ -517,11 +517,23 @@ const api = {
         /** The mouse is busy behind her */
         aside: (): void => ipcRenderer.send("walk:aside"),
         /** You clicked her or opened the input bar: she stops where she is */
-        halt: (): void => ipcRenderer.send("walk:halt")
+        halt: (): void => ipcRenderer.send("walk:halt"),
+        /** She came over to find you and is there now: a look at you */
+        onPeek: (cb: () => void): void => {
+            ipcRenderer.on("walk:peek", () => cb());
+        },
+        /** You touched her, carried her or poked her: she counts as noticed */
+        attended: (): void => ipcRenderer.send("walk:attended"),
+        /** Her reply said 〔走过来〕 or 〔走开〕 */
+        ask: (what: "走过来" | "走开"): void => ipcRenderer.send("walk:ask", what),
+        /** Poked until she turns her back: a step or two away first (false: she stays where she is) */
+        stepAway: (): Promise<boolean> => ipcRenderer.invoke("walk:step-away") as Promise<boolean>,
+        /** She turned round again: back to where she stood */
+        stepBack: (): void => ipcRenderer.send("walk:step-back")
     },
     /** `quiet`: she went home, so she fades out without a goodbye line */
-    onHide: (cb: (opts: { quiet: boolean }) => void): void => {
-        ipcRenderer.on("pet:hide", (_e, opts?: { quiet?: boolean }) => cb({ quiet: !!opts?.quiet }));
+    onHide: (cb: (opts: { quiet: boolean; away: boolean }) => void): void => {
+        ipcRenderer.on("pet:hide", (_e, opts?: { quiet?: boolean; away?: boolean }) => cb({ quiet: !!opts?.quiet, away: !!opts?.away }));
     },
     /** She is shown again after `awayMs` hidden */
     onShow: (cb: (info: { awayMs: number }) => void): void => {

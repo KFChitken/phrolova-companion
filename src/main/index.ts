@@ -383,6 +383,8 @@ function called(e: CalledEvent): void {
     const target = home?.isPresent() ? home.window() : pet;
     if (!target || target.isDestroyed()) return;
     target.webContents.send("voice:called", e);
+    // on the desktop she turns and comes a little closer
+    if (e.kind === "hearing" && target === pet) walker?.called();
 }
 
 function listen(): void {
@@ -1149,16 +1151,18 @@ function bringPetBack(): void {
 /** When she was hidden (for how long she was away, when she comes back) */
 let hiddenAt = 0;
 
-function hidePet(quiet = false): void {
+/** `how.away`: she walked off the screen herself (no goodbye either, but she is not at home) */
+function hidePet(quiet = false, how: { away?: boolean } = {}): void {
+    const away = !!how.away;
     if (!pet || hidden) return;
     hidden = true;
     hiddenAt = Date.now();
     stopFall();
     updateWatcher();
     pet.setIgnoreMouseEvents(true, { forward: true });
-    pet.webContents.send("pet:hide", { quiet });
+    pet.webContents.send("pet:hide", { quiet: quiet || away, away });
     // the pet says goodbye and fades out, then answers "pet:hidden-ready"; put it away anyway if it does not
-    hideTimer = setTimeout(tuckPetAway, quiet ? 1000 : 2500);
+    hideTimer = setTimeout(tuckPetAway, quiet || away ? 1000 : 2500);
 }
 
 function showPet(): void {
@@ -1181,6 +1185,8 @@ function showPet(): void {
     pet.webContents.send("pet:show", { awayMs: hiddenAt ? Date.now() - hiddenAt : 0 });
     // the window she stood on may have moved or closed meanwhile
     void settle();
+    // she had walked off the screen: back to her spot
+    walker?.shown();
 }
 
 function togglePet(): void {
@@ -1804,7 +1810,7 @@ function turnTo(degrees: number): void {
 /** The right-click menu; the menu bar icon gets the same items with show / hide on top */
 function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
     const hideItem: Electron.MenuItemConstructorOptions = {
-        label: forTray && (hidden || !pet) ? "显示弗洛洛" : "藏起来",
+        label: forTray && (hidden || !pet) ? (walker?.away ? "她走开了 · 叫她回来" : "显示弗洛洛") : "藏起来",
         accelerator: registeredShortcut ?? undefined,
         registerAccelerator: false,
         click: () => togglePet()
@@ -2116,10 +2122,21 @@ app.whenReady().then(() => {
         },
         preload: join(here, "../preload/index.cjs"),
         loadPage,
-        touches: () => presets?.contextLines() ?? [],
+        touches: () => [...(presets?.contextLines() ?? []), ...(walker?.contextLines() ?? [])],
+        aboutToSpeak: (reason) => walker?.aboutToSpeak(reason === "bedtime"),
         touchSummary: (upTo) => presets?.summarySince(upTo) ?? "",
-        presetSay: (what) => presets?.say(what) ?? null,
-        presetBack: (awayMs) => presets?.back(awayMs) ?? null
+        presetSay: (what) => {
+            const said = presets?.say(what) ?? null;
+            // her own words, unasked (sitting too long, bedtime): she comes over to say them, as when she speaks first
+            if (said !== null && (what.kind === "sit" || what.kind === "bedtime")) walker?.aboutToSpeak(what.kind === "bedtime");
+            return said;
+        },
+        presetBack: (awayMs) => {
+            // you are back: she comes over to greet you
+            const said = presets?.back(awayMs) ?? null;
+            if (said !== null) walker?.aboutToSpeak(false);
+            return said;
+        }
     });
     presets = setupPresets({
         getConfig: () => config,
@@ -2254,7 +2271,21 @@ app.whenReady().then(() => {
             const airborne = (2 * up) / gravityPx();
             startFall(dir * Math.max(200, (clear / airborne) * 1.2), -up, "hop");
         },
-        mood: () => chat?.life.mood() ?? null
+        mood: () => chat?.life.mood() ?? null,
+        chatBusy: () => chat?.talking() ?? false,
+        lastChatAt: () => chat?.lastHeardAt() ?? 0,
+        hideAway: () => {
+            hidePet(false, { away: true });
+            // quit meanwhile, she starts at her own spot next time, not half off the screen
+            setTimeout(() => {
+                if (hidden && walker?.away && config.walkSpot) {
+                    config.windowPos = { ...config.walkSpot };
+                    saveConfig();
+                }
+            }, 1000);
+        },
+        show: showPet,
+        logEvent: (text) => chat?.logEvent(text)
     });
     createPetWindow();
     createTray();
@@ -2339,6 +2370,20 @@ function exposeForTests(): void {
                 return true;
             },
             strollSoon: () => walker?.test.strollSoon(),
+            unattendedFor: (min: number) => walker?.test.unattendedFor(min),
+            visit: () => walker?.test.visit() ?? null,
+            expire: () => walker?.test.expire(),
+            clearVisit: () => walker?.test.clearVisit(),
+            mood: () => walker?.test.mood() ?? null,
+            peekTell: () => walker?.test.peekTell() ?? [],
+            /** She heard her name (as the wake word does, without the listening that follows) */
+            called: () => walker?.called(),
+            aboutToSpeak: (bedtime: boolean) => walker?.aboutToSpeak(bedtime),
+            away: () => walker?.away ?? false,
+            hidden: () => hidden,
+            hide: () => hidePet(),
+            show: () => showPet(),
+            tray: () => menuTemplate(true).map((i) => i.label ?? null),
             comeOver,
             perch: () => perch?.kind ?? null
         },

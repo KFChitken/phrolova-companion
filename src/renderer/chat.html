@@ -346,7 +346,7 @@
         <div class="section-title">说话</div>
         <div class="group">
           <div class="row">
-            <div class="label">她说的语言<span class="note">English：她换成英文配音 Rae Lim 的声音，回复、主动开口都说英文，你说中文也行；界面、记忆和日记还是中文。第一次选会先下载英文声音（约 330 MB），切换时语音服务重启约 20 秒，这期间她的话只出文字。点她时的预设台词英文版还在准备，这段时间点她只有表情和动作。<span id="voice-language-note"></span></span></div>
+            <div class="label">她说的语言<span class="note">English：她换成英文配音 Rae Lim 的声音，回复、主动开口都说英文，你说中文也行；界面、记忆和日记还是中文。第一次选会先下载英文声音（约 330 MB），切换时语音服务重启约 20 秒，这期间她的话只出文字。点她、你回来这些预设台词也换成英文版；英文录音还没录好的，先用她的英文声音现场念。<span id="voice-language-note"></span></span></div>
             <select class="field" id="voice-language"></select>
           </div>
           <div class="row">
@@ -471,7 +471,7 @@
             <button class="btn" id="presets-folder">打开文件夹</button>
           </div>
         </div>
-        <div class="footnote">录音只存在这台 Mac 的 voice/presets 文件夹里，不上传，也不进代码仓库。补的时候用她的语音服务一条条念、自己听一遍，你一碰电脑就停。哪句念得不好：她刚说完时右键她，点「刚才那句没念好」，之后就不再播它，下次补的时候重做。</div>
+        <div class="footnote">录音只存在这台 Mac 的 voice/presets 文件夹里（英文的在 voice/presets-en，她说英文时这里显示和补的是英文台词），不上传，也不进代码仓库。补的时候用她的语音服务一条条念、自己听一遍，你一碰电脑就停。哪句念得不好：她刚说完时右键她，点「刚才那句没念好」，之后就不再播它，下次补的时候重做。</div>
 
         <div class="section-title">花费</div>
         <div class="group">
@@ -742,8 +742,16 @@
             <div class="label">鼠标在她身后时让开<span class="note">鼠标停在她的窗口里、但不在她身上，2 秒后她往旁边让一个身位；鼠标走开一会儿，她再走回来。</span></div>
             <label class="switch"><input type="checkbox" id="walk-aside" /><span></span></label>
           </div>
+          <div class="row walk-detail">
+            <div class="label">多久没理她，她来找你<span class="note">你一直在用电脑（离开电脑的时间不算），这么久没跟她说话、没碰她，她走到鼠标旁边探头看你，不说话、不花钱。最多 2 小时一次；5 分钟没理她就走回去，下次聊天她会知道。她主动开口、听到你叫她名字时，也会先走近些。</span></div>
+            <select class="field" id="walk-seek"></select>
+          </div>
+          <div class="row walk-detail">
+            <div class="label">不高兴时走多远<span class="note" id="walk-mood-note"></span></div>
+            <select class="field" id="walk-mood"></select>
+          </div>
         </div>
-        <div class="footnote">「她自己的位置」是你上次把她放下的地方，走完她会走回去。右键她 →「走动」可以让她走到另一边、回自己的位置；菜单栏里还有「过来」。关掉「让她自己走动」后她不再自己走（催你睡觉时照旧滑到屏幕中间），你在菜单里叫她走，她照样走。</div>
+        <div class="footnote">「她自己的位置」是你上次把她放下的地方，走完她会走回去。右键她 →「走动」可以让她走到另一边、回自己的位置；菜单栏里还有「过来」。她走出屏幕时，菜单栏、⌃⌥P 随时叫得回来，叫不叫得回来不看她的心情。生不生气只看她自己写下的心情，程序不替她决定。关掉「让她自己走动」后她不再自己走（催你睡觉时照旧滑到屏幕中间），你在菜单里叫她走，她照样走。</div>
 
         <div class="section-title">上网逛逛</div>
         <div class="group">

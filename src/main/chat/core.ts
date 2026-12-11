@@ -162,6 +162,8 @@ export class ChatCore {
     /** Days of her web notes already put in a recent message's context */
     private recentSeen: string[] = [];
     private lastChatAt: Date | null = null;
+    /** When you last sent her a message (epoch ms; 0 = not since the app started) */
+    private lastHeardAt = 0;
     private lastPlaybackAt = -Infinity;
     private idleTimer: ReturnType<typeof setTimeout> | null = null;
     private consolidating: { done: Promise<void>; abort: AbortController } | null = null;
@@ -217,6 +219,7 @@ export class ChatCore {
         const context = this.contextFor(text, voice ? undefined : meta.userEmotion, source, null, shotLine, voice);
         this.pushUser(userContent(context, text || PICTURE_ONLY), extra.shot);
         this.lastChatAt = now;
+        this.lastHeardAt = Date.now();
         this.resetIdle();
         return this.startTurn(false, source);
     }
@@ -356,6 +359,11 @@ export class ChatCore {
 
     lastChat(): Date | null {
         return this.lastChatAt;
+    }
+
+    /** When you last sent her a message (epoch ms; 0 = not since the app started) */
+    lastHeard(): number {
+        return this.lastHeardAt;
     }
 
     /** Folds the conversation so far into memory (no-op when there is nothing new) */
