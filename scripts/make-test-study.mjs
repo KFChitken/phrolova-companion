@@ -331,6 +331,8 @@ export function makeTestBedroom(dir) {
     study.variants.push({ id: "熄灯", name: "熄灯", hours: null, when: "asleep", ambient: [0.01, 0.01, 0.02], sounds: { rain: 0.6 } });
     study.anchors["床"] = { matrix: trs(bed) };
     study.anchors["枕头"] = { matrix: trs(pillow) };
+    // what is in it (as study_export.py lists it): she is told of these and nothing else
+    study.things = ["床", "床头柜_左", "床头柜_右", "花瓶", "梳妆台", "衣柜", "杯子", "书", "床", "枕头", "座位", "书桌"];
     const path = join(dir, "测试卧室.study.json");
     writeFileSync(path, JSON.stringify(study, null, 1));
     return path;

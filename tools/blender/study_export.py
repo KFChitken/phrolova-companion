@@ -62,6 +62,9 @@
 #   Steam          a lighting with the custom property steam = 1 is the same hours with the room steamed up (the
 #                  shower running a while: fogged glass and mirror, haze); the app fades to it and back.
 #   Floor height   scene custom property floor (metres; default 0).
+#   What is in it  every object's name (without .001; not cameras, lights or stand-ins) goes into the .study.json as
+#                  "things": she is told only of what is really in the room (src/shared/roomAbout.ts). Re-export an
+#                  older room with --only json to add it (nothing is rendered again).
 #   Light of day   a lighting's custom properties phase = "dawn" / "day" / "golden" / "blue" / "night" (the app picks
 #                  it by where the sun really is, not by the clock) and weather = "rain" (picked when it rains there).
 #   Grey ball      by default where her chest is on the 座位; scene custom properties probe = the name of another of
@@ -501,6 +504,8 @@ def main():
             d["sounds"] = variant_sounds[v["id"]]
         return d
 
+    # what is in the room, by name: the app tells her only of what is really here (src/shared/roomAbout.ts)
+    things = sorted({re.sub(r"\.\d{3}$", "", o.name) for o in scene.objects if o.type not in ("CAMERA", "LIGHT") and o not in proxies})
     kind = scene.get("kind")
     data = {
         "version": VERSION,
@@ -516,6 +521,7 @@ def main():
         **({"propLight": [t for t in things if t["lights"]]} if has_props and any(t["lights"] for t in things) else {}),
         "floor": float(scene.get("floor", 0.0)),
         **({"sounds": kept_sounds} if kept_sounds else {}),
+        "things": things,
     }
     path = json_path
     with open(path, "w", encoding="utf-8") as f:

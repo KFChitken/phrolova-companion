@@ -41,6 +41,7 @@ import {
     type Weights
 } from "../../shared/presets";
 import type { ProactiveCue } from "../chat/prompt";
+import type { Doing } from "../../shared/doings";
 
 export const STEM = /^[0-9a-f]{12}$/;
 /** Follow-ups (a live word after a pre-made line) a day at most, unless the settings say otherwise */
@@ -544,6 +545,40 @@ function touchKind(what: Happening): string | null {
 function topFeel(w: Weights): Exclude<keyof Weights, typeof SILENT> {
     const top = (Object.entries(w) as [string, number][]).filter(([c, n]) => c !== SILENT && n > 0).sort((a, b) => b[1] - a[1])[0]?.[0];
     return (top ?? "平静") as Exclude<keyof Weights, typeof SILENT>;
+}
+
+const ROOM_WORDS: Record<string, string> = { study: "书房", bedroom: "卧室", deck: "观景台", washroom: "洗漱间" };
+const ARRIVE_WORDS: Record<string, string> = { bed: "对方进卧室时（你在床上）", shower: "对方进洗漱间时（你在淋浴）" };
+
+/**
+ * A pre-made line she said, for her little book of what she did (shared/doings.ts); null for a touch (the touches
+ * have lines of their own). A line the app had her say on her own is told already (see `noteSaid`)
+ */
+export function doingOf(what: Happening, text: string): Omit<Doing, "t"> | null {
+    if (touchKind(what) !== null || what.kind === "poke") return null;
+    const when = ((): string => {
+        switch (what.kind) {
+            case "arrive":
+                return !what.zone ? "对方来家里看你时" : (ARRIVE_WORDS[what.zone] ?? `对方来${ROOM_WORDS[what.zone] ?? "房间"}看你时`);
+            case "leave":
+                return what.zone ? `对方要离开${ROOM_WORDS[what.zone] ?? "房间"}时` : "对方要离开家时";
+            case "show":
+                return "对方把你叫出来时";
+            case "unreachable":
+                return "去不了对方指的地方时";
+            case "focus":
+                return what.event === "focus_start" ? "专注时间开始时" : what.event === "break_end" ? "休息结束时" : "专注时间结束时";
+            case "woken":
+                return "被叫醒时";
+            case "sight":
+                return `指着${what.name}给对方看时`;
+            case "drag":
+                return "被对方拎着时";
+            default:
+                return saidWhy(what) ? `${saidWhy(what)!.split("：")[0]}，` : "";
+        }
+    })();
+    return { text: `${when}说了「${text}」`, gist: "说了句话", ...(saidWhy(what) ? { told: true } : {}) };
 }
 
 /** What a line the app started was about, for the chat (null: nothing to tell) */

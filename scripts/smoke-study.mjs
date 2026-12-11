@@ -619,6 +619,16 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     await run_(4);
     st = await state();
     check(st.doing === "lie" && st.variant === "夜里" && st.eyes < 0.2, `you talk, she wakes: the lamp on, her eyes open (${st.doing}, ${st.variant}, eyes ${st.eyes?.toFixed(2)})`);
+    // what she was told with your message: what is in the room (only what its file lists), what she does here, and what she did by herself
+    const told = String((await hooks("return h.chat.requests()")).at(-1)?.messages.at(-1)?.content ?? "");
+    check(
+        told.includes("「测试卧室」的样子") && told.includes("彼岸花") && told.includes("梳妆台") && !told.includes("留声机") && told.includes("你在这里会自己做的事："),
+        `she knows what is in her bedroom (only what its file lists) and what she does there (${told.match(/「测试卧室」的样子[^\n]{0,60}/)?.[0]})`
+    );
+    check(
+        told.includes("你上次回话以后自己做过的事") && told.includes(`说了「${inBed?.reaction.text}」`) && /在卧室里：[^\n]*(躺着发呆|睡觉)/.test(told),
+        `and what she did by herself since: the line she said as you came in, lying in bed, sleeping (${told.match(/在卧室里：[^\n]*/)?.[0]})`
+    );
     // asleep again, a click wakes her: still lying there, and she says so
     await page.evaluate(() => window.__study.start("sleep", 900));
     await run_(4);
