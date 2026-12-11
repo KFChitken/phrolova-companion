@@ -291,10 +291,10 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await waitFor(async () => (await h("return h.walk.perch()")) === "ground" && !(await state()).falling, 5000);
         let played = await walksPlayed();
         check(played.length === 1 && played[0] === "walk", `her usual walk while nothing is up (${played.join(", ")})`);
-        await moodSays("〔不悦·心情=懒得理他，2，测试〕……哦。");
+        await moodSays("〔不悦·心情=懒得理他，1，测试〕……哦。");
         played = await walksPlayed();
         check(played.length === 1 && played[0] === "walk:fast", `put out, she walks quickly (${played.join(", ")})`);
-        await moodSays("〔开心·心情=有点得意，2，测试〕嘿嘿。");
+        await moodSays("〔开心·心情=有点得意，1，测试〕嘿嘿。");
         played = await walksPlayed();
         check(played.length === 1 && played[0] === "walk:happy", `pleased, she walks happily (${played.join(", ")})`);
         await moodSays("〔平静·心情=平常〕好吧。");
