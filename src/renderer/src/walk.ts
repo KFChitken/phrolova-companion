@@ -5,7 +5,7 @@
 // her (she steps aside) and when you click her or open the input bar (she stops).
 import type { ArmPose } from "../../shared/config";
 import { AsideWatch, isWalkStyle, WALK_PACE, WALK_SPEED, WALK_YAW } from "../../shared/walk";
-import type { PoseContext } from "./behavior";
+import type { FaceOverride, PoseContext } from "./behavior";
 import { createPoser, type PoseAmounts, type Poser } from "./home/poses";
 import type { IdleDirector } from "./idle";
 import type { Motion } from "./motion";
@@ -26,6 +26,8 @@ export interface Walker {
     roomFor(ms: number): void;
     /** Her window has (asked for) room for her skirt just now */
     readonly roomOn: boolean;
+    /** Her face while she walks happily, on top of her own (the behavior's face layer); null when it is all gone */
+    face(): FaceOverride | null;
 }
 
 export interface WalkerOptions {
@@ -51,6 +53,21 @@ const SETTLE_MS = 1500;
 /** How often to measure how far they swing out while she walks or turns (ms) */
 const REACH_EVERY_MS = 700;
 
+/**
+ * Her face walking in a happy mood: the 「笑」 face Breeze picked from the walking-up-to-you video (keep the same
+ * weights as shared/approach.ts HAPPY_FACE; her head stays as the walk has it). Each morph by the names models give
+ * it (hers has the corners of the mouth left and right apart)
+ */
+const HAPPY_WALK_FACE: { names: string[]; weight: number }[] = [
+    { names: ["にこり", "微笑", "smile"], weight: 0.65 },
+    { names: ["笑い目", "笑眼", "eye_smile"], weight: 0.35 },
+    { names: ["口角上げ左", "口角上げ", "嘴角上扬", "mouth_smile"], weight: 0.3 },
+    { names: ["口角上げ右"], weight: 0.3 },
+    { names: ["照れ", "頬染め", "脸红", "blush"], weight: 0.25 }
+];
+/** Her happy face comes as she sets off and goes as she turns back, over about this long (s) */
+const FACE_EASE_SEC = 0.6;
+
 export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
     const api = window.companion;
     let walking = false;
@@ -71,6 +88,13 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
     const amounts: PoseAmounts = { walk: 0, walkPhase: 0, sit: 0, piano: 0, time: 0, lie: 0, drop: 0 };
     const aside = new AsideWatch();
     const degreesNow = (): number => (-opts.motion.yaw * 180) / Math.PI;
+    // her happy face: walking in a happy mood (the walk main asked for, whether or not she has a happy walk of her own)
+    let happyWalk = false;
+    let faceT = 0;
+    let faceAt = 0;
+    let happyMorphs: { name: string; weight: number }[] | null = null;
+    const happyWeights = new Map<string, number>();
+    const happyFace: FaceOverride = { weights: happyWeights, holdBlink: false };
 
     // ---- room for her skirt: walking or turning round it swings out far past where it hangs when she stands, so her
     // window grows about her middle meanwhile (main/index.ts), as far as it swung last time, and learns how far ----
@@ -130,6 +154,7 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
         room(TURN_MS + TURN_BACK_MS + SETTLE_MS);
         askedWalk = asked;
         halting = false;
+        happyWalk = style === "happy";
         opts.motion.rotateTo(dir * WALK_YAW);
         const t0 = performance.now();
         void (opts.idle ? opts.idle.startWalk(isWalkStyle(style) ? style : "default") : Promise.resolve(null)).then((step) => {
@@ -179,6 +204,21 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
         },
         get turning(): boolean {
             return turning;
+        },
+        face(): FaceOverride | null {
+            const now = performance.now();
+            const dt = faceAt ? Math.min(0.1, (now - faceAt) / 1000) : 0;
+            faceAt = now;
+            const want = walking && happyWalk ? 1 : 0;
+            faceT = want > faceT ? Math.min(want, faceT + dt / FACE_EASE_SEC) : Math.max(want, faceT - dt / FACE_EASE_SEC);
+            if (faceT <= 0) return null;
+            happyMorphs ??= HAPPY_WALK_FACE.flatMap((m) => {
+                const name = m.names.find((n) => stage.morphNames.includes(n));
+                return name ? [{ name, weight: m.weight }] : [];
+            });
+            const k = faceT * faceT * (3 - 2 * faceT);
+            for (const m of happyMorphs) happyWeights.set(m.name, m.weight * k);
+            return happyFace;
         },
         poseLayer(ctx: PoseContext): void {
             // you opened the input bar, or (on a walk of her own) she started talking: she stops where she is
