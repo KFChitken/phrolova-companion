@@ -9,7 +9,9 @@
 # then:
 #   blender -b -P tools/blender/phrolova_study.py -- <assets> [<out folder>] [--quick]
 # It writes <out>/弗洛洛的书房.blend (paths to the assets kept relative, so the folder can move as a whole), with one
-# lighting per time of day (灯光_早晨 / 灯光_午后 / 灯光_傍晚 / 灯光_夜里) for study_export.py to render:
+# lighting per time of day (灯光_早晨 / 灯光_午后 / 灯光_傍晚 / 灯光_夜里, and a rainy-day twin of each daytime one:
+# 灯光_早晨下雨 …) and three views (书桌旁, 窗边: her face from the window end of her desk, 门口: the whole room from
+# the door) for study_export.py to render:
 #   blender -b <out>/弗洛洛的书房.blend -P tools/blender/study_export.py -- --samples 256
 # --quick makes the pictures small and fast (for trying a layout).
 # --haze adds a thin haze to the air in the daytime lightings (sunbeams; greys the room, slow).
@@ -261,7 +263,7 @@ def model(pid, name, loc, yaw=0.0, scale=1.0, coll_=None, only=None, floor=True)
     return root
 
 def snap(root, side, wall, gap=0.004):
-    """Moves a piece so its back just touches a wall: side "y+" (the back wall), "x-" (left) or "x+" (right)"""
+    """Moves a piece so its back just touches a wall: side "y+" (the back wall), "y-" (the front), "x-" (left) or "x+" (right)"""
     if not root:
         return root
     bpy.context.view_layer.update()
@@ -272,6 +274,8 @@ def snap(root, side, wall, gap=0.004):
         root.location.x += (wall + gap) - lo.x
     elif side == "x+":
         root.location.x += (wall - gap) - hi.x
+    elif side == "y-":
+        root.location.y += (wall + gap) - lo.y
     bpy.context.view_layer.update()
     return root
 
@@ -498,6 +502,8 @@ WAINSCOT = 0.95
 DESK_Z = 0.75
 HER = Vector((-0.30, 0.22, 0.0))
 WX, WW = (WIN_X0 + WIN_X1) / 2, WIN_X1 - WIN_X0
+# the door, in the front wall at the right: open into the room, a lamplit passage beyond
+DOOR_X0, DOOR_X1, DOOR_Z = 1.52, 2.40, 2.24
 room = coll("房间")
 
 def R(name, size, loc, mat, **kw):
@@ -513,7 +519,9 @@ R("wall_back_low", (WW, T, WIN_Z0), (WX, BACK_Y + T / 2, WIN_Z0 / 2), M["wall"])
 R("wall_back_top", (WW, T, CEIL - WIN_Z1), (WX, BACK_Y + T / 2, (CEIL + WIN_Z1) / 2), M["wall"])
 R("wall_left", (0.2, D + 0.4, CEIL), (LEFT_X - 0.1, (FRONT_Y + BACK_Y) / 2, CEIL / 2), M["wall"])
 R("wall_right", (0.2, D + 0.4, CEIL), (RIGHT_X + 0.1, (FRONT_Y + BACK_Y) / 2, CEIL / 2), M["wall"])
-R("wall_front", (W + 0.4, 0.2, CEIL), ((LEFT_X + RIGHT_X) / 2, FRONT_Y - 0.1, CEIL / 2), M["wall"])
+R("wall_front_l", (DOOR_X0 - LEFT_X + 0.2, 0.2, CEIL), ((LEFT_X - 0.2 + DOOR_X0) / 2, FRONT_Y - 0.1, CEIL / 2), M["wall"])
+R("wall_front_r", (RIGHT_X + 0.2 - DOOR_X1, 0.2, CEIL), ((DOOR_X1 + RIGHT_X + 0.2) / 2, FRONT_Y - 0.1, CEIL / 2), M["wall"])
+R("wall_front_top", (DOOR_X1 - DOOR_X0, 0.2, CEIL - DOOR_Z), ((DOOR_X0 + DOOR_X1) / 2, FRONT_Y - 0.1, (CEIL + DOOR_Z) / 2), M["wall"])
 
 # wainscot: dark panels to the dado rail, a skirting board, a picture rail, a cornice
 def along_walls(name, depth, z0, z1, mat, skip_window=True, bevel=0.0):
@@ -527,7 +535,11 @@ def along_walls(name, depth, z0, z1, mat, skip_window=True, bevel=0.0):
         parts.append(R(f"{name}_back", (W, depth, h), ((LEFT_X + RIGHT_X) / 2, BACK_Y - depth / 2, zc), mat, bevel=bevel))
     parts.append(R(f"{name}_left", (depth, D, h), (LEFT_X + depth / 2, (FRONT_Y + BACK_Y) / 2, zc), mat, bevel=bevel))
     parts.append(R(f"{name}_right", (depth, D, h), (RIGHT_X - depth / 2, (FRONT_Y + BACK_Y) / 2, zc), mat, bevel=bevel))
-    parts.append(R(f"{name}_front", (W, depth, h), ((LEFT_X + RIGHT_X) / 2, FRONT_Y + depth / 2, zc), mat, bevel=bevel))
+    if z0 < DOOR_Z:
+        parts.append(R(f"{name}_front_l", (DOOR_X0 - LEFT_X, depth, h), ((LEFT_X + DOOR_X0) / 2, FRONT_Y + depth / 2, zc), mat, bevel=bevel))
+        parts.append(R(f"{name}_front_r", (RIGHT_X - DOOR_X1, depth, h), ((DOOR_X1 + RIGHT_X) / 2, FRONT_Y + depth / 2, zc), mat, bevel=bevel))
+    else:
+        parts.append(R(f"{name}_front", (W, depth, h), ((LEFT_X + RIGHT_X) / 2, FRONT_Y + depth / 2, zc), mat, bevel=bevel))
     return parts
 
 along_walls("wainscot", 0.018, 0.0, WAINSCOT, M["panel"], skip_window=False)
@@ -606,6 +618,7 @@ curtain("curtain_r", WIN_X1 - 0.18, 0.40, 7, 0.8)
 cyl("curtain_pole", 0.016, (WIN_X1 + 0.32) - (LEFT_X + 0.03), ((LEFT_X + 0.03 + WIN_X1 + 0.32) / 2, BACK_Y - 0.13, ROD_Z), M["brass"], rot=(0, math.pi / 2, 0), verts=16, coll=room)
 sphere("finial_r", 0.03, (WIN_X1 + 0.34, BACK_Y - 0.13, ROD_Z), M["brass"], coll=room)
 
+
 # rain outside: thin streaks between the glass and the street (only on in the night's lighting)
 rain_m = principled("rain", (0.8, 0.85, 0.9), 0.1, transmission=1.0)
 rain_objs = []
@@ -643,6 +656,48 @@ def group(name, parts, coll_):
     for o in parts:
         o.parent = root
     return root
+
+# the door: a moulded casing round the opening, panelled reveals, a four-panel walnut door standing open against the
+# right wall, a brass knob; beyond it a short passage, its walls papered like the room, a lamp on its far wall
+DW = DOOR_X1 - DOOR_X0
+DXC = (DOOR_X0 + DOOR_X1) / 2
+for nm, size, loc in [
+    ("casing_l", (0.10, 0.035, DOOR_Z + 0.10), (DOOR_X0 - 0.05, FRONT_Y + 0.0175, (DOOR_Z + 0.10) / 2)),
+    ("casing_r", (0.10, 0.035, DOOR_Z + 0.10), (DOOR_X1 + 0.05, FRONT_Y + 0.0175, (DOOR_Z + 0.10) / 2)),
+    ("casing_t", (DW + 0.30, 0.05, 0.14), (DXC, FRONT_Y + 0.025, DOOR_Z + 0.10)),
+]:
+    R(nm, size, loc, M["trim"], bevel=0.008)
+for nm, size, loc in [
+    ("door_reveal_l", (0.02, 0.2, DOOR_Z), (DOOR_X0 + 0.01, FRONT_Y - 0.1, DOOR_Z / 2)),
+    ("door_reveal_r", (0.02, 0.2, DOOR_Z), (DOOR_X1 - 0.01, FRONT_Y - 0.1, DOOR_Z / 2)),
+    ("door_reveal_t", (DW, 0.2, 0.02), (DXC, FRONT_Y - 0.1, DOOR_Z - 0.01)),
+    ("threshold", (DW, 0.22, 0.012), (DXC, FRONT_Y - 0.1, 0.006)),
+]:
+    R(nm, size, loc, M["walnut_dark"])
+LEAF_W, LEAF_T = DW - 0.02, 0.045
+leaf = []
+leaf.append(box("door_leaf", (LEAF_W, LEAF_T, DOOR_Z - 0.02), (LEAF_W / 2, 0, (DOOR_Z - 0.02) / 2), M["walnut"], bevel=0.004))
+for k, (zc, hh) in enumerate([(0.52, 0.72), (1.55, 1.0)]):
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            leaf.append(box(f"door_panel{k}", (LEAF_W / 2 - 0.13, 0.012, hh), (LEAF_W / 2 + sx * (LEAF_W / 4 - 0.01), sy * (LEAF_T / 2 + 0.004), zc), M["walnut_dark"], bevel=0.01))
+for sy in (-1, 1):
+    leaf.append(sphere("door_knob", 0.03, (LEAF_W - 0.07, sy * (LEAF_T / 2 + 0.04), 1.0), M["brass"], seg=16))
+    leaf.append(cyl("door_rose", 0.032, 0.012, (LEAF_W - 0.07, sy * (LEAF_T / 2 + 0.006), 1.0), M["brass"], rot=(math.pi / 2, 0, 0), verts=24))
+door = group("门", leaf, room)
+# hinged at the right of the opening, swung in until it nearly meets the right wall
+door.location = (DOOR_X1 - 0.01, FRONT_Y + 0.03, 0.01)
+door.rotation_euler = (0, 0, math.radians(180 - 98))
+# the passage
+PASS_Y0, PASS_Y1 = FRONT_Y - 0.2, FRONT_Y - 2.4
+PX0, PX1 = DOOR_X0 - 1.6, DOOR_X1 + 0.3
+R("pass_floor", (PX1 - PX0, PASS_Y0 - PASS_Y1, 0.02), ((PX0 + PX1) / 2, (PASS_Y0 + PASS_Y1) / 2, -0.01), M["floor"])
+R("pass_ceiling", (PX1 - PX0, PASS_Y0 - PASS_Y1, 0.02), ((PX0 + PX1) / 2, (PASS_Y0 + PASS_Y1) / 2, CEIL + 0.01), M["ceiling"])
+R("pass_far", (PX1 - PX0, 0.1, CEIL), ((PX0 + PX1) / 2, PASS_Y1 - 0.05, CEIL / 2), M["wall"])
+R("pass_end_l", (0.1, PASS_Y0 - PASS_Y1, CEIL), (PX0 - 0.05, (PASS_Y0 + PASS_Y1) / 2, CEIL / 2), M["wall"])
+R("pass_end_r", (0.1, PASS_Y0 - PASS_Y1, CEIL), (PX1 + 0.05, (PASS_Y0 + PASS_Y1) / 2, CEIL / 2), M["wall"])
+R("pass_wainscot", (PX1 - PX0, 0.018, WAINSCOT), ((PX0 + PX1) / 2, PASS_Y1 + 0.009, WAINSCOT / 2), M["panel"])
+R("pass_dado", (PX1 - PX0, 0.04, 0.055), ((PX0 + PX1) / 2, PASS_Y1 + 0.02, WAINSCOT + 0.0075), M["trim"], bevel=0.01)
 
 leather = principled("desk_leather", (0.012, 0.032, 0.018), 0.86)
 leather.node_tree.nodes["Principled BSDF"].inputs["Specular IOR Level"].default_value = 0.3
@@ -816,8 +871,171 @@ model("side_table_tall_01", "茶几", (1.02, 0.80, 0), yaw=10, coll_=furn)
 model("tea_set_01", "茶具", (1.02, 0.80, 0.762), yaw=30, coll_=furn)
 # on the commode: candelabra, mantel clock
 TOP = 1.21
-model("brass_candleholders", "烛台", (1.36, BACK_Y - 0.28, TOP), yaw=0, coll_=furn, only=["candleholder_02"])
-model("mantel_clock_01", "座钟", (1.98, BACK_Y - 0.28, TOP), yaw=0, coll_=furn)
+model("brass_candleholders", "烛台", (1.28, BACK_Y - 0.28, TOP), yaw=0, coll_=furn, only=["candleholder_02"])
+model("mantel_clock_01", "座钟", (2.06, BACK_Y - 0.26, TOP), yaw=-8, coll_=furn)
+# ---------------------------------------------------------------- her gramophone and her violin's stand
+def sweep(name, pts, radii, mat, seg=48, coll_=None, petals=0):
+    """A tube along a path (a list of points), its radius at each point; open at both ends. With petals, its wide end
+    is fluted into that many soft lobes (a morning-glory horn). Each vertex gets an attribute "along" (0..1)"""
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    pts = [Vector(p) for p in pts]
+    # frames carried along the path (no twist)
+    t0 = (pts[1] - pts[0]).normalized()
+    n = t0.orthogonal().normalized()
+    rings = []
+    for i, p in enumerate(pts):
+        t = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
+        n = (n - t * n.dot(t)).normalized()
+        b = t.cross(n)
+        r = radii[i]
+        u = i / (len(pts) - 1)
+        flute = (lambda k: 1 + 0.06 * u ** 3 * abs(math.cos(math.pi * petals * k / seg))) if petals else (lambda k: 1)
+        rings.append([bm.verts.new(p + (n * math.cos(2 * math.pi * k / seg) + b * math.sin(2 * math.pi * k / seg)) * r * flute(k)) for k in range(seg)])
+    for a, c in zip(rings, rings[1:]):
+        for k in range(seg):
+            bm.faces.new((a[k], a[(k + 1) % seg], c[(k + 1) % seg], c[k]))
+    bm.to_mesh(me)
+    bm.free()
+    along = me.attributes.new("along", "FLOAT", "POINT")
+    along.data.foreach_set("value", [i / (len(pts) - 1) for i in range(len(pts)) for _ in range(seg)])
+    ob = link(bpy.data.objects.new(name, me), coll_)
+    for f in ob.data.polygons:
+        f.use_smooth = True
+    ob.data.materials.append(mat)
+    return ob
+
+def horn_mat():
+    """Brass, going dark and dull down into the horn's throat"""
+    m, nt, b = node_mat("gram_horn")
+    N, L = nt.nodes, nt.links
+    at = N.new("ShaderNodeAttribute"); at.attribute_name = "along"
+    ramp = N.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.35
+    ramp.color_ramp.elements[0].color = (0.06, 0.035, 0.015, 1)
+    ramp.color_ramp.elements[1].position = 0.92
+    ramp.color_ramp.elements[1].color = (0.80, 0.56, 0.26, 1)
+    L.new(at.outputs["Fac"], ramp.inputs["Fac"])
+    L.new(ramp.outputs["Color"], b.inputs["Base Color"])
+    b.inputs["Metallic"].default_value = 1.0
+    rr = N.new("ShaderNodeMapRange")
+    rr.inputs["To Min"].default_value = 0.6
+    rr.inputs["To Max"].default_value = 0.3
+    L.new(at.outputs["Fac"], rr.inputs["Value"])
+    L.new(rr.outputs["Result"], b.inputs["Roughness"])
+    return m
+
+def bezier(a, b, c, d, k):
+    """k points along a cubic curve"""
+    out = []
+    for i in range(k):
+        u = i / (k - 1)
+        out.append(a * (1 - u) ** 3 + b * 3 * u * (1 - u) ** 2 + c * 3 * u * u * (1 - u) + d * u ** 3)
+    return out
+
+def record_mat():
+    """Black shellac: glossy, its grooves as fine rings (a bump and a faint sheen across them)"""
+    m, nt, b = node_mat("gram_record")
+    N, L = nt.nodes, nt.links
+    b.inputs["Base Color"].default_value = (0.008, 0.008, 0.009, 1)
+    b.inputs["Roughness"].default_value = 0.22
+    b.inputs["Coat Weight"].default_value = 0.4
+    tc = N.new("ShaderNodeTexCoord")
+    ln = N.new("ShaderNodeVectorMath"); ln.operation = "LENGTH"
+    L.new(tc.outputs["Object"], ln.inputs[0])
+    mul = N.new("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.inputs[1].default_value = 2600.0
+    L.new(ln.outputs["Value"], mul.inputs[0])
+    sn = N.new("ShaderNodeMath"); sn.operation = "SINE"
+    L.new(mul.outputs[0], sn.inputs[0])
+    bp = N.new("ShaderNodeBump"); bp.inputs["Strength"].default_value = 0.05; bp.inputs["Distance"].default_value = 0.0002
+    L.new(sn.outputs[0], bp.inputs["Height"])
+    L.new(bp.outputs["Normal"], b.inputs["Normal"])
+    b.inputs["Anisotropic"].default_value = 0.6
+    return m
+
+def make_gramophone(at, yaw_deg):
+    """An old horn gramophone: a walnut case with brass corners and a crank, a felt turntable with a record, a brass
+    tone arm, and a brass horn rising from the back corner and flaring out over the record toward the room"""
+    parts = []
+    W_, D_, H_ = 0.32, 0.32, 0.13
+    parts.append(box("gram_plinth", (W_ + 0.024, D_ + 0.024, 0.02), (0, 0, 0.01), M["walnut_dark"], bevel=0.004))
+    parts.append(box("gram_case", (W_, D_, H_ - 0.02), (0, 0, 0.02 + (H_ - 0.02) / 2), M["walnut"], bevel=0.005))
+    parts.append(box("gram_top", (W_ + 0.01, D_ + 0.01, 0.012), (0, 0, H_ - 0.006), M["walnut_dark"], bevel=0.003))
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            parts.append(box("gram_corner", (0.014, 0.014, H_ - 0.03), (sx * (W_ / 2 - 0.001), sy * (D_ / 2 - 0.001), 0.02 + (H_ - 0.03) / 2), M["brass"]))
+    # its crank, on the right side
+    parts.append(cyl("gram_crank_axle", 0.007, 0.04, (W_ / 2 + 0.02, 0.0, 0.075), M["brass"], rot=(0, math.pi / 2, 0), verts=12))
+    parts.append(box("gram_crank_arm", (0.008, 0.075, 0.01), (W_ / 2 + 0.04, -0.03, 0.075), M["brass"]))
+    parts.append(cyl("gram_crank_knob", 0.009, 0.04, (W_ / 2 + 0.06, -0.065, 0.075), M["walnut_dark"], rot=(0, math.pi / 2, 0), verts=12))
+    # the turntable: felt, a record, its label, the spindle
+    parts.append(cyl("gram_platter", 0.128, 0.01, (-0.02, -0.02, H_ + 0.005), principled("gram_felt", (0.09, 0.015, 0.02), 0.95), verts=72))
+    parts.append(cyl("gram_record", 0.124, 0.002, (-0.02, -0.02, H_ + 0.011), record_mat(), verts=96))
+    parts.append(cyl("gram_label", 0.043, 0.0006, (-0.02, -0.02, H_ + 0.0123), principled("gram_label", (0.42, 0.05, 0.05), 0.55), verts=48))
+    parts.append(cyl("gram_spindle", 0.0035, 0.018, (-0.02, -0.02, H_ + 0.018), M["brass"], verts=12))
+    # the tone arm: a post at the back right, the arm reaching to the record's edge, the sound box on its end
+    post = Vector((W_ / 2 - 0.045, D_ / 2 - 0.045, H_))
+    parts.append(cyl("gram_post", 0.017, 0.045, post + Vector((0, 0, 0.0225)), M["brass"], verts=24))
+    parts.append(cyl("gram_post_cap", 0.021, 0.008, post + Vector((0, 0, 0.049)), M["brass"], verts=24))
+    head = Vector((0.06, -0.075, H_ + 0.03))
+    parts.append(rod("gram_arm", post + Vector((0, 0, 0.05)), head + Vector((0, 0, 0.012)), 0.0065, M["brass"]))
+    sb = cyl("gram_soundbox", 0.027, 0.012, head + Vector((0, 0, 0.004)), M["brass"], verts=32)
+    sb.rotation_mode = "QUATERNION"
+    sb.rotation_quaternion = Vector((0, 0, 1)).rotation_difference(Vector((0.55, -0.45, 0.7)).normalized())
+    parts.append(sb)
+    parts.append(cyl("gram_soundbox_face", 0.022, 0.002, head + Vector((0.004, -0.003, 0.008)), principled("gram_mica", (0.55, 0.50, 0.40), 0.2, metal=0.3), verts=32,
+                     rot=sb.rotation_quaternion.to_euler()))
+    # the horn: up from the post and back, then over and out toward the front left, its bell wide open
+    a = post + Vector((0, 0, 0.055))
+    path = bezier(a, a + Vector((0, 0.05, 0.20)), a + Vector((-0.12, 0.04, 0.34)), a + Vector((-0.34, -0.10, 0.36)), 40)
+    radii = [0.015 + 0.15 * (i / 39) ** 3.2 for i in range(40)]
+    horn = sweep("gram_horn", path, radii, horn_mat(), seg=64, petals=10)
+    sol = horn.modifiers.new("sol", "SOLIDIFY"); sol.thickness = 0.0015
+    parts.append(horn)
+    # a rolled rim on the bell
+    t_end = (path[-1] - path[-2]).normalized()
+    n0 = t_end.orthogonal().normalized()
+    b0 = t_end.cross(n0)
+    ring = [path[-1] + (n0 * math.cos(2 * math.pi * k / 72) + b0 * math.sin(2 * math.pi * k / 72)) * radii[-1] for k in range(73)]
+    parts.append(sweep("gram_horn_rim", ring, [0.0035] * len(ring), M["brass"], seg=12))
+    root = group("留声机", parts, furn)
+    root.location = at
+    root.rotation_euler = (0, 0, math.radians(yaw_deg))
+    return root
+
+gramophone = make_gramophone(Vector((1.67, BACK_Y - 0.30, TOP)), 0)
+
+def make_violin_stand(at, yaw_deg):
+    """A turned walnut violin stand: three feet, a slim post, a cradle with two padded arms and a neck rest"""
+    parts = []
+    for k in range(3):
+        ang = 2 * math.pi * k / 3 + 0.3
+        foot = Vector((math.cos(ang) * 0.19, math.sin(ang) * 0.19, 0.012))
+        parts.append(rod("vs_leg", Vector((0, 0, 0.09)), foot, 0.008, M["walnut_dark"]))
+        parts.append(sphere("vs_foot", 0.012, foot, M["walnut_dark"], scale=(1, 1, 0.7), seg=12))
+    parts.append(lathe("vs_post", [(0.08, 0.014), (0.10, 0.018), (0.13, 0.012), (0.48, 0.010), (0.50, 0.014), (0.52, 0.010)], (0, 0, 0), M["walnut_dark"], coll_=furn))
+    # the cradle: a bar across, padded ends turned up, where the violin's lower bout rests
+    parts.append(box("vs_bar", (0.24, 0.024, 0.016), (0, 0, 0.53), M["walnut_dark"], bevel=0.004))
+    pad = principled("vs_felt", (0.20, 0.03, 0.04), 0.95)
+    for sx in (-1, 1):
+        parts.append(box("vs_arm", (0.02, 0.05, 0.06), (sx * 0.12, -0.01, 0.56), M["walnut_dark"], bevel=0.004))
+        parts.append(box("vs_pad", (0.022, 0.052, 0.02), (sx * 0.12, -0.01, 0.595), pad, bevel=0.006))
+    # the neck rest, up behind: a stem leaning back, a padded fork
+    parts.append(rod("vs_stem", Vector((0, 0.01, 0.53)), Vector((0, 0.09, 0.86)), 0.007, M["walnut_dark"]))
+    for sx in (-1, 1):
+        parts.append(rod("vs_fork", Vector((0, 0.09, 0.86)), Vector((sx * 0.025, 0.085, 0.9)), 0.006, M["walnut_dark"]))
+    root = group("琴架", parts, furn)
+    root.location = at
+    root.rotation_euler = (0, 0, math.radians(yaw_deg))
+    return root
+
+violin_stand = make_violin_stand(Vector((2.06, 0.86, 0)), -60)
+
+# the front wall, seen behind her from the window end of her desk: a tall clock in the corner, a gothic cabinet with
+# a picture over it, the door open to the passage
+snap(model("vintage_grandfather_clock_01", "落地钟", (-0.90, FRONT_Y + 0.25, 0), yaw=180, coll_=furn), "y-", FRONT_Y)
+snap(model("GothicCabinet_01", "矮柜", (0.42, FRONT_Y + 0.3, 0), yaw=180, coll_=furn), "y-", FRONT_Y)
+snap(model("fancy_picture_frame_01", "画_门边", (0.42, FRONT_Y + 0.03, 1.78), yaw=180, coll_=furn, floor=False), "y-", FRONT_Y)
 model("marble_bust_01", "半身像", (BC_X - 0.02, (BC_Y0 + BC_Y1) / 2, BC_H + 0.07), yaw=-70, scale=0.75, coll_=furn)
 # on the sill: a small plant and a candle
 model("potted_plant_04", "多肉", (WX + 0.55, BACK_Y + 0.10, WIN_Z0 + 0.005), yaw=0, coll_=furn)
@@ -1118,9 +1336,10 @@ architectural(M["glass_dry"])
 architectural(M["glass_rain"])
 
 # ---------------------------------------------------------------- skies
-def hdri_world(name, hdr, view, light, rot_deg, tint=(1, 1, 1)):
+def hdri_world(name, hdr, view, light, rot_deg, tint=(1, 1, 1), overcast=False):
     """The sky seen through the window at `view` strength, lighting the room at `light` (a camera ray, or one that
-    only passed through glass, sees the view)"""
+    only passed through glass, sees the view). Overcast: the sun and the bright sky capped and the colours drained
+    (the same street under cloud)"""
     w = bpy.data.worlds.new(name)
     w.use_fake_user = True  # only one is the scene's: keep the others in the file
     w.use_nodes = True
@@ -1141,6 +1360,26 @@ def hdri_world(name, hdr, view, light, rot_deg, tint=(1, 1, 1)):
     L.new(tc.outputs["Generated"], mp.inputs["Vector"])
     L.new(mp.outputs["Vector"], env.inputs["Vector"])
     col = env.outputs["Color"]
+    if overcast:
+        cap = N.new("ShaderNodeMix"); cap.data_type = "RGBA"; cap.blend_type = "DARKEN"
+        cap.inputs["Factor"].default_value = 1.0
+        cap.inputs["B"].default_value = (0.9, 0.9, 0.9, 1)
+        L.new(col, cap.inputs["A"])
+        hs = N.new("ShaderNodeHueSaturation")
+        hs.inputs["Saturation"].default_value = 0.3
+        L.new(cap.outputs["Result"], hs.inputs["Color"])
+        # the sky itself (bright, high up) evened out to a grey cloud cover
+        sky = N.new("ShaderNodeMix"); sky.data_type = "RGBA"
+        sep = N.new("ShaderNodeSeparateXYZ")
+        L.new(mp.outputs["Vector"], sep.inputs["Vector"])
+        up = N.new("ShaderNodeMapRange")
+        up.inputs["From Min"].default_value = 0.02
+        up.inputs["From Max"].default_value = 0.25
+        L.new(sep.outputs["Z"], up.inputs["Value"])
+        L.new(up.outputs["Result"], sky.inputs["Factor"])
+        L.new(hs.outputs["Color"], sky.inputs["A"])
+        sky.inputs["B"].default_value = (0.62, 0.64, 0.66, 1)
+        col = sky.outputs["Result"]
     if tint != (1, 1, 1):
         mul = N.new("ShaderNodeMix"); mul.data_type = "RGBA"; mul.blend_type = "MULTIPLY"
         mul.inputs["Factor"].default_value = 1.0
@@ -1171,6 +1410,9 @@ worlds = {
     "day": hdri_world("世界_白天", "vignaioli_4k.hdr", 1.0, 0.7, sky_rot(0.47)),
     "dusk": hdri_world("世界_傍晚", "vignaioli_4k.hdr", 0.30, 0.20, sky_rot(0.47), tint=(1.0, 0.52, 0.36)),
     "night": hdri_world("世界_夜里", "vignaioli_night_4k.hdr", 0.28, 0.3, sky_rot(0.53)),
+    # rainy days: the same lane under low cloud
+    "rain": hdri_world("世界_雨天", "vignaioli_4k.hdr", 0.85, 0.55, sky_rot(0.47), tint=(0.80, 0.86, 0.95), overcast=True),
+    "rain_dusk": hdri_world("世界_雨傍晚", "vignaioli_4k.hdr", 0.22, 0.14, sky_rot(0.47), tint=(0.62, 0.55, 0.60), overcast=True),
 }
 scene.world = worlds["night"]
 
@@ -1222,6 +1464,12 @@ morning = lighting("早晨", "6-10", worlds["day"], 1.0, [0.35, 0.37, 0.40])
 noon = lighting("午后", "10-17", worlds["day"], 1.0, [0.42, 0.42, 0.40])
 dusk = lighting("傍晚", "17-19", worlds["dusk"], 0.9, [0.16, 0.10, 0.09])
 night = lighting("夜里", "19-6", worlds["night"], 0.9, [0.035, 0.035, 0.05])
+# the same hours on a rainy day: grey light from the window, the rain on the glass and in the lane, her lamp lit
+morning_rain = lighting("早晨下雨", "6-10", worlds["rain"], 1.1, [0.22, 0.24, 0.27])
+noon_rain = lighting("午后下雨", "10-17", worlds["rain"], 1.05, [0.26, 0.27, 0.29])
+dusk_rain = lighting("傍晚下雨", "17-19", worlds["rain_dusk"], 0.95, [0.10, 0.08, 0.08])
+for c in (morning_rain, noon_rain, dusk_rain):
+    c["weather"] = "rain"
 
 # sunlight through the window: low and warm in the morning from the right, higher and whiter after noon from the
 # left, nearly level and orange at dusk
@@ -1232,6 +1480,9 @@ window_light("window_morning", morning, 260, (0.82, 0.89, 1.0))
 window_light("window_noon", noon, 380, (0.95, 0.97, 1.0))
 window_light("window_dusk", dusk, 45, (1.0, 0.62, 0.52))
 window_light("window_night", night, 14, (0.45, 0.58, 1.0))
+window_light("window_morning_rain", morning_rain, 150, (0.78, 0.84, 0.95))
+window_light("window_noon_rain", noon_rain, 200, (0.84, 0.88, 0.95))
+window_light("window_dusk_rain", dusk_rain, 22, (0.55, 0.60, 0.80))
 
 # the oil lamp: lit at dusk and at night; its flame shows only then
 def flame_point(name, c, at, energy, size=0.02, color=(1.0, 0.55, 0.24)):
@@ -1243,11 +1494,15 @@ if lamp:
     at = (lo + hi) / 2 if flame else Vector((-1.10, -0.42, DESK_Z + 0.28))
     flame_point("lamp_night", night, at + Vector((0, 0, 0.01)), 30.0)
     flame_point("lamp_dusk", dusk, at + Vector((0, 0, 0.01)), 16.0)
+    # a grey day: she has lit it
+    flame_point("lamp_morning_rain", morning_rain, at + Vector((0, 0, 0.01)), 10.0)
+    flame_point("lamp_noon_rain", noon_rain, at + Vector((0, 0, 0.01)), 10.0)
+    flame_point("lamp_dusk_rain", dusk_rain, at + Vector((0, 0, 0.01)), 22.0)
     if flame:
         mw = flame.matrix_world.copy()
         flame.parent = None
         flame.matrix_world = mw
-        both(flame, night, dusk)
+        both(flame, night, dusk, morning_rain, noon_rain, dusk_rain)
 
 # candles on the commode and the sill: their flames split off so they can be lit only at night
 def split_flames(root):
@@ -1295,9 +1550,9 @@ light("fill_night", "POINT", night, (2.1, 0.9, 2.2), 14.0, (1.0, 0.62, 0.38), si
 
 # the right glass and the rain for each lighting
 both(glass_dry, morning, noon, dusk)
-both(glass_rain, night)
+both(glass_rain, night, morning_rain, noon_rain, dusk_rain)
 for r in rain_objs:
-    both(r, night)
+    both(r, night, morning_rain, noon_rain, dusk_rain)
 
 # a little haze in the air for the sunbeams: only with --haze (it greyed the whole room in a test, and the room as
 # Breeze approved it has none; slow on a CPU)
@@ -1327,6 +1582,23 @@ cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
 cam_data.dof.focus_distance = (Vector((HER.x - 0.15, HER.y, 1.0)) - cam.location).length
 cam_data.dof.aperture_fstop = 2.8
 scene.camera = cam
+
+# two more views: from the window end of her desk (her face as she works; the app cuts here when you talk), and from
+# the doorway (the whole room, for when she gets up and goes to the window, the gramophone or her violin)
+def view(name, at, look, lens, focus, fstop):
+    d = bpy.data.cameras.new(name)
+    d.lens = lens
+    d.sensor_width = 36
+    d.dof.use_dof = True
+    d.dof.focus_distance = (Vector(focus) - Vector(at)).length
+    d.dof.aperture_fstop = fstop
+    c = link(bpy.data.objects.new(name, d))
+    c.location = at
+    c.rotation_euler = (Vector(look) - Vector(at)).to_track_quat("-Z", "Y").to_euler()
+    return c
+
+view("窗边", (-0.98, 1.08, 1.10), (-0.40, 0.22, 0.98), 30, (HER.x - 0.15, HER.y, 1.08), 2.8)
+view("门口", (DXC - 0.05, FRONT_Y + 0.50, 1.62), (-0.10, 0.80, 0.95), 22, (HER.x, HER.y, 1.0), 5.6)
 
 # ---------------------------------------------------------------- render settings
 scene.render.engine = "CYCLES"

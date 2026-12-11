@@ -208,6 +208,22 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     );
     if (shots) await page.screenshot({ path: join(shots, "study-write.png") });
 
+    // a room with a rainy lighting: the setting shows (随缘 / 下雨 / 不下雨); raining, that lighting, else the dry one
+    const rain = await page.evaluate(() => {
+        const S = window.__study;
+        const shown = !document.getElementById("rain-settings").hidden && !document.getElementById("sky-settings").hidden;
+        S.setRain("on");
+        const on = S.variant();
+        S.setRain("off");
+        const off = S.variant();
+        S.setRain("auto");
+        const saved = S.prefs().rain;
+        // the rest goes by the dry lighting (its desk lamp), whatever the day's weather
+        S.setRain("off");
+        return { shown, on, off, saved };
+    });
+    check(rain.shown && rain.on === "下雨" && rain.off === "夜里" && rain.saved === "auto", `rain: its own lighting when it rains, the dry one when not; the setting shows (${JSON.stringify(rain)})`);
+
     // studying together: the timer starts her life engine's focus time
     await page.locator("#timer-btn").click();
     await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
