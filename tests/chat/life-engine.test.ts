@@ -7,8 +7,9 @@ import { describe, expect, it } from "vitest";
 import type { ProactiveCue } from "../../src/main/chat/prompt";
 import { describeNight, LifeEngine } from "../../src/main/life/engine";
 import { DEFAULT_LIFE, type LifeNotice, type LifeSettings } from "../../src/shared/life";
+import type { Happening } from "../../src/shared/presets";
 
-function setup(opts: { settings?: Partial<LifeSettings>; bedtime?: Partial<LifeSettings["bedtime"]>; canSpeak?: boolean; files?: string } = {}) {
+function setup(opts: { settings?: Partial<LifeSettings>; bedtime?: Partial<LifeSettings["bedtime"]>; canSpeak?: boolean; files?: string; presets?: boolean } = {}) {
     const dir = opts.files ?? mkdtempSync(join(tmpdir(), "phrolova-life-engine-"));
     let settings: LifeSettings = { ...DEFAULT_LIFE, ...opts.settings, bedtime: { ...DEFAULT_LIFE.bedtime, ...opts.bedtime } };
     const spoken: { cue: ProactiveCue; count: boolean; turn: number }[] = [];
@@ -18,7 +19,10 @@ function setup(opts: { settings?: Partial<LifeSettings>; bedtime?: Partial<LifeS
     let screenOffs = 0;
     let comeOvers = 0;
     let turn = 0;
+    const presets: Happening[] = [];
     const t = {
+        /** Her pre-made lines asked for */
+        presets,
         canSpeak: opts.canSpeak ?? true,
         settings: () => settings,
         spoken,
@@ -48,6 +52,14 @@ function setup(opts: { settings?: Partial<LifeSettings>; bedtime?: Partial<LifeS
                 spoken.push({ cue, count: o.count, turn: ++turn });
                 return turn;
             },
+            ...(opts.presets
+                ? {
+                      preset: (what: Happening) => {
+                          presets.push(what);
+                          return `预设：${what.kind}${what.kind === "bedtime" ? `.${what.step}` : ""}`;
+                      }
+                  }
+                : {}),
             notice: (n) => notices.push(n),
             dim: (v) => dims.push(v),
             screenOff: () => screenOffs++,
@@ -175,6 +187,43 @@ describe("bedtime through her", () => {
         expect(t.engine.status(new Date("2026-12-07T22:00:00")).proposal).toBeNull();
     });
 
+    it("when she can't speak live, her pre-made lines say each step; the notifications carry them", () => {
+        const t = setup({ bedtime: { enabled: true, level: "strict" }, canSpeak: false, presets: true });
+        for (let ms = new Date("2026-12-07T23:59:30").getTime(); ms < new Date("2026-12-08T01:31:00").getTime(); ms += 30_000) {
+            t.engine.tick({ now: new Date(ms), idleSec: 5, meeting: false, busy: false });
+        }
+        expect(t.spoken).toEqual([]);
+        expect(t.presets).toEqual([
+            { kind: "bedtime", step: "soon" },
+            { kind: "bedtime", step: "now" },
+            { kind: "bedtime", step: "late" },
+            { kind: "bedtime", step: "last" }
+        ]);
+        // said out loud: no notification for the first two; the later ones in her words
+        expect(t.notices.map((n) => [n.level, n.text, n.action])).toEqual([
+            ["notify", "预设：bedtime.late", "snooze"],
+            ["screen_off", "预设：bedtime.last", "snooze"]
+        ]);
+        expect(t.screenOffs()).toBe(1);
+    });
+
+    it("putting bedtime off, or 「今晚别管我」: a word from her, once", () => {
+        const t = setup({ bedtime: { enabled: true }, presets: true });
+        for (let ms = new Date("2026-12-08T00:29:30").getTime(); ms < new Date("2026-12-08T00:52:00").getTime(); ms += 30_000) {
+            t.engine.tick({ now: new Date(ms), idleSec: 5, meeting: false, busy: false });
+            const last = t.spoken[t.spoken.length - 1];
+            if (last && !t.notices.some((n) => n.turnId === last.turn)) t.reply(last.turn, "去睡吧");
+        }
+        expect(t.engine.snooze(new Date("2026-12-08T00:52:00"))).toBe(true);
+        expect(t.presets).toEqual([{ kind: "snooze" }]);
+        t.engine.setSkipTonight(true, new Date("2026-12-08T00:53:00"));
+        t.engine.setSkipTonight(true, new Date("2026-12-08T00:54:00"));
+        expect(t.presets).toEqual([{ kind: "snooze" }, { kind: "tonight_off" }]);
+        // taking it back says nothing
+        t.engine.setSkipTonight(false, new Date("2026-12-08T00:55:00"));
+        expect(t.presets).toHaveLength(2);
+    });
+
     it("notes the night in her memory the next day", () => {
         expect(
             describeNight({ night: "2026-12-07", time: "00:30", bedAt: new Date("2026-12-08T00:30:00").getTime(), lastActive: new Date("2026-12-08T01:42:00").getTime(), nudges: 3, snoozes: 1, skip: false })
@@ -204,6 +253,13 @@ describe("focus and getting up, through her", () => {
             mute.engine.tick({ now: new Date(ms), idleSec: 5, meeting: false, busy: false });
         }
         expect(mute.notices).toEqual([]);
+        // with her pre-made lines, she still says something
+        const lines = setup({ settings: { sitMinutes: 60 }, canSpeak: false, presets: true });
+        for (let ms = new Date("2026-12-07T09:00:00").getTime(); ms <= new Date("2026-12-07T10:00:00").getTime(); ms += 30_000) {
+            lines.engine.tick({ now: new Date(ms), idleSec: 5, meeting: false, busy: false });
+        }
+        expect(lines.presets).toEqual([{ kind: "sit" }]);
+        expect(lines.notices).toEqual([]);
     });
 
     it("focus to the second, or counting up; what you studied goes into the record, and survives a restart", () => {

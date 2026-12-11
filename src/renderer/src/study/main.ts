@@ -54,7 +54,7 @@ import {
     herLevel
 } from "../../../shared/study";
 import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
-import { revealedLength, type VoiceStatus } from "../../../shared/voice";
+import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
 import { attachParts } from "../modelParts";
@@ -66,7 +66,7 @@ import { attachMouth } from "../voice/mouth";
 import { reportSpeaking, VoicePlayer } from "../voice/player";
 import { attachPresets } from "../voice/presets";
 import { TouchBody, zoneAt } from "../touch";
-import type { Happening, HeldItem } from "../../../shared/presets";
+import { BUSY_ACTIVITIES, type Happening, type HeldItem } from "../../../shared/presets";
 import { loadObject } from "../home/room";
 import { createBedPoser } from "./bed";
 import { createDeckFx } from "./deck";
@@ -104,28 +104,11 @@ const loading = $("loading");
 const fade = $("fade");
 const U = METERS_TO_MMD;
 
-// What she says when you arrive, poke her, start or end focus time and leave: her pre-made lines, chosen by the main
-// process (by her mood, how close you are, whether she is busy) and played from their recordings. In bed she has
-// lines of her own (spoken by her voice as she says them): waiting up for you, poked, woken.
-const BED_ARRIVE = ["……你来了。今天也辛苦了。", "嗯……还没睡，在等你。", "灯留着呢。过来吧。"];
-const BED_POKE = ["……嗯？", "别闹……要睡了。", "怎么了？"];
-const WOKEN = ["……唔……你来了啊。", "嗯……？我睡着了吗……", "……几点了？"];
-/** On the roof terrace, pointing something out to you across the bay (her own words, said in her voice) */
-const SIGHT_LINES: Record<string, string[]> = {
-    灯塔: ["你看，岬角上那座灯塔。", "那边的灯塔，晚上会一直转。"],
-    钟楼: ["那个钟楼，整点会敲钟。", "看，那边的钟楼。"],
-    教堂: ["山坡上那个圆顶，是小城的教堂。"],
-    港口: ["港口那边，船都回来了。", "你看港口，船好多。"],
-    灯桩: ["防波堤尽头那盏小红灯，是给船看的。"]
-};
-const SIGHT_LINES_DARK: Record<string, string[]> = {
-    灯塔: ["灯塔又亮了。你看它转。", "那道光，是灯塔。"],
-    钟楼: ["钟楼也点灯了。"],
-    港口: ["港口的灯都亮了。"]
-};
-// in the shower, through the glass and the water
-const SHOWER_ARRIVE = ["……我在洗澡。在外面等我一下。", "听到了。马上就好。", "门关着呢……你先坐会儿。"];
-const pick = (lines: string[]): string => lines[Math.floor(Math.random() * lines.length)]!;
+// What she says when you come in, poke her, start or end focus time and leave, in bed, in the shower, pointing
+// things out on the terrace: her pre-made lines, chosen by the main process (by the room, her mood, how close you
+// are, what she is doing) and played from their recordings.
+/** Things across the bay she has lines about (shared/presets sight lines) */
+const SIGHTS_WITH_LINES = new Set(["灯塔", "钟楼", "教堂", "港口", "灯桩"]);
 
 let toastTimer: number | undefined;
 function toast(text: string, ms = 2200): void {
@@ -719,16 +702,15 @@ async function boot(): Promise<void> {
                 railPlaces.target = pickSight();
                 const name = railPlaces.target?.name ?? "";
                 const dark = sunNow().elevation < -2;
-                const lines = (dark ? SIGHT_LINES_DARK[name] : null) ?? SIGHT_LINES[name];
                 const from = present && !mini && !moving && !chatCut && spot === "rail" ? pointView() : null;
                 if (from && from !== view) {
                     pointCut = pointCut ?? view;
                     void showView(from, 900);
                 }
-                if (lines && performance.now() - lastSightLine > 4 * 60_000 && Math.random() < 0.6) {
+                if (SIGHTS_WITH_LINES.has(name) && performance.now() - lastSightLine > 4 * 60_000 && Math.random() < 0.6) {
                     lastSightLine = performance.now();
                     window.setTimeout(() => {
-                        if (doing === "point") speak(pick(lines));
+                        if (doing === "point") react({ kind: "sight", name, dark });
                     }, 2800);
                 }
             }
@@ -856,27 +838,17 @@ async function boot(): Promise<void> {
         say: (text) => chatUi.say(text),
         sayPart: (text, hold) => chatUi.sayPart(text, hold),
         talking: () => !present || mini || chatUi.talking(),
-        // writing a score, reading, or your focus time: 「她正忙」
-        busy: () => clock.mode === "focus" || spot === "shower" || (spot === "desk" && (poser.activity === "write" || poser.activity === "read")),
+        // your focus time, or something she is in the middle of (writing a score, reading, brushing her teeth; having
+        // tea or looking at the sea only half the time): 「她正忙」
+        busy: () => clock.mode === "focus" || spot === "shower" || (spot !== "bed" && Math.random() < (BUSY_ACTIVITIES[doing] ?? 0)),
+        // in focus time her 「专心一点」 lines; otherwise her own lines for what she is doing
+        activity: () => (clock.mode === "focus" ? null : doing),
         face: (e) => behavior.setEmotion(e),
         rest: () => behavior.setEmotion("平静"),
         action: (a) => actor.doAction(a),
         tilt: () => behavior.poke(),
         turnAway: () => actor.doAction("别过脸")
     });
-    /** Her own lines in bed (no recordings for these yet): said in her voice as she says them */
-    function speak(text: string): void {
-        if (!present || mini || chatUi.talking()) return;
-        lookAtYou(2500 + text.length * 180);
-        const ok = voice.speak(text, {
-            onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
-            onEnd: (reason) => {
-                if (reason === "done") chatUi.sayPart(text, 1600);
-                else if (reason === "error") chatUi.say(text);
-            }
-        });
-        if (!ok) chatUi.say(text);
-    }
     function react(what: Happening): void {
         if (!present || mini) return;
         lookAtYou(3500);
@@ -886,14 +858,12 @@ async function boot(): Promise<void> {
     const wake = (say: boolean): void => {
         if (doing !== "sleep") return;
         startActivity("lie", 60 + Math.random() * 60);
-        if (say) window.setTimeout(() => speak(pick(WOKEN)), 1400);
+        if (say) window.setTimeout(() => react({ kind: "woken" }), 1400);
     };
-    /** You come in: asleep she sleeps on; in bed she says so herself; at her desk, her pre-made lines */
+    /** You come in: asleep she sleeps on; awake in bed, in the shower, or wherever she is in the room, a line for it */
     const arrive = (): void => {
         if (doing === "sleep") return;
-        if (spot === "bed") speak(pick(BED_ARRIVE));
-        else if (spot === "shower") speak(pick(SHOWER_ARRIVE));
-        else react({ kind: "arrive" });
+        react({ kind: "arrive", zone: spot === "bed" ? "bed" : spot === "shower" ? "shower" : scene.kind });
     };
     api.chat.onEvent((e) => {
         if (e.type === "start") voice.stop();
@@ -991,7 +961,13 @@ async function boot(): Promise<void> {
         if (spot === "bed") {
             behavior.poke();
             api.chat.notePoke();
-            return speak(pick(BED_POKE));
+            return react({ kind: "bed_poke" });
+        }
+        // dozing at her desk: you wake her
+        if (spot === "desk" && doing === "nap") {
+            api.chat.notePoke();
+            poser.wrapUp();
+            return void window.setTimeout(() => react({ kind: "woken" }), 900);
         }
         if (inHand && hit.pickedMesh && inHand.meshes.includes(hit.pickedMesh)) return react({ kind: "poke", zone: "held", item: inHand.item });
         // the same point and camera the pick above used
@@ -1733,7 +1709,7 @@ async function boot(): Promise<void> {
         leaving = true;
         toggleSettings(false);
         toggleMixer(false);
-        react({ kind: "leave" });
+        react({ kind: "leave", zone: scene.kind });
         sound.setParts({ room: false, her: false }, 1400);
         water?.setOn(false);
         window.setTimeout(() => {

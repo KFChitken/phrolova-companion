@@ -12,11 +12,13 @@ import type { ComputerStatus } from "../../shared/actions";
 import { type ChatEvent, type ChatSettings, type ChatSource, claudeAllowed, noteModel, type TogetherKind } from "../../shared/chat";
 import type { AppConfig } from "../../shared/config";
 import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, type MoodView, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
+import { type Happening, isHerGame } from "../../shared/presets";
 import type { GiveInput, GiveResult } from "../../shared/sense";
 import type { MemoryStore } from "../chat/memory";
 import type { ProactiveCue } from "../chat/prompt";
 import { type ActReply, type ChatProvider, FakeProvider } from "../chat/provider";
 import type { UsageLedger } from "../chat/usage";
+import { broadcast as broadcastAll } from "../broadcast";
 import { fakeFindSong, findSong } from "../actions/find";
 import { fakeHands, type FakeHandsState, macHands } from "../actions/hands";
 import { forbiddenApp } from "../actions/computer";
@@ -59,6 +61,8 @@ export interface LifeHost {
     showPet: () => void;
     /** Move over to the middle of the screen (bedtime) */
     comeOver: () => void;
+    /** One of her pre-made lines for something that happened: the text she said, or null when she couldn't */
+    preset?: (what: Happening) => string | null;
     /** Her memory folder (提醒.json lives there) */
     memoryDir: string;
     /** Her memory: her notes from the web, her hobbies, the character card that thinks about what she read */
@@ -291,7 +295,7 @@ export function setupLife(host: LifeHost): LifeFeature {
     const statusListeners = new Set<() => void>();
     const broadcast = (): void => {
         const st = status();
-        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:status", st);
+        broadcastAll("life:status", st);
         for (const l of statusListeners) {
             try {
                 l();
@@ -310,6 +314,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         out: {
             speak: host.speak,
+            preset: (what) => host.preset?.(what) ?? null,
             notice: notify,
             dim: applyDim,
             screenOff,
@@ -326,7 +331,7 @@ export function setupLife(host: LifeHost): LifeFeature {
     const changedProfile = (): void => {
         broadcast();
         const view = avatar.view();
-        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:profile", view);
+        broadcastAll("life:profile", view);
         for (const l of profileListeners) {
             try {
                 l();
@@ -565,6 +570,10 @@ export function setupLife(host: LifeHost): LifeFeature {
         busy: host.busy,
         mark: host.mark,
         onSpotify: (t) => actions.observe(t ? { id: t.id, title: t.title, artist: t.artist, playing: t.playing, positionSec: t.positionSec, durationSec: t.durationSec } : null),
+        // you opened her own game: a word about it (now and then)
+        onFrontApp: (a) => {
+            if (isHerGame(a)) host.preset?.({ kind: "game" });
+        },
         notes: {
             provider: host.getProvider,
             // Haiku on Claude, Qwen3.7-Flash on 百炼 (both see pictures)
