@@ -20,8 +20,20 @@ const her: WalkBody = {
         const s = side === "左" ? 1 : -1;
         return { side, arm: [1.321 * s, 17.113, 0.789] as V, elbow: [3.637 * s, 15.562, 0.738] as V, wrist: [5.969 * s, 13.977, 0.72] as V };
     }),
-    bones: new Set(["センター", "下半身", "上半身", "上半身2", "首", "頭", "左足ＩＫ", "右足ＩＫ", "左足", "右足", "左ひざ", "右ひざ", "左足首", "右足首", "左腕", "右腕", "左ひじ", "右ひじ"])
+    bones: new Set([
+        ...["センター", "下半身", "上半身", "上半身2", "首", "頭"],
+        ...(["左", "右"] as const).flatMap((side) => [
+            ...["足ＩＫ", "足", "ひざ", "足首", "肩", "腕", "ひじ", "手首"].map((b) => side + b),
+            ...["人指", "中指", "薬指", "小指"].flatMap((finger) => ["１", "２", "３"].map((j) => side + finger + j))
+        ])
+    ])
 };
+// more of her upper body, for following her arms down from her waist: 上半身, the shoulder (肩) joint, the middle
+// finger's knuckle and tip (on her left; mirrored on her right)
+const upperBody: V = [0, 12.665, -0.048];
+const shoulder: V = [0.168, 17.113, 0.789];
+const knuckle: V = [6.652, 13.646, 0.673];
+const fingerTip: V = [7.524, 13.017, 0.685];
 // a flat-footed model (the test model's shape): ankle under the hip, toe straight in front on the floor; no knees
 // given, so her legs are left to her IK
 const flatLegs: LegRest[] = (["左", "右"] as const).map((side) => {
@@ -194,4 +206,61 @@ test("her own walk keys her legs: hip, knee and ankle turned to put her foot whe
     const flatMade = makeWalk(flat, { ...GAME_WALK, step: 0.38 });
     assert.ok(Number.isNaN(flatMade.report.stanceKnee));
     assert.ok(!flatMade.keys.some((k) => k.bone.endsWith("ひざ")));
+});
+
+test("her own walk swings her arms loosely: by her hips, the elbow bending more in front, the hand hanging and dragging after", () => {
+    const made = makeWalk(her);
+    const N = made.cycle;
+    const mirror = (v: V, side: "左" | "右"): V => (side === "左" ? v : [-v[0], v[1], v[2]]);
+    const sub = (a: V, b: V): V => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const add = (a: V, b: V): V => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    const angle = (a: V, b: V): number => (Math.acos((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (Math.hypot(...a) * Math.hypot(...b))) * 180) / Math.PI;
+    /** degrees a segment points forward (-z) of straight down */
+    const pitch = (a: V): number => (Math.atan2(-a[2], -a[1]) * 180) / Math.PI;
+    for (const arm of her.arms) {
+        const side = arm.side;
+        const rows: { f: number; ahead: number; upper: number; fore: number; hand: number; bend: number }[] = [];
+        for (let f = N; f < 2 * N; f++) {
+            // down her arm from her waist: 上半身 → 上半身2 → 肩 → 腕 → ひじ → 手首 (each turn on top of its parent's)
+            const qu = then(key(made, "上半身2", f).rot!, key(made, "上半身", f).rot!);
+            const qs = then(key(made, side + "肩", f).rot!, qu);
+            const qa = then(key(made, side + "腕", f).rot!, qs);
+            const qe = then(key(made, side + "ひじ", f).rot!, qa);
+            const qw = then(key(made, side + "手首", f).rot!, qe);
+            const sh = mirror(shoulder, side);
+            const S = add(add(upperBody, turn(qu, sub(sh, upperBody))), turn(qs, sub(arm.arm, sh)));
+            const E = add(S, turn(qa, sub(arm.elbow, arm.arm)));
+            const W = add(E, turn(qe, sub(arm.wrist!, arm.elbow)));
+            const K = add(W, turn(qw, sub(mirror(knuckle, side), arm.wrist!)));
+            const T = add(W, turn(qw, sub(mirror(fingerTip, side), arm.wrist!)));
+            rows.push({ f, ahead: (S[2] - K[2]) / her.height, upper: pitch(sub(E, S)), fore: pitch(sub(W, E)), hand: pitch(sub(T, W)), bend: angle(sub(E, S), sub(W, E)) });
+        }
+        // her hand swings from behind her shoulder to in front of it (in her game about 5% of her height behind, 7.5% in front)
+        const back = rows.reduce((a, b) => (b.ahead < a.ahead ? b : a));
+        const front = rows.reduce((a, b) => (b.ahead > a.ahead ? b : a));
+        assert.ok(back.ahead < -0.03 && back.ahead > -0.08, `${side} hand ${(back.ahead * 100).toFixed(1)}% behind at the back`);
+        assert.ok(front.ahead > 0.05 && front.ahead < 0.11, `${side} hand ${(front.ahead * 100).toFixed(1)}% ahead at the front`);
+        // against her legs: as her left foot lands (the stride's start) her left hand is behind, her right in front
+        assert.ok(side === "左" ? rows[0]!.ahead < 0 : rows[0]!.ahead > 0, `${side} hand on the wrong side as her left foot lands`);
+        // her elbow nearly straight at the back, bent in front; it bends most a little after her upper arm is furthest forward
+        assert.ok(back.bend < 12 && front.bend > back.bend + 10, `${side} elbow ${back.bend.toFixed(1)}° at the back, ${front.bend.toFixed(1)}° in front`);
+        const upperMost = rows.reduce((a, b) => (b.upper > a.upper ? b : a));
+        const bendMost = rows.reduce((a, b) => (b.bend > a.bend ? b : a));
+        const late = (((bendMost.f - upperMost.f) % N) + N) % N;
+        assert.ok(late >= 2 && late <= 5, `${side} elbow bends most ${late} frames after the upper arm is furthest forward`);
+        // her hand hangs: it swings less than her forearm, pointing down more than it at the front and less at the back
+        assert.ok(front.hand < front.fore - 3 && back.hand > back.fore + 3, `${side} hand ${front.hand.toFixed(1)}°/${back.hand.toFixed(1)}° against forearm ${front.fore.toFixed(1)}°/${back.fore.toFixed(1)}°`);
+        // her fingers curled toward her palm (the middle finger's middle joint as much as asked), the same all the way
+        for (const finger of ["人指", "中指", "薬指", "小指"])
+            for (const j of ["１", "２", "３"]) {
+                const a = key(made, side + finger + j, N).rot!;
+                assert.deepEqual(key(made, side + finger + j, N + 7).rot, a);
+                const down = turn(a, mirror([0.872, -0.629, 0.012], side));
+                assert.ok(down[1] < -0.629, `${side}${finger}${j} curls up`);
+            }
+        const curl = (2 * Math.acos(key(made, side + "中指２", N).rot![3]) * 180) / Math.PI;
+        assert.ok(Math.abs(curl - GAME_WALK.fingers) < 1e-6, `${side} middle finger curled ${curl.toFixed(1)}°`);
+    }
+    // a body without arms gets none
+    assert.ok(!makeWalk(flat, { ...GAME_WALK, step: 0.38 }).keys.some((k) => /腕|ひじ|手首|指|肩/.test(k.bone)));
 });

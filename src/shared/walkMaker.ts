@@ -2,7 +2,8 @@
 // the heel lifting as she rolls over her toes, the foot flicking up behind her and swinging through to land again), how
 // her hips ride over a straight leg and sway, and the little her shoulders, head and arms do with it. Modelled on how
 // she walks in her game (Breeze's video, 2026-12-11: a long step on straight legs, the heel high at the push-off and the
-// foot flicking up after it, her feet on one line, her head rising and falling with each step, her arms quiet) and
+// foot flicking up after it, her feet on one line, her head rising and falling with each step, her arms swinging
+// loosely by her hips: the elbow bending more at the front of each swing, the hand hanging and dragging after it) and
 // worked out for her own legs and heels: no foot asks for more leg than she has, none goes into the floor, and a foot
 // on the floor stays where it landed. Her legs are keyed as well as her feet (each hip, knee and ankle turned so the
 // foot is where its IK wants it): an IK left to itself never quite straightens a leg (babylon-mmd's, like MMD's, closes
@@ -72,13 +73,28 @@ export interface WalkDesign {
     armForward: number;
     armSwing: number;
     elbow: number;
+    /** How much more her elbows bend at the front of a swing than in the middle (and less at the back), and how late
+     * (a share of the stride) after her upper arms: a forearm swings on from the elbow and follows a little behind */
+    elbowSwing: number;
+    elbowLag: number;
+    /** Her hands hang loose: the share of her forearms' swing they keep (0 hanging straight down, 1 in line with the
+     * forearm) and how late they follow it (a share of the stride): bent back as a forearm swings forward, swinging on
+     * past it as it turns back */
+    handHang: number;
+    handLag: number;
+    /** Degrees her shoulders come forward with an arm swinging forward, and go back with it swinging back */
+    shoulderSwing: number;
+    /** Her fingers' curl, as the arm pose's 手指弯曲 (the middle finger's middle joint bends this many degrees) */
+    fingers: number;
 }
 
 /**
  * Her walk in her game, as measured from Breeze's video (2026-12-11): a step (heel to heel) of about 0.42 of her height
  * every 0.67 s, her head rising and falling about 2.7% of her height, straight legs, the heel high at the push-off,
- * feet landing on one line, hips swaying, arms near her hips and quiet. Her heels are higher than they look there: a
- * foot turned upright at the push-off would bend her back knee, so it turns a little less and the leg stays straight.
+ * feet landing on one line, hips swaying, arms loose by her hips (her hands swinging from about 5% of her height behind
+ * her shoulders to 7.5% in front, the elbow from nearly straight at the back to some 30° at the front). Her heels are
+ * higher than they look there: a foot turned upright at the push-off would bend her back knee, so it turns a little
+ * less and the leg stays straight.
  */
 export const GAME_WALK: WalkDesign = {
     step: 0.42,
@@ -99,9 +115,15 @@ export const GAME_WALK: WalkDesign = {
     sway: 0.11,
     lean: 3,
     armDown: 76,
-    armForward: 6,
-    armSwing: 4,
-    elbow: 20
+    armForward: -9,
+    armSwing: 7.5,
+    elbow: 15,
+    elbowSwing: 10,
+    elbowLag: 0.07,
+    handHang: 0.6,
+    handLag: 0.08,
+    shoulderSwing: 2.5,
+    fingers: 32
 };
 
 /** A key for the VMD: a bone's offset from its rest place and its turn (x, y, z, w), MMD's space */
@@ -184,6 +206,16 @@ const hermite = (p0: number, m0: number, p1: number, m1: number, w: number): num
 };
 /** A lift that starts and ends level and is highest a third of the way */
 const early = (w: number): number => (729 / 16) * w * w * (1 - w) ** 4;
+
+/** How far each finger curls (the index finger least, the little finger most), and each of its joints (the middle
+ * most): as the pet's arm pose curls them (renderer armPose.ts) */
+const FINGER_CURL: readonly (readonly [string, number])[] = [
+    ["人指", 0.75],
+    ["中指", 1],
+    ["薬指", 1.1],
+    ["小指", 1.25]
+];
+const JOINT_CURL = [0.45, 1, 0.75];
 
 /** Share of the stride her heel takes to roll down onto the sole after it lands */
 const LANDING = 0.04;
@@ -469,25 +501,35 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
         if (has("上半身2")) keys.push({ bone: "上半身2", frame: f, rot: axis(0, 1, 0, -0.2 * yaw) });
         if (has("首")) keys.push({ bone: "首", frame: f, rot: then(then(axis(1, 0, 0, -0.6 * design.lean - lift), axis(0, 0, 1, -0.6 * upperRoll)), axis(0, 1, 0, 0.4 * yaw)) });
         if (has("頭")) keys.push({ bone: "頭", frame: f, rot: axis(0, 1, 0, 0.3 * yaw) });
-        // arms near her hips, a little forward, swinging a little against the legs
+        // her arms hang by her hips and swing against her legs, loosely: her elbows bend more as they swing forward
+        // and the forearm follows the upper arm a little late; her hands hang, dragging behind and swinging on after
         for (const arm of body.arms) {
             const sign = arm.side === "左" ? 1 : -1;
-            const swing = design.armSwing * Math.cos(2 * Math.PI * (u - 0.05)) * (arm.side === "左" ? -1 : 1);
+            // + forward: the left arm goes back as her left foot lands (u 0), the right one forward
+            const swingAt = (late: number): number => (arm.side === "左" ? -1 : 1) * Math.cos(2 * Math.PI * (u - 0.05 - late));
+            const swing = swingAt(0);
+            // how far (degrees, + forward) her forearm has swung from where it hangs in the middle of a swing, `late`
+            const foreAt = (late: number): number => design.armSwing * swingAt(late) + design.elbowSwing * swingAt(design.elbowLag + late);
+            if (has(arm.side + "肩")) keys.push({ bone: arm.side + "肩", frame: f, rot: axis(0, 1, 0, sign * design.shoulderSwing * swing) });
             const restDown = Math.atan2(arm.arm[1] - arm.elbow[1], sign * (arm.elbow[0] - arm.arm[0])) / DEG;
             const lower = axis(0, 0, 1, -sign * (design.armDown - restDown));
-            const forward = axis(1, 0, 0, design.armForward + swing);
+            const forward = axis(1, 0, 0, design.armForward + design.armSwing * swing);
             if (has(arm.side + "腕")) keys.push({ bone: arm.side + "腕", frame: f, rot: then(lower, forward) });
-            const elbowName = has(arm.side + "ひじ") ? arm.side + "ひじ" : null;
-            if (elbowName) {
-                const fore = arm.wrist ? sub(arm.wrist, arm.elbow) : ([sign, 0, 0] as Vec3);
-                const n = len(fore) || 1;
-                const f3: Vec3 = [fore[0] / n, fore[1] / n, fore[2] / n];
-                // the bend axis: forearm × forward (0, 0, -1)
-                const ax: Vec3 = [-f3[1], f3[0], 0];
-                const al = Math.hypot(ax[0], ax[1]) || 1;
-                const bend = design.elbow + (arm.side === "右" ? 3 : 0) + 0.6 * swing;
-                keys.push({ bone: elbowName, frame: f, rot: axis(ax[0] / al, ax[1] / al, 0, bend) });
+            // the elbow and wrist bend about the forearm × forward (0, 0, -1): + swings the forearm and hand forward
+            const fore = arm.wrist ? sub(arm.wrist, arm.elbow) : ([sign, 0, 0] as Vec3);
+            const al = Math.hypot(fore[0], fore[1]) || 1;
+            const ax: Vec3 = [-fore[1] / al, fore[0] / al, 0];
+            if (has(arm.side + "ひじ")) {
+                const bend = design.elbow + (arm.side === "右" ? 3 : 0) + design.elbowSwing * swingAt(design.elbowLag);
+                keys.push({ bone: arm.side + "ひじ", frame: f, rot: axis(ax[0], ax[1], 0, bend) });
             }
+            if (has(arm.side + "手首")) keys.push({ bone: arm.side + "手首", frame: f, rot: axis(ax[0], ax[1], 0, design.handHang * foreAt(design.handLag) - foreAt(0)) });
+            // loose fingers, curled toward the palm as the arm pose curls them (her thumbs left as they are)
+            for (const [finger, scale] of FINGER_CURL)
+                JOINT_CURL.forEach((share, j) => {
+                    const name = [`${arm.side}${finger}${"１２３"[j]}`, `${arm.side}${finger}${j + 1}`].find(has);
+                    if (name) keys.push({ bone: name, frame: f, rot: axis(0, 0, 1, -sign * design.fingers * scale * share) });
+                });
         }
     }
     return {
