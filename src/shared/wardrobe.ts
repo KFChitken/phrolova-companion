@@ -36,6 +36,10 @@ export interface GameGroup<T extends WardrobeItem = WardrobeItem> {
 }
 
 export const PHROLOVA = "弗洛洛";
+/** Her game */
+export const WUTHERING_WAVES = "鸣潮";
+/** A model in the wardrobe's 「鸣潮 → 弗洛洛」: one she may wear at home */
+export const isPhrolovaPlace = (p: ModelPlace): boolean => p.game === WUTHERING_WAVES && p.character === PHROLOVA;
 /** Models we cannot place in any game */
 export const OTHER_GAME = "其他";
 

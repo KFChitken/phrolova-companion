@@ -28,6 +28,7 @@ import type { SkyPlace, Weather } from "../shared/sky";
 import type { StudyPrefs } from "../shared/study";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { ModelsWindowState } from "../shared/wardrobe";
+import type { WearState } from "../shared/roomWear";
 import type { CallHome } from "../shared/callHome";
 import type { DoorsView } from "../shared/doors";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
@@ -447,6 +448,18 @@ const home = {
     /** Her clothes, render style or physics changed */
     onReloadModel: (cb: () => void): void => {
         ipcRenderer.on("home:reload-model", () => cb());
+    },
+    /** What she wears in this room: one of her models (null: as the pet). `changed`: she changes into another model */
+    setWearModel: (model: string | null): Promise<{ changed: boolean; wear: WearState } | null> => ipcRenderer.invoke("home:set-wear-model", model),
+    /** The parts she has off with a model in this room (null: as the pet has them) */
+    setWearParts: (model: string, hidden: string[] | null): Promise<WearState | null> => ipcRenderer.invoke("home:set-wear-parts", model, hidden),
+    /** Picked in the room's wardrobe menu: `changed` = she changes into another model (the room loads her again) */
+    onWearChanged: (cb: (changed: boolean) => void): void => {
+        ipcRenderer.on("home:wear-changed", (_e, changed: unknown) => cb(changed === true));
+    },
+    /** 「在这里摘掉哪些配件…」 in the room's wardrobe menu */
+    onWearParts: (cb: () => void): void => {
+        ipcRenderer.on("home:wear-parts", () => cb());
     }
 };
 

@@ -7,7 +7,7 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 
 import type { CompanionApi } from "../../../preload/index";
 import type { HomeState } from "../../../main/home";
-import { armPoseFor, chestFor, partChoiceFor } from "../../../shared/config";
+import { armPoseFor, chestFor } from "../../../shared/config";
 import type { Action, Emotion } from "../../../shared/chat";
 import {
     actionAllowed,
@@ -30,6 +30,7 @@ import type { VoiceStatus } from "../../../shared/voice";
 import { setupChatUi } from "../chatUi";
 import { followMood } from "../moodFace";
 import { attachParts } from "../modelParts";
+import { markChanging, setupWearBox, wasChanging } from "../roomWear";
 import { applySnowbreakStyle } from "../renderStyle";
 import { createStage, loadModel, type Stage } from "../stage";
 import { attachChatVoice } from "../voice/chatVoice";
@@ -90,6 +91,8 @@ async function boot(): Promise<void> {
     const layout: RoomLayout = state.layout;
     let home: HomeSettings = config.home;
     $("loading-sub").textContent = room.name;
+    // back after a change of clothes
+    if (wasChanging()) loading.firstElementChild!.textContent = "……她在换衣服，稍等。";
 
     // ---------- the scene ----------
     const resolution = (h: HomeSettings): number => (h.quality === "high" ? Math.min(window.devicePixelRatio, 2) : Math.min(window.devicePixelRatio, 1.5));
@@ -110,14 +113,16 @@ async function boot(): Promise<void> {
     const furniture = new Map<string, LoadedObject>();
 
     // ---------- her ----------
-    if (!config.currentModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
+    // what she wears here: one of her models, this room's own choice (its 衣柜 button and settings) or the pet's
+    const herModel = state.wear.model;
+    if (!herModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
     try {
-        await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel), config.bodyContact);
+        await loadModel(stage, herModel, config.physics, chestFor(config, herModel), config.bodyContact);
     } catch (err) {
         console.error(err);
         return message(`她的模型读不了：<br />${String(err)}`);
     }
-    attachParts(stage, partChoiceFor(config, config.currentModel));
+    const herParts = attachParts(stage, state.wear.parts);
     if (config.renderStyle === "snowbreak") {
         try {
             applySnowbreakStyle(stage);
@@ -170,7 +175,7 @@ async function boot(): Promise<void> {
     floorLevel = startSpot().pos[1];
 
     her = await createHer(stage, {
-        armPose: armPoseFor(config, config.currentModel),
+        armPose: armPoseFor(config, herModel),
         clips: state.clips,
         idleMotion: config.idleMotion,
         planPath,
@@ -344,6 +349,27 @@ async function boot(): Promise<void> {
         clips: () => state.clips,
         music: () => state.music,
         reload: () => location.reload()
+    });
+
+    // what she wears in this room: another model loads her again, in the dark
+    let changing = false;
+    const changeClothes = (): void => {
+        if (changing) return;
+        changing = true;
+        settings.toggle(false);
+        toast("她去换衣服……", 1500);
+        fade.classList.add("on");
+        markChanging();
+        window.setTimeout(() => location.reload(), 700);
+    };
+    const wearBox = setupWearBox({ box: $("wear-box"), wear: state.wear, stage, parts: herParts, api: api.home, roomWord: "这个房间", changeClothes });
+    api.home.onWearChanged((changed) => {
+        if (changed) changeClothes();
+    });
+    api.home.onWearParts(() => {
+        settings.toggle(true);
+        settings.showTab("her");
+        wearBox.reveal();
     });
 
     // ---------- talking ----------
@@ -527,7 +553,8 @@ async function boot(): Promise<void> {
         // carried in through her door from the desktop: she says so, instead of welcoming you
         window.setTimeout(() => void presets.react({ kind: carried ? "carried" : "arrive" }), 900);
     });
-    api.home.onReloadModel(() => location.reload());
+    // the pet changed clothes (or her render style or physics): the room has her change too, when it follows the pet
+    api.home.onReloadModel(() => changeClothes());
 
     // ---------- buttons and keys ----------
     $("btn-out").addEventListener("click", goOut);

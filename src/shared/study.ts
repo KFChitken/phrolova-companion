@@ -1547,7 +1547,10 @@ export interface StudyPrefs {
     bells: boolean;
     /** Which bell (one of the room's sets of bells, or CLOCK_BELL); null = the room's first, else the clock */
     bell: string | null;
-    /** What she wears in this room: a wardrobe model's path (null = the one she wears as your pet) */
+    /**
+     * What she wore in this room before rooms had theirs in config.json (home.wear, shared/roomWear.ts): read once,
+     * moved there, then null
+     */
     model: string | null;
     /**
      * Out of doors (the roof terrace): where you are, for the sun (its light of day follows the real sun there);
@@ -1616,7 +1619,3 @@ function placeOf(v: unknown): SkyPlace | null {
     return { name: (str(v["name"]) ?? "").slice(0, 60), lat, lon };
 }
 
-/** The model she wears in a room: the room's own, while it is still in the wardrobe; otherwise the pet's */
-export function roomModel(prefs: Pick<StudyPrefs, "model">, models: { path: string }[], current: string | null): string | null {
-    return prefs.model && models.some((m) => m.path === prefs.model) ? prefs.model : current;
-}
