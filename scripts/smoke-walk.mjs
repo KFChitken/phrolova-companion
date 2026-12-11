@@ -11,6 +11,11 @@
 //   stepping aside: the mouse busy behind her (not on her) for two seconds, and back once it has gone
 //   on a window's top: she stays on it on her own; sent further, she walks to its edge, hops down and goes on
 //   bedtime: she walks to the middle of the screen
+//   coming to find you: 1.5 hours at the computer without her, she walks beside the mouse and looks at you; ignored
+//   for 5 minutes she walks back and is told so in the next chat; noticed, nothing is held against you
+//   her replies' 〔走过来〕〔走开〕, speaking first and hearing her name walk her; poked until she turns away she steps
+//   away first and back after; her mood (set in her tags) takes her to the far end (2) or off the screen (3), and the
+//   menu bar calls her back
 //   her walks: the usual one, the quick one while she is put out (her mood's tone), the happy one while pleased
 //   the rights page has 「她会走动」, saved to the config
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -269,16 +274,173 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         st = await state();
         check(near(st.bounds.x + w / 2, area.x + area.width / 2, 2), `at bedtime she walks to the middle of the screen (centre ${st.bounds.x + w / 2})`);
 
-        // ---- which walk: as her mood says (she sets it in her tags), and quick out of your way ----
+        // ---- coming to find you ----
+        const spotNow = (await walkState()).spot;
+        const laneMin = Math.round(area.x + 0.25 * w - w / 2);
+        const laneMaxG = Math.round(area.x + area.width - 0.25 * w - w / 2);
+        const spotX = Math.max(laneMin, Math.min(laneMaxG, spotNow.x));
+        const mouse = { x: area.x + Math.round(area.width * 0.2), y: area.y + area.height - 60 };
+        await h("h.setFakeCursor(a)", mouse);
+        const bubble = () => p("return document.getElementById('bubble')?.textContent ?? ''");
+        const fromSeek = (await state()).bounds.x;
+        await h("h.walk.unattendedFor(a)", 91);
+        const sought = await waitFor(async () => (await walkState()).walking, 5000, 50);
+        check(sought, "1.5 hours at the computer without her: she sets off to find you");
+        const peeked = await waitFor(async () => (await bubble()) === "……", 15_000, 100);
+        check(peeked, "there she looks at you with a little 「……」, nothing said aloud");
+        await standStill();
+        st = await state();
+        check(Math.abs(st.bounds.x + w / 2 - mouse.x) <= 0.8 * w && st.bounds.x !== fromSeek, `she stands beside the mouse (middle ${st.bounds.x + w / 2}, mouse ${mouse.x})`);
+        let visit = await h("return h.walk.visit()");
+        check(visit?.kind === "seek" && visit.attended === false && visit.until - Date.now() > 4 * 60_000, `she waits there for you to notice her (${JSON.stringify(visit)})`);
+        await h("h.walk.expire()");
+        const wentBack = await waitFor(async () => (await walkState()).walking, 4000, 50);
+        await standStill();
+        st = await state();
+        check(wentBack && near(st.bounds.x, spotX, 2), `nobody noticed her: she walks back to her spot (x ${st.bounds.x}, spot ${spotX})`);
+        check((await h("return h.walk.peekTell()")).some((t) => t.includes("等了 5 分钟对方没理你")), "she will know it in the next chat");
+        // a second time, noticed: a touch counts
+        await h("h.walk.unattendedFor(a)", 91);
+        await waitFor(async () => (await walkState()).walking, 5000, 50);
+        await standStill();
+        await p("window.companion.walk.attended()");
+        await sleep(300);
+        visit = await h("return h.walk.visit()");
+        check(visit?.attended === true, "touched while she is there, she has been noticed");
+        await h("h.walk.expire()");
+        await waitFor(async () => (await walkState()).walking, 4000, 50);
+        await standStill();
+        check((await h("return h.walk.peekTell()")).length === 1, "noticed, she has nothing to hold against you");
+        await h("h.walk.set(a)", { seekAfterMin: 0 });
+        await h("h.walk.unattendedFor(a)", 200);
+        await sleep(2500);
+        check(!(await walkState()).walking, "with 「不来找」 she doesn't come");
+        await p("window.companion.walk.attended()");
+        await h("h.walk.set(a)", { seekAfterMin: 90 });
+
+        // ---- her replies: 〔走过来〕〔走开〕, and the line about being ignored reaches her ----
+        const asked = (await h("return h.chat.requests()")).length;
+        await h("h.chat.script(a)", ["〔微笑·走过来〕我来了。", "〔平静·走开〕哼。"]);
+        await run.pet.evaluate(() => window.companion.chat.send("过来一下"));
+        const cameOver = await waitFor(async () => (await walkState()).walking, 8000, 50);
+        await standStill();
+        st = await state();
+        check(cameOver && Math.abs(st.bounds.x + w / 2 - mouse.x) <= 0.8 * w, `〔走过来〕 in her reply: she walks over beside the mouse (x ${st.bounds.x})`);
+        const req = (await h("return h.chat.requests()")).at(-1);
+        check((await h("return h.chat.requests()")).length > asked && JSON.stringify(req.messages.at(-1).content).includes("等了 5 分钟对方没理你"), "the next message tells her you didn't notice her");
+        check(JSON.stringify(req.system).includes("「走过来」（走到对方鼠标旁边）"), "her rules tell her she can walk over or away");
+        check((await h("return h.walk.peekTell()")).length === 0, "and it is told once");
+        await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
+        await run.pet.evaluate(() => window.companion.chat.send("好了你可以走了"));
+        const wentAway = await waitFor(async () => (await walkState()).walking, 8000, 50);
+        await standStill();
+        st = await state();
+        check(wentAway && st.bounds.x > area.x + area.width / 2, `〔走开〕: she walks to the far end, away from the mouse (x ${st.bounds.x})`);
+        check((await h("return h.walk.visit()"))?.kind === "away", "and means to come back by herself later");
+        await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
+        await h("h.walk.expire()");
+        // she stays a while after you talked: the visit ends after LINGER, so check it only waits
+        await sleep(1500);
+        check(!(await walkState()).walking, "just talked to: she doesn't walk off yet");
+        await h("h.walk.clearVisit()");
+
+        // ---- speaking first, her name ----
+        await h("return h.walk.to(a)", spotX);
+        await standStill();
+        await h("h.walk.aboutToSpeak(false)");
+        const toSpeak = await waitFor(async () => (await walkState()).walking, 3000, 50);
+        await standStill();
+        st = await state();
+        check(toSpeak && Math.abs(st.bounds.x + w / 2 - mouse.x) <= 0.8 * w, "about to speak first, far from you: she comes over");
+        await h("h.walk.clearVisit()");
+        await h("return h.walk.to(a)", spotX);
+        await standStill();
+        await h("h.walk.setEnv(a)", { idleSec: 30, quiet: false, hour: 1, fullScreen: false });
+        await h("h.walk.aboutToSpeak(false)");
+        await sleep(1200);
+        check(!(await walkState()).walking, "not at night");
+        await h("h.walk.aboutToSpeak(true)");
+        check(await waitFor(async () => (await walkState()).walking, 3000, 50), "except to send you to bed");
+        await standStill();
+        await h("h.walk.clearVisit()");
+        await h("h.walk.setEnv(a)", { idleSec: 30, quiet: false, hour: 15, fullScreen: false });
+        await h("return h.walk.to(a)", spotX);
+        await standStill();
+        await h("h.walk.called()");
+        const toName = await waitFor(async () => (await walkState()).walking, 3000, 50);
+        await standStill();
+        st = await state();
+        check(toName && Math.abs(st.bounds.x + w / 2 - mouse.x) <= 0.8 * w, "she hears her name: she comes closer");
+        await h("h.walk.clearVisit()");
+
+        // ---- poked until she turns away: a step or two away first, and back after ----
+        await h("return h.walk.to(a)", Math.round(area.x + area.width / 2 - w / 2));
+        await standStill();
+        const beforePoke = (await state()).bounds.x;
+        await h("h.setFakeCursor(a)", { x: beforePoke + Math.round(w * 0.6), y: mouse.y });
+        await p("p.turnAway(1500)");
+        const stepping = await waitFor(async () => (await walkState()).walking, 3000, 50);
+        await waitFor(async () => !(await walkState()).walking, 6000, 50);
+        st = await state();
+        check(stepping && beforePoke - st.bounds.x >= w, `she steps away from the mouse before turning her back (${beforePoke} → ${st.bounds.x})`);
+        check(await waitFor(() => p("return p.turnedAway()"), 2000, 50), "then turns her back");
+        const stepBack = await waitFor(async () => (await walkState()).walking, 8000, 100);
+        await standStill();
+        st = await state();
+        check(stepBack && near(st.bounds.x, beforePoke, 2), `turned round again, she steps back (x ${st.bounds.x})`);
+        await h("h.setFakeCursor(a)", mouse);
+
+        // ---- her mood (she sets it in her tags) ----
+        await h("return h.walk.to(a)", spotX);
+        await standStill();
+        // the mouse on the right: the far end is the left
+        await h("h.setFakeCursor(a)", { x: area.x + area.width - 100, y: mouse.y });
+        await h("h.chat.script(a)", ["〔不悦·心情=懒得理他，2，测试〕……哦。"]);
+        await run.pet.evaluate(() => window.companion.chat.send("测试心情"));
+        await waitFor(async () => (await h("return h.walk.mood()"))?.state === "far", 30_000, 200);
+        await standStill();
+        st = await state();
+        check((await h("return h.walk.mood()"))?.state === "far" && near(st.bounds.x, laneMin, 2), `put out (2): she walks to the far end, away from the mouse (x ${st.bounds.x}, end ${laneMin})`);
+        await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
+        await h("h.chat.script(a)", ["〔不悦·心情=懒得理他，3，测试〕不想理你。"]);
+        await run.pet.evaluate(() => window.companion.chat.send("测试心情 3"));
+        const off = await waitFor(async () => (await h("return h.walk.away()")) && (await h("return h.walk.hidden()")), 40_000, 200);
+        st = await state();
+        // (hidden right after the walk, her window may still keep room for her skirt: wider about her middle)
+        const offMiddle = st.bounds.x + st.bounds.width / 2;
+        check(off && near(offMiddle, area.x, 2), `at her strongest (3) she walks off the edge away from the mouse and fades out (middle ${offMiddle})`);
+        check((await h("return h.walk.tray()"))[0] === "她走开了 · 叫她回来", "the menu bar says she walked off, and calls her back");
+        await sleep(1200);
+        check(near(readConfig().windowPos?.x ?? -1, spotNow.x, 1), "quit meanwhile, she would start at her spot");
+        await h("h.walk.show()");
+        const recalled = await waitFor(async () => (await walkState()).walking, 4000, 50);
+        await standStill();
+        st = await state();
+        check(recalled && !(await h("return h.walk.away()")) && near(st.bounds.x, spotX, 2), `called back, she walks back to her spot (x ${st.bounds.x})`);
+        check((await h("return h.walk.peekTell()")).some((t) => t.includes("叫了回来")), "and knows you called her back");
+        await sleep(2500);
+        check(!(await h("return h.walk.away()")) && !(await walkState()).walking, "still put out, she stays (she doesn't go off again)");
+        await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
+        await h("h.chat.script(a)", ["〔平静·心情=平常〕算了。"]);
+        await run.pet.evaluate(() => window.companion.chat.send("别生气了"));
+        check(await waitFor(async () => (await h("return h.walk.mood()"))?.state === "none", 20_000, 200), "she lets it go: back to normal");
+        await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
+        await h("h.setFakeCursor(a)", mouse);
+
+        // ---- which walk: as her mood says (she sets it in her tags; mild, so she doesn't walk off over it) ----
         /** The walking motions she plays on her way to the other side and back */
+        // and whether she smiled on the way (her happy face on top of hers)
+        let smiled = false;
         const walksPlayed = async () => {
             const seen = new Set();
+            smiled = false;
             for (const where of ["走到另一边", "回自己的位置"]) {
                 await h("return h.walk.menuClick(false, a)", where);
                 await waitFor(async () => (await walkState()).walking, 2000, 50);
                 await waitFor(async () => {
                     const now = await p("return p.idle.debug.playing()");
                     if (now.startsWith("walk")) seen.add(now);
+                    if (await p("return !!p.walker.face()")) smiled = true;
                     return !(await walkState()).walking;
                 }, 20_000, 50);
                 await standStill();
@@ -301,9 +463,11 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await moodSays("〔微笑·心情=有点得意，1，测试〕嘿嘿。");
         played = await walksPlayed();
         check(played.length === 1 && played[0] === "walk:happy", `pleased, she walks happily (${played.join(", ")})`);
+        check(smiled, "and smiles on the way");
         await moodSays("〔平静·心情=平常〕好吧。");
         played = await walksPlayed();
         check(played.length === 1 && played[0] === "walk", `her mood gone, her usual walk again (${played.join(", ")})`);
+        check(!smiled, "without her happy face");
 
         // ---- the rights page ----
         const rightsPromise = run.app.waitForEvent("window");
@@ -324,6 +488,14 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await h("h.walk.set(a)", { enabled: true });
         await sleep(600);
         check(await rights.locator("#walk-on").isChecked(), "a change from the menu shows on the open page");
+        check((await rights.locator("#walk-seek").inputValue()) === "90" && (await rights.locator("#walk-mood").inputValue()) === "off", "it shows when she comes to find you and how far her mood takes her");
+        await rights.locator("#walk-seek").selectOption("45");
+        await rights.locator("#walk-mood").selectOption("far");
+        await sleep(400);
+        check(readConfig().life?.walk?.seekAfterMin === 45 && readConfig().life?.walk?.moodAway === "far", "both are saved");
+        check((await rights.locator("#walk-mood-note").innerText()).includes("远的那一头"), "with a note on how far");
+        const menuNow = await h("return h.walk.menu(false)");
+        check(menuNow.some((i) => i.label === "多久没理她，她来找你") && menuNow.some((i) => i.label === "不高兴时走多远"), "the 「走动」 menu has both too");
         if (shots) await rights.screenshot({ path: join(shots, "rights-walk.png"), fullPage: true });
         check(run.errors.length === 0, `no renderer errors while walking${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     } finally {

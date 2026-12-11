@@ -7,6 +7,8 @@ import { CENTER_BONES, CLOCK_GAP_MS, isNight, type PositionTrack, ROOT_BONES, si
 
 /** How often she strolls on her own */
 export type StrollPace = "off" | "sometimes" | "often";
+/** How far she goes when she is put out: only turns her face, to the far end of the screen, or off it for a while */
+export type MoodAway = "none" | "far" | "off";
 
 export interface WalkSettings {
     /** She may walk about by herself (strolling, stepping aside); asked from the menus, she walks either way */
@@ -14,9 +16,29 @@ export interface WalkSettings {
     stroll: StrollPace;
     /** The mouse is busy behind her: she steps aside */
     stepAside: boolean;
+    /** Minutes of you using the computer without talking to her or touching her before she comes over (0 = never) */
+    seekAfterMin: number;
+    /** When her mood is put out at its strongest, how far she goes */
+    moodAway: MoodAway;
 }
 
-export const DEFAULT_WALK: WalkSettings = { enabled: true, stroll: "sometimes", stepAside: true };
+export const DEFAULT_WALK: WalkSettings = { enabled: true, stroll: "sometimes", stepAside: true, seekAfterMin: 90, moodAway: "off" };
+
+export const SEEK_CHOICES: { min: number; label: string }[] = [
+    { min: 0, label: "不来找" },
+    { min: 45, label: "45 分钟" },
+    { min: 90, label: "1.5 小时（推荐）" }
+];
+
+export const MOOD_AWAY: { id: MoodAway; label: string; note: string }[] = [
+    { id: "none", label: "只别过脸，不走", note: "心情再不好也站在原地，只是脸色和别过脸" },
+    { id: "far", label: "走到屏幕另一头为止", note: "她写下明显不高兴（强弱 2 以上）时走到离你远的那一头，消气了走回来" },
+    {
+        id: "off",
+        label: "可以走出屏幕一会儿（推荐）",
+        note: "明显不高兴时走到另一头；最不高兴（强弱 3）时走出屏幕，最多 15 分钟自己回来，菜单栏里随时叫得回来"
+    }
+];
 
 export const STROLL_PACES: { id: StrollPace; label: string; note: string }[] = [
     { id: "off", label: "不闲逛", note: "只在你叫她、该睡觉了或让开时才走" },
@@ -33,7 +55,9 @@ export function normalizeWalk(raw: unknown): WalkSettings {
     return {
         enabled: r["enabled"] !== false,
         stroll,
-        stepAside: r["stepAside"] !== false
+        stepAside: r["stepAside"] !== false,
+        seekAfterMin: SEEK_CHOICES.some((c) => c.min === r["seekAfterMin"]) ? (r["seekAfterMin"] as number) : DEFAULT_WALK.seekAfterMin,
+        moodAway: MOOD_AWAY.some((m) => m.id === r["moodAway"]) ? (r["moodAway"] as MoodAway) : DEFAULT_WALK.moodAway
     };
 }
 
@@ -659,4 +683,88 @@ export class AsideWatch {
         this.moves = 0;
         return true;
     }
+}
+
+// ---------- wanting your attention ----------
+
+/** You count as using the computer while the keyboard or mouse was used within this long (s) */
+export const ACTIVE_IDLE_SEC = 60;
+/** She comes to find you at most this often (ms) */
+export const SEEK_EVERY_MS = 2 * 3600_000;
+/** She waits beside the mouse this long (ms) for you to notice her, then walks back */
+export const SEEK_WAIT_MS = 5 * 60_000;
+
+/**
+ * Counts how long you have been using the computer since you last talked to her or touched her (time away from it
+ * doesn't count), and says when she comes over to find you.
+ */
+export class AttentionClock {
+    private activeMs = 0;
+    private last: number | null = null;
+    private lastSeek = -Infinity;
+
+    /** Time passes: `userIdleSec` since the keyboard or mouse was last used */
+    tick(now: number, userIdleSec: number): void {
+        const dt = this.last === null ? 0 : now - this.last;
+        this.last = now;
+        // a jump of the clock (asleep) or a long gap is not time spent at the computer
+        if (dt > 0 && dt <= 5000 && userIdleSec < ACTIVE_IDLE_SEC) this.activeMs += dt;
+    }
+
+    /** You talked to her, touched her or carried her: the count starts again */
+    attended(): void {
+        this.activeMs = 0;
+    }
+
+    /** She went to find you */
+    sought(now: number): void {
+        this.lastSeek = now;
+        this.activeMs = 0;
+    }
+
+    /** Time to go and find you (the other conditions, like quiet or night, are the caller's) */
+    due(s: WalkSettings, now: number): boolean {
+        if (!s.enabled || s.seekAfterMin <= 0) return false;
+        return this.activeMs >= s.seekAfterMin * 60_000 && now - this.lastSeek >= SEEK_EVERY_MS;
+    }
+
+    /** Minutes counted so far (tests, the log) */
+    get activeMin(): number {
+        return this.activeMs / 60_000;
+    }
+}
+
+// ---------- her mood ----------
+
+/** What her mood asks of her: nothing, the far end of the screen, or off it */
+export function moodWalk(mood: { tone: string; strength: number } | null, s: WalkSettings): MoodAway {
+    if (!s.enabled || !mood || mood.tone !== "cold" || mood.strength < 2 || s.moodAway === "none") return "none";
+    if (mood.strength >= 3 && s.moodAway === "off") return "off";
+    return "far";
+}
+
+/** Off the screen for at most this long (ms), then she comes back by herself */
+export const OFF_SCREEN_MAX_MS = 15 * 60_000;
+
+/** The far end of the lane from the mouse (she goes away from you) */
+export function awayFrom(cursorX: number, lane: Lane, winWidth: number): number {
+    return cursorX >= (lane.min + lane.max) / 2 + winWidth / 2 ? lane.min : lane.max;
+}
+
+/**
+ * Where she walks to slip off the screen: her middle just at the edge of the screen on the side away from the mouse
+ * (then she fades out, as when she is hidden)
+ */
+export function offEdge(cursorX: number, screen: Span, winWidth: number): { x: number; dir: 1 | -1 } {
+    const dir: 1 | -1 = cursorX >= screen.x + screen.width / 2 ? -1 : 1;
+    const x = dir > 0 ? screen.x + screen.width - winWidth / 2 - 1 : screen.x - winWidth / 2 + 1;
+    return { x: Math.round(x), dir };
+}
+
+/** Poked until she turned away: a step or two away from the mouse, as far as the lane lets her */
+export function stepAwayFrom(cursorX: number, x: number, winWidth: number, lane: Lane): number {
+    const dir = cursorX >= x + winWidth / 2 ? -1 : 1;
+    const t = clampTo(lane, x + dir * 1.5 * winWidth);
+    // no room that way: the other way
+    return Math.abs(t - x) >= 0.5 * winWidth ? t : clampTo(lane, x - dir * 1.5 * winWidth);
 }
