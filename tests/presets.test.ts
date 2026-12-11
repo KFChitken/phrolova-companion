@@ -503,3 +503,27 @@ test("touch zones on a standing figure, from the front", () => {
     assert.equal(touchZone(figure(), [0, 0.86, 5], [0, 0, -1]), "sensitive");
     assert.equal(touchZone({ shells: [], limbs: [], pelvis: [0, 0, 0], right: [1, 0, 0] }, [0, 0, -5], [0, 0, 1]), "any");
 });
+
+test("carried in through her door: the room's lines; flirting only once you are close, and never angry", () => {
+    const all = shippedLines([STEP1, STEP2, readBatch("lines-carried.json")]);
+    const carried = (zone: "study" | "bedroom" | "washroom" | "deck" | undefined, over: Partial<PickContext> = {}) =>
+        lines(candidates(all, needFor({ kind: "carried", zone }), ctx({ place: zone ? "study" : "home", ...over }), "any"));
+    for (const zone of ["study", "bedroom", "washroom", "deck"] as const) {
+        const said = carried(zone);
+        assert.ok(said.length >= 4 && said.every((l) => l.cat === "carried" && l.zone === zone), zone);
+    }
+    assert.ok(carried(undefined).every((l) => l.place === "home"));
+    // 熟悉: no 暧昧 row and no 暧昧 lines; 亲近: the close row, with 暧昧 lines in every room but the washroom
+    assert.equal(rowFor(needFor({ kind: "carried", zone: "bedroom" }), ctx({ place: "study" })).key, "carried");
+    assert.ok(!carried("bedroom").some((l) => l.feel === "暧昧"));
+    const close = { stage: "亲近" as const };
+    assert.equal(rowFor(needFor({ kind: "carried", zone: "bedroom" }), ctx({ place: "study", ...close })).key, "carried.亲近");
+    for (const zone of ["study", "bedroom", "deck", undefined] as const) assert.ok(carried(zone, close).some((l) => l.feel === "暧昧"), String(zone));
+    assert.ok(!carried("washroom", close).some((l) => l.feel === "暧昧"));
+    // angry: her mood's own lines, nothing teasing or flirting
+    const rand = seeded(11);
+    for (let i = 0; i < 300; i++) {
+        const r = pick(all, needFor({ kind: "carried", zone: "deck" }), ctx({ place: "study", ...close, mood: { tone: "cold", strength: 2 } }), fresh(), rand);
+        if (r && "line" in r) assert.ok(r.line.mood === "生气" && r.line.feel !== "暧昧" && r.line.feel !== "调侃", r.line.text);
+    }
+});
