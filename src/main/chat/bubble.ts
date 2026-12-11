@@ -130,7 +130,8 @@ export function setupBubble(host: BubbleHost): { dispose: () => void; mark: (m: 
         if (!pet || !win || win.isDestroyed() || !state.show) return;
         const bounds = pet.getBounds();
         const a = anchor ?? fallbackAnchor(bounds);
-        const mouth = { x: Math.round(bounds.x + a.x), y: Math.round(bounds.y + a.y) };
+        // `|| 0`: never -0 (Electron refuses it)
+        const mouth = { x: Math.round(bounds.x + a.x) || 0, y: Math.round(bounds.y + a.y) || 0 };
         const area = screen.getDisplayNearestPoint(mouth).workArea;
         const p = placeBubble({ pet: bounds, anchor: a, area, box, side });
         if (p.side !== side) {
@@ -229,9 +230,9 @@ export function setupBubble(host: BubbleHost): { dispose: () => void; mark: (m: 
         }
         const bounds = pet.getBounds();
         const a = anchor ?? fallbackAnchor(bounds);
-        const area = screen.getDisplayNearestPoint({ x: Math.round(bounds.x + a.x), y: Math.round(bounds.y + a.y) }).workArea;
-        const x = Math.round(Math.min(Math.max(bounds.x + a.x + a.r * 0.45 - MARK_SIZE.width / 2, area.x), area.x + area.width - MARK_SIZE.width));
-        const y = Math.round(Math.max(bounds.y + a.y - a.r * 1.9 - MARK_SIZE.height, area.y));
+        const area = screen.getDisplayNearestPoint({ x: Math.round(bounds.x + a.x) || 0, y: Math.round(bounds.y + a.y) || 0 }).workArea;
+        const x = Math.round(Math.min(Math.max(bounds.x + a.x + a.r * 0.45 - MARK_SIZE.width / 2, area.x), area.x + area.width - MARK_SIZE.width)) || 0;
+        const y = Math.round(Math.max(bounds.y + a.y - a.r * 1.9 - MARK_SIZE.height, area.y)) || 0;
         const key = `${x},${y}`;
         if (key !== markBounds) {
             markBounds = key;
