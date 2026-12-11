@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { keepInPlace, pinFollowers } from "../src/shared/idle.ts";
-import { AS_MADE_REACH, fitStride, footHeights, type LegRest, WALK_PACE, walkCycle, type WalkTrack } from "../src/shared/walk.ts";
-import { GAME_WALK, makeWalk, type MadeWalk, turn, type WalkBody } from "../src/shared/walkMaker.ts";
+import { fitStride, footHeights, KEYED_KNEES_REACH, type LegRest, WALK_PACE, walkCycle, type WalkTrack } from "../src/shared/walk.ts";
+import { GAME_WALK, makeWalk, type MadeWalk, then, turn, type WalkBody, type WalkLeg } from "../src/shared/walkMaker.ts";
 
 type V = [number, number, number];
-// her body as measured on her model: hip joints, ankles behind and below them in high heels (legs nearly straight
-// standing), toes far in front and below; the pivot her hips turn about, her height, her arms
-const herLegs: LegRest[] = (["左", "右"] as const).map((side) => {
+// her body as measured on her model: hip joints, knees a little forward, ankles behind and below them in high heels
+// (legs nearly straight standing), toes far in front and below; the pivot her hips turn about, her height, her arms
+const herLegs: WalkLeg[] = (["左", "右"] as const).map((side) => {
     const s = side === "左" ? 1 : -1;
-    return { side, hip: [0.958 * s, 11.804, 0.114], ankle: [1.191 * s, 1.774, 0.989], toe: [1.191 * s, 0.104, -0.842], leg: 10.077 };
+    return { side, hip: [0.958 * s, 11.804, 0.114], knee: [1.004 * s, 6.639, 0.398], ankle: [1.191 * s, 1.774, 0.989], toe: [1.191 * s, 0.104, -0.842], leg: 10.077 };
 });
 const her: WalkBody = {
     legs: herLegs,
@@ -20,9 +20,10 @@ const her: WalkBody = {
         const s = side === "左" ? 1 : -1;
         return { side, arm: [1.321 * s, 17.113, 0.789] as V, elbow: [3.637 * s, 15.562, 0.738] as V, wrist: [5.969 * s, 13.977, 0.72] as V };
     }),
-    bones: new Set(["センター", "下半身", "上半身", "上半身2", "首", "頭", "左足ＩＫ", "右足ＩＫ", "左腕", "右腕", "左ひじ", "右ひじ"])
+    bones: new Set(["センター", "下半身", "上半身", "上半身2", "首", "頭", "左足ＩＫ", "右足ＩＫ", "左足", "右足", "左ひざ", "右ひざ", "左足首", "右足首", "左腕", "右腕", "左ひじ", "右ひじ"])
 };
-// a flat-footed model (the test model's shape): ankle under the hip, toe straight in front on the floor
+// a flat-footed model (the test model's shape): ankle under the hip, toe straight in front on the floor; no knees
+// given, so her legs are left to her IK
 const flatLegs: LegRest[] = (["左", "右"] as const).map((side) => {
     const s = side === "左" ? 1 : -1;
     return { side, hip: [1 * s, 6, 0], ankle: [1 * s, 0.8, 0], toe: [1 * s, 0, -1.5], leg: 5.2 };
@@ -51,7 +52,7 @@ test("her own walk: a step as long as asked, at the pace asked once the pet slow
     assert.ok(Math.abs(stepFrames / 30 / WALK_PACE - GAME_WALK.stepSec) < 1 / 30, `${stepFrames} frames a step`);
     assert.ok(Math.abs(made.speed - (made.report.step / stepFrames) * 30) < 1e-9);
     // every stride the same, only further along
-    for (const bone of ["左足ＩＫ", "センター", "下半身", "上半身", "左腕"]) {
+    for (const bone of ["左足ＩＫ", "センター", "下半身", "上半身", "左足", "左ひざ", "左足首", "左腕"]) {
         const a = key(made, bone, made.cycle);
         const b = key(made, bone, 2 * made.cycle);
         const travel = bone === "左足ＩＫ" || bone === "センター" ? -made.speed / 30 * made.cycle : 0;
@@ -135,9 +136,10 @@ test("her own walk plays as made: the pet's stride fitting leaves her steps and 
     const leftFoot = tracks.find((t) => t.name === "左足ＩＫ")!;
     const before = Array.from(leftFoot.positions);
     const frames = Array.from(leftFoot.frameNumbers);
-    const fit = fitStride(tracks, herLegs, cycle);
+    // (the pet sees that it keys her knees, from the 左ひざ/右ひざ tracks)
+    const fit = fitStride(tracks, herLegs, cycle, { kneesKeyed: true });
     assert.ok(fit, "fitted");
-    assert.ok(fit.before <= AS_MADE_REACH, `asks ${fit.before} of her legs`);
+    assert.ok(fit.before <= KEYED_KNEES_REACH, `asks ${fit.before} of her legs`);
     assert.equal(fit.scale, 1);
     assert.equal(fit.drop, 0);
     // her feet where they were made (only frames' keys copied, nothing moved)
@@ -147,4 +149,49 @@ test("her own walk plays as made: the pet's stride fitting leaves her steps and 
         const j = frames.indexOf(f);
         for (let a = 0; a < 3; a++) assert.ok(Math.abs(foot.positions[i * 3 + a]! - before[j * 3 + a]!) < 1e-4, `frame ${f} axis ${a}`);
     }
+});
+
+test("her own walk keys her legs: hip, knee and ankle turned to put her foot where its IK wants it, knees straight on the floor", () => {
+    const made = makeWalk(her);
+    const pelvis = her.pelvis as V;
+    const bendOf = (leg: WalkLeg, knee: readonly number[]): number => {
+        const a = leg.knee!.map((v, i) => v - leg.hip[i]!) as V;
+        const b = turn(knee as [number, number, number, number], leg.ankle.map((v, i) => v - leg.knee![i]!) as V);
+        return (Math.acos((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (Math.hypot(...a) * Math.hypot(...b))) * 180) / Math.PI;
+    };
+    const midStance: number[] = [];
+    for (let f = made.cycle; f < 2 * made.cycle; f++) {
+        const c = key(made, "センター", f).pos!;
+        const p = key(made, "下半身", f).rot!;
+        for (const [i, leg] of herLegs.entries()) {
+            const ik = key(made, `${leg.side}足ＩＫ`, f);
+            const thigh = key(made, `${leg.side}足`, f).rot!;
+            const knee = key(made, `${leg.side}ひざ`, f).rot!;
+            const foot = key(made, `${leg.side}足首`, f).rot!;
+            // down the leg from her centre: 下半身 → 足 → ひざ → 足首 (each turn on top of its parent's)
+            const hip = turn(p, leg.hip.map((v, k) => v - pelvis[k]!) as V).map((v, k) => v + pelvis[k]! + c[k]!) as V;
+            const w1 = then(thigh, p);
+            const w2 = then(knee, w1);
+            const w3 = then(foot, w2);
+            const kneeAt = turn(w1, leg.knee!.map((v, k) => v - leg.hip[k]!) as V).map((v, k) => v + hip[k]!) as V;
+            const ankleAt = turn(w2, leg.ankle.map((v, k) => v - leg.knee![k]!) as V).map((v, k) => v + kneeAt[k]!) as V;
+            const toeAt = turn(w3, leg.toe!.map((v, k) => v - leg.ankle[k]!) as V).map((v, k) => v + ankleAt[k]!) as V;
+            const target = leg.ankle.map((v, k) => v + ik.pos![k]!) as V;
+            const toeTarget = turn(ik.rot!, leg.toe!.map((v, k) => v - leg.ankle[k]!) as V).map((v, k) => v + target[k]!) as V;
+            assert.ok(Math.hypot(...ankleAt.map((v, k) => v - target[k]!)) < 1e-6, `${leg.side} frame ${f}: ankle off its IK`);
+            assert.ok(Math.hypot(...toeAt.map((v, k) => v - toeTarget[k]!)) < 1e-6, `${leg.side} frame ${f}: toes off their IK`);
+            // the knee turns about its own x only and bends the right way, at least as much as its IK limit keeps it
+            assert.ok(Math.abs(knee[1]!) < 1e-9 && Math.abs(knee[2]!) < 1e-9, `${leg.side} frame ${f}: knee twisted`);
+            assert.ok((-2 * Math.asin(knee[0]!) * 180) / Math.PI >= 0.5 - 1e-6, `${leg.side} frame ${f}: knee bent back`);
+            const u = (((f / made.cycle + i * 0.5) % 1) + 1) % 1;
+            if (u > 0.12 && u < 0.45) midStance.push(bendOf(leg, knee));
+        }
+    }
+    // as she rides over a foot her leg is about as straight as she stands (4°); a little bend as a heel takes her weight
+    assert.ok(Math.max(...midStance) < 12, `knee bent up to ${Math.max(...midStance).toFixed(1)}° over her foot`);
+    assert.ok(made.report.stanceKnee < 20, `knee bent up to ${made.report.stanceKnee.toFixed(1)}° on the floor`);
+    // with no knees to go by, her legs are left to her IK
+    const flatMade = makeWalk(flat, { ...GAME_WALK, step: 0.38 });
+    assert.ok(Number.isNaN(flatMade.report.stanceKnee));
+    assert.ok(!flatMade.keys.some((k) => k.bone.endsWith("ひざ")));
 });

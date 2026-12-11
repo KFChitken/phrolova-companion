@@ -4,8 +4,11 @@
 // she walks in her game (Breeze's video, 2026-12-11: a long step on straight legs, the heel high at the push-off and the
 // foot flicking up after it, her feet on one line, her head rising and falling with each step, her arms quiet) and
 // worked out for her own legs and heels: no foot asks for more leg than she has, none goes into the floor, and a foot
-// on the floor stays where it landed. Nothing in it is taken from a game or another motion: scripts/make-walk.mjs
-// writes it out as a VMD for her walk folder, and the pet plays it like any walk that travels.
+// on the floor stays where it landed. Her legs are keyed as well as her feet (each hip, knee and ankle turned so the
+// foot is where its IK wants it): an IK left to itself never quite straightens a leg (babylon-mmd's, like MMD's, closes
+// in on a nearly straight knee slowly), so a walk on straight legs has to say how they bend. Nothing in it is taken from
+// a game or another motion: scripts/make-walk.mjs writes it out as a VMD for her walk folder, and the pet plays it like
+// any walk that travels.
 import { type LegRest, type Quat, WALK_PACE } from "./walk.ts";
 
 type Vec3 = [number, number, number];
@@ -17,9 +20,11 @@ export interface WalkArm {
     elbow: Vec3;
     wrist?: Vec3;
 }
+/** A leg at rest, with its knee: with the knee (and her 足, ひざ, 足首 bones) the walk keys how the leg bends */
+export type WalkLeg = LegRest & { knee?: Vec3 };
 /** What the walk is made for: her legs at rest, the pivot her hips turn about (下半身), her height, her arms, her bones */
 export interface WalkBody {
-    legs: readonly LegRest[];
+    legs: readonly WalkLeg[];
     pelvis: Vec3;
     height: number;
     arms: readonly WalkArm[];
@@ -70,19 +75,20 @@ export interface WalkDesign {
 }
 
 /**
- * Her walk in her game, as measured from Breeze's video (2026-12-11): a step of about 0.35 of her height every 0.67 s,
- * her head rising and falling about 2.7% of her height, straight legs, the heel high and the foot near upright at the
- * push-off, feet landing on one line, hips swaying, arms near her hips and quiet.
+ * Her walk in her game, as measured from Breeze's video (2026-12-11): a step (heel to heel) of about 0.42 of her height
+ * every 0.67 s, her head rising and falling about 2.7% of her height, straight legs, the heel high at the push-off,
+ * feet landing on one line, hips swaying, arms near her hips and quiet. Her heels are higher than they look there: a
+ * foot turned upright at the push-off would bend her back knee, so it turns a little less and the leg stays straight.
  */
 export const GAME_WALK: WalkDesign = {
     step: 0.42,
     stepSec: 0.67,
     stance: 0.56,
-    reach: 0.99,
+    reach: 0.998,
     bob: 0.04,
-    bend: 0.004,
+    bend: 0.016,
     catwalk: 0.75,
-    heelLift: 42,
+    heelLift: 30,
     heelFrom: 0.38,
     heelEase: 2,
     landToes: 4,
@@ -124,6 +130,8 @@ export interface MadeWalk {
         intoFloor: number;
         /** Her ankle's most height above where it stands, behind her after the push-off (units) */
         flick: number;
+        /** The most a knee bends (degrees, from straight) while its foot is on the floor; NaN: her legs aren't keyed */
+        stanceKnee: number;
     };
 }
 
@@ -131,6 +139,18 @@ const DEG = Math.PI / 180;
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const len = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
+const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const conj = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
+/** The least turn that takes direction a to direction b */
+const arc = (a: Vec3, b: Vec3): Quat => {
+    const na = len(a) || 1;
+    const nb = len(b) || 1;
+    const c = cross(a, b).map((x) => x / (na * nb)) as Vec3;
+    const w = 1 + dot(a, b) / (na * nb);
+    const n = Math.hypot(c[0], c[1], c[2], w) || 1;
+    return [c[0] / n, c[1] / n, c[2] / n, w / n];
+};
 const axis = (x: number, y: number, z: number, deg: number): Quat => {
     const s = Math.sin((deg * DEG) / 2);
     return [x * s, y * s, z * s, Math.cos((deg * DEG) / 2)];
@@ -167,13 +187,47 @@ const early = (w: number): number => (729 / 16) * w * w * (1 - w) ** 4;
 
 /** Share of the stride her heel takes to roll down onto the sole after it lands */
 const LANDING = 0.04;
+/** Degrees a knee stays bent beyond its rest at the least (MMD's knee IK limit, which her IK also keeps) */
+const KNEE_LEAST = 0.5;
+
+/**
+ * How a leg bends to put its ankle at `ankle` with the foot pitched `pitch` degrees (+ toes up), her hips turned by
+ * `pelvis` with the hip joint at `hip`: the turns (each bone's own, as a VMD keys it) of the hip joint (足), the knee
+ * (ひざ: about its own x, as the knee's IK limit allows) and the ankle (足首: the foot square to her way), and the
+ * knee's bend from straight (degrees). As straight as the knee goes when the ankle is farther than the leg reaches.
+ */
+export function bendLeg(leg: LegRest & { knee: Vec3 }, pelvis: Quat, hip: Vec3, ankle: Vec3, pitch: number): { thigh: Quat; knee: Quat; foot: Quat; bend: number } {
+    const r1 = sub(leg.knee, leg.hip);
+    const r2 = sub(leg.ankle, leg.knee);
+    const want = len(sub(ankle, hip));
+    const reachAt = (t: number): number => len(add(r1, turn(axis(1, 0, 0, -t), r2)));
+    let lo = KNEE_LEAST;
+    let hi = 175;
+    if (reachAt(lo) <= want) hi = lo;
+    else
+        for (let i = 0; i < 50; i++) {
+            const mid = (lo + hi) / 2;
+            if (reachAt(mid) > want) lo = mid;
+            else hi = mid;
+        }
+    const knee = axis(1, 0, 0, -hi);
+    const reaching = add(r1, turn(knee, r2));
+    // the leg carried round as her hips turn, then swung to point at the ankle
+    const swing = arc(turn(pelvis, reaching), sub(ankle, hip));
+    const thighWorld = then(pelvis, swing);
+    const thigh = then(thighWorld, conj(pelvis));
+    const shinWorld = then(knee, thighWorld);
+    const foot = then(axis(1, 0, 0, pitch), conj(shinWorld));
+    const bend = Math.acos(Math.max(-1, Math.min(1, dot(r1, turn(knee, r2)) / (len(r1) * len(r2))))) / DEG;
+    return { thigh, knee, foot, bend };
+}
 
 /**
  * How high her centre rides through a stride (`bound`: the most at each frame that her legs reach, a stride's frames):
  * as high as her legs reach, except where one leg takes over from the other (a heel landing in front as the toes behind
  * push off): there she can't turn from falling to rising at once, so that bottom is rounded off below the bound (her
  * knees give a little as the heel takes her weight), turning at most `turn` units a frame each frame. Then smoothed a
- * touch and kept under the bound. When that rises and falls more than `most`, its highest points come down.
+ * touch and kept under the bound where that lifts it over. When that rises and falls more than `most`, its highest points come down.
  */
 export function rideOver(bound: readonly number[], turn: number, most: number): (f: number) => number {
     const N = bound.length;
@@ -186,8 +240,8 @@ export function rideOver(bound: readonly number[], turn: number, most: number): 
     const weights = [-2, -1, 0, 1, 2].map((d) => [d, Math.exp(-(d * d) / 2)] as const);
     const total = weights.reduce((a, [, w]) => a + w, 0);
     const smoothed = eroded.map((_, f) => weights.reduce((a, [d, w]) => a + w * eroded[(f + d + N) % N]!, 0) / total);
-    const over = Math.max(...smoothed.map((y, f) => y - bound[f]!));
-    const ride = smoothed.map((y) => y - Math.max(0, over));
+    // (where smoothing lifts it over the bound, at the edges of a rounded bottom: just there, back under it)
+    const ride = smoothed.map((y, f) => Math.min(y, bound[f]!));
     const low = Math.min(...ride);
     const high = Math.max(...ride);
     const squeeze = high - low > most ? most / (high - low) : 1;
@@ -208,6 +262,9 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
     const left = body.legs.find((l) => l.side === "左");
     const right = body.legs.find((l) => l.side === "右");
     if (!left || !right) throw new Error("no legs (左足/右足, ひざ, 足首) to walk on");
+    const has = (b: string): boolean => body.bones.has(b);
+    /** Her legs keyed (each hip, knee and ankle), not left to the IK: they can walk straighter */
+    const ownLegs = [left, right].every((l) => l.knee && ["足", "ひざ", "足首"].every((b) => has(l.side + b)));
     const stepFrames = Math.max(6, Math.round(design.stepSec * WALK_PACE * 30));
     const N = stepFrames * 2;
     const S = design.step * body.height;
@@ -281,8 +338,10 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
         { leg: left, phase: 0, landZ: 0 },
         { leg: right, phase: 0.5, landZ: 0 }
     ];
-    // (a hair under: the file keeps 32-bit numbers)
+    // (a hair under: the file keeps 32-bit numbers). As the pet's stride fitting sees her hips (not turned or tilted):
+    // within the reach asked when her IK is to bend her legs, within her leg when the walk bends them
     const R = (leg: LegRest): number => (design.reach - 0.001) * leg.leg;
+    const seenR = (leg: LegRest): number => (ownLegs ? 0.999 : design.reach - 0.001) * leg.leg;
     const room = (a: Vec3, h: Vec3, r: number): number => {
         const flat = (a[0] - h[0]) ** 2 + (a[2] - h[2]) ** 2;
         // a foot farther than her leg reaches at any height: her centre would have to sink below the floor
@@ -301,7 +360,7 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
                 // a foot off the floor holds her centre down at no point (it comes up toward her hip instead)
                 if ((u + s.phase) % 1 >= beta) return;
                 const a = loose[i]!(u + s.phase).ankle;
-                most = Math.min(most, room(a, hipAt(s.leg, u, 0), R(s.leg)), room(a, hipSeen(s.leg, u, 0), R(s.leg)));
+                most = Math.min(most, room(a, hipAt(s.leg, u, 0), R(s.leg)), room(a, hipSeen(s.leg, u, 0), seenR(s.leg)));
             });
             bound.push(most);
         }
@@ -333,7 +392,7 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
                 if (own >= beta) return;
                 const a = paths[i]!(own).ankle;
                 const u = f / N;
-                under = Math.max(under, centreY(f) - room(a, hipAt(s.leg, u, 0), R(s.leg)), centreY(f) - room(a, hipSeen(s.leg, u, 0), R(s.leg)));
+                under = Math.max(under, centreY(f) - room(a, hipAt(s.leg, u, 0), R(s.leg)), centreY(f) - room(a, hipSeen(s.leg, u, 0), seenR(s.leg)));
             });
         }
         const riding = centreY;
@@ -341,14 +400,16 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
     }
     const feet = sides.map((s, i) => {
         const path = paths[i]!;
-        const r = R(s.leg) - 1e-4;
         const at = (own: number, f: number): FootAt => {
             const p = path(own);
             const o = ((own % 1) + 1) % 1;
             if (o < beta) return p;
             const u = (((f % N) + N) % N) / N;
             let ankle = p.ankle;
-            for (const hip of [hipAt(s.leg, u, centreY(f)), hipSeen(s.leg, u, centreY(f))]) {
+            for (const [hip, r] of [
+                [hipAt(s.leg, u, centreY(f)), R(s.leg) - 1e-4],
+                [hipSeen(s.leg, u, centreY(f)), seenR(s.leg) - 1e-4]
+            ] as const) {
                 const d = sub(ankle, hip);
                 const k = len(d);
                 if (k > r) ankle = add(hip, [(d[0] * r) / k, (d[1] * r) / k, (d[2] * r) / k]);
@@ -360,8 +421,8 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
 
     // ---- keys ----
     const keys: WalkKey[] = [];
-    const has = (b: string): boolean => body.bones.has(b);
     const frames = N * cycles;
+    let stanceKnee = ownLegs ? 0 : NaN;
     let reachMost = 0;
     let floorMost = 0;
     let flickMost = 0;
@@ -382,6 +443,13 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
             const q = axis(1, 0, 0, at.pitch);
             if (has(name)) keys.push({ bone: name, frame: f, pos: [at.ankle[0] - ft.leg.ankle[0], at.ankle[1] - ft.leg.ankle[1], at.ankle[2] - ft.leg.ankle[2] + travel], rot: q });
             reachMost = Math.max(reachMost, len(sub(at.ankle, hipAt(ft.leg, u, y))) / ft.leg.leg);
+            if (ownLegs) {
+                const bent = bendLeg(ft.leg as LegRest & { knee: Vec3 }, pelvisTurn(u), hipAt(ft.leg, u, y), at.ankle, at.pitch);
+                keys.push({ bone: `${ft.leg.side}足`, frame: f, rot: bent.thigh });
+                keys.push({ bone: `${ft.leg.side}ひざ`, frame: f, rot: bent.knee });
+                keys.push({ bone: `${ft.leg.side}足首`, frame: f, rot: bent.foot });
+                if ((((u + ft.phase) % 1) + 1) % 1 < beta) stanceKnee = Math.max(stanceKnee, bent.bend);
+            }
             if (ft.leg.toe) {
                 const floor = Math.min(ft.leg.toe[1], ft.leg.ankle[1]);
                 const toeAt = add(at.ankle, turn(q, sub(ft.leg.toe, ft.leg.ankle)));
@@ -427,6 +495,6 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
         frames,
         cycle: N,
         speed: v * 30,
-        report: { step: S, reach: reachMost, bob: yHi - yLo, bobShare: (yHi - yLo) / body.height, intoFloor: floorMost, flick: flickMost }
+        report: { step: S, reach: reachMost, bob: yHi - yLo, bobShare: (yHi - yLo) / body.height, intoFloor: floorMost, flick: flickMost, stanceKnee }
     };
 }

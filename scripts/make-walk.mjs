@@ -30,7 +30,7 @@ const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const legs = ["左", "右"].flatMap((side) => {
     const [hip, knee, ankle, toe] = ["足", "ひざ", "足首", "つま先"].map((n) => at(side + n));
     if (!hip || !knee || !ankle) return [];
-    return [{ side, hip, ankle, ...(toe ? { toe } : {}), leg: dist(hip, knee) + dist(knee, ankle) }];
+    return [{ side, hip, knee, ankle, ...(toe ? { toe } : {}), leg: dist(hip, knee) + dist(knee, ankle) }];
 });
 const arms = ["左", "右"].flatMap((side) => {
     const [arm, elbow, wrist] = [at(side + "腕"), at(side + "ひじ") ?? at(side + "肘"), at(side + "手首")];
@@ -48,5 +48,6 @@ console.log(
 );
 console.log(
     `  step ${r.step.toFixed(2)} (${(r.step / height).toFixed(3)} of her height), legs reach at most ${r.reach.toFixed(4)}, hips rise and fall ${r.bob.toFixed(2)} ` +
-        `(${(r.bobShare * 100).toFixed(2)}% of her height), feet into the floor at most ${r.intoFloor.toFixed(3)}, ankle up to ${r.flick.toFixed(2)} behind her`
+        `(${(r.bobShare * 100).toFixed(2)}% of her height), feet into the floor at most ${r.intoFloor.toFixed(3)}, ankle up to ${r.flick.toFixed(2)} behind her, ` +
+        (Number.isNaN(r.stanceKnee) ? "her legs left to her IK" : `knees bent at most ${r.stanceKnee.toFixed(1)}° on the floor`)
 );
