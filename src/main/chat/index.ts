@@ -78,6 +78,8 @@ export interface ChatHost {
     touches?: () => string[];
     /** The touches since her memory was last reorganised (`upTo`), for her diary */
     touchSummary?: (upTo: string | null) => string;
+    /** She has just started to speak first (why): on the desktop she comes over to you as she does */
+    aboutToSpeak?: (reason: ProactiveCue["reason"]) => void;
     /** A pre-made line for something that happened (bedtime when she can't speak live, you put it off…): its text, or null */
     presetSay?: (what: Happening) => string | null;
     /** Back at the computer and she didn't speak live: a pre-made line, maybe */
@@ -137,6 +139,8 @@ export interface ChatFeature {
     speakFirst: (cue: ProactiveCue) => number | null;
     /** A reply is being written or spoken */
     talking: () => boolean;
+    /** When you last sent her a message (epoch ms, 0 = not since the app started) */
+    lastHeardAt: () => number;
     /** How close she thinks you are (null: she hasn't said yet) */
     stage: () => string | null;
     /** Her day (from 4 AM) for a moment */
@@ -313,7 +317,9 @@ export function setupChat(host: ChatHost): ChatFeature {
         // her rights speak even when 主动说话 is off (they have their own switches); hidden, she sends a notification instead
         speak: (cue, opts) => {
             if (host.isHidden()) return null;
-            return core.proactive(cue, opts);
+            const turn = core.proactive(cue, opts);
+            if (turn !== null) host.aboutToSpeak?.(cue.reason);
+            return turn;
         },
         // her pre-made lines: when she can't speak live (bedtime, sitting too long), or for things with no live words
         preset: (what) => (core.busy() ? null : (host.presetSay?.(what) ?? null)),
@@ -545,6 +551,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             const turn = core.proactive(decision, { count: decision.reason !== "share" });
             spoke = turn !== null;
             if (spoke && decision.reason === "sense") life?.takeSenseCue();
+            if (spoke) host.aboutToSpeak?.(decision.reason);
         }
         // back after a while and she said nothing live (no key, over budget, too soon after the last time…): one of
         // her pre-made lines, which cost nothing. Not when you turned her speaking first off, nor while you focus
@@ -643,6 +650,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         logEvent,
         speakFirst: (cue) => (host.isHidden() ? null : core.proactive(cue, { count: false })),
         talking: () => core.busy(),
+        lastHeardAt: () => core.lastHeard(),
         lastChat: () => core.lastChat(),
         stage: () => memory.stage(),
         dayOf: (t) => dayKey(new Date(t)),
