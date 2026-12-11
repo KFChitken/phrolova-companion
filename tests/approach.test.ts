@@ -262,6 +262,11 @@ test("face channels find the official model's morphs, any width of kana", () => 
     const one = resolveFaceMorphs(["口角上げ"]);
     const w = faceMorphWeights({ ...REST_FACE, mouthUpL: 0.7, mouthUpR: 0.6 }, one);
     assert.equal(w.get("口角上げ"), 1);
+    // a blush is a patch slid onto her cheeks: off below 0.35, all of it from 0.6 (her happy face's .25 stays off)
+    const blush = (v: number) => faceMorphWeights({ ...REST_FACE, blush: v }, m).get("照れ")!;
+    assert.equal(blush(HAPPY_FACE.blush!), 0);
+    assert.equal(blush(0.7), 1);
+    assert.ok(blush(0.45) > 0 && blush(0.45) < 1);
     // channels at rest still write 0, so the morph is let go
     assert.equal(faceMorphWeights(REST_FACE, m).get("ウィンク"), 0);
 });

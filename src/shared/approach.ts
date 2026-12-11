@@ -617,11 +617,23 @@ export function resolveFaceMorphs(morphNames: readonly string[]): Map<FaceChanne
     return out;
 }
 
+/**
+ * A blush is a patch kept out of sight that the morph slides onto her cheeks (her official model: 照れ moves 8
+ * vertices 1.1 units; FaceRed a whole patch), so a part of it leaves the patch inside her head: 0.7 barely showed.
+ * The channel is a switch with a short slide instead: nothing below BLUSH_FROM, all of it from BLUSH_FULL.
+ */
+export const BLUSH_FROM = 0.35;
+export const BLUSH_FULL = 0.6;
+export function blushWeight(v: number): number {
+    const u = Math.min(1, Math.max(0, (v - BLUSH_FROM) / (BLUSH_FULL - BLUSH_FROM)));
+    return u * u * (3 - 2 * u);
+}
+
 /** Morph weights for a face (channels sharing a morph add up, capped at 1) */
 export function faceMorphWeights(face: FaceState, morphs: ReadonlyMap<FaceChannel, string>): Map<string, number> {
     const out = new Map<string, number>();
     for (const [ch, name] of morphs) {
-        const v = face[ch];
+        const v = ch === "blush" ? blushWeight(face[ch]) : face[ch];
         if (!(v > 0)) {
             if (!out.has(name)) out.set(name, 0);
             continue;
