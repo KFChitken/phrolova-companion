@@ -996,6 +996,24 @@ export class SetPieces {
         // as it was made (not as it is held or turned), so the picture is the same wherever it is on the stage
         const root = p.root!;
         const was = { pos: root.position.clone(), rot: root.rotationQuaternion?.clone() ?? null, scale: root.scaling.clone() };
+        let back = false;
+        // everything back as soon as the picture is drawn (making the PNG takes a while: nothing should see the stage
+        // set up for the picture meanwhile, a prop out of her hand or the people away)
+        const putBack = (): void => {
+            if (back) return;
+            back = true;
+            this.picturing = null;
+            root.position.copyFrom(was.pos);
+            root.rotationQuaternion = was.rot;
+            root.scaling.copyFrom(was.scale);
+            root.computeWorldMatrix(true);
+            for (const n of others) n.setEnabled(true);
+            cam.target.copyFrom(before.target);
+            cam.alpha = before.alpha;
+            cam.beta = before.beta;
+            cam.radius = before.radius;
+            if (attached?.root) this.applyMode();
+        };
         this.picturing = p;
         root.position.setAll(0);
         root.rotationQuaternion = Quaternion.Identity();
@@ -1008,22 +1026,12 @@ export class SetPieces {
             cam.alpha = -Math.PI / 2 + 0.5;
             cam.beta = Math.PI / 2.6;
             cam.radius = (size * 0.6) / Math.tan(cam.fov / 2);
-            const blob = await ws.screenshot(1, 320);
+            const blob = await ws.screenshot(1, 320, putBack);
             return new Uint8Array(await blob.arrayBuffer());
         } catch {
             return null;
         } finally {
-            this.picturing = null;
-            root.position.copyFrom(was.pos);
-            root.rotationQuaternion = was.rot;
-            root.scaling.copyFrom(was.scale);
-            root.computeWorldMatrix(true);
-            for (const n of others) n.setEnabled(true);
-            cam.target.copyFrom(before.target);
-            cam.alpha = before.alpha;
-            cam.beta = before.beta;
-            cam.radius = before.radius;
-            if (attached?.root) this.applyMode();
+            putBack();
         }
     }
 }

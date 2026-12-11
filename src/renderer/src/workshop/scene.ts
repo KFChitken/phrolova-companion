@@ -728,9 +728,10 @@ export class WorkshopScene {
 
     /**
      * A PNG of the 3D view at `scale` × the window's size (post effects included, the overlay not). With a transparent
-     * background the PNG is see-through.
+     * background the PNG is see-through. `drawn` runs as soon as the picture is drawn, before the PNG is made (which
+     * takes a while): a scene set up for the picture can be put back there, so nothing else sees it set up meanwhile.
      */
-    async screenshot(scale: number, maxSide = 0): Promise<Blob> {
+    async screenshot(scale: number, maxSide = 0, drawn?: () => void): Promise<Blob> {
         const engine = this.engine;
         const before = engine.getHardwareScalingLevel();
         this.rendering = false;
@@ -740,9 +741,12 @@ export class WorkshopScene {
             engine.setHardwareScalingLevel(level);
             this.scene.render();
             this.scene.render(); // the first frame after a resize can still be the old size in post effects
-            return await new Promise<Blob>((resolve, reject) => {
+            const png = new Promise<Blob>((resolve, reject) => {
                 this.canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("截图失败"))), "image/png");
             });
+            // nothing is drawn again until the PNG is made (the loop is held above), so this leaves the picture as it is
+            drawn?.();
+            return await png;
         } finally {
             engine.setHardwareScalingLevel(before);
             this.rendering = document.visibilityState === "visible";

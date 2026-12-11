@@ -75,13 +75,6 @@ export async function setsSmoke(t, ws, { click, sleep, dancerVmd }) {
     // ---- a prop dropped in from Finder: into her right hand ----
     await ws.evaluate((p) => window.__workshop.library.addSets(null, [p]), micFile);
     await ws.waitForFunction(() => window.__workshop.sets.pieces.length === 2 && window.__workshop.sets.pieces.every((p) => p.root), null, { timeout: 60_000 });
-    await sleep(1200);
-    s = await state();
-    const mic = s.pieces[1];
-    check(mic?.kind === "prop" && mic.file === "道具/话筒/话筒.pmx" && mic.hold?.bone === "right" && mic.hold.actor === 0, `a small prop dropped in goes into her right hand (${JSON.stringify(mic)})`);
-    check(readdirSync(dl, { recursive: true }).sort().join() === downloaded, "the downloads are left as they were");
-    if (shots) await ws.screenshot({ path: join(shots, "workshop-sets.png") });
-
     const grip = () =>
         ws.evaluate(() => {
             const w = window.__workshop;
@@ -90,6 +83,24 @@ export async function setsSmoke(t, ws, { click, sleep, dancerVmd }) {
             const at = w.sets.pieces[1].root.getAbsolutePosition();
             return { hand: [hand.x, hand.y, hand.z], at: [at.x, at.y, at.z] };
         });
+    // its picture for the library is taken soon after it goes on (slow here: the PNG takes a while), with it alone in
+    // view: meanwhile it stays in her hand for anyone looking
+    await ws.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const pictures = () => (existsSync(join(setRoot, ".thumbs")) ? readdirSync(join(setRoot, ".thumbs")).filter((n) => n.endsWith(".png")).length : 0);
+    const held = [];
+    for (let i = 0; i < 200 && (pictures() < 2 || held.length < 5); i++) {
+        const g = await grip();
+        held.push(dist(g.at, g.hand));
+        await sleep(150);
+    }
+    const spread = Math.max(...held) - Math.min(...held);
+    check(pictures() >= 2 && spread < 0.05, `while its picture is taken it stays in her hand (${held.length} looks, ${Math.min(...held).toFixed(3)}–${Math.max(...held).toFixed(3)} from her wrist)`);
+    s = await state();
+    const mic = s.pieces[1];
+    check(mic?.kind === "prop" && mic.file === "道具/话筒/话筒.pmx" && mic.hold?.bone === "right" && mic.hold.actor === 0, `a small prop dropped in goes into her right hand (${JSON.stringify(mic)})`);
+    check(readdirSync(dl, { recursive: true }).sort().join() === downloaded, "the downloads are left as they were");
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-sets.png") });
+
     const armBefore = await ws.evaluate(() => JSON.parse(JSON.stringify(window.__workshop.editor.pose.bones["右腕"]?.r ?? [0, 0, 0, 1])));
     const g0 = await grip();
     await ws.evaluate(() => window.__workshop.editor.setRotation("右腕", [0, 0, -Math.sin(0.6), Math.cos(0.6)]));
