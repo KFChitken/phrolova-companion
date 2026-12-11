@@ -320,19 +320,59 @@ export function shadowLamp(key: StudyLight, others: StudyLight[], at: V3): Shado
  */
 /** The most body parts (capsules) the stand-ins darken under her */
 export const MAX_CAPSULES = 20;
+/**
+ * The most of her things lying on the desk that keep light off the stand-ins (props.ts): round ones as capsules (a
+ * cup), flat ones as slabs (a notebook)
+ */
+export const MAX_THINGS = 4;
+export const MAX_SLABS = 2;
+/**
+ * How dark her things' shadow from their lamp is where that lamp gives all the light (a rendered teapot's on the same
+ * table is about this dark), and how dark the desk is right round a round thing's foot / under a flat thing where
+ * the lamp gives none of it
+ */
+const THING_CAST = 0.8;
+const THING_FOOT = 0.55;
+const THING_UNDER = 0.85;
+/** Her shadow's strength the room was tuned at (the setting's default): her things' shadows go lighter with it below this */
+const SHADOW_TUNED = 0.7;
 
 class ShadowCatcherPlugin extends MaterialPluginBase {
     lamp: ShadowLamp | null = null;
     strength = 0.6;
     /** how dark her body makes what it nearly touches (the light bounced round the room that she keeps off) */
     contact = 0.75;
+    /**
+     * Only the face the camera sees is drawn (see `setupProxies`, nearest): it darkens as much as a box's top always
+     * has, whose bottom face darkened the picture under it once more
+     */
+    nearest = false;
+    /** Tests: every stand-in face drawn darkens the picture by this much, whatever falls on it (0: off) */
+    flat = 0;
     tint = new Color3(0.035, 0.022, 0.02);
     /** per capsule: (end a, radius), (end b, 0), in app space */
     capsules = new Float32Array(MAX_CAPSULES * 8);
     capsuleCount = 0;
+    /**
+     * Her things lying on the desk: the round ones as capsules like hers, the flat ones as slabs (x z of its middle,
+     * its bottom, its top; the way across it x z, half its width, half its height), and the lamp they are lit by
+     * (where it is, or the way to a sun; `size`: how big the lamp is, in app units: the edge of their shadow softens
+     * with it). `thingCast`: how dark their shadow from that lamp is (0: none, when the lamp's share of the light is
+     * not known here)
+     */
+    things = new Float32Array(MAX_THINGS * 8);
+    thingCount = 0;
+    slabs = new Float32Array(MAX_SLABS * 8);
+    slabCount = 0;
+    thingLamp: { at: Vector3; sun: boolean; size: number } | null = null;
+    thingCast = 0;
     /** The room's share map for the key lamp (see `setShareMap`), and the picture's fit to the window */
     shareMap: Texture | null = null;
     fit: [number, number, number, number] = [1, 1, 0, 0];
+    /** The share map is for the lamp her shadow comes from (else it is there for her things' lamp alone) */
+    shareForHer = true;
+    /** Where the share of her things' lamp comes from: the share map, her own lamp's share (it is the same lamp), or nowhere (no shadow from it) */
+    thingShare: "map" | "hers" | null = null;
 
     constructor(material: Material) {
         super(material, "StudyShadowCatcher", 300, { CUSTOMUSERLIGHTING: false, SC_SHAREMAP: false }, true, true);
@@ -380,12 +420,18 @@ class ShadowCatcherPlugin extends MaterialPluginBase {
                 { name: "scDir", size: 4, type: "vec4" }, // xyz direction, w cos(half cone)
                 { name: "scLight", size: 4, type: "vec4" }, // x soft edge, y energy, z the other lamps, w strength
                 { name: "scTint", size: 4, type: "vec4" }, // rgb the shadow's colour, w how many capsules
-                { name: "scContact", size: 4, type: "vec4" }, // x how dark her contact shadow is
+                { name: "scContact", size: 4, type: "vec4" }, // x how dark her contact shadow is, y 1: one face drawn, as dark as two, z tests: this dark
                 { name: "scMap", size: 4, type: "vec4" }, // the picture's fit: xy scale, zw offset
-                { name: "scView", size: 4, type: "vec4" }, // xy 1 / the drawing size in pixels
-                { name: "scCaps", size: 4, type: "vec4", arraySize: MAX_CAPSULES * 2 }
+                { name: "scView", size: 4, type: "vec4" }, // xy 1 / the drawing size in pixels, z 1: the share map is her lamp's, w her things' lamp's share: 2 the map, 1 hers, 0 unknown
+                { name: "scCaps", size: 4, type: "vec4", arraySize: MAX_CAPSULES * 2 },
+                { name: "scThing", size: 4, type: "vec4" }, // x how many round things, y how dark their shadow from the lamp, z the lamp's size, w 1: a sun
+                { name: "scThingLamp", size: 4, type: "vec4" }, // xyz where their lamp is, or the way to a sun, w how many flat things
+                { name: "scThings", size: 4, type: "vec4", arraySize: MAX_THINGS * 2 },
+                { name: "scSlabs", size: 4, type: "vec4", arraySize: MAX_SLABS * 2 }
             ],
-            fragment: `uniform vec4 scLamp;\nuniform vec4 scDir;\nuniform vec4 scLight;\nuniform vec4 scTint;\nuniform vec4 scContact;\nuniform vec4 scMap;\nuniform vec4 scView;\nuniform vec4 scCaps[${MAX_CAPSULES * 2}];\n`
+            fragment:
+                `uniform vec4 scLamp;\nuniform vec4 scDir;\nuniform vec4 scLight;\nuniform vec4 scTint;\nuniform vec4 scContact;\nuniform vec4 scMap;\nuniform vec4 scView;\nuniform vec4 scCaps[${MAX_CAPSULES * 2}];\n` +
+                `uniform vec4 scThing;\nuniform vec4 scThingLamp;\nuniform vec4 scThings[${MAX_THINGS * 2}];\nuniform vec4 scSlabs[${MAX_SLABS * 2}];\n`
         };
     }
 
@@ -399,10 +445,16 @@ class ShadowCatcherPlugin extends MaterialPluginBase {
         uniformBuffer.updateFloat4("scDir", dir.x, dir.y, dir.z, l?.cosHalf ?? -1);
         uniformBuffer.updateFloat4("scLight", l?.soft ?? 0, l?.energy ?? 1, l?.other ?? 1, strength);
         uniformBuffer.updateFloat4("scTint", this.tint.r, this.tint.g, this.tint.b, this.capsuleCount);
-        uniformBuffer.updateFloat4("scContact", this.contact * (this.strength > 0 || l ? 1 : 0), 0, 0, 0);
+        uniformBuffer.updateFloat4("scContact", this.contact * (this.strength > 0 || l ? 1 : 0), this.nearest ? 1 : 0, this.flat, 0);
         uniformBuffer.updateFloatArray("scCaps", this.capsules);
+        const tl = this.thingLamp;
+        uniformBuffer.updateFloat4("scThing", this.thingCount, tl ? this.thingCast : 0, tl?.size ?? 0, tl?.sun ? 1 : 0);
+        uniformBuffer.updateFloat4("scThingLamp", tl?.at.x ?? 0, tl?.at.y ?? 1, tl?.at.z ?? 0, this.slabCount);
+        uniformBuffer.updateFloatArray("scThings", this.things);
+        uniformBuffer.updateFloatArray("scSlabs", this.slabs);
         uniformBuffer.updateFloat4("scMap", this.fit[0], this.fit[1], this.fit[2], this.fit[3]);
-        uniformBuffer.updateFloat4("scView", 1 / Math.max(1, engine.getRenderWidth()), 1 / Math.max(1, engine.getRenderHeight()), 0, 0);
+        const things = this.thingShare === "map" && this.shareMap ? 2 : this.thingShare === "hers" ? 1 : 0;
+        uniformBuffer.updateFloat4("scView", 1 / Math.max(1, engine.getRenderWidth()), 1 / Math.max(1, engine.getRenderHeight()), this.shareForHer ? 1 : 0, things);
         if (this.shareMap) uniformBuffer.setTexture("scShareMap", this.shareMap);
     }
 
@@ -459,19 +511,125 @@ float scContactShadow(vec3 p, vec3 n) {
     }
     return 1.0 - open;
 }
+// ... and her round things lying on the desk (a cup), the same way
+float scThingContact(vec3 p, vec3 n) {
+    float open = 1.0;
+    for (int i = 0; i < ${MAX_THINGS}; i++) {
+        if (float(i) >= scThing.x) break;
+        vec4 a = scThings[2 * i];
+        vec3 ab = scThings[2 * i + 1].xyz - a.xyz;
+        float t = clamp(dot(p - a.xyz, ab) / max(dot(ab, ab), 1e-4), 0.0, 1.0);
+        vec3 di = a.xyz + ab * t - p;
+        float l = max(length(di), 1e-3);
+        float h = l / max(a.w, 1e-3);
+        open *= 1.0 - clamp(max(dot(n, di) / l, 0.0) / (h * h), 0.0, 1.0);
+    }
+    return 1.0 - open;
+}
+// how much of their lamp's light those round things keep off p: the way from p to the lamp passes through one of
+// them (the nearest the two lines come to each other, against the thing's thickness; a soft edge that widens with
+// the distance behind the thing, as the lamp is not a point)
+float scThingCast(vec3 p) {
+    vec3 d1 = scThing.w > 0.5 ? scThingLamp.xyz * 400.0 : scThingLamp.xyz - p;
+    float len = max(length(d1), 1e-3);
+    float a = len * len;
+    float lit = 1.0;
+    for (int i = 0; i < ${MAX_THINGS}; i++) {
+        if (float(i) >= scThing.x) break;
+        vec4 ca = scThings[2 * i];
+        vec3 d2 = scThings[2 * i + 1].xyz - ca.xyz;
+        vec3 r = p - ca.xyz;
+        float e = max(dot(d2, d2), 1e-6);
+        float f = dot(d2, r);
+        float c = dot(d1, r);
+        float b = dot(d1, d2);
+        float den = a * e - b * b;
+        float s = den > 1e-6 ? clamp((b * f - c * e) / den, 0.0, 1.0) : 0.0;
+        float t = (b * s + f) / e;
+        if (t < 0.0) {
+            t = 0.0;
+            s = clamp(-c / a, 0.0, 1.0);
+        } else if (t > 1.0) {
+            t = 1.0;
+            s = clamp((b - c) / a, 0.0, 1.0);
+        }
+        float gap = length(r + d1 * s - d2 * t);
+        // a sun's edge widens by a hundredth of the distance; a lamp's by its size seen from the thing
+        float soft = scThing.w > 0.5 ? 0.012 * s * len : scThing.z * s / max(1.0 - s, 0.05);
+        soft = clamp(soft, 0.15 * ca.w, ca.w) + 1e-4;
+        lit *= smoothstep(ca.w - soft, ca.w + soft, gap);
+    }
+    return 1.0 - lit;
+}
+// a flat thing lying on the desk (a notebook), a slab: how far q (x z) is outside its outline (inside: negative)
+float scSlabOut(vec2 q, vec4 s0, vec4 s1) {
+    vec2 d = q - s0.xy;
+    vec2 o = abs(vec2(dot(d, s1.xy), dot(d, vec2(-s1.y, s1.x)))) - s1.zw;
+    return length(max(o, 0.0)) + min(max(o.x, o.y), 0.0);
+}
+// what the flat things keep off p: x how much of their lamp's light (the way from p to the lamp passes through the
+// thing: through its outline at its foot, half way up or at its top), y how much of the rest (the sky and the other
+// lamps: all of it under the thing, less and less out to as far from its edge as it is thick)
+vec2 scSlabShade(vec3 p, vec3 n) {
+    vec3 d1 = scThing.w > 0.5 ? scThingLamp.xyz : scThingLamp.xyz - p;
+    float len = scThing.w > 0.5 ? 1.0 : max(length(d1), 1e-3);
+    float lit = 1.0;
+    float open = 1.0;
+    for (int i = 0; i < ${MAX_SLABS}; i++) {
+        if (float(i) >= scThingLamp.w) break;
+        vec4 s0 = scSlabs[2 * i];
+        vec4 s1 = scSlabs[2 * i + 1];
+        float thick = max(s0.w - s0.z, 1e-3);
+        // only what it lies on: at its foot, facing up (the desk's top, not the floor under the desk)
+        float under = (1.0 - smoothstep(0.0, 0.5 * thick, p.y - s0.z)) * (1.0 - smoothstep(0.5 * thick, 1.5 * thick, s0.z - p.y)) * max(n.y, 0.0);
+        if (under <= 0.0) continue;
+        open *= 1.0 - under * (1.0 - smoothstep(-0.9 * thick, 0.9 * thick, scSlabOut(p.xz, s0, s1)));
+        if (d1.y <= 1e-4) continue;
+        float shade = 0.0;
+        for (int k = 0; k < 3; k++) {
+            float s = (mix(max(s0.z, p.y), s0.w, 0.5 * float(k)) - p.y) / d1.y;
+            if (scThing.w < 0.5 && s >= 1.0) break;
+            // a sun's edge widens by a hundredth of the distance; a lamp's by its size seen from the thing
+            float soft = max(0.04, scThing.w > 0.5 ? 0.012 * s : scThing.z * s / max(1.0 - s, 0.05));
+            shade = max(shade, 1.0 - smoothstep(-soft, soft, scSlabOut(p.xz + d1.xz * s, s0, s1)));
+        }
+        lit *= 1.0 - under * shade;
+    }
+    return vec2(1.0 - lit, 1.0 - open);
+}
 `,
             CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR: `
 #ifdef SC_SHAREMAP
 // the room's own answer, rendered with it: this pixel of the picture, how much of its light the lamp gave directly
-float scShare = texture2D(scShareMap, gl_FragCoord.xy * scView.xy * scMap.xy + scMap.zw).r;
+float scMapShare = texture2D(scShareMap, gl_FragCoord.xy * scView.xy * scMap.xy + scMap.zw).r;
+float scShare = scView.z > 0.5 ? scMapShare : scLampShare(vPositionW, normalW);
 #else
+float scMapShare = 0.0;
 float scShare = scLampShare(vPositionW, normalW);
 #endif
+// the share of the lamp her things are lit by: the map's when it is that lamp's, hers when it is her lamp
+float scThingShare = scView.w > 1.5 ? scMapShare : (scView.w > 0.5 ? scShare : 0.0);
 float scDirect = scLight.w * (1.0 - clamp(scShadow, 0.0, 1.0)) * scShare;
 // the contact shadow takes away bounced light: less of it where the lamp does most of the lighting
 float scNear = scContact.x * scContactShadow(vPositionW, normalW) * (1.0 - 0.5 * scShare);
-float scDark = 1.0 - (1.0 - scDirect) * (1.0 - scNear);
-color = vec4(scTint.rgb, clamp(scDark, 0.0, 0.95));
+float scDark = clamp(1.0 - (1.0 - scDirect) * (1.0 - scNear), 0.0, 0.95);
+if (scContact.z > 0.0) scDark = scContact.z;
+// one face drawn where there were two (a box's bottom, then its top over it): as dark as the two were together
+scDark = mix(scDark, 1.0 - (1.0 - scDark) * (1.0 - scDark), scContact.y);
+if (scContact.z <= 0.0 && scThing.x + scThingLamp.w > 0.0) {
+    // her things lying on the desk: their own shadow from their lamp (as dark as that lamp's share of the light
+    // there), and the rest of the light they keep off the desk under them and right round them
+    float scOf = scView.w > 0.5 ? scThingShare : 0.5;
+    vec2 scSlab = scSlabShade(vPositionW, normalW);
+    float scCast = scThing.y > 0.0 ? scThing.y * scOf * max(scThing.x > 0.0 ? scThingCast(vPositionW) : 0.0, scSlab.x) : 0.0;
+    float scFoot = (1.0 - 0.5 * scOf) * max(${THING_FOOT.toFixed(2)} * (scThing.x > 0.0 ? scThingContact(vPositionW, normalW) : 0.0), ${THING_UNDER.toFixed(2)} * scSlab.y);
+    float scTheirs = min(1.0 - (1.0 - scCast) * (1.0 - scFoot), 0.95);
+    // (where every face drawn darkens the picture, two of them make it up)
+    scTheirs = mix(1.0 - sqrt(1.0 - scTheirs), scTheirs, scContact.y);
+    // where her own shadow is deeper it is hers alone: the same lamp's light is not taken away twice
+    scDark = max(scDark, scTheirs);
+}
+color = vec4(scTint.rgb, scDark);
 `
         };
     }
@@ -484,19 +642,37 @@ export interface ShadowCatchers {
     setCapsules(data: Float32Array, count: number): void;
     /**
      * The room's share map for the lamp her shadow comes from (a picture the size of the room's, from
-     * study_export.py), or null to work it out from the lamp's distance instead
+     * study_export.py), or null to work it out from the lamp's distance instead. `forHer` false: the map is another
+     * lamp's, the one her things on the desk are lit by (see `setThings`); her own shadow is worked out as without it
      */
-    setShareMap(url: string | null): void;
+    setShareMap(url: string | null, forHer?: boolean): void;
     /** How the room's picture is fitted to the window (as the backdrop is) */
     setFit(scale: [number, number], offset: [number, number]): void;
     readonly material: StandardMaterial;
+    /** Only the stand-in face the camera sees takes her shadow (the room file's proxyShadow) */
+    readonly nearest: boolean;
+    /** Tests: every stand-in face drawn darkens the picture by this much, whatever falls on it (0: as her shadow does) */
+    setFlat(v: number): void;
+    /**
+     * Her things lying on the desk in the room's light (props.ts shadows), each frame: the round ones as `count`
+     * capsules, the flat ones as `slabCount` slabs, and the lamp they are lit by (app space: where it is, or the way
+     * to a sun; its size in app units). `share`: where that lamp's share of the light at each spot is known from,
+     * for their shadow from it: the share map (it is that lamp's), her own lamp's share (the same lamp), or null: no
+     * shadow from it, only the light they keep off the desk under and round them
+     */
+    setThings(capsules: Float32Array, count: number, slabs: Float32Array, slabCount: number, lamp: { at: Vector3; sun: boolean; size: number } | null, share: "map" | "hers" | null): void;
 }
 
 /**
  * Makes the stand-ins invisible occluders that take her shadow: drawn first (rendering group 0) into the depth
  * buffer, and only as dark where her shadow falls. She is drawn after them (group 1) without clearing depth.
+ *
+ * Every stand-in face her shadow falls on darkens the picture, the hidden ones too when they happen to be drawn
+ * before the ones in front (a box's bottom is drawn before its top): boxes one on another, or a copy of a teapot
+ * with its inside and its far side, go black. `nearest` draws them all into the depth buffer first, a hair behind
+ * themselves, so that only the face the camera sees darkens the picture (as much as a box's top always has).
  */
-export function setupProxies(scene: Scene, meshes: AbstractMesh[], shadowStrength: number): ShadowCatchers {
+export function setupProxies(scene: Scene, meshes: AbstractMesh[], shadowStrength: number, nearest = false): ShadowCatchers {
     const mat = new StandardMaterial("study-shadow-catcher", scene);
     const plugin = new ShadowCatcherPlugin(mat);
     plugin.strength = shadowStrength;
@@ -518,9 +694,29 @@ export function setupProxies(scene: Scene, meshes: AbstractMesh[], shadowStrengt
         // drawn before her even when they are farther away (alpha-blended meshes are sorted back to front)
         m.alphaIndex = 0;
     }
+    if (nearest) {
+        plugin.nearest = true;
+        // not blended, so drawn before the darkening faces; nothing but depth
+        const depth = new StandardMaterial("study-stand-in-depth", scene);
+        depth.disableLighting = true;
+        depth.disableColorWrite = true;
+        depth.backFaceCulling = false;
+        depth.fogEnabled = false;
+        depth.zOffset = 1;
+        depth.zOffsetUnits = 2;
+        for (const m of meshes) {
+            const twin = m.clone(`${m.name}-depth`, m.parent, true);
+            if (!twin) continue;
+            twin.material = depth;
+            twin.receiveShadows = false;
+            twin.isPickable = false;
+            twin.renderingGroupId = 0;
+        }
+    }
     scene.setRenderingAutoClearDepthStencil(1, false, false, false);
     return {
         material: mat,
+        nearest,
         setStrength(v) {
             plugin.strength = v;
         },
@@ -531,7 +727,8 @@ export function setupProxies(scene: Scene, meshes: AbstractMesh[], shadowStrengt
             plugin.capsules.set(data.subarray(0, MAX_CAPSULES * 8));
             plugin.capsuleCount = Math.min(count, MAX_CAPSULES);
         },
-        setShareMap(url) {
+        setShareMap(url, forHer = true) {
+            plugin.shareForHer = forHer;
             if ((plugin.shareMap?.url ?? null) === url) return;
             const old = plugin.shareMap;
             if (!url) {
@@ -559,6 +756,18 @@ export function setupProxies(scene: Scene, meshes: AbstractMesh[], shadowStrengt
         },
         setFit(scale, offset) {
             plugin.fit = [scale[0], scale[1], offset[0], offset[1]];
+        },
+        setFlat(v) {
+            plugin.flat = Math.min(0.95, Math.max(0, v));
+        },
+        setThings(capsules, count, slabs, slabCount, lamp, share) {
+            plugin.thingCount = Math.min(count, MAX_THINGS);
+            if (plugin.thingCount > 0) plugin.things.set(capsules.subarray(0, MAX_THINGS * 8));
+            plugin.slabCount = Math.min(slabCount, MAX_SLABS);
+            if (plugin.slabCount > 0) plugin.slabs.set(slabs.subarray(0, MAX_SLABS * 8));
+            plugin.thingLamp = lamp;
+            plugin.thingShare = share;
+            plugin.thingCast = lamp && share ? THING_CAST * Math.min(1, plugin.strength / SHADOW_TUNED) : 0;
         }
     };
 }

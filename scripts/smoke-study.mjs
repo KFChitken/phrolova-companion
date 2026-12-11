@@ -19,7 +19,10 @@
 // A roof terrace (deckSmoke): a .study.json with a balustrade. She stands at it, her forearms on its top, looking
 //   out; the lighting follows the light of day (held here: night, then day): at night the town's lights are added
 //   over the picture, by day they go; the wind blows her hair; she points at the lighthouse; to the bench for tea:
-//   the view cuts to it and she sits; the chat knows where she is and what the sky is like
+//   the view cuts to it and she sits; the chat knows where she is and what the sky is like. On the bench's table: a
+//   stand-in that is a box in a box darkens no more than the bare table (her shadow on the face the camera sees
+//   only); her cup lying there is lit by the light the room measured there, not by her lamps, and keeps a little
+//   light off the table round it; from the balustrade's camera (focused on her) it is not drawn at all
 // A washroom (washroomSmoke): a .study.json with a basin and a shower and no seat. She stands at the basin; her
 //   toothbrush comes up into her hand; she goes into the shower: nothing of her is drawn (only a blur on the frosted
 //   glass), the water runs and the room starts to steam up, the chat knows she is showering, dressed, you outside;
@@ -826,6 +829,11 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     const rail = app(TEST_DECK.rail);
     const topY = TEST_DECK.top[2] * U;
     check(st.kind === "deck" && st.spot === "rail" && st.doing === "gaze" && st.view === "栏杆边", `she starts at the balustrade, looking out, the view on her there (${st.spot}, ${st.doing}, ${st.view})`);
+    // this camera is focused on her: her cup on the table behind, out of focus in such a picture, is not drawn
+    const cupDrawn = () => page.evaluate(() => window.__study.props.props.get("cup").meshes.map((m) => m.isVisible));
+    await run_(0.25);
+    let drawn = await cupDrawn();
+    check(drawn.length > 0 && drawn.every((v) => !v), `her cup lying where this camera's picture is out of focus is not drawn (${drawn})`);
     // she stands a little nearer the balustrade than the mark (toward Blender -Y = app +Z)
     const off = [st.body[0] - rail[0], st.body[2] - rail[2]];
     check(Math.abs(off[0]) < 0.5 && off[1] >= -0.1 && off[1] < 0.45 * U, `on her feet at the balustrade (${off.map((v) => v.toFixed(1))} from the mark)`);
@@ -949,6 +957,102 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     check(st.spot === "desk" && st.doing === "tea" && st.view === "书桌旁", `to the bench for tea: the view cuts there (${st.spot}, ${st.doing}, ${st.view})`);
     check(st.hip[1] > seatTop && st.hip[1] < seatTop + 3, `she sits on it (hips ${(st.hip[1] - seatTop).toFixed(1)} above it)`);
     check(st.context.includes("长椅"), `said the terrace's way (${st.context})`);
+
+    // ---- what stands and lies on the bench's table ----
+    // (the film's grain off: it changes every pixel every frame)
+    await page.evaluate(() => window.__study.film.setOn(false));
+    /** One frame on, then the colour on the screen at each point of the room (app space): the mean of 3 x 3 pixels */
+    const coloursAt = (points, dt = 1 / 30) =>
+        page.evaluate(
+            async ([pts, d]) => {
+                const S = window.__study;
+                const scene = S.stage.scene;
+                S.step(d);
+                const gl = S.stage.engine._gl;
+                const w = gl.drawingBufferWidth;
+                const h = gl.drawingBufferHeight;
+                const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+                if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                const V = S.stage.camera.position.constructor;
+                const eng = scene.getEngine();
+                const rw = eng.getRenderWidth();
+                const rh = eng.getRenderHeight();
+                const cam = scene.activeCamera ?? S.stage.camera;
+                const one = S.stage.mesh.getWorldMatrix().constructor.Identity();
+                const out = pts.map((p) => {
+                    const at = V.Project(new V(...p), one, scene.getTransformMatrix(), cam.viewport.toGlobal(rw, rh));
+                    const b = new Uint8Array(4 * 9);
+                    gl.readPixels(Math.round((at.x / rw) * w) - 1, Math.round((1 - at.y / rh) * h) - 1, 3, 3, gl.RGBA, gl.UNSIGNED_BYTE, b);
+                    const c = [0, 0, 0];
+                    for (let i = 0; i < b.length; i += 4) for (let k = 0; k < 3; k++) c[k] += b[i + k] / 9;
+                    return c;
+                });
+                if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, bound);
+                return out;
+            },
+            [points, dt]
+        );
+    const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    const rgb = (c) => c.map((x) => Math.round(x)).join(",");
+    // her shadow darkens only the stand-in face the camera sees: with the same darkening on every face drawn, the pot
+    // (a box in a box: four faces behind one another) is left as bright as the bare table beside it
+    const { pot, bare, cupLight } = TEST_DECK;
+    const table = [app(pot), app(bare)];
+    const nearest = await page.evaluate(() => window.__study.proxies.nearest);
+    const asIs = await coloursAt(table);
+    await page.evaluate(() => window.__study.proxies.setFlat(0.5));
+    const darkened = await coloursAt(table);
+    await page.evaluate(() => window.__study.proxies.setFlat(0));
+    const left = darkened.map((c, i) => lum(c) / Math.max(1, lum(asIs[i])));
+    check(
+        nearest === true && Math.abs(left[0] - left[1]) < 0.04 && left[1] > 0.2 && left[1] < 0.36,
+        `her shadow darkens the stand-in face the camera sees only: a pot that is a box in a box as much as the bare table (${left.map((x) => x.toFixed(3))} of the light left)`
+    );
+
+    // her cup put down: lying there it is lit by what the room measured there (green from above, red from the
+    // sides), not by her lamps; and it is drawn again from this camera
+    await page.evaluate(() => window.__study.start("stretch", 30));
+    const cupDown = async () => {
+        for (let i = 0; i < 40; i++) {
+            await run_(0.25);
+            if (await page.evaluate(() => window.__study.props.props.get("cup").meshes[0].position.length() < 1e-3)) return true;
+        }
+        return false;
+    };
+    const down = await cupDown();
+    await run_(3);
+    drawn = await cupDrawn();
+    const cup = TEST_STUDY.cup;
+    // the middle of its side facing the camera, the middle of its top, and the table just in front of it
+    const cupSpots = [app([cup[0], cup[1] - 0.04, cup[2] + 0.045]), app([cup[0], cup[1], cup[2] + 0.09]), app([cup[0], cup[1] - 0.055, cup[2]])];
+    const inRoom = await coloursAt(cupSpots);
+    // as shown: (the measured light, as much more as the cup is whiter than the measuring cube) squeezed toward white
+    const shown = (v, albedo) => {
+        const l = ((v / (1 - v)) * albedo) / 0.8;
+        const s = l / (1 + l);
+        return 255 * (s <= 0.0031308 ? 12.92 * s : 1.055 * s ** (1 / 2.4) - 0.055);
+    };
+    const wantSide = [shown(cupLight.side[0], 0.9), shown(cupLight.side[1], 0.9), shown(cupLight.side[2], 0.88)];
+    const wantTop = [shown(cupLight.up[0], 0.9), shown(cupLight.up[1], 0.9), shown(cupLight.up[2], 0.88)];
+    const apart = (c, want) => Math.max(...c.map((x, k) => Math.abs(x - want[k])));
+    check(down && drawn.every((v) => v), `her cup is back on the table, and drawn from this camera (down ${down}, drawn ${drawn})`);
+    check(
+        apart(inRoom[0], wantSide) < 8 && apart(inRoom[1], wantTop) < 8,
+        `lying there it is lit by the light the room measured there: its side ${rgb(inRoom[0])} for ${rgb(wantSide)}, its top ${rgb(inRoom[1])} for ${rgb(wantTop)}`
+    );
+    // without the room's light it is lit as she is (no green top), and the table in front of it is no longer shaded by it
+    await page.evaluate(() => window.__study.props.setRoomLight("cup", null));
+    await run_(5);
+    const byHer = await coloursAt(cupSpots);
+    check(
+        byHer[1][1] < 1.5 * byHer[1][0] && apart(byHer[0], wantSide) > 30,
+        `… and by her lamps when the room measured none (its side ${rgb(byHer[0])}, its top ${rgb(byHer[1])})`
+    );
+    check(
+        lum(inRoom[2]) < 0.94 * lum(byHer[2]),
+        `lying in the room's light it keeps a little light off the table round it (${lum(inRoom[2]).toFixed(1)} in front of it; ${lum(byHer[2]).toFixed(1)} without)`
+    );
+    await page.evaluate(() => window.__study.film.setOn(window.__study.prefs().film));
 
     await page.evaluate(() => window.__study.freeze(false));
     const closed = page.waitForEvent("close", { timeout: 40_000 });

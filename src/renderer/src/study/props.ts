@@ -5,6 +5,15 @@
 // hands really got to (an arm that cannot quite reach takes the thing with it, so it never floats beside her
 // fingers). A room without a pen gets a plain one. At a dressing table her comb goes in her right hand, its teeth out of
 // her palm.
+// Lying where it rests, a thing can be lit by the room instead of by her lamps (a room that measured the light there:
+// a roof terrace's cup and notebook beside a rendered tea set under a lantern), and then keeps a little light off the
+// table round itself (room.ts draws that on the stand-ins); in her hand it is lit as she is.
+import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
+import type { Material } from "@babylonjs/core/Materials/material";
+import type { MaterialDefines } from "@babylonjs/core/Materials/materialDefines";
+import { MaterialPluginBase } from "@babylonjs/core/Materials/materialPluginBase";
+import { ShaderLanguage } from "@babylonjs/core/Materials/shaderLanguage";
+import type { UniformBuffer } from "@babylonjs/core/Materials/uniformBuffer";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
@@ -14,7 +23,7 @@ import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-import { flowerOfDay, toHerSpace, type V3 } from "../../../shared/study";
+import { flowerOfDay, THING_NEAR, THING_WHITE, type ThingLight, toHerSpace, type V3 } from "../../../shared/study";
 import type { Stage } from "../stage";
 import { type DeskPoser, frameRotation } from "./desk";
 
@@ -32,6 +41,8 @@ export const PROP_NAMES: Record<PropName, RegExp> = {
 
 export interface Prop {
     name: PropName;
+    /** What it is called in the room's file ("" for one made here) */
+    node: string;
     meshes: AbstractMesh[];
     /** Where it lies (world): its pivot (pen and book: the middle; cup: the middle of its bottom) and, for the pen, its length axis */
     pivot: Vector3;
@@ -59,16 +70,16 @@ export interface PropShapes {
     pen: { r: number; R: number; length: number } | null;
 }
 
-/** The props of a room: the top nodes under the loaded glTF whose names say what they are */
-export function findProps(root: TransformNode): Map<PropName, AbstractMesh[]> {
-    const out = new Map<PropName, AbstractMesh[]>();
+/** The props of a room: the top nodes under the loaded glTF whose names say what they are (`node`: that name) */
+export function findProps(root: TransformNode): Map<PropName, { node: string; meshes: AbstractMesh[] }> {
+    const out = new Map<PropName, { node: string; meshes: AbstractMesh[] }>();
     const top = root.getChildren()[0]?.getChildren() ?? []; // root -> __root__ -> objects
     for (const node of top) {
         const name = node.name;
         for (const p of Object.keys(PROP_NAMES) as PropName[]) {
             if (out.has(p) || !PROP_NAMES[p].test(name)) continue;
             const meshes = [node, ...node.getDescendants(false)].filter((n): n is AbstractMesh => "getTotalVertices" in n && (n as AbstractMesh).getTotalVertices() > 0);
-            if (meshes.length) out.set(p, meshes);
+            if (meshes.length) out.set(p, { node: name, meshes });
             break;
         }
     }
@@ -120,7 +131,7 @@ function mainAxis(points: Vector3[], centre: Vector3): Vector3 {
     return v;
 }
 
-export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false): Prop {
+export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false, node = ""): Prop {
     const points = bake(meshes);
     const min = new Vector3(Infinity, Infinity, Infinity);
     const max = new Vector3(-Infinity, -Infinity, -Infinity);
@@ -185,7 +196,7 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
             m.material.useGLTFLightFalloff = false;
         }
     }
-    return { name, meshes, pivot, axis, length, made, cup, book, pen, comb };
+    return { name, node, meshes, pivot, axis, length, made, cup, book, pen, comb };
 }
 
 /**
@@ -331,6 +342,107 @@ export function makePen(stage: Stage, at: Vector3, yawDeg: number, unit: number)
     return pen;
 }
 
+// ---------- the room's light on a thing lying where it rests ----------
+
+/** The most things lying on the desk that are given to room.ts for their shadows: round ones (a cup, as a capsule) and flat ones (a book, as a slab) */
+export const MAX_THING_CAPSULES = 4;
+export const MAX_THING_SLABS = 2;
+
+/** What a thing's materials are drawn with, set each frame */
+interface ThingState {
+    /** The light of the lighting that is on (null: none was measured for it), and what is drawn now (it goes there over a moment) */
+    want: ThingLight | null;
+    sides: Float32Array;
+    key: [number, number, number];
+    lamp: ThingLight["lamp"];
+    /** How far the lamp is from where the light was measured, squared */
+    there: number;
+    /** 1: lit by the room alone (lying there), 0: by her lamps (in her hand, or nothing measured); `on` eases that in and out */
+    rest: number;
+    on: number;
+    /** How much of the shine of her lamps it keeps lying there */
+    shine: number;
+    /** How much brighter the key lamp burns now (a flame) */
+    flame: number;
+}
+
+/**
+ * A thing's material lit by the room where the thing lies: in place of the light of her lamps, the light measured
+ * there from each side, and the key lamp's turning with its faces and growing toward the lamp; squeezed toward white
+ * as the room's pictures are (shared/study.ts thingShade is the same sum)
+ */
+class ThingLightPlugin extends MaterialPluginBase {
+    constructor(
+        material: Material,
+        private readonly state: ThingState
+    ) {
+        super(material, "StudyThingLight", 320, { THING_LIGHT: false }, true, true);
+    }
+
+    override getClassName(): string {
+        return "StudyThingLightPlugin";
+    }
+
+    override isCompatible(shaderLanguage: ShaderLanguage): boolean {
+        return shaderLanguage === ShaderLanguage.GLSL;
+    }
+
+    override prepareDefines(defines: MaterialDefines): void {
+        defines["THING_LIGHT"] = true;
+    }
+
+    override getUniforms(): { ubo: { name: string; size: number; type: string; arraySize?: number }[]; fragment: string } {
+        return {
+            ubo: [
+                { name: "tlSide", size: 4, type: "vec4", arraySize: 6 }, // rgb the light from +x -x +y -y +z -z
+                { name: "tlKey", size: 4, type: "vec4" }, // rgb the key lamp's, w how far it is from where that was measured, squared
+                { name: "tlLamp", size: 4, type: "vec4" }, // xyz where the lamp is (w 1) or the way to a sun (w 0)
+                { name: "tlRest", size: 4, type: "vec4" } // x how much the room lights it, y its shine there, z 1: exact sRGB
+            ],
+            fragment: "uniform vec4 tlSide[6];\nuniform vec4 tlKey;\nuniform vec4 tlLamp;\nuniform vec4 tlRest;\n"
+        };
+    }
+
+    override bindForSubMesh(uniformBuffer: UniformBuffer, _scene: unknown, engine: AbstractEngine): void {
+        const s = this.state;
+        const k = 1 + s.flame;
+        uniformBuffer.updateFloatArray("tlSide", s.sides);
+        uniformBuffer.updateFloat4("tlKey", s.key[0] * k, s.key[1] * k, s.key[2] * k, s.there);
+        uniformBuffer.updateFloat4("tlLamp", s.lamp?.at[0] ?? 0, s.lamp?.at[1] ?? 1, s.lamp?.at[2] ?? 0, s.lamp && !s.lamp.sun ? 1 : 0);
+        uniformBuffer.updateFloat4("tlRest", s.rest, s.shine, engine.useExactSrgbConversions ? 1 : 0, 0);
+    }
+
+    // called from the base constructor (before the fields are set): fixed code only
+    override getCustomCode(shaderType: string): { [pointName: string]: string } | null {
+        if (shaderType !== "fragment") return null;
+        return {
+            CUSTOM_FRAGMENT_BEFORE_FINALCOLORCOMPOSITION: `
+#ifdef THING_LIGHT
+if (tlRest.x > 0.0) {
+    vec3 tlN = normalize(normalW);
+    vec3 tlN2 = tlN * tlN;
+    vec3 tlL = tlN2.x * (tlN.x >= 0.0 ? tlSide[0].rgb : tlSide[1].rgb) + tlN2.y * (tlN.y >= 0.0 ? tlSide[2].rgb : tlSide[3].rgb) + tlN2.z * (tlN.z >= 0.0 ? tlSide[4].rgb : tlSide[5].rgb);
+    vec3 tlTo = tlLamp.w > 0.5 ? tlLamp.xyz - vPositionW : tlLamp.xyz;
+    float tlD2 = max(dot(tlTo, tlTo), 1e-6);
+    float tlNear = tlLamp.w > 0.5 ? min(${THING_NEAR.toFixed(1)}, tlKey.w / tlD2) : 1.0;
+    tlL += tlKey.rgb * (tlNear * max(dot(tlN, tlTo * inversesqrt(tlD2)), 0.0));
+    tlL *= surfaceAlbedo.rgb * ${(1 / THING_WHITE).toFixed(4)};
+    // as the room's pictures show light: squeezed toward white
+    vec3 tlShown = tlL / (1.0 + tlL);
+    // ... and back through the material's own way to the screen
+    vec3 tlCode = mix(12.92 * tlShown, 1.055 * pow(tlShown, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), tlShown));
+    vec3 tlLinear = tlRest.z > 0.5 ? tlShown : pow(tlCode, vec3(2.2));
+    finalDiffuse = mix(finalDiffuse, tlLinear, tlRest.x);
+#ifdef SPECULARTERM
+    finalSpecularScaled *= mix(1.0, tlRest.y, tlRest.x);
+#endif
+}
+#endif
+`
+        };
+    }
+}
+
 export interface Props {
     readonly props: Map<PropName, Prop>;
     /** Where each lies, in her space (for desk.ts) */
@@ -339,6 +451,22 @@ export interface Props {
     shapes(yawDeg: number): PropShapes;
     /** Every frame, after her bones are posed */
     update(dt: number): void;
+    /**
+     * The room's light on a thing where it rests (shared/study.ts thingLight) in the lighting that is on; null: none
+     * was measured, it is lit as she is. Lying there it is lit by this alone, in her hand by her lamps.
+     */
+    setRoomLight(name: PropName, light: ThingLight | null): void;
+    /** How much brighter a lamp burns now (a lantern's flame), by its name; null: steady */
+    flame: ((lamp: string) => number) | null;
+    /** A thing lying where the room's picture is out of focus is not drawn (sharp, it would stand out); in her hand it is */
+    setBlurred(name: PropName, blurred: boolean): void;
+    /**
+     * The things lying where they rest in the room's light, for their shadows on the stand-ins (app space): a cup as
+     * a capsule (as room.ts herCapsules), a book as a slab (x z of its middle, its bottom, its top; the way across
+     * it x z, half its width, half its height). Returns how many of each, and the lamp they are lit by (null: no
+     * shadow to cast)
+     */
+    shadows(capsules: Float32Array, slabs: Float32Array): { capsules: number; slabs: number; lamp: ThingLight["lamp"] };
 }
 
 export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: Prop[]): Props {
@@ -348,6 +476,34 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
     const wristBones: Record<"R" | "L", IMmdRuntimeBone | null> = { R: hand, L: findBone("左手首", "左手腕") };
     const held: Record<PropName, number> = { pen: 0, cup: 0, book: 0, comb: 0, brush: 0 };
     const tmp = { m: new Matrix(), a: new Matrix(), b: new Matrix(), q: new Quaternion(), s: new Vector3(), t: new Vector3() };
+    // the room's light on the things lying there
+    const lit = new Map<PropName, ThingState>();
+    const litMaterials = new Map<Material, ThingState>();
+    const blurred = new Set<PropName>();
+    let flame: ((lamp: string) => number) | null = null;
+    const luma = (r: number, g: number, b: number): number => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    /** Each frame: every thing's light goes toward its lighting's, and from the room's to her lamps' as she takes it up */
+    const lightThings = (dt: number): void => {
+        const k = 1 - Math.exp(-dt / 0.6);
+        for (const [name, st] of lit) {
+            const w = st.want;
+            if (w) {
+                for (let i = 0; i < 6; i++) for (let c = 0; c < 3; c++) st.sides[i * 4 + c]! += (w.sides[i]![c]! - st.sides[i * 4 + c]!) * k;
+                for (let c = 0; c < 3; c++) st.key[c]! += (w.key[c]! - st.key[c]!) * k;
+            }
+            st.on += ((w ? 1 : 0) - st.on) * k;
+            const h = Math.min(1, Math.max(0, held[name]));
+            st.rest = st.on * (1 - h * h * (3 - 2 * h));
+            st.flame = st.lamp && flame ? flame(st.lamp.name) : 0;
+            // what it shows of the light from above and the lamp together: a thing in the dark keeps little shine
+            const up = luma(st.sides[8]! + st.key[0], st.sides[9]! + st.key[1], st.sides[10]! + st.key[2]);
+            st.shine = Math.min(1, (up / (1 + up)) / 0.5);
+        }
+        for (const [name, p] of props) {
+            const show = !(blurred.has(name) && held[name] <= 0);
+            for (const m of p.meshes) if (m.isVisible !== show) m.isVisible = show;
+        }
+    };
 
     /** Moves a prop by a world matrix (from where it lies) */
     const place = (p: Prop, m: Matrix): void => {
@@ -479,6 +635,7 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                     const p = props.get(name);
                     if (p) place(p, ident);
                 }
+                lightThings(dt);
                 return;
             }
             const pose = d.pose;
@@ -500,6 +657,69 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                 if (!m) continue;
                 place(p, held[name] >= 1 ? m : Matrix.DecomposeLerp(ident, m, held[name]));
             }
+            lightThings(dt);
+        },
+        setRoomLight(name, light) {
+            const p = props.get(name);
+            if (!p) return;
+            let st = lit.get(name);
+            if (!st) {
+                if (!light) return;
+                st = { want: null, sides: new Float32Array(24), key: [0, 0, 0], lamp: null, there: 1, rest: 0, on: 1, shine: 1, flame: 0 };
+                for (let i = 0; i < 6; i++) st.sides.set(light.sides[i]!, i * 4);
+                st.key = [...light.key];
+                lit.set(name, st);
+                for (const mesh of p.meshes) {
+                    let mat = mesh.material;
+                    if (!(mat instanceof PBRMaterial)) continue;
+                    // a material two things share: this one's own copy (each has its own light)
+                    const owner = litMaterials.get(mat);
+                    if (owner && owner !== st) {
+                        mat = mat.clone(`${mat.name}-${name}`);
+                        mesh.material = mat;
+                    }
+                    if (litMaterials.has(mat)) continue;
+                    litMaterials.set(mat, st);
+                    new ThingLightPlugin(mat, st);
+                }
+            }
+            st.want = light;
+            if (!light) return;
+            st.lamp = light.lamp;
+            st.there = light.lamp && !light.lamp.sun ? Vector3.DistanceSquared(new Vector3(...light.lamp.at), new Vector3(...light.at)) : 1;
+        },
+        get flame() {
+            return flame;
+        },
+        set flame(f) {
+            flame = f;
+        },
+        setBlurred(name, on) {
+            if (on) blurred.add(name);
+            else blurred.delete(name);
+        },
+        shadows(capsules, slabs) {
+            let n = 0;
+            let flat = 0;
+            let lamp: ThingLight["lamp"] = null;
+            for (const [name, st] of lit) {
+                const p = props.get(name);
+                // (taken up, its shadow shrinks away under it)
+                const w = st.rest;
+                if (!p || w <= 0.02 || blurred.has(name)) continue;
+                if (p.cup && n < MAX_THING_CAPSULES) {
+                    // its body, a little into the table (a capsule's round end is narrower than a cup's foot)
+                    const r = p.cup.r;
+                    capsules.set([p.pivot.x, p.pivot.y + 0.6 * r, p.pivot.z, r * w, p.pivot.x, p.pivot.y + Math.max(0.6 * r, p.cup.h - 0.5 * r), p.pivot.z, 0], n++ * 8);
+                    lamp ??= st.lamp;
+                } else if (p.book && flat < MAX_THING_SLABS) {
+                    const b = p.book;
+                    const foot = p.pivot.y - b.t / 2;
+                    slabs.set([p.pivot.x, p.pivot.z, foot, foot + b.t * w, b.across.x, b.across.z, (b.w / 2) * w, (b.h / 2) * w], flat++ * 8);
+                    lamp ??= st.lamp;
+                }
+            }
+            return { capsules: n, slabs: flat, lamp };
         }
     };
 }
