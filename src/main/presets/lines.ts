@@ -8,5 +8,6 @@ import step1en from "./lines-step1-en.json";
 import step2 from "./lines-step2.json";
 import step2en from "./lines-step2-en.json";
 import sunset from "./lines-sunset.json";
+import sunsetEn from "./lines-sunset-en.json";
 
-export const PRESET_LINES: PresetLine[] = shippedLines([catalog(step1), catalog(step2), catalog(sunset), catalog(step1en), catalog(step2en)]);
+export const PRESET_LINES: PresetLine[] = shippedLines([catalog(step1), catalog(step2), catalog(sunset), catalog(step1en), catalog(step2en), catalog(sunsetEn)]);
