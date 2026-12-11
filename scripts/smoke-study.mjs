@@ -34,6 +34,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { makeTestBedroom, makeTestDeck, makeTestStudy, makeTestWashroom, TEST_BEDROOM, TEST_DECK, TEST_STUDY, TEST_WASHROOM } from "./make-test-study.mjs";
+import { askedSince } from "./smoke-requests.mjs";
 
 /** The written lines (texts only), to tell which kind of line she said */
 const LINES = ["lines-step1.json", "lines-step2.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
@@ -1290,8 +1291,8 @@ export async function sunsetSmoke({ launch, check, sleep, configPath, writeFileS
     const asked = (await hooks("return h.chat.requests()")).length;
     await page.locator("#chat-text").fill("好看吗");
     await page.locator("#chat-text").press("Enter");
-    for (let i = 0; i < 100 && (await hooks("return h.chat.requests()")).length <= asked; i++) await sleep(100);
-    const lastUser = String((await hooks("return h.chat.requests()")).at(-1)?.messages.at(-1)?.content ?? "");
+    // the request for 「好看吗」, not a memory fold that may come after it
+    const lastUser = String((await askedSince(hooks, asked))[0]?.messages.at(-1)?.content ?? "");
     check(/你们在观景台一起看过 \d+ 次日落，上一次是今天/.test(lastUser), `the chat on the terrace knows the sunsets you watched (${lastUser.match(/你们在观景台[^\n]*/)?.[0]})`);
     check(lastUser.includes("今天你们一起度过的时间") && lastUser.includes("落进海里"), "and that this one is not in her diary yet");
     // her reply said in full (she says nothing over her own reply)
