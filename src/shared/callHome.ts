@@ -10,6 +10,8 @@ import { anchorOf, anchorPose, plateUv, ROOM_KINDS, type RoomKind, type SkyNow, 
 export const CALL_ROOM_KINDS: readonly RoomKind[] = ["study", "bedroom", "deck"];
 
 export interface CallHome {
+    /** The room's background id ("room:…", see shared/call.ts) */
+    id: string;
     /** Which room, as the phone names it: 书房, 卧室, 观景台 */
     label: string;
     /** Size the pictures were rendered at */
@@ -31,7 +33,7 @@ const LOOK_AT = ["window", "rail", "seat", "desk"] as const;
  * A room as a call's background, through the camera you last looked through there (else its first view that has
  * pictures). null: not a room to call from, or nothing rendered.
  */
-export function callHomeOf(scene: StudyScene, dir: string, viewId: string | null, place: SkyPlace | null): CallHome | null {
+export function callHomeOf(scene: StudyScene, dir: string, viewId: string | null, place: SkyPlace | null, id = "room:00000000", label = ROOM_KINDS[scene.kind].label): CallHome | null {
     if (!CALL_ROOM_KINDS.includes(scene.kind)) return null;
     const view = scene.views.find((v) => v.id === viewId && v.plates.length > 0) ?? scene.views.find((v) => v.plates.length > 0);
     if (!view) return null;
@@ -47,7 +49,8 @@ export function callHomeOf(scene: StudyScene, dir: string, viewId: string | null
     }
     const base = dir.replace(/[\\/]+$/, "");
     return {
-        label: ROOM_KINDS[scene.kind].label,
+        id,
+        label,
         width: view.width,
         height: view.height,
         plates: view.plates.map((p) => ({ variant: p.variant, file: `${base}/${p.file}` })),

@@ -6,14 +6,18 @@ import { join } from "node:path";
 
 import type { AppConfig } from "../../shared/config";
 import type { LifeNotice, ProfileView } from "../../shared/life";
+import type { CallRoomOption } from "../../shared/call";
 import type { CallHome } from "../../shared/callHome";
 import { normalizePhone, type PhoneLinkStatus, type PhoneSettings, type PushState } from "../../shared/phone";
 import type { ChatBridge } from "../chat";
+import { KeyStore } from "../chat/secrets";
+import type { OfflinePack, OfflineRefusal } from "../../shared/offline";
 import { DeviceStore, Pairing } from "./devices";
 import { CallService } from "./call";
+import { HandedBack } from "./offline";
 import { avatarKey, flattenBgra } from "./picture";
 import { PushNotifier, PushService } from "./push";
-import { PhoneServer } from "./server";
+import { type OfflineBackend, PhoneServer } from "./server";
 import { Tailscale, type TailscaleReport } from "./tailscale";
 
 export interface PhoneHost {
@@ -34,8 +38,10 @@ export interface PhoneHost {
     onProfile?: (cb: () => void) => () => void;
     /** A model is chosen: a video call has someone to draw */
     hasModel: () => boolean;
-    /** Her home behind her in a call (「她的家」): the room she is in, as a picture to show; null: none */
-    callHome?: () => CallHome | null;
+    /** Her home behind her in a call: a room by its background id ("home": the one she is in); null: none */
+    callHome?: (id: string) => CallHome | null;
+    /** The rooms a call can show, for the phone's background button */
+    callRooms?: () => CallRoomOption[];
     /** The pet steps away during a video call */
     pet: { visible: () => boolean; hide: () => void; show: () => void };
     /** What she tells you outside the chat (bedtime, reminders, links); returns the unsubscribe */
@@ -160,6 +166,62 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
 
     const settings = (): PhoneSettings => host.getConfig().phone;
     const target = (): string => `http://127.0.0.1:${settings().port}`;
+    const saveSettings = (patch: Partial<PhoneSettings>): void => {
+        host.getConfig().phone = normalizePhone({ ...settings(), ...patch });
+        host.saveConfig();
+    };
+
+    // Talking on the phone while the Mac is away: the phone asks Claude itself with a key it gets from here
+    // (its own key, kept like the Mac's; or the Mac's, when you let it)
+    const ownKey = new KeyStore(join(app.getPath("userData"), "phone-offline-key.bin"), "PHROLOVA_PHONE_KEY");
+    const handedBack = new HandedBack(join(app.getPath("userData"), "phone-offline-seen.json"));
+    const offlineKey = (): string | null => {
+        const which = settings().offlineKey;
+        if (which === "own") return ownKey.get()?.key ?? null;
+        if (which === "mac") return host.chat.offline.macKey();
+        return null;
+    };
+    /** Why the phone can't talk to her on its own although it is switched on; null: it can (or it is off) */
+    const offlineBlocked = (): string | null => {
+        const which = settings().offlineKey;
+        if (!which) return null;
+        const why = host.chat.offline.blocked();
+        if (why) return why;
+        if (!offlineKey()) return which === "own" ? "手机用的钥匙读不出来了，再粘贴一次" : "Mac 上还没有 Claude 的钥匙";
+        return null;
+    };
+    const offline: OfflineBackend = {
+        on: () => settings().offlineKey !== null && !offlineBlocked(),
+        pack: (): OfflinePack | OfflineRefusal => {
+            if (!settings().offlineKey) return { ok: false, why: "off" };
+            const why = offlineBlocked();
+            if (why) return { ok: false, why };
+            const key = offlineKey();
+            if (!key) return { ok: false, why: "no-key" };
+            const bag = host.chat.offline.pack();
+            if (!bag.ok) return bag;
+            return { ...bag, key, dailyUsd: settings().offlineDailyUsd };
+        },
+        handback: (phoneId, turns) => {
+            const fresh = handedBack.fresh(turns);
+            if (!fresh.length) return 0;
+            if (!host.chat.offline.absorb(fresh)) return "busy";
+            handedBack.remember(fresh);
+            const name = devices.list().find((d) => d.id === phoneId)?.name ?? "手机";
+            log(`[手机] ${name} 交回 Mac 不在时说的 ${fresh.length} 句`);
+            return fresh.length;
+        }
+    };
+    /** The offline settings changed: the window and the phones hear of it (a phone that may not drops its bag) */
+    const offlineChanged = (): PhoneLinkStatus => {
+        server.pushStatus();
+        push();
+        return status();
+    };
+    host.chat.onStatus(() => {
+        server.pushStatus();
+        push();
+    });
 
     const server: PhoneServer = new PhoneServer({
         backend: {
@@ -187,16 +249,17 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
             setKinds: (id, kinds) => pushes.setKinds(id, kinds),
             forget: (id) => pushes.forget(id)
         },
+        offline,
         devices,
         pairing,
         staticDir: () => host.staticDir,
         call,
         canCall: host.hasModel,
-        callHome: () => {
+        callRooms: () => {
             try {
-                return host.callHome?.()?.label ?? null;
+                return host.callRooms?.() ?? [];
             } catch {
-                return null;
+                return [];
             }
         },
         onDevicesChanged: () => {
@@ -229,7 +292,8 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
             manualCommand: ts?.manualCommand ?? null,
             pairing: pairing.active(),
             devices: devices.list().map((d) => ({ id: d.id, name: d.name, createdAt: d.createdAt, lastSeenAt: d.lastSeenAt, online: online.has(d.id) })),
-            keepingAwake: blocker !== null && powerSaveBlocker.isStarted(blocker)
+            keepingAwake: blocker !== null && powerSaveBlocker.isStarted(blocker),
+            offline: { ownKey: !!ownKey.get(), blocked: offlineBlocked() }
         };
     }
 
@@ -370,6 +434,31 @@ export function setupPhone(host: PhoneHost): PhoneFeature {
     ipcMain.handle("phone:unpair", (_e, id: string) => {
         if (devices.remove(String(id))) server.dropDevice(String(id));
         return status();
+    });
+    ipcMain.handle("phone:offline-key", async (_e, key: string): Promise<{ ok: boolean; message: string; status: PhoneLinkStatus }> => {
+        key = String(key ?? "").trim();
+        const done = (ok: boolean, message: string): { ok: boolean; message: string; status: PhoneLinkStatus } => ({ ok, message, status: status() });
+        if (!/^sk-ant-[\w-]{20,300}$/.test(key)) return done(false, "这不像 Claude 的钥匙（应该以 sk-ant- 开头）");
+        const check = await host.chat.offline.checkKey(key);
+        if (!check.ok) return done(false, check.message);
+        if (!ownKey.set(key)) return done(false, "这台电脑不能加密保存钥匙（钥匙串不可用）");
+        saveSettings({ offlineKey: "own" });
+        offlineChanged();
+        return done(true, "已保存，手机下次连上 Mac 时会拿到");
+    });
+    ipcMain.handle("phone:offline-use", (_e, which: unknown) => {
+        if (which === "mac") saveSettings({ offlineKey: "mac" });
+        else if (which === "own" && ownKey.get()) saveSettings({ offlineKey: "own" });
+        else {
+            // off: the phone's own key goes too (the phones drop theirs the next time they reach the Mac)
+            saveSettings({ offlineKey: null });
+            ownKey.clear();
+        }
+        return offlineChanged();
+    });
+    ipcMain.handle("phone:offline-daily", (_e, usd: unknown) => {
+        saveSettings({ offlineDailyUsd: Number(usd) });
+        return offlineChanged();
     });
     ipcMain.on("phone:open-url", (_e, url: string) => {
         if (typeof url === "string" && OPENABLE.test(url)) void shell.openExternal(url);

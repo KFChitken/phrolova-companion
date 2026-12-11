@@ -2,6 +2,8 @@
 // and the phone settings kept in config.json. Plain data only (it crosses HTTP and IPC).
 import type { ChatEvent, LogEntry } from "./chat.ts";
 import type { LifeNotice } from "./life.ts";
+import type { CallRoomOption } from "./call.ts";
+import { DEFAULT_OFFLINE_DAILY, OFFLINE_DAILY } from "./offline.ts";
 import type { CallHome } from "./callHome.ts";
 
 /** Port the phone service listens on, on this Mac only (127.0.0.1); Tailscale Serve passes the phone's requests to it */
@@ -15,9 +17,15 @@ export interface PhoneSettings {
     httpsPort: number;
     /** While enabled, keep the Mac from falling asleep when idle (closing the lid still sleeps it) */
     keepAwake: boolean;
+    /**
+     * Talking on the phone while the Mac is away: which key the phone uses ("own": one pasted for the phone,
+     * kept apart from the Mac's; "mac": the Mac's own), or null: off. And the most it spends a day (USD).
+     */
+    offlineKey: "own" | "mac" | null;
+    offlineDailyUsd: number;
 }
 
-export const DEFAULT_PHONE: PhoneSettings = { enabled: false, port: DEFAULT_PHONE_PORT, httpsPort: 443, keepAwake: true };
+export const DEFAULT_PHONE: PhoneSettings = { enabled: false, port: DEFAULT_PHONE_PORT, httpsPort: 443, keepAwake: true, offlineKey: null, offlineDailyUsd: DEFAULT_OFFLINE_DAILY };
 
 export function normalizePhone(raw: unknown): PhoneSettings {
     const r = (raw && typeof raw === "object" ? raw : {}) as Partial<PhoneSettings>;
@@ -27,7 +35,9 @@ export function normalizePhone(raw: unknown): PhoneSettings {
         enabled: r.enabled === true,
         port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_PHONE_PORT,
         httpsPort: Number.isInteger(httpsPort) && httpsPort > 0 && httpsPort <= 65535 ? httpsPort : 443,
-        keepAwake: r.keepAwake !== false
+        keepAwake: r.keepAwake !== false,
+        offlineKey: r.offlineKey === "own" || r.offlineKey === "mac" ? r.offlineKey : null,
+        offlineDailyUsd: (OFFLINE_DAILY as readonly number[]).includes(Number(r.offlineDailyUsd)) ? Number(r.offlineDailyUsd) : DEFAULT_OFFLINE_DAILY
     };
 }
 
@@ -55,8 +65,10 @@ export interface PhoneStatus {
     canPush?: boolean;
     /** 「再给我 15 分钟」 works from the phone (POST /api/life/snooze) */
     canSnooze?: boolean;
-    /** The room a call shows behind her for 「她的家」 (书房, 卧室, 观景台); null or absent: none */
-    callHome?: string | null;
+    /** The rooms of her home a call can show behind her (absent: an older Mac, none) */
+    callRooms?: CallRoomOption[];
+    /** The phone may talk to her on its own while the Mac is away (GET /api/offline/pack gives what it needs) */
+    canOffline?: boolean;
 }
 
 /** What /api/send and /api/video answer when a picture or a video couldn't be given to her */
@@ -127,7 +139,7 @@ export interface CallSetup {
     height: number;
     /** How near the camera is (CALL_DISTANCES) */
     distance: number;
-    /** Her home, for the 「她的家」 background: the room she is in (null: none to show) */
+    /** The room of her home shown behind her, when the background is one (null: none to show) */
     home?: CallHome | null;
 }
 
@@ -199,4 +211,6 @@ export interface PhoneLinkStatus {
     devices: { id: string; name: string; createdAt: string; lastSeenAt: string | null; online: boolean }[];
     /** The Mac is being kept from idle sleep right now */
     keepingAwake: boolean;
+    /** Talking on the phone while the Mac is away: whether a key of its own is saved, and why it can't now (null: it can) */
+    offline: { ownKey: boolean; blocked: string | null };
 }

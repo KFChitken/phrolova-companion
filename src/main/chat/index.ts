@@ -12,6 +12,7 @@ import {
     type ChatStatus,
     type InterruptReason,
     type LogEntry,
+    type ModelId,
     type Playback,
     type SendMeta,
     type ProviderId,
@@ -19,12 +20,14 @@ import {
     activeProvider,
     claudeAllowed,
     effectiveChatSettings,
+    providerOf,
     worthRemembering
 } from "../../shared/chat";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
 import type { GiveResult } from "../../shared/sense";
 import { type LifeFeature, setupLife } from "../life";
 import { readVoice } from "../../shared/listen";
+import type { OfflinePack, OfflineRefusal, OfflineTurn } from "../../shared/offline";
 import { BAILIAN_HOST, BailianProvider, testBailianKey } from "./bailian";
 import { setupBubble } from "./bubble";
 import { Hearing, type HearingStatus } from "./hearing";
@@ -34,9 +37,9 @@ import type { ProactiveCue } from "./prompt";
 import defaultHobbies from "../life/hobbies-default.md?raw";
 import defaultPersona from "./persona-default.md?raw";
 import { ProactiveScheduler } from "./proactive";
-import { AnthropicProvider, type ChatProvider, FakeProvider, testKey } from "./provider";
+import { AnthropicProvider, type ChatProvider, FakeProvider, modelOptions, testKey } from "./provider";
 import { KeyStore } from "./secrets";
-import { UsageLedger } from "./usage";
+import { PRICES, UsageLedger } from "./usage";
 import { bailianWeb } from "./web";
 
 /** What came with a message from a window or the phone, checked */
@@ -75,6 +78,12 @@ export interface ChatHost {
     touchSummary?: (upTo: string | null) => string;
 }
 
+/** Told to her in every message typed on the phone while the Mac is away */
+const OFFLINE_NOTE = [
+    "Mac 不在：对方在手机上跟你打字，你也只能在手机上打字回话，对方听不到你的声音。",
+    "这时你看不到对方的屏幕和图片，上不了网，放不了歌，也动不了对方的电脑；答应的提醒和睡觉时间，等 Mac 回来才记下。"
+];
+
 /** What the phone page may do with the conversation (see src/main/phone) */
 export interface ChatBridge {
     /** A message typed on the phone, or said in a video call */
@@ -91,6 +100,21 @@ export interface ChatBridge {
     historyDays: () => string[];
     historyDay: (day: string) => LogEntry[];
     status: () => ChatStatus;
+    /** Calls back when the settings or a key change; returns the unsubscribe */
+    onStatus: (cb: () => void) => () => void;
+    /** Talking on the phone while the Mac is away (see shared/offline.ts) */
+    offline: {
+        /** Why the phone can't talk to her on its own now (Hong Kong, another provider); null: it can */
+        blocked: () => string | null;
+        /** Her bag, all but its key and cap; or why the phone can't talk to her on its own now */
+        pack: () => Omit<OfflinePack, "key" | "dailyUsd"> | OfflineRefusal;
+        /** Checks a Claude key before the phone gets it (a free call: the list of models) */
+        checkKey: (key: string) => Promise<{ ok: boolean; message: string }>;
+        /** The Mac's own Claude key (when you let the phone use it); null: none */
+        macKey: () => string | null;
+        /** What was said on the phone, handed back; false: she is in the middle of a reply, try again */
+        absorb: (turns: OfflineTurn[]) => boolean;
+    };
 }
 
 export interface ChatFeature {
@@ -161,6 +185,13 @@ export function setupChat(host: ChatHost): ChatFeature {
     const settings = (): ChatSettings => host.getConfig().chat;
     /** As used: the active provider's models (阿里云百炼 whenever 「我在香港」 is on) */
     const active = (): ChatSettings => effectiveChatSettings(settings());
+    /** Why the phone can't ask Claude itself now; null: it can */
+    const offlineBlocked = (): string | null => {
+        if (settings().inHongKong) return "开着「我在香港」：手机上不能自己找 Claude";
+        const s = active();
+        if (s.provider !== "claude" || providerOf(s.model) !== "claude") return "Mac 现在用的是阿里云百炼：手机上暂时只能用 Claude 自己聊";
+        return null;
+    };
     const providerName = (): string => (active().provider === "bailian" ? "阿里云百炼" : "Claude");
 
     let provider: { id: ProviderId; key: string; instance: ChatProvider } | null = null;
@@ -188,6 +219,12 @@ export function setupChat(host: ChatHost): ChatFeature {
     const windows = new Map<WindowKind, BrowserWindow>();
     const broadcast = (channel: string, payload: unknown): void => {
         for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload);
+    };
+    const statusListeners = new Set<() => void>();
+    /** Settings or a key changed: the windows and the phone service hear of it */
+    const statusChanged = (): void => {
+        broadcast("chat:status", status());
+        for (const cb of statusListeners) cb();
     };
 
     // created right below: the core asks it for context lines and hands it the commands in her replies
@@ -401,7 +438,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         if (activeProvider(config.chat) !== activeProvider(before)) console.log(`[对话] 现在用${activeProvider(config.chat) === "bailian" ? "阿里云百炼" : " Claude"}${config.chat.inHongKong ? "（我在香港：不调用 Claude）" : ""}`);
         host.saveConfig();
         if (config.chat.hotkey !== before.hotkey) registerHotkey();
-        broadcast("chat:status", status());
+        statusChanged();
         return status();
     }
 
@@ -457,12 +494,12 @@ export function setupChat(host: ChatHost): ChatFeature {
             return { ok: false, message };
         }
         if (!keys[id].set(key)) return { ok: false, message: "这台电脑不能加密保存密钥（钥匙串不可用）" };
-        broadcast("chat:status", status());
+        statusChanged();
         return { ok: true, message: "已保存" };
     });
     ipcMain.handle("chat:clear-key", (_e, which?: ProviderId) => {
         keys[which === "bailian" ? "bailian" : "claude"].clear();
-        broadcast("chat:status", status());
+        statusChanged();
         return status();
     });
     ipcMain.handle("chat:history-days", () => memory.listLogDays());
@@ -532,7 +569,57 @@ export function setupChat(host: ChatHost): ChatFeature {
         },
         historyDays: () => memory.listLogDays(),
         historyDay: (day) => (/^\d{4}-\d{2}-\d{2}$/.test(day) ? memory.readLog(day) : []),
-        status
+        status,
+        onStatus: (cb) => {
+            statusListeners.add(cb);
+            return () => statusListeners.delete(cb);
+        },
+        offline: {
+            blocked: offlineBlocked,
+            pack: () => {
+                const why = offlineBlocked();
+                if (why) return { ok: false, why };
+                const s = active();
+                const { system, history } = core.offlinePack();
+                return {
+                    ok: true,
+                    at: new Date().toISOString(),
+                    model: s.model,
+                    options: { ...modelOptions(s.model), output_config: { effort: "low" } },
+                    system,
+                    history,
+                    note: OFFLINE_NOTE,
+                    price: PRICES[s.model]
+                };
+            },
+            checkKey: async (key) => {
+                if (settings().inHongKong) return { ok: false, message: "「我在香港」开着时不连 Claude，回去以后再保存" };
+                if (fake) return { ok: true, message: "已保存" };
+                const check = await testKey(key);
+                if (check.ok) return { ok: true, message: "已保存" };
+                return {
+                    ok: false,
+                    message:
+                        check.kind === "auth"
+                            ? "这把钥匙无效（Claude 拒绝了它）"
+                            : check.kind === "network"
+                              ? "连不上 Claude，检查一下网络再试"
+                              : check.kind === "credit"
+                                ? "这把钥匙所在的账户欠费或余额不足"
+                                : `检查钥匙时出错：${check.message}`
+                };
+            },
+            macKey: () => (settings().inHongKong ? null : (keys.claude.get()?.key ?? null)),
+            absorb: (turns) => {
+                if (!core.absorbOffline(turns)) return false;
+                for (const t of turns) {
+                    if (t.role !== "assistant" || !t.usage) continue;
+                    const model = t.model && Object.hasOwn(PRICES, t.model) && providerOf(t.model as ModelId) === "claude" ? (t.model as ModelId) : active().model;
+                    ledger.charge("reply", model, t.usage);
+                }
+                return true;
+            }
+        }
     };
 
     return {

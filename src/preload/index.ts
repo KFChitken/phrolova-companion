@@ -593,6 +593,11 @@ const api = {
         startPairing: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:pair-start"),
         stopPairing: (): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:pair-stop"),
         unpair: (id: string): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:unpair", id),
+        /** Talking on the phone while the Mac is away: a key only the phone uses (checked, then saved) */
+        offlineKey: (key: string): Promise<{ ok: boolean; message: string; status: PhoneLinkStatus }> => ipcRenderer.invoke("phone:offline-key", key),
+        /** "mac": the phone uses the Mac's own key; "own": the saved phone key again; null: off (the phone key is deleted) */
+        offlineUse: (which: "mac" | "own" | null): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:offline-use", which),
+        offlineDaily: (usd: number): Promise<PhoneLinkStatus> => ipcRenderer.invoke("phone:offline-daily", usd),
         /** Tailscale's download / settings pages only */
         openUrl: (url: string): void => ipcRenderer.send("phone:open-url", url),
         copy: (text: string): void => ipcRenderer.send("phone:copy", text)

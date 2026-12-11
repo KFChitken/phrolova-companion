@@ -236,6 +236,8 @@ export interface LogEntry {
     together?: TogetherKind;
     /** User only: a picture you gave her with the message (its name; the picture itself is not kept) */
     picture?: string;
+    /** Said on the phone while the Mac was away (the phone talked to her itself and handed it back) */
+    offline?: boolean;
 }
 
 /** A message with a picture, in words (for her memory and the history she reads): 「（发来一张图片「猫.png」）好看吗」 */

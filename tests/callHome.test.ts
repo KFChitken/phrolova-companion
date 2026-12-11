@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { backgroundFor, CALL_BACKGROUNDS, DEFAULT_BACKGROUND, HOME_BACKGROUND, nextBackground, PLAIN_BACKGROUND } from "../src/shared/call.ts";
+import { backgroundFor, CALL_BACKGROUNDS, DEFAULT_BACKGROUND, HOME_BACKGROUND, isRoomBackground, nextBackground, PLAIN_BACKGROUND } from "../src/shared/call.ts";
 import { callHomeCrop, callHomeOf, callHomeOutdoors, callHomePlate } from "../src/shared/callHome.ts";
 import { type M4, parseStudy, type StudyScene } from "../src/shared/study.ts";
 
@@ -133,20 +133,37 @@ test("her home in a call: a phone-shaped piece of the picture, covering it with 
     assert.ok(tall.sw <= 600 && tall.sh <= 1600 && Math.abs(tall.sw / tall.sh - tall.dw / tall.dh) < 1e-9);
 });
 
-test("call backgrounds: her home first and by default; the plain night when nothing fits; the button skips a home the Mac has not got", () => {
+test("call backgrounds: her rooms first, then the plain ones; the room she is in by default; the plain night when nothing fits", () => {
     assert.equal(DEFAULT_BACKGROUND, HOME_BACKGROUND);
-    assert.equal(CALL_BACKGROUNDS[0]!.id, HOME_BACKGROUND);
+    assert.ok(isRoomBackground("home") && isRoomBackground("room:0a1b2c3d"));
+    assert.ok(!isRoomBackground("night") && !isRoomBackground("room:../x") && !isRoomBackground(null));
     assert.equal(backgroundFor("nope").id, PLAIN_BACKGROUND);
     assert.equal(backgroundFor(null).id, PLAIN_BACKGROUND);
-    assert.equal(backgroundFor(HOME_BACKGROUND).name, "她的家");
-    const round = (hasHome: boolean): string[] => {
+    assert.equal(backgroundFor("room:0a1b2c3d").id, PLAIN_BACKGROUND);
+    const rooms = [
+        { id: "room:00000001", label: "书房" },
+        { id: "room:00000002", label: "观景台" }
+    ];
+    const round = (from: string, list: typeof rooms): string[] => {
         const seen: string[] = [];
-        let id = "sea";
-        for (let i = 0; i < CALL_BACKGROUNDS.length; i++) seen.push((id = nextBackground(id, hasHome).id));
+        let id = from;
+        for (let i = 0; i < list.length + CALL_BACKGROUNDS.length; i++) {
+            const next = nextBackground(id, list);
+            id = next.id;
+            seen.push(next.name);
+        }
         return seen;
     };
-    assert.deepEqual(round(true), ["home", "night", "wine", "dawn", "sea"]);
-    assert.deepEqual(round(false), ["night", "wine", "dawn", "sea", "night"]);
-    // from her home, when the Mac no longer has one: on to the first plain one
-    assert.equal(nextBackground(HOME_BACKGROUND, false).id, "night");
+    // a call that started on the room she is in is told that room's id by the Mac
+    assert.deepEqual(round("room:00000001", rooms), ["观景台", "夜色", "暗红", "晨雾", "深海", "书房"]);
+    assert.deepEqual(round("sea", []), ["夜色", "暗红", "晨雾", "深海"]);
+    // still on "home" (the Mac never said which room) or a room that is gone: the first one
+    assert.equal(nextBackground(HOME_BACKGROUND, rooms).name, "书房");
+    assert.equal(nextBackground("room:0000000f", []).name, "夜色");
+});
+
+test("her home in a call: a room's own id and name when the Mac gives them", () => {
+    const home = callHomeOf(scene(), "/r", null, null, "room:0a1b2c3d", "测试书房")!;
+    assert.equal(home.id, "room:0a1b2c3d");
+    assert.equal(home.label, "测试书房");
 });

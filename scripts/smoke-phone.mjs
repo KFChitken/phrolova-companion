@@ -10,6 +10,9 @@
 //   heard and answered with her voice and captions, 静音/背景/字幕, hanging up brings the pet back
 //   the sheet lists the days; the switch off: the phone says she is away and keeps the messages; on again: it
 //   reconnects by itself; 解除配对 on the Mac sends the phone back to the pairing screen
+//   「Mac 不在时」: the Mac gives the phone her bag; with the Mac away the phone asks Claude itself (a stand-in for
+//   api.anthropic.com) and shows her reply without its tags; back on, the lines are handed to the Mac and logged,
+//   and the reminder she promised is kept; switched off in the Mac's window, the phone drops the bag
 import { createDecipheriv, createECDH, hkdfSync } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -39,6 +42,25 @@ function readPush(body, d, auth) {
     return JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString());
 }
 
+/** The key the Mac has (from the environment): the phone may use it while the Mac is away */
+const MAC_KEY = "sk-ant-smoke-mac-key-0000000000";
+
+/** Claude's answer as the API streams it (server-sent events of a Messages stream) */
+function claudeStream(model, text) {
+    const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+    const chunks = Array.from(text).reduce((out, ch, i) => (i % 6 ? (out[out.length - 1] += ch) : out.push(ch), out), []);
+    return [
+        ev("message_start", {
+            message: { id: "msg_smoke", type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1200, cache_creation_input_tokens: 0, cache_read_input_tokens: 9000, output_tokens: 1 } }
+        }),
+        ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } }),
+        ...chunks.map((c) => ev("content_block_delta", { index: 0, delta: { type: "text_delta", text: c } })),
+        ev("content_block_stop", { index: 0 }),
+        ev("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 40 } }),
+        ev("message_stop", {})
+    ].join("");
+}
+
 export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, shots, speechWav, port }) {
     // her study (a synthetic room, rendered as one warm picture): a call shows it behind her
     const studyPath = makeTestStudy(join(userData, "..", "phone-room"));
@@ -47,7 +69,8 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         PHROLOVA_FAKE_CHAT: "1",
         PHROLOVA_FAKE_TAILSCALE: "1",
         PHROLOVA_VOICE_FAKE: "1",
-        PHROLOVA_STT_FAKE_TEXT: "我在路上了。"
+        PHROLOVA_STT_FAKE_TEXT: "我在路上了。",
+        ANTHROPIC_API_KEY: MAC_KEY
     });
     const hooks = (fn, arg) => run.app.evaluate((_electron, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     const shot = async (page, name, fullPage = false) => {
@@ -531,7 +554,11 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await phone.waitForSelector("#call-btn:not([hidden])", { timeout: 10_000 });
     check(true, "the chat's header has a video call button (the Mac has a model to draw)");
     const phoneStatus = await phone.evaluate(async () => (await fetch("/api/status", { headers: { Authorization: `Bearer ${localStorage.getItem("phrolova.phone.token")}` } })).json());
-    check(phoneStatus.callHome === "书房", `the phone knows which room of her home a call shows behind her (${phoneStatus.callHome})`);
+    const studyRoom = phoneStatus.callRooms?.[0];
+    check(
+        phoneStatus.callRooms?.length === 1 && studyRoom.label === "书房" && /^room:[0-9a-f]{8}$/.test(studyRoom.id),
+        `the phone knows which rooms of her home a call can show behind her (${JSON.stringify(phoneStatus.callRooms)})`
+    );
     // the top-left corner of the picture the Mac sends (her head is in the middle): the room's warm picture, or the
     // night's blue-violet gradient
     const macCorner = () =>
@@ -560,8 +587,8 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     check(cs.offered.includes(cs.codec), `the Mac picked a format this phone can show (${cs.codec} of ${cs.offered.join(", ")})`);
     const homeCorner = await macCorner();
     check(
-        warm(homeCorner) && (await phone.evaluate(() => window.__phoneCall.bg)) === "home",
-        `she calls from her home: the room's picture is behind her, blurred (corner rgb ${homeCorner}; the phone has ${await phone.evaluate(() => window.__phoneCall.bg)})`
+        warm(homeCorner) && (await phone.evaluate(() => window.__phoneCall.bg)) === studyRoom?.id,
+        `she calls from her home: the room she is in is behind her, blurred, and the phone is told which (corner rgb ${homeCorner}; the phone has ${await phone.evaluate(() => window.__phoneCall.bg)})`
     );
     // the picture is the phone's screen shape at its own sharpness (390×844 points, 2 pixels a point), drawn 1:1
     const canvasSize = await phone.evaluate(() => `${document.getElementById("call-video").width}×${document.getElementById("call-video").height}`);
@@ -647,7 +674,7 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         await sleep(250);
         nightCorner = await macCorner();
     }
-    check(cool(nightCorner) && bgToast === "背景：夜色", `背景 switches from her home to the night (${bgToast}; corner rgb ${nightCorner})`);
+    check(cool(nightCorner) && bgToast === "背景：夜色", `背景 switches from her study to the night (${bgToast}; corner rgb ${nightCorner})`);
     await sleep(1000);
     await shot(phone, "call-background");
     // round through the others and back to her home
@@ -659,8 +686,8 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
         backCorner = await macCorner();
     }
     check(
-        warm(backCorner) && homeToast === "背景：她的家（书房）" && (await phone.evaluate(() => localStorage.getItem("phrolova.phone.callBg"))) === "home",
-        `and round again to her home, named by its room, kept for the next call (${homeToast}; corner rgb ${backCorner})`
+        warm(backCorner) && homeToast === "背景：书房" && (await phone.evaluate(() => localStorage.getItem("phrolova.phone.callBg"))) === studyRoom?.id,
+        `and round again to her study, kept for the next call (${homeToast}; corner rgb ${backCorner})`
     );
     await phone.locator("#call-cc").click();
     check(await phone.locator("#call").evaluate((el) => el.classList.contains("no-captions")), "字幕 turns the captions off");
@@ -691,19 +718,114 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await shot(phone, "sheet");
     await phone.locator("#sheet-back").click({ position: { x: 10, y: 10 } });
 
-    // ---- the switch off: she's away, the messages stay; on again: back by itself ----
+    // ---- 「Mac 不在时」: the Mac gives the phone her bag ----
+    await mac.locator("#off-key").fill("hello");
+    await mac.locator("#off-save").click();
+    await mac.waitForFunction(() => document.getElementById("off-msg").textContent.includes("sk-ant-"), null, { timeout: 5000 });
+    check(true, "「Mac 不在时」 refuses a key that isn't Claude's");
+    const ownKey = "sk-ant-smoke-phone-key-000000000";
+    await mac.locator("#off-key").fill(ownKey);
+    await mac.locator("#off-save").click();
+    await mac.waitForFunction(() => /已保存|不能加密/.test(document.getElementById("off-msg").textContent), null, { timeout: 10_000 });
+    const ownSaved = (await mac.locator("#off-msg").textContent()).startsWith("已保存");
+    // a computer that can't keep a key of its own (Linux without a keyring): the Mac's key, as the window offers
+    if (!ownSaved) await mac.locator("#off-mac").click();
+    const expectKey = ownSaved ? ownKey : MAC_KEY;
+    await mac.waitForFunction(() => document.getElementById("off-text").textContent.startsWith("开着 ·"), null, { timeout: 5000 });
+    check(true, `the phone may talk to her on its own now, with ${ownSaved ? "a key of its own" : "the Mac's key"} (${await mac.locator("#off-text").textContent()})`);
+    const bag = await (
+        await phone.waitForFunction(
+            () => {
+                const p = JSON.parse(localStorage.getItem("phrolova.phone.offline") ?? "null");
+                return p?.ok ? p : null;
+            },
+            null,
+            { timeout: 10_000 }
+        )
+    ).jsonValue();
+    check(
+        bag.key === expectKey && bag.dailyUsd === 0.5 && bag.system.some((b) => b.text.includes("弗洛洛")) && bag.history.length >= 2 && bag.note.some((l) => l.includes("Mac 不在")),
+        `the phone gets her bag while the Mac is there: her prompt, the conversation (${bag.history.length} messages), the key and the cap`
+    );
+
+    // the stand-in for Claude: her answer with a reminder for tomorrow in its tags
+    const tomorrow = new Date(Date.now() + 24 * 3600_000);
+    const day = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+    const answer = `〔平静·提醒=${day} 15:00 交作业〕嗯，我在。〔温柔〕明天下午三点提醒你交作业。`;
+    const asked = [];
+    await context.route("https://api.anthropic.com/**", async (route) => {
+        const req = route.request();
+        const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
+        if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+        asked.push({ url: req.url(), headers: req.headers(), body: req.postDataJSON() });
+        await route.fulfill({ status: 200, headers: { ...cors, "content-type": "text/event-stream" }, body: claudeStream(bag.model, answer) });
+    });
+
+    // ---- the switch off: she's away, the messages stay; she talks on the phone; on again: back by itself ----
     const before = await phone.locator(".msg").count();
     await hooks("return h.phone.setEnabled(false)");
     await phone.waitForFunction(() => document.getElementById("presence").textContent.includes("不在"), null, { timeout: 10_000 });
     check((await phone.locator(".msg").count()) === before, "with the switch off the phone says she is away and keeps the messages");
+    await phone.waitForFunction(() => document.getElementById("presence").textContent.includes("手机上跟你打字"), null, { timeout: 15_000 });
+    check(!(await phone.locator("#banner").isHidden()) && (await phone.locator("#banner-text").textContent()).includes("Mac 不在"), "with her bag the phone says she'll type with you here");
+    await phone.locator("#text").fill("我在外面，Mac 没开");
+    await phone.locator("#send-btn").click();
+    const shownReply = "嗯，我在。明天下午三点提醒你交作业。";
+    await phone.waitForFunction((t) => [...document.querySelectorAll(".msg.her .text")].some((el) => el.textContent === t), shownReply, { timeout: 20_000 });
+    const req = asked.at(-1);
+    const last = req?.body.messages.at(-1);
+    const lastText = typeof last?.content === "string" ? last.content : "";
+    check(
+        req?.url.startsWith("https://api.anthropic.com/v1/messages") && (req.headers["authorization"] === `Bearer ${expectKey}` || req.headers["x-api-key"] === expectKey),
+        "with the Mac away the phone asks Claude itself, with the key it was given"
+    );
+    check(
+        req.body.model === bag.model && JSON.stringify(req.body.system) === JSON.stringify(bag.system) && req.body.messages[0].role === "user",
+        "…as her: her prompt from the bag, the conversation starting with a message of yours"
+    );
+    check(lastText.includes("对方这条消息是用手机发给你的") && lastText.includes("Mac 不在") && lastText.endsWith("我在外面，Mac 没开"), "…and the new message tells her the Mac is away");
+    const herMeta = await phone.locator(".msg.her .meta").last().textContent();
+    check(herMeta.includes("Mac 不在时") && !(await phone.locator(".msg.her .text").last().textContent()).includes("〔"), `her reply shows without its tags, marked (${herMeta})`);
+    const said = await phone.evaluate(() => JSON.parse(localStorage.getItem("phrolova.phone.offline.said") ?? "[]"));
+    const spent = await phone.evaluate(() => JSON.parse(localStorage.getItem("phrolova.phone.offline.spent") ?? "null"));
+    check(said.length === 2 && said[1].raw === answer && said[1].usage?.cacheRead === 9000 && spent?.usd > 0, `the phone keeps both lines for the Mac and counts what it spent ($${spent?.usd?.toFixed(4)})`);
+    await shot(phone, "offline-chat");
     await phone.reload();
     await phone.waitForSelector("#chat:not([hidden])");
     await sleep(1500);
     check((await phone.locator(".msg").count()) >= before - 1, "reopened while the Mac can't be reached: the page and the last messages still show");
+    check(
+        await phone.evaluate((t) => [...document.querySelectorAll(".msg.her .text")].some((el) => el.textContent === t), shownReply),
+        "…what she said on the phone too"
+    );
     await shot(phone, "offline");
     await hooks("return h.phone.setEnabled(true)");
     await phone.waitForFunction(() => document.getElementById("presence").textContent.includes("在线"), null, { timeout: 30_000 });
     check(true, "switched on again, the phone reconnects by itself");
+    await phone.waitForFunction(() => !localStorage.getItem("phrolova.phone.offline.said"), null, { timeout: 15_000 });
+    const handed = readdirSync(logDir)
+        .flatMap((f) => readFileSync(join(logDir, f), "utf8").split("\n"))
+        .filter((l) => l.includes('"offline":true'))
+        .map((l) => JSON.parse(l));
+    check(
+        handed.length === 2 && handed[0].text === "我在外面，Mac 没开" && handed[1].text === shownReply && handed[1].raw === answer && handed.every((e) => e.source === "phone"),
+        `back on, the phone hands the lines to the Mac and they are logged, marked (${handed.length})`
+    );
+    const reminders = (() => {
+        try {
+            return readFileSync(join(userData, "弗洛洛的记忆", "提醒.json"), "utf8");
+        } catch {
+            return "";
+        }
+    })();
+    check(reminders.includes("交作业"), "the reminder she promised on the phone is kept on the Mac");
+    await phone.waitForFunction((t) => [...document.querySelectorAll(".msg.her")].some((el) => el.querySelector(".text")?.textContent === t && el.querySelector(".meta").textContent.includes("Mac 不在时")), shownReply, {
+        timeout: 10_000
+    });
+    check(true, "the day as the Mac has it shows those lines in their place, marked");
+    await mac.locator("#off-stop").click();
+    await phone.waitForFunction(() => !localStorage.getItem("phrolova.phone.offline"), null, { timeout: 10_000 });
+    check((await mac.locator("#off-text").textContent()) === "关着", "switched off on the Mac, the phone drops her bag");
 
     // ---- the Mac window, light and dark ----
     await mac.waitForSelector("#devices .device");

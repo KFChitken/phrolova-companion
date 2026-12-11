@@ -14,7 +14,7 @@ import {
     type CallSize,
     DEFAULT_DISTANCE,
     floatToPcm16,
-    HOME_BACKGROUND,
+    isRoomBackground,
     packAudio,
     packControl,
     packVideo,
@@ -61,8 +61,9 @@ let background = backgroundFor(null);
 
 // ---------- her home behind her: a picture of her room, blurred like a phone camera's portrait mode ----------
 
-/** The room the Mac gave for 「她的家」 (null: none), and its picture made ready at the call's size */
+/** The room of her home the Mac gave (null: none), whether it is shown, and its picture made ready at the call's size */
 let home: CallHome | null = null;
+let showingRoom = false;
 let backdrop: { canvas: HTMLCanvasElement; file: string } | null = null;
 /** The picture being made, so a second ask for the same one waits for it */
 let making: Promise<boolean> | null = null;
@@ -144,17 +145,20 @@ function makeBackdrop(): Promise<boolean> {
     return making;
 }
 
-/** Show this background; her home only when its picture is ready (else the plain night, and the phone is told so) */
+/** Show this background: a room only when its picture is ready (else the plain night); the phone is told which */
 async function useBackground(id: string, given?: CallHome | null): Promise<void> {
     if (given !== undefined) home = given;
-    if (id === HOME_BACKGROUND && (await makeBackdrop())) background = backgroundFor(HOME_BACKGROUND);
-    else background = backgroundFor(id === HOME_BACKGROUND ? PLAIN_BACKGROUND : id);
-    control({ type: "background", id: background.id });
+    showingRoom = isRoomBackground(id) && (await makeBackdrop());
+    background = backgroundFor(showingRoom ? PLAIN_BACKGROUND : id);
+    sayBackground();
 }
+
+/** The background as the phone knows it: the room's own id ("home" asked for the room she is in), or a plain one */
+const sayBackground = (): void => control({ type: "background", id: showingRoom && home ? home.id : background.id });
 
 function paintBackground(): void {
     const { width: w, height: h } = size;
-    if (background.id === HOME_BACKGROUND && backdrop) {
+    if (showingRoom && backdrop) {
         g.drawImage(backdrop.canvas, 0, 0, w, h);
         return;
     }
@@ -349,8 +353,8 @@ async function boot(): Promise<void> {
     out.width = size.width;
     out.height = size.height;
     home = setup.home ?? null;
-    background = backgroundFor(setup.background);
-    if (background.id === HOME_BACKGROUND && !(await makeBackdrop())) background = backgroundFor(PLAIN_BACKGROUND);
+    showingRoom = isRoomBackground(setup.background) && (await makeBackdrop());
+    background = backgroundFor(showingRoom ? PLAIN_BACKGROUND : setup.background);
     let distance = setup.distance ?? DEFAULT_DISTANCE;
     control({ type: "state", state: "loading" });
 
@@ -410,13 +414,13 @@ async function boot(): Promise<void> {
     call.onViewer(() => {
         if (lastConfig) control(lastConfig);
         control({ type: "state", state: "live" });
-        control({ type: "background", id: background.id });
+        sayBackground();
         needKey = true;
     });
     call.onBackground((id, given) => void useBackground(id, given));
     // the light changes with the hours (and out of doors with the sun): her home's picture follows it
     window.setInterval(() => {
-        if (background.id === HOME_BACKGROUND) void makeBackdrop();
+        if (showingRoom) void makeBackdrop();
     }, 5 * 60_000);
     call.onFraming((d) => {
         distance = validDistance(d);
@@ -433,7 +437,7 @@ async function boot(): Promise<void> {
     if (stage) stage.engine.runRenderLoop(draw);
     else window.setInterval(draw, 1000 / CALL_QUALITY[step]!.fps);
     control({ type: "state", state: "live" });
-    control({ type: "background", id: background.id });
+    sayBackground();
     call.ready(true);
 
     if (api.debug) (window as unknown as { __phrolovaCall: unknown }).__phrolovaCall = { stage, behavior, voice, codec: () => codec, step: () => step, out };

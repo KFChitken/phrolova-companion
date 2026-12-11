@@ -9,7 +9,7 @@ import type { ChatEvent, LogEntry, SendMeta } from "../../src/shared/chat";
 import type { PhoneEvent } from "../../src/shared/phone";
 import { splitSse } from "../../src/shared/phone";
 import { DeviceStore, Pairing } from "../../src/main/phone/devices";
-import { hostAllowed, type PhoneBackend, PhoneServer, type PushBackend } from "../../src/main/phone/server";
+import { hostAllowed, type OfflineBackend, type PhoneBackend, PhoneServer, type PushBackend } from "../../src/main/phone/server";
 import type { LifeNotice } from "../../src/shared/life";
 import { normalizePushKinds, type PushState } from "../../src/shared/phone";
 import type { CallBackend, CallSink } from "../../src/main/phone/call";
@@ -40,6 +40,7 @@ async function setup(
         push?: PushBackend;
         onNotice?: PhoneBackend["onNotice"];
         snooze?: PhoneBackend["snooze"];
+        offline?: OfflineBackend;
     } = {}
 ) {
     const dir = mkdtempSync(join(tmpdir(), "phrolova-phone-"));
@@ -75,6 +76,7 @@ async function setup(
             snooze: opts.snooze
         },
         push: opts.push,
+        offline: opts.offline,
         devices,
         pairing,
         staticDir: () => (opts.staticDir === undefined ? null : opts.staticDir),
@@ -201,7 +203,8 @@ describe("the phone service", () => {
             canGive: false,
             canPush: false,
             canSnooze: false,
-            callHome: null
+            callRooms: [],
+            canOffline: false
         });
         // the token itself is never written down, only its hash
         const saved = readFileSync(join(t.dir, "phone-devices.json"), "utf8");
@@ -781,5 +784,86 @@ describe("notifications through the phone service", () => {
         expect((await t.call("/api/life/snooze", { token, body: {} })).json).toEqual({ ok: true, left: 1 });
         expect((await t.call("/api/life/snooze", { token, body: {} })).json).toEqual({ ok: true, left: 0 });
         expect((await t.call("/api/life/snooze", { token, body: {} })).json).toEqual({ ok: false, left: 0 });
+    });
+});
+
+describe("talking on the phone while the Mac is away", () => {
+    const pack = {
+        ok: true as const,
+        at: "2026-12-10T20:00:00.000Z",
+        model: "claude-sonnet-5-5",
+        options: { max_tokens: 2048 },
+        system: [{ type: "text" as const, text: "你是弗洛洛" }],
+        history: [],
+        note: ["Mac 不在"],
+        price: { input: 3, cacheWrite: 3.75, cacheRead: 0.3, output: 15 },
+        dailyUsd: 0.5,
+        key: "sk-ant-test"
+    };
+    function backend(on = true) {
+        const handed: { phone: string; ids: string[] }[] = [];
+        let busy = false;
+        const b: OfflineBackend & { handed: typeof handed; setBusy: (v: boolean) => void } = {
+            on: () => on,
+            pack: () => (on ? pack : { ok: false, why: "off" }),
+            handback: (phone, turns) => {
+                if (busy) return "busy";
+                handed.push({ phone, ids: turns.map((t) => t.id) });
+                return turns.length;
+            },
+            handed,
+            setBusy: (v) => void (busy = v)
+        };
+        return b;
+    }
+
+    it("gives the bag only to a paired phone, and says in its status whether it may keep one", async () => {
+        const off = await setup({ offline: backend(false) });
+        const offToken = await off.pair();
+        expect((await off.call("/api/status", { token: offToken })).json["canOffline"]).toBe(false);
+        expect((await off.call("/api/offline/pack", { token: offToken })).json).toEqual({ ok: false, why: "off" });
+
+        const t = await setup({ offline: backend(true) });
+        expect((await t.call("/api/offline/pack")).status).toBe(401);
+        const token = await t.pair();
+        expect((await t.call("/api/status", { token })).json["canOffline"]).toBe(true);
+        const r = await t.call("/api/offline/pack", { token });
+        expect(r.status).toBe(200);
+        expect(r.json).toEqual(pack);
+        expect(r.headers.get("cache-control")).toBe("no-store");
+    });
+
+    it("the page may ask Claude itself (and nothing else outside)", async () => {
+        const t = await setup({ offline: backend(true) });
+        const csp = (await t.call("/")).headers.get("content-security-policy") ?? "";
+        expect(csp).toContain("connect-src 'self' https://api.anthropic.com;");
+    });
+
+    it("takes back what was said, checked, and asks again later while she is replying", async () => {
+        const b = backend(true);
+        const t = await setup({ offline: b });
+        const token = await t.pair();
+        const now = Date.now();
+        const turns = [
+            { id: "aaaaaaaa-1", t: new Date(now - 60_000).toISOString(), role: "user", text: "在吗" },
+            { id: "aaaaaaaa-2", t: new Date(now - 50_000).toISOString(), role: "assistant", text: "在。", raw: "〔平静〕在。", usage: { input: 10, cacheWrite: 0, cacheRead: 0, output: 3 }, model: "claude-sonnet-5-5" },
+            { id: "bad id", t: new Date(now).toISOString(), role: "user", text: "x" },
+            { id: "aaaaaaaa-3", t: new Date(now + 3600_000).toISOString(), role: "user", text: "from the future" }
+        ];
+        b.setBusy(true);
+        expect((await t.call("/api/offline/handback", { token, body: { turns } })).status).toBe(409);
+        b.setBusy(false);
+        const r = await t.call("/api/offline/handback", { token, body: { turns } });
+        expect(r.json).toEqual({ ok: true, taken: 2 });
+        expect(b.handed).toEqual([{ phone: expect.any(String), ids: ["aaaaaaaa-1", "aaaaaaaa-2"] }]);
+        // nothing usable: nothing asked
+        expect((await t.call("/api/offline/handback", { token, body: { turns: "no" } })).json).toEqual({ ok: true, taken: 0 });
+        expect(b.handed).toHaveLength(1);
+    });
+
+    it("isn't there without the Mac's side of it", async () => {
+        const t = await setup();
+        const token = await t.pair();
+        expect((await t.call("/api/offline/pack", { token })).status).toBe(404);
     });
 });

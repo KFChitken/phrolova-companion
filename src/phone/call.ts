@@ -9,6 +9,7 @@ import {
     type CallControl,
     CallKind,
     type CallMessage,
+    type CallRoomOption,
     CallReader,
     type CallSharpness,
     type CallSize,
@@ -17,7 +18,6 @@ import {
     DEFAULT_CALL_PAUSE,
     DEFAULT_DISTANCE,
     DEFAULT_SHARPNESS,
-    HOME_BACKGROUND,
     nextBackground,
     pcm16ToFloat,
     validDistance
@@ -102,8 +102,8 @@ export interface CallHooks {
     closed: (message?: string) => void;
     /** The phone was unpaired on the Mac */
     unpaired: () => void;
-    /** The room the Mac shows behind her for 「她的家」 (null: none) */
-    home: () => string | null;
+    /** The rooms of her home the Mac can show behind her */
+    rooms: () => CallRoomOption[];
 }
 
 export class PhoneCall {
@@ -177,11 +177,10 @@ export class PhoneCall {
         });
         this.showDistance();
         ui.background.addEventListener("click", () => {
-            const room = this.hooks.home();
-            const next = nextBackground(this.bg, !!room);
+            const next = nextBackground(this.bg, this.hooks.rooms());
             this.bg = next.id;
             localStorage.setItem(BG_KEY, next.id);
-            ui.toast(`背景：${next.id === HOME_BACKGROUND ? `${next.name}（${room}）` : next.name}`);
+            ui.toast(`背景：${next.name}`);
             void api("/api/call/background", { id: next.id }).catch(() => undefined);
         });
         const off = localStorage.getItem(CAPTIONS_KEY) === "off";

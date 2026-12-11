@@ -12,7 +12,8 @@ import { createHash } from "node:crypto";
 import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { type CallHome, callHomeOf } from "../shared/callHome";
+import { CALL_ROOM_KINDS, type CallHome, callHomeOf } from "../shared/callHome";
+import { type CallRoomOption, HOME_BACKGROUND } from "../shared/call";
 import type { TogetherKind } from "../shared/chat";
 import type { AppConfig } from "../shared/config";
 import {
@@ -42,6 +43,7 @@ import {
     pauseVisit,
     resumeVisit,
     startVisit,
+    ROOM_KINDS,
     type StudyPrefs,
     type StudyScene,
     type StudyVisit,
@@ -237,21 +239,39 @@ export function readStudy(room: string): { scene: StudyScene | null; error: stri
 
 const isStudy = (room: RoomEntry | null): boolean => !!room && STUDY_FILE.test(room.path);
 
+/** A room's id as a call's background: "room:" and 8 hex digits of its file's path */
+const callRoomId = (path: string): string => `room:${createHash("sha1").update(path).digest("hex").slice(0, 8)}`;
+
 /**
- * Her home behind her in a video call (「她的家」): the room she is in when it is one to call from (her study,
- * bedroom or roof terrace, rendered), else the first such room; through the camera you last used there
+ * Her rooms a video call can show behind her: her study, bedroom and roof terrace, rendered (not the washroom, not
+ * a room she walks around in), the one she is in first; named by their kind, or by their own name when two are of a
+ * kind. Each read now, through the camera you last used there.
  */
-export function callHomeFor(h: HomeSettings): CallHome | null {
+function callRooms(h: HomeSettings): CallHome[] {
     const current = h.rooms.find((r) => r.path === h.currentRoom) ?? null;
+    const found: { room: RoomEntry; scene: StudyScene }[] = [];
     for (const room of [...(current ? [current] : []), ...h.rooms.filter((r) => r !== current)]) {
         if (!isStudy(room)) continue;
         const { scene } = readStudy(room.path);
-        if (!scene) continue;
-        const prefs = readStudyPrefs(room.path);
-        const found = callHomeOf(scene, dirname(room.path), prefs.view, prefs.place);
-        if (found) return found;
+        if (scene && CALL_ROOM_KINDS.includes(scene.kind)) found.push({ room, scene });
     }
-    return null;
+    const out: CallHome[] = [];
+    for (const { room, scene } of found) {
+        const twin = found.filter((f) => f.scene.kind === scene.kind).length > 1;
+        const prefs = readStudyPrefs(room.path);
+        const home = callHomeOf(scene, dirname(room.path), prefs.view, prefs.place, callRoomId(room.path), twin ? room.name : ROOM_KINDS[scene.kind].label);
+        if (home) out.push(home);
+    }
+    return out;
+}
+
+/** The rooms a call can show, for the phone's background button */
+export const callRoomOptions = (h: HomeSettings): CallRoomOption[] => callRooms(h).map((r) => ({ id: r.id, label: r.label }));
+
+/** A call's room background: "home" = the room she is in (else the first she could call from), or one room by its id */
+export function callHomeFor(h: HomeSettings, id: string): CallHome | null {
+    const rooms = callRooms(h);
+    return id === HOME_BACKGROUND ? (rooms[0] ?? null) : (rooms.find((r) => r.id === id) ?? null);
 }
 
 function writeLayout(layout: RoomLayout): void {

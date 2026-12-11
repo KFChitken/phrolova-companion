@@ -16,11 +16,12 @@ import {
     withPicture
 } from "../../shared/chat";
 import type { HeardVoice } from "../../shared/listen";
-import type { LifeCommand, LifeSettings, SeenLink } from "../../shared/life";
+import { type LifeCommand, type LifeSettings, localDate, type SeenLink } from "../../shared/life";
 import { consolidate, type ConsolidationExtras } from "./consolidate";
 import { buildJudgeRequest, judged, judgeModel, readVerdict, VERDICT_SCHEMA } from "./judge";
 import { shiftDay, type MemoryStore } from "./memory";
-import { buildContext, buildSystem, countSentences, formatTime, type ProactiveCue, proactiveNote, userContent } from "./prompt";
+import type { OfflineTurn } from "../../shared/offline";
+import { buildContext, buildSystem, countSentences, formatTime, type ProactiveCue, proactiveNote, type SystemBlock, userContent } from "./prompt";
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
 import { cutAt, parseSentence, SentenceSplitter, teasedIn, toSpeakText } from "./text";
 import type { UsageLedger } from "./usage";
@@ -273,6 +274,83 @@ export class ChatCore {
         return !!this.current && !this.current.settled;
     }
 
+    /** Her system prompt: her character card, the rules, her memory (two cached blocks) */
+    private systemBlocks(): SystemBlock[] {
+        return buildSystem(
+            this.deps.memory.readPersona(),
+            {
+                profile: this.deps.memory.readProfile(),
+                relationship: this.deps.memory.readRelationship(),
+                thoughts: this.deps.memory.readThoughts(),
+                recentDiaries: this.deps.memory.recentDiaries(7),
+                seenOnline: this.deps.memory.seenDigest(7),
+                selfView: this.deps.memory.readSelfView()
+            },
+            this.deps.memory.readPastOverview(),
+            this.deps.getLife?.() ?? null
+        );
+    }
+
+    // ---------- the phone while the Mac is away ----------
+
+    /** What the phone needs to talk as her while the Mac is away: her system prompt and the conversation so far */
+    offlinePack(): { system: SystemBlock[]; history: { role: "user" | "assistant"; content: string }[] } {
+        // each user message as it stays once it isn't the latest: her mood and what she saw then were for that moment
+        return { system: this.systemBlocks(), history: this.history.map((m) => ({ role: m.role, content: m.role === "user" ? leanContent(m.content) : m.content })) };
+    }
+
+    /**
+     * What was said on the phone while the Mac was away, handed back: written to the chat log (marked as such), into
+     * the conversation she goes on from, and folded into her memory at the next quiet spell like the rest. Of what she
+     * asked the program to do in those replies, what still makes sense now is done (a reminder still ahead, a bedtime,
+     * her mood); the rest (a song, a web page, the computer) is past. false: a reply is being written; try again.
+     */
+    absorbOffline(turns: OfflineTurn[]): boolean {
+        if (this.busy()) return false;
+        if (!turns.length) return true;
+        const now = this.now();
+        // a line from before what her memory has folded in already would be missed by the next fold: just after it
+        const upTo = this.deps.memory.consolidatedUpTo();
+        let bump = upTo ? Date.parse(upTo) : -Infinity;
+        let last: Date | null = null;
+        for (const turn of turns) {
+            let at = Date.parse(turn.t);
+            if (at <= bump) at = ++bump;
+            const t = new Date(at).toISOString();
+            if (turn.role === "user") this.writeLog({ t, role: "user", text: turn.text, source: "phone", offline: true });
+            else {
+                this.writeLog({ t, role: "assistant", text: turn.text, ...(turn.raw ? { raw: turn.raw } : {}), source: "phone", offline: true });
+                if (turn.raw) this.offlineCommands(turn.raw, new Date(at), now);
+            }
+            last = new Date(at);
+        }
+        const entries = this.deps.memory.recentLog(KEEP_HISTORY);
+        const built = buildHistory(entries);
+        this.history = built.map((b) => b.message);
+        for (const b of built) this.bornAt.set(b.message, b.at);
+        if (last && (!this.lastChatAt || last > this.lastChatAt)) this.lastChatAt = last;
+        this.resetIdle();
+        return true;
+    }
+
+    /** The tags of a reply she wrote on the phone, as far as they still make sense now */
+    private offlineCommands(raw: string, said: Date, now: Date): void {
+        const splitter = new SentenceSplitter();
+        const keep: LifeCommand[] = [];
+        for (const sentence of [...splitter.push(raw), ...splitter.flush()]) {
+            for (const c of parseSentence(sentence, null, said).commands) {
+                if ((c.kind === "remind" || c.kind === "ask") && localDate(c.at).getTime() > now.getTime()) keep.push(c);
+                else if (c.kind === "bedtime" || c.kind === "mood" || c.kind === "mood_clear") keep.push(c);
+            }
+        }
+        if (!keep.length) return;
+        try {
+            this.deps.onCommands?.(keep, ++this.turnSeq);
+        } catch (err) {
+            this.deps.log?.(`[对话] 手机上那段话里的指令出错：${(err as Error).message}`);
+        }
+    }
+
     lastChat(): Date | null {
         return this.lastChatAt;
     }
@@ -450,14 +528,7 @@ export class ChatCore {
             }
         };
 
-        const system = buildSystem(this.deps.memory.readPersona(), {
-            profile: this.deps.memory.readProfile(),
-            relationship: this.deps.memory.readRelationship(),
-            thoughts: this.deps.memory.readThoughts(),
-            recentDiaries: this.deps.memory.recentDiaries(7),
-            seenOnline: this.deps.memory.seenDigest(7),
-            selfView: this.deps.memory.readSelfView()
-        }, this.deps.memory.readPastOverview(), this.deps.getLife?.() ?? null);
+        const system = this.systemBlocks();
 
         const withImage = this.history.some((m) => m.image);
         const purpose = withImage ? "vision" : turn.proactive ? "proactive" : "reply";
