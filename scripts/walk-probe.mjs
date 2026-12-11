@@ -1,7 +1,9 @@
 // What her legs do while she walks, with her real model and a walking motion: for checking why a foot leaves the
 // floor (the leg can't reach where the motion puts the foot, or the motion lifts it) and how far the skirt swings
 // out past the room her window keeps for her.
-//   node scripts/walk-probe.mjs <her .pmx> <走路.vmd> [--seconds 4]
+//   node scripts/walk-probe.mjs <her .pmx> <走路.vmd> [--seconds 4] [--ik <iterations>]
+// --ik: her leg IK solves this many times a frame instead of what her model asks (to see if a leg near straight then
+// reaches its target).
 // Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched); if her own
 // app is running, both of her are on the screen for a few seconds. Prints, in her own space (her height = body):
 //   per foot, through the steps: how far the hip is from where the motion puts the ankle, as a share of her leg
@@ -23,10 +25,12 @@ import { fileURLToPath } from "node:url";
 const args = process.argv.slice(2);
 const at = args.indexOf("--seconds");
 const seconds = at >= 0 ? Number(args.splice(at, 2)[1]) || 4 : 4;
+const ikAt = args.indexOf("--ik");
+const ikIterations = ikAt >= 0 ? Number(args.splice(ikAt, 2)[1]) || 0 : 0;
 const [model, walkVmd] = args.map((a) => resolve(a));
 if (!model || !walkVmd || !existsSync(model) || !existsSync(walkVmd)) {
   console.error(
-    "usage: node scripts/walk-probe.mjs <her .pmx> <走路.vmd> [--seconds 4]",
+    "usage: node scripts/walk-probe.mjs <her .pmx> <走路.vmd> [--seconds 4] [--ik <iterations>]",
   );
   process.exit(2);
 }
@@ -96,6 +100,31 @@ try {
     async () => (await h("return h.walk.perch()")) === "ground",
     15_000,
   );
+  // her leg IK as her model sets it (and as --ik changes it)
+  const ik = await pet.evaluate(
+    ([n]) => {
+      const model = window.__phrolova.stage.model;
+      const deg = (a) => ((a * 180) / Math.PI).toFixed(1);
+      return ["左足ＩＫ", "右足ＩＫ"].map((name) => {
+        const solver = model.runtimeBones.find((b) => b.name === name)?.ikSolver;
+        if (!solver) return `${name}: no IK`;
+        const was = solver.iteration;
+        if (n > 0) solver.iteration = n;
+        const links = solver._ikChains
+          .map(
+            (c) =>
+              c.bone.name +
+              (c.minimumAngle
+                ? ` (x ${deg(c.minimumAngle.x)}…${deg(c.maximumAngle.x)}°)`
+                : ""),
+          )
+          .join(", ");
+        return `${name}: ${was} times a frame${n > 0 ? ` → ${solver.iteration}` : ""}, up to ${deg(solver.limitAngle)}° a time; ${links}`;
+      });
+    },
+    [ikIterations],
+  );
+  for (const line of ik) console.log(line);
   await h("h.walk.setEnv(a)", {
     idleSec: 30,
     quiet: false,

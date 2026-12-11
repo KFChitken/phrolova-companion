@@ -106,7 +106,7 @@ dropCentre(tracks, fit);
 const after = new Map(tracks.map((t) => [t.name, t]));
 for (const [side, l] of Object.entries(fit.legs)) after.set(`${side}足ＩＫ`, { name: `${side}足ＩＫ`, ...l.foot });
 console.log(`fitted: reach ${fit.before.toFixed(3)} → ${fit.after.toFixed(3)}, steps ×${fit.scale.toFixed(2)}, hips lower ${fit.drop.toFixed(2)}, sweep ${fit.sweep?.toFixed(1) ?? "?"}/s`);
-for (const [side, l] of Object.entries(fit.legs)) console.log(`  ${side}: middle z ${l.middle.toFixed(2)}, heel ${l.heel.toFixed(2)}, lifted out of the floor up to ${l.lifted.toFixed(2)}`);
+for (const [side, l] of Object.entries(fit.legs)) console.log(`  ${side}: middle z ${l.middle.toFixed(2)} → ${l.shift.toFixed(2)}, lifted out of the floor up to ${l.lifted.toFixed(2)}`);
 
 // ---- frame by frame ----
 const from = cycle?.from ?? Math.min(...["左足ＩＫ", "右足ＩＫ"].map((n) => keys.get(n)?.[0]?.f ?? 0));
