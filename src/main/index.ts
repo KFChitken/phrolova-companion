@@ -2046,7 +2046,9 @@ app.whenReady().then(() => {
         petWindow: () => (pet && !pet.isDestroyed() && !hidden ? pet : null),
         lastChat: () => chat?.lastChat()?.getTime() ?? null,
         logEvent: (text) => chat?.logEvent(text),
-        dayOf: (t) => chat?.dayOf(t) ?? new Date(t).toISOString().slice(0, 10)
+        dayOf: (t) => chat?.dayOf(t) ?? new Date(t).toISOString().slice(0, 10),
+        musicAskable: async () => !!chat && (await chat.life.canAskMusic()),
+        musicAsked: () => chat?.life.askedMusic()
     });
     home = setupHome({
         getConfig: () => config,
@@ -2214,7 +2216,8 @@ function exposeForTests(): void {
             /** Something the app noticed: she says a line on the desktop (the text, or null) */
             say: (what: Happening) => presets?.say(what) ?? null,
             back: (awayMs: number) => presets?.back(awayMs) ?? null,
-            mumble: () => presets?.test.mumbleNow() ?? null
+            mumble: () => presets?.test.mumbleNow() ?? null,
+            askMusic: () => presets?.test.askMusicNow() ?? null
         },
         voiceStatus: () => voiceStatus(),
         /** As if the listening shortcut was pressed */

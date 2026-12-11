@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { closedMouth, foldMissing, loudness, mouthTarget, shapeAt, smoothMouth } from "../src/shared/lipsync.ts";
-import { findUv, listenLabel, serveArgs, serviceEnv, setupArgs, statusLabel, uvCandidates } from "../src/main/voice/command.ts";
+import { findUv, installedFile, listenLabel, presetsFolder, serveArgs, serviceEnv, setupArgs, statusLabel, uvCandidates } from "../src/main/voice/command.ts";
 import {
     decodePcm16,
     DEFAULT_VOICE,
@@ -231,4 +231,31 @@ test("what went wrong with the voiceprint model, in plain words", () => {
     assert.match(voiceprintTrouble(mixed), /没下载下来/);
     assert.match(voiceprintTrouble("RuntimeError: Load model from /x/m.onnx failed:Protobuf parsing failed."), /坏了/);
     assert.equal(voiceprintTrouble(undefined), "声纹模型出错了");
+});
+
+test("her language: Chinese by default, English starts the English voice", () => {
+    assert.equal(DEFAULT_VOICE.language, "zh");
+    assert.equal(normalizeVoice({ language: "en" }).language, "en");
+    assert.equal(normalizeVoice({ language: "fr" }).language, "zh");
+    const base = { projectDir: "/app/voice-service", voiceDir: "/data/voice", fake: false };
+    const zh = serveArgs({ ...base, settings: { device: "cpu", bert: true, language: "zh" }, port: 1, parentPid: 1 });
+    assert.ok(!zh.includes("--language"), "Chinese keeps the command it always had");
+    const en = serveArgs({ ...base, settings: { device: "cpu", bert: true, language: "en" }, port: 1, parentPid: 1 });
+    assert.deepEqual(en.slice(en.indexOf("--language"), en.indexOf("--language") + 2), ["--language", "en"]);
+    const setup = setupArgs({ ...base, settings: { device: "cpu", bert: true, language: "en" } });
+    assert.ok(setup.includes("setup") && setup.includes("--language") && setup.includes("en"));
+    assert.equal(installedFile("zh"), "installed.json");
+    assert.equal(installedFile("en"), "installed-en.json");
+    assert.equal(presetsFolder("en"), "presets-en");
+    // the same files as voice-service/phrolova_voice/paths.py
+    const paths = readFileSync(new URL("../voice-service/phrolova_voice/paths.py", import.meta.url), "utf8");
+    assert.match(paths, /f"installed-\{language\}\.json"/);
+    assert.match(paths, /f"presets-\{language\}"/);
+});
+
+test("menu status labels for her English voice", () => {
+    assert.equal(statusLabel("ready", undefined, { device: "cpu", bert: true, language: "en" }), "她的英文声音已就绪（CPU）");
+    assert.equal(statusLabel("installing", undefined, { device: "cpu", bert: true, language: "en" }), "正在下载她的英文声音（约 330 MB）…");
+    assert.equal(statusLabel("not-installed", undefined, { device: "cpu", bert: true, language: "en" }), "还没下载她的英文声音");
+    assert.equal(statusLabel("installing", undefined, { device: "cpu", bert: true }), "正在下载她的声音…");
 });

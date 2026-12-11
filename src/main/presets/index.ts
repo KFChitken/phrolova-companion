@@ -51,6 +51,11 @@ export interface PresetsHost {
     lastChat: () => number | null;
     logEvent: (text: string) => void;
     dayOf: (t: number) => string;
+    /** Whether she may offer to put music on now (「她能动手的」 lets her play music after asking you, nothing plays,
+     *  no meeting or call, she hasn't played any herself today); absent: never */
+    musicAskable?: () => Promise<boolean>;
+    /** She just asked: the song she puts on if you say yes is hers (see ActionKeeper.askedMusic) */
+    musicAsked?: () => void;
 }
 
 /** Lines the app starts itself (not a window): what happened, and what she did */
@@ -80,6 +85,8 @@ export interface PresetsFeature {
         make: (only?: (line: PresetLine) => boolean) => Promise<number>;
         /** Her next word to herself is due now (the usual checks still apply) */
         mumbleNow: () => string | null;
+        /** Asks about music now if she may (skips the chance, the time and the once-a-day) */
+        askMusicNow: () => Promise<string | null>;
     };
 }
 
@@ -94,7 +101,11 @@ const MUMBLE_QUIET_MS = 10 * 60_000;
 /** Opening your game again within this long gets nothing */
 const GAME_GAP_MS = 4 * 3600_000;
 /** Things she says on her own, not answers: not in a meeting, not while you focus */
-const UNASKED = new Set<Happening["kind"]>(["back", "mumble", "game"]);
+const UNASKED = new Set<Happening["kind"]>(["back", "mumble", "game", "music"]);
+/** Asking whether you want music: once a day at most, at a quiet moment (each such minute has this chance) */
+const ASK_MUSIC_CHANCE = 1 / 90;
+/** …after you haven't talked to her for this long */
+const ASK_MUSIC_QUIET_MS = 20 * 60_000;
 
 export function setupPresets(host: PresetsHost): PresetsFeature {
     const dir = join(host.voiceDir, "presets");
@@ -114,6 +125,7 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
         teasing: () => (host.getConfig().life.teasing === "open" ? "open" : "gradual"),
         mild: () => host.getConfig().life.temper === "mild",
         voiceOn: () => host.getConfig().voice.enabled,
+        language: () => host.getConfig().voice.language,
         meeting: host.meeting,
         dayOf: host.dayOf,
         onOffended: host.offended,
@@ -135,6 +147,8 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
 
     function blocked(): string | null {
         const mode = settings().generate;
+        // the voice service speaks English then: the Chinese lines must not be made with it
+        if (host.getConfig().voice.language !== "zh") return "她现在说英文（英文台词还没有）";
         if (manual === "paused") return "暂停了";
         if (manual !== "started") {
             if (mode === "manual") return "只在你按「开始」时做";
@@ -272,7 +286,9 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
         const reaction = react({ place: "pet", what });
         if (reaction.kind === "ignored") return null;
         win.webContents.send("presets:play", { what, reaction } satisfies PresetPlay);
-        return reaction.kind === "line" ? reaction.text : null;
+        if (reaction.kind !== "line") return null;
+        brain.noteSaid(what, reaction.text);
+        return reaction.text;
     }
 
     function back(awayMs: number): string | null {
@@ -303,7 +319,34 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
         if (said !== null || force) nextMumbleAt = now + mumbleGap();
         return said;
     }
-    const mumbleTimer = setInterval(() => void mumble(), 60_000);
+    // now and then (once a day at most) she asks whether you'd like some music, when she may put it on after asking
+    let musicAskedOn: string | null = null;
+    let asking = false;
+    async function askMusic(force = false): Promise<string | null> {
+        const now = Date.now();
+        if (asking || !host.musicAskable || !settings().enabled) return null;
+        if (!force) {
+            if (musicAskedOn === host.dayOf(now) || Math.random() >= ASK_MUSIC_CHANCE) return null;
+            if (powerMonitor.getSystemIdleTime() > MUMBLE_ACTIVE_SECONDS) return null;
+            const chatAt = host.lastChat();
+            if ((chatAt !== null && now - chatAt < ASK_MUSIC_QUIET_MS) || now - lastLineAt < MUMBLE_QUIET_MS) return null;
+        }
+        asking = true;
+        try {
+            if (!(await host.musicAskable())) return null;
+            const said = say({ kind: "music", event: "ask" });
+            if (said === null) return null;
+            musicAskedOn = host.dayOf(Date.now());
+            host.musicAsked?.();
+            return said;
+        } finally {
+            asking = false;
+        }
+    }
+    const mumbleTimer = setInterval(() => {
+        mumble();
+        void askMusic();
+    }, 60_000);
     ipcMain.handle("presets:audio", async (_e, stem: string): Promise<Uint8Array | null> => {
         const path = typeof stem === "string" && STEM.test(stem) ? brain.audioPath(stem) : null;
         if (!path) return null;
@@ -386,7 +429,8 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
                 }
                 return done - before;
             },
-            mumbleNow: () => mumble(true)
+            mumbleNow: () => mumble(true),
+            askMusicNow: () => askMusic(true)
         }
     };
 }

@@ -5,7 +5,10 @@
 import type { Light } from "@babylonjs/core/Lights/light";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Viewport } from "@babylonjs/core/Maths/math.viewport";
+import { Axis } from "@babylonjs/core/Maths/math.axis";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import type { MmdStandardMaterial } from "babylon-mmd/esm/Loader/mmdStandardMaterial";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 
 import type { CompanionApi } from "../../../preload/index";
@@ -53,7 +56,10 @@ import {
     type V3,
     variantFor,
     viewFor,
-    herLevel
+    herExposure,
+    herLevel,
+    lookTuning,
+    probeOf
 } from "../../../shared/study";
 import { isFlame } from "../../../shared/living";
 import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
@@ -76,6 +82,7 @@ import { createDeckFx } from "./deck";
 import { attachShoes } from "./shoes";
 import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
 import { attachProps, centreOf, findProps, makePen, prepareProp, type Prop, showFlowers, vaseLip } from "./props";
+import { type HerLook, setupHerLook } from "./look";
 import { createBackdrop, herCapsules, MAX_CAPSULES, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
 import { addRestingFurniture } from "./furniture";
 import { isMirror, setupMirrors } from "./mirror";
@@ -175,6 +182,8 @@ async function boot(): Promise<void> {
     let weather: Weather | null = null;
     /** Tests and pictures: the light of day (and rain) held, whatever the real sky is */
     let skyHold: SkyNow | null = null;
+    /** Tests and pictures: this lighting, whatever the hour (null: the hour's) */
+    let variantHold: string | null = null;
     const HELD_SUN: Record<SkyPhase, [number, boolean]> = { dawn: [4, true], day: [40, false], golden: [3, false], blue: [-4, false], night: [-25, false] };
     const sunNow = (): { phase: SkyPhase; elevation: number; rising: boolean } => {
         if (!skyHold) return phaseAt(Date.now(), skyPlace());
@@ -239,6 +248,8 @@ async function boot(): Promise<void> {
     // the stand-ins read the room's share map at the picture's place, so they follow its fit too (once they exist)
     let fitTo: ((scale: [number, number], offset: [number, number]) => void) | null = null;
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
+    // her look in the room (set up with her, below): the room's picture lights her, fitted as the backdrop is
+    let herLook: HerLook | null = null;
     // the corner window shows the part of the picture round her: from the floor under her seat to above her head
     const seatPos = anchorPose(homeAnchor).pos;
     const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => (mini ? cornerCrop(v, seatPos, scene.floor * U) : null);
@@ -249,6 +260,7 @@ async function boot(): Promise<void> {
         fx?.fit(fit.scale, fit.offset);
         lastFit = fit;
         fitTo?.(fit.scale, fit.offset);
+        herLook?.setFit(fit.scale, fit.offset);
     };
     const first = plateFor(view);
     if (!first) return message("这个书房还没有渲染好的画面（plates）。<br />在 Blender 里运行 study_export.py 渲染。");
@@ -340,6 +352,13 @@ async function boot(): Promise<void> {
         const mat = m.material as unknown as { ambientColor?: Color3 } | null;
         if (mat?.ambientColor) mat.ambientColor = mat.ambientColor.scale(0.45);
     }
+    // her shade, the room's light round her and her colours matched to the room's picture (look.ts)
+    const herMaterials = [...new Set(herMeshes.map((m) => m.material).filter((m): m is MmdStandardMaterial => !!m && "outlineColor" in m))];
+    const look = setupHerLook(stage.scene, herMaterials, stage.materialFlags);
+    herLook = look;
+    look.setOn(prefs.blend);
+    look.setFit(lastFit.scale, lastFit.offset);
+    look.setPicture(backdrop.source);
 
     // in the mirror: her and what she holds (the cup at her lips, the book, the pen)
     const flowerMeshes = flowers ? flowers.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0) : [];
@@ -583,15 +602,54 @@ async function boot(): Promise<void> {
         else v.set(0, 13, 0);
         return Vector3.TransformCoordinates(v, mesh.getWorldMatrix());
     };
+    // where the room measured its grey ball, and how bright she should be where she is (Blender space)
+    const probe = probeOf(scene);
+    const toBlender = (v: Vector3): [number, number, number] => [-v.x / U, -v.z / U, v.y / U];
     const relight = (): void => {
-        // as bright as the room is round her in this lighting (her brightness setting on top)
-        lights.apply(variant, { ...prefs, brightness: prefs.brightness * herLevel(scene.variants, variant) }, chest(), backdrop.average);
+        const at = chest();
+        if (prefs.blend) {
+            // matched to the room: her lamps as bright as its grey ball says for where she is, the picture round her the rest
+            // (night's lightings brighter than the rest, as Breeze picked: lookTuning)
+            const tuning = lookTuning(variant);
+            const exposure = herExposure(variant, scene.lights, probe, toBlender(at), tuning);
+            lights.apply(variant, prefs, at, backdrop.average, exposure, tuning);
+            look.setLight(tuning.env * prefs.brightness, (exposure ?? 0.5) * tuning.fill, tuning.grade, tuning.depth);
+        } else {
+            // as bright as the room is round her in this lighting (her brightness setting on top)
+            lights.apply(variant, { ...prefs, brightness: prefs.brightness * herLevel(scene.variants, variant) }, at, backdrop.average);
+        }
+        // the ambient light still lights what she holds; on her, the room's picture takes its place
+        const unlit = look.lit ? herMeshes : [];
+        if (stage.hemi.excludedMeshes.length !== unlit.length) stage.hemi.excludedMeshes = unlit;
         proxies.setStrength(prefs.shadow);
         proxies.setLamp(lights.lamp);
         // the room's own share map, when it was made for the lamp she is lit by
         const plate = view.plates.find((p) => p.variant === variant?.id);
         proxies.setShareMap(plate?.share && plate.shareLight === lights.key ? toLocalUrl(join(plate.share)) : null);
     };
+    // where she is on the screen, each frame: the room's picture round her lights her from there
+    const lookHead = stage.model!.runtimeBones.find((b) => b.name === "頭" || b.name === "头") ?? null;
+    const screen = new Viewport(0, 0, 1, 1);
+    const headAt = new Vector3();
+    const axes = { right: new Vector3(), up: new Vector3(), forward: new Vector3(), aspect: 16 / 9 };
+    stage.scene.onBeforeRenderObservable.add(() => {
+        if (!look.on) return;
+        const tm = camera.getTransformationMatrix();
+        const c = Vector3.Project(chest(), Matrix.IdentityReadOnly, tm, screen);
+        const aspect = engine.getRenderWidth() / Math.max(1, engine.getRenderHeight());
+        let radius = 0.3;
+        if (lookHead) {
+            lookHead.getWorldTranslationToRef(headAt);
+            const h = Vector3.Project(Vector3.TransformCoordinates(headAt, mesh.getWorldMatrix()), Matrix.IdentityReadOnly, tm, screen);
+            // her chest to her head is about a fifth of her: round her is a little over twice that
+            radius = Math.min(0.8, Math.max(0.05, Math.hypot((h.x - c.x) * aspect, h.y - c.y) * 2.2));
+        }
+        camera.getDirectionToRef(Axis.X, axes.right);
+        camera.getDirectionToRef(Axis.Y, axes.up);
+        camera.getDirectionToRef(Axis.Z, axes.forward);
+        axes.aspect = aspect;
+        look.frame({ centre: [c.x, 1 - c.y], radius }, axes);
+    });
     body.computeWorldMatrix(true);
     relight();
     const film = setupFilm(camera, engine);
@@ -1112,12 +1170,14 @@ async function boot(): Promise<void> {
         fx?.showLights(lightsFor(v), ms);
         if (file) await backdrop.show(file, ms);
         fitView();
+        look.setPicture(backdrop.source);
         relight();
     };
     /** The lighting for the hour, or the lamps out while she sleeps (a bedroom that has that lighting) */
     function updateVariant(fadeMs = 6000): void {
         const ms = cutting ? 0 : fadeMs;
-        const next = variantFor(scene.variants, new Date().getHours(), doing === "sleep", false, skyNow());
+        const held = variantHold ? (scene.variants.find((x) => x.id === variantHold) ?? null) : null;
+        const next = held ?? variantFor(scene.variants, new Date().getHours(), doing === "sleep", false, skyNow());
         if (next?.id === variant?.id) return;
         variant = next;
         sound.setVariant(next, ms);
@@ -1248,6 +1308,13 @@ async function boot(): Promise<void> {
             void fetchWeather().then(showPlace);
         });
     }
+    const blendBox = $<HTMLInputElement>("set-blend");
+    blendBox.checked = prefs.blend;
+    blendBox.addEventListener("change", () => {
+        savePrefs({ blend: blendBox.checked });
+        look.setOn(blendBox.checked);
+        relight();
+    });
     const filmBox = $<HTMLInputElement>("set-film");
     filmBox.checked = prefs.film;
     filmBox.addEventListener("change", () => {
@@ -1972,6 +2039,13 @@ async function boot(): Promise<void> {
             backdrop,
             lights,
             film,
+            look,
+            /** Tests and pictures: her light matched to the room (true) or as before (false), not saved */
+            setBlend: (on: boolean) => {
+                prefs = { ...prefs, blend: on };
+                look.setOn(on);
+                relight();
+            },
             behavior,
             chatUi,
             voice,
@@ -2006,6 +2080,11 @@ async function boot(): Promise<void> {
             },
             chatCut: () => chatCut?.id ?? null,
             pointCut: () => pointCut?.id ?? null,
+            /** Tests and pictures: hold one of the room's lightings (null: the hour's) */
+            holdVariant: (id: string | null) => {
+                variantHold = id;
+                updateVariant(0);
+            },
             /** Tests and pictures: hold the room this steamy (null: as her shower makes it) */
             setSteam: (v: number | null) => {
                 steamHold = v;

@@ -40,7 +40,9 @@ import {
     keyLight,
     lightAt,
     lightPose,
+    LOOK_DAY,
     lightsFor,
+    type LookTuning,
     type StudyLight,
     type StudyPrefs,
     type StudyScene,
@@ -111,6 +113,8 @@ export interface Backdrop {
     readonly current: string | null;
     /** The picture on top now (a washroom's mirror shows it where its mist is wiped off) */
     readonly texture: Texture | null;
+    /** The picture on top now as an image or a video, to draw from (the room's light round her) */
+    readonly source: CanvasImageSource | null;
 }
 
 /**
@@ -124,6 +128,7 @@ export function createBackdrop(scene: Scene, dir: string, make?: (name: string, 
     let offset: [number, number] = [0, 0];
     let current: string | null = null;
     let average = new Color3(0.2, 0.2, 0.2);
+    const sources = new Map<Layer, CanvasImageSource>();
     const url = (file: string): string => toLocalUrl(dir.replace(/[\\/]+$/, "") + "/" + file);
 
     // The layer stays over the whole window: its own scale and offset move the quad on the screen (the picture is
@@ -178,6 +183,10 @@ export function createBackdrop(scene: Scene, dir: string, make?: (name: string, 
             const t = layers[layers.length - 1]?.texture;
             return t instanceof Texture ? t : null;
         },
+        get source() {
+            const l = layers[layers.length - 1];
+            return (l && sources.get(l)) ?? null;
+        },
         async show(file, ms = 2500) {
             if (file === current) return;
             current = file;
@@ -195,6 +204,7 @@ export function createBackdrop(scene: Scene, dir: string, make?: (name: string, 
                 });
                 size = [tex.video.videoWidth || size[0], tex.video.videoHeight || size[1]];
                 average = averageOf(tex.video);
+                sources.set(layer, tex.video);
             } else {
                 const tex = await new Promise<Texture>((resolve, reject) => {
                     const t: Texture = new Texture(url(file), scene, { noMipmap: false, invertY: true, onLoad: () => resolve(t), onError: (m) => reject(new Error(m ?? file)) });
@@ -202,9 +212,14 @@ export function createBackdrop(scene: Scene, dir: string, make?: (name: string, 
                 layer.texture = tex;
                 size = [tex.getSize().width || size[0], tex.getSize().height || size[1]];
                 const img = new Image();
+                // (served with CORS: a canvas can read it back, for its average and the light round her)
+                img.crossOrigin = "anonymous";
                 img.src = url(file);
                 await img.decode().catch(() => undefined);
-                if (img.naturalWidth) average = averageOf(img);
+                if (img.naturalWidth) {
+                    average = averageOf(img);
+                    sources.set(layer, img);
+                }
             }
             // a newer picture was asked for while this one loaded (a cut right after a change of light): that one wins
             if (current !== file) {
@@ -234,6 +249,7 @@ export function createBackdrop(scene: Scene, dir: string, make?: (name: string, 
                 if (t instanceof VideoTexture) t.video.pause();
                 t?.dispose();
                 l.dispose();
+                sources.delete(l);
                 layers.splice(layers.indexOf(l), 1);
             }
         },
@@ -616,8 +632,14 @@ export function herCapsules(bones: readonly CapsuleBone[], meshWorld: () => Matr
 // ---------- her light ----------
 
 export interface HerLights {
-    /** Turns on the lights of a lighting (variant), bright as `prefs` says, at her chest (app space) */
-    apply(variant: StudyVariant | null, prefs: StudyPrefs, chest: Vector3, average: Color3): void;
+    /**
+     * Turns on the lights of a lighting (variant), bright as `prefs` says, at her chest (app space). `exposure`:
+     * how bright her lit side should be there (herExposure, from the room's grey ball); with it and `prefs.blend`
+     * her lamps are set to give just that, and the room's picture (look.ts) lights the rest of her in place of the
+     * ambient light (`tuning`: how much of it the lamps give, how much of their colour is taken off). null: as before
+     * (the brightest lighting at full strength, the rest as much darker as their ball).
+     */
+    apply(variant: StudyVariant | null, prefs: StudyPrefs, chest: Vector3, average: Color3, exposure?: number | null, tuning?: Pick<LookTuning, "keyShare" | "adapt">): void;
     readonly shadow: ShadowGenerator | null;
     readonly key: string | null;
     /** the lamp that casts her shadow, for the stand-ins (null when none does) */
@@ -671,7 +693,8 @@ export function setupHerLights(scene: Scene, stage: { hemi: { intensity: number;
         get lights() {
             return made;
         },
-        apply(variant, prefs, chest, average) {
+        apply(variant, prefs, chest, average, exposure = null, tuning = LOOK_DAY) {
+            const matched = prefs.blend && exposure !== null;
             for (const l of made) l.dispose();
             shadow?.dispose();
             shadow = null;
@@ -683,14 +706,26 @@ export function setupHerLights(scene: Scene, stage: { hemi: { intensity: number;
             key = k?.name ?? null;
             const keyE = k ? lightAt(k, at) : 1;
             const warm = tint(prefs.warmth);
+            // matched: each lamp as much weaker than the key as it is, as the screen shows it; together about as
+            // bright as the grey ball says (several lamps light different sides of her, so they share it only in part)
+            const weight = (l: StudyLight): number => (l === k ? 1 : Math.pow(Math.min(1, lightAt(l, at) / keyE), 1 / 2.2));
+            const shared = Math.sqrt(on.reduce((s, l) => s + (lightAt(l, at) > keyE * 0.02 ? weight(l) : 0), 0) || 1);
             on.forEach((l, i) => {
                 const e = lightAt(l, at);
                 if (e <= keyE * 0.02) return;
                 const light = make(l, i);
                 const rel = Math.min(1, e / keyE);
-                // the key at full strength, the rest as much weaker as they are in the room (but never lost)
-                light.intensity = (l === k ? 1.05 : 0.18 + 0.6 * Math.sqrt(rel)) * prefs.brightness;
-                light.diffuse = new Color3(...l.color).toGammaSpace().multiply(warm);
+                if (matched) {
+                    // (the room's own picture lights the rest of her)
+                    light.intensity = (exposure * tuning.keyShare * weight(l) * prefs.brightness) / shared;
+                } else {
+                    // the key at full strength, the rest as much weaker as they are in the room (but never lost)
+                    light.intensity = (l === k ? 1.05 : 0.18 + 0.6 * Math.sqrt(rel)) * prefs.brightness;
+                }
+                const c = new Color3(...l.color).toGammaSpace();
+                // matched: a little of the lamp's colour taken off, as eyes used to a warm room see it (her mint
+                // hair stays hers under an orange lamp, not grey)
+                light.diffuse = (matched ? Color3.Lerp(c, new Color3(1, 1, 1).scale(Math.max(c.r, c.g, c.b)), tuning.adapt) : c).multiply(warm);
                 if (light instanceof PointLight || light instanceof SpotLight) light.range = 4000;
                 made.push(light);
                 if (l === k && !(light instanceof PointLight)) {
