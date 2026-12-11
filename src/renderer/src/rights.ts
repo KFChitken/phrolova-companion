@@ -160,6 +160,7 @@ export function setupRights(): void {
         temper.value = s.settings.temper;
         $("temper-note").textContent = `${TEMPERS.find((t) => t.id === s.settings.temper)?.note ?? ""}。会不会生气、什么时候消气，由她自己决定；她不会拿「要走」吓你，托她的提醒照样提醒。`;
         $("mood-note").textContent = describeMood(s);
+        $<HTMLInputElement>("sing-on").checked = s.settings.sing;
         renderWalk(s.settings.walk);
         renderOutings(s);
         renderActions(s);
@@ -540,6 +541,7 @@ export function setupRights(): void {
     $<HTMLInputElement>("reminders-on").addEventListener("change", (e) => void life.setSettings({ reminders: (e.target as HTMLInputElement).checked }).then(render));
     sit.addEventListener("change", () => void life.setSettings({ sitMinutes: Number(sit.value) }).then(render));
     temper.addEventListener("change", () => void life.setSettings({ temper: temper.value as TemperMode }).then(render));
+    $<HTMLInputElement>("sing-on").addEventListener("change", (e) => void life.setSettings({ sing: (e.target as HTMLInputElement).checked }).then(render));
     $<HTMLSelectElement>("teasing").addEventListener("change", (e) => void life.setSettings({ teasing: (e.target as HTMLSelectElement).value as TeasingMode }).then(render));
 
     // ---- outings ----

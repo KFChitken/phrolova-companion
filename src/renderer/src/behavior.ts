@@ -1,10 +1,12 @@
 // 让她“活着”：眨眼、呼吸、没有待机动作时放下手臂、视线跟随鼠标、被点击时的小反应。
 // 这些改动插在“动画求值之后、骨骼世界矩阵计算之前”，所以能叠加在 VMD 动作上。
 import { Quaternion, Vector3, Matrix } from "@babylonjs/core/Maths/math.vector";
+import { PmxObject } from "babylon-mmd/esm/Loader/Parser/pmxObject";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import type { Action, Emotion, HeadAnchor } from "../../shared/chat";
 import type { ArmPose } from "../../shared/config";
+import { EMOTION_FACES, faceWeights as weightsOf, resolveMorph, SMILE_SHUT } from "../../shared/emotionFaces";
 import { createArmPoser } from "./armPose";
 import { ChestDriver } from "./chest";
 import type { Motion } from "./motion";
@@ -41,46 +43,6 @@ const MORPH_NAMES = {
     smile: ["にこり", "笑い", "微笑", "笑", "smile"],
     mouthA: ["あ", "a", "A"],
     surprised: ["びっくり", "驚き", "惊讶", "惊", "surprised"]
-};
-
-/**
- * Facial morphs for each emotion in her replies. Each entry lists alternative names (the first one the
- * model has is used) and the weight to blend to. Models name morphs differently; missing ones are skipped.
- */
-const EMOTION_MORPHS: Record<Emotion, { names: string[]; weight: number }[]> = {
-    平静: [],
-    微笑: [
-        { names: ["にこり", "微笑", "smile"], weight: 0.55 },
-        { names: ["口角上げ", "嘴角上扬", "mouth_smile"], weight: 0.4 }
-    ],
-    轻笑: [
-        { names: ["にこり", "微笑", "smile"], weight: 0.85 },
-        { names: ["笑い", "笑眼", "eye_smile"], weight: 0.45 },
-        { names: ["にやり", "坏笑", "口角上げ", "嘴角上扬"], weight: 0.35 }
-    ],
-    害羞: [
-        { names: ["照れ", "頬染め", "脸红", "blush"], weight: 0.85 },
-        { names: ["にこり", "微笑", "smile"], weight: 0.3 },
-        { names: ["困る", "为难"], weight: 0.25 }
-    ],
-    不悦: [
-        { names: ["じと目", "ジト目", "半眼"], weight: 0.45 },
-        { names: ["怒り", "生气", "angry"], weight: 0.35 },
-        { names: ["口角下げ", "嘴角下垂", "∧"], weight: 0.35 }
-    ],
-    惊讶: [
-        { names: ["びっくり", "驚き", "惊讶", "瞳小"], weight: 0.6 },
-        { names: ["上", "眉上", "brow_up"], weight: 0.55 }
-    ],
-    哀伤: [
-        { names: ["困る", "为难", "悲しい", "伤心", "sad"], weight: 0.65 },
-        { names: ["口角下げ", "嘴角下垂"], weight: 0.3 },
-        { names: ["なごみ", "和み", "眯眼"], weight: 0.2 }
-    ],
-    思考: [
-        { names: ["真面目", "认真", "serious"], weight: 0.5 },
-        { names: ["困る", "为难"], weight: 0.15 }
-    ]
 };
 
 function findBone(stage: Stage, names: string[]): IMmdRuntimeBone | null {
@@ -201,17 +163,22 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     // Emotion morphs this model has: name -> current weight, and the weights to blend towards
     const emotionMorphs = new Map<Emotion, { name: string; weight: number }[]>();
     const faceWeights = new Map<string, number>();
-    for (const [emotion, groups] of Object.entries(EMOTION_MORPHS) as [Emotion, { names: string[]; weight: number }[]][]) {
-        const found: { name: string; weight: number }[] = [];
-        for (const g of groups) {
-            const name = findMorph(stage, g.names);
-            // The poke smile and blinking are driven separately; don't fight over them
-            if (name && name !== morphs.blink && !found.some((f) => f.name === name)) found.push({ name, weight: g.weight });
-        }
+    const hasMorph = (name: string): boolean => stage.morphNames.includes(name);
+    // a blush made as a material morph fades in by weight (her fixed models); one that moves a little picture into
+    // place (her original) shows only at full weight
+    const marksFade = (stage.mesh?.metadata.morphs ?? []).some((m) => (m.name === "照れ" || m.name === "FaceRed") && m.type === PmxObject.Morph.Type.MaterialMorph);
+    for (const [emotion, face] of Object.entries(EMOTION_FACES) as [Emotion, (typeof EMOTION_FACES)[Emotion]][]) {
+        // blinking is driven separately; don't fight over it (a left / right pair stands in for a morph it lacks whole)
+        const found = [...weightsOf(face, hasMorph, (name) => name === morphs.blink, marksFade)].map(([name, weight]) => ({ name, weight }));
         emotionMorphs.set(emotion, found);
         for (const f of found) faceWeights.set(f.name, 0);
     }
     let faceTarget = new Map<string, number>();
+    // eyes shut in a smile (眯眼笑, 轻笑): no blinking over them
+    const smileShut = resolveMorph(SMILE_SHUT, hasMorph).filter((n) => n !== morphs.blink);
+    // where her eyes go for an emotion (thinking: up and aside; a hard blush: away), blended in and out
+    const glance = { yaw: 0, pitch: 0 };
+    let glanceTarget = { yaw: 0, pitch: 0 };
     if (window.companion.debug) {
         const summary = [...emotionMorphs].map(([e, f]) => `${e}=${f.map((x) => x.name).join("+") || "（无）"}`).join("  ");
         console.info("[表情] 情绪对应的表情：", summary);
@@ -397,6 +364,8 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         }
         look.yaw += (targetYaw - look.yaw) * 0.08;
         look.pitch += (targetPitch - look.pitch) * 0.08;
+        glance.yaw += (glanceTarget.yaw - glance.yaw) * 0.06;
+        glance.pitch += (glanceTarget.pitch - glance.pitch) * 0.06;
 
         // ---- 被点击：歪头，慢慢回正 ----
         let tilt = 0;
@@ -437,7 +406,7 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         const awayPitch = away * 0.08;
         apply(bones.neck, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.4 + shake * 0.3 + awayYaw * 0.4, lookPitch * 0.4 + nod * 0.3 + awayPitch * 0.4, 0, tmpQ).clone());
         apply(bones.head, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.6 + shake * 0.7 + awayYaw * 0.6, lookPitch * 0.6 + nod * 0.7 + awayPitch * 0.6, tilt - away * awaySide * 0.05, tmpQ).clone());
-        apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.35 + awayYaw * 0.3, lookPitch * 0.35, 0, tmpQ).clone());
+        apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.35 + awayYaw * 0.3 + glance.yaw, lookPitch * 0.35 + glance.pitch, 0, tmpQ).clone());
 
         // ---- 呼吸和轻微摇摆 ----
         const breath = Math.sin(t * 1.6) * 0.012;
@@ -464,7 +433,8 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
             blinkT = -1;
             nextBlink = Math.max(nextBlink, now + 600);
         }
-        if (blinkT < 0 && now > nextBlink) blinkT = now;
+        const shutInSmile = smileShut.some((n) => (faceWeights.get(n) ?? 0) > 0.05);
+        if (blinkT < 0 && now > nextBlink && !shutInSmile) blinkT = now;
         let blink = 0;
         if (blinkT >= 0) {
             const k = (now - blinkT) / 160;
@@ -488,7 +458,7 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         }
         if (morphs.smile) model.morph.setMorphWeight(morphs.smile, Math.max(pokeT >= 0 ? 0.7 : 0, faceWeights.get(morphs.smile) ?? 0));
         if (morphs.mouthA) model.morph.setMorphWeight(morphs.mouthA, mouthOpen);
-        if (surprised && motion) model.morph.setMorphWeight(surprised, clamp(0.35 * motion.held + 0.6 * motion.air, 0, 1));
+        if (surprised && motion) model.morph.setMorphWeight(surprised, clamp(Math.max(0.35 * motion.held + 0.6 * motion.air, faceWeights.get(surprised) ?? 0), 0, 1));
         // ---- a face on top (walking up to you): each morph at least as much as her own face has it ----
         if (over) {
             for (const [name, w] of over.weights) {
@@ -515,11 +485,12 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         },
         setEmotion(e: Emotion): void {
             faceTarget = new Map((emotionMorphs.get(e) ?? []).map((f) => [f.name, f.weight]));
+            glanceTarget = EMOTION_FACES[e]?.glance ?? { yaw: 0, pitch: 0 };
         },
         doAction(a: Action): void {
             const kind = a === "点头" ? "nod" : a === "摇头" ? "shake" : a === "歪头" ? "tilt" : a === "别过脸" ? "away" : null;
             if (!kind) {
-                opts.bodyAction?.(a); // 抬手指挥 / 抱臂 / 行礼: motions of her whole body
+                opts.bodyAction?.(a); // 抬手指挥 / 抱臂 / 托腮 / 行礼 / 跳舞: motions of her whole body
                 return;
             }
             // away from the side she is looking at now (the mouse), or to her left when she looks straight ahead

@@ -202,6 +202,9 @@ test("standing actions are skipped while she sits or lies", () => {
     assert.equal(actionAllowed("行礼", "stand"), true);
     assert.equal(actionAllowed("行礼", "sit"), false);
     assert.equal(actionAllowed("抱臂", "lie"), false);
+    assert.equal(actionAllowed("托腮", "sit"), false, "her 托腮 motion is a standing one");
+    assert.equal(actionAllowed("跳舞", "sit"), false);
+    assert.equal(actionAllowed("跳舞", "stand"), true);
     assert.equal(actionAllowed("点头", "sit"), true);
 });
 

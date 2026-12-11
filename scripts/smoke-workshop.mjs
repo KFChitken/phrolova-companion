@@ -28,6 +28,7 @@
 //   「换组合之前」, which goes back
 //   natural blushing: a model with no blush gets 照れ / 照れ2, 照れ halfway shows the painted blush half strong; 「刷新脸红」
 //   lists every wardrobe model and what it got, and a model can be turned off there (kept in the config) and on again
+//   场景道具 (scripts/smoke-sets.mjs): stages and props copied in, put on the stage and in her hand, a stage motion, combos
 //   a dance that walks her 60 units away: she is still drawn there (her bounding box goes with her), and her physics
 //   starts again when it jumps her back; 「来一次 动作」 opens with 「来一次 镜头」 beside it (named alike); 「镜头/表情/音乐…」
 //   puts a face file and a song picked by hand on the dance and copies them next to it (someone's motion is refused);
@@ -35,6 +36,8 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { crc32 } from "node:zlib";
+
+import { setsSmoke } from "./smoke-sets.mjs";
 
 const center = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
 const qAngle = (a, b) => {
@@ -649,6 +652,7 @@ export async function workshopSmoke(t) {
     await pairSmoke(t, ws, { click, sleep });
     await playEditSmoke(t, ws, { click, sleep });
     await bundleSmoke(t, ws, { click, sleep });
+    await setsSmoke(t, ws, { click, sleep, dancerVmd });
     await aoSmoke(t, ws, { click, sleep });
     await sharedModelsSmoke(t, ws, { click, sleep });
     await blushSmoke(t, ws, { click, clickAt, sleep });
@@ -1807,7 +1811,7 @@ export async function bundleSmoke(t, ws, { click, sleep }) {
     });
     check(s.files.join() === "Catch_A,Catch_B" && s.faces.join("|") === "|表情_B", `each one dances hers, the face file on the second's (${s.files.join()}, ${s.faces.join("|")})`);
     check(s.camera === "camera" && s.music === "Catch Me", `the camera and the song come along (${s.camera}, ${s.music})`);
-    check(s.toast.includes("场景/道具 1 个先存着"), `it says the prop is kept for later (${s.toast})`);
+    check(s.toast.includes("没找到配套的模型"), `it says the prop's motion has no model to go on yet (${s.toast})`);
     if (shots) await ws.screenshot({ path: join(shots, "workshop-import-opened.png") });
     await ws.evaluate(() => {
         const w = window.__workshop;

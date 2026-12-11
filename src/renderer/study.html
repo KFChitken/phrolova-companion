@@ -137,6 +137,11 @@
       }
       .panel input[type="number"]:focus, .panel input[type="text"]:focus { border-bottom-color: var(--brass-hi); }
       .panel input[type="number"] { width: 46px; }
+      .panel textarea {
+        width: 100%; box-sizing: border-box; resize: vertical; border: 0; border-bottom: 1px solid var(--brass-line); background: rgba(0, 0, 0, 0.22);
+        color: var(--ink); border-radius: 3px 3px 0 0; padding: 4px 6px; font: 13px/1.5 var(--serif); outline: none;
+      }
+      .panel textarea:focus { border-bottom-color: var(--brass-hi); }
       .panel input[type="range"] { flex: 1; min-width: 0; margin: 0; height: 16px; -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer; --fill: 50%; }
       .panel input[type="range"]::-webkit-slider-runnable-track {
         height: 3px; border-radius: 2px; background: linear-gradient(90deg, var(--brass) var(--fill), rgba(201, 163, 90, 0.2) var(--fill));
@@ -453,6 +458,9 @@
       <div class="row"><label><input type="radio" name="fps" value="60" /> 每秒 60 帧</label><label><input type="radio" name="fps" value="30" /> 30 帧（更省电）</label></div>
       <h4>这个书房</h4>
       <div class="note" id="settings-note"></div>
+      <h4>还想让她知道的</h4>
+      <textarea id="set-about" rows="3" maxlength="300" placeholder="比如：梳妆台上的相框里，是我们第一次一起看日落那天拍的。" spellcheck="false"></textarea>
+      <div class="note">房间里本来有什么、东西放在哪，她已经知道。这里写你还想让她知道的，她在这个房间时会记得。</div>
     </div>
     <!-- 声音（混音台） -->
     <div id="mixer-panel" class="panel glass">

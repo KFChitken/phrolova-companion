@@ -11,6 +11,7 @@
 //                             entries come to mind when what is said touches their keywords
 //   日记/YYYY-MM-DD.md        her diary, one file per day
 //   聊天记录/YYYY-MM-DD.jsonl  every line said, never rewritten
+//   她做过的事/YYYY-MM-DD.jsonl what she did by herself (walked about, said a pre-made line …): see doings.ts
 //   备份/                     the previous version of a file each time memory is reorganised
 // A "day" starts at 4 AM local time, so a late-night chat belongs to the evening before.
 import { createHash } from "node:crypto";

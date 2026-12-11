@@ -7,6 +7,15 @@ import {
     anchorPose,
     blenderDir,
     blenderPoint,
+    blurAt,
+    lightToShown,
+    shownToLight,
+    THING_BLUR,
+    THING_NEAR,
+    thingLeftOut,
+    thingLight,
+    thingShade,
+    type StudyPropLight,
     cameraPose,
     clockText,
     lengthText,
@@ -934,4 +943,148 @@ test("a study's rainy lightings: shown when it rains in their hours; the night s
     assert.equal(normalizeStudyPrefs({}).rain, "auto");
     assert.equal(normalizeStudyPrefs({ rain: "on" }).rain, "on");
     assert.equal(normalizeStudyPrefs({ rain: "maybe" }).rain, "auto");
+});
+
+test("a room says how her shadow falls on its stand-ins: on every face unless it asks for the nearest one only", () => {
+    const plain = parseStudy(minimal());
+    const nearest = parseStudy(minimal({ proxyShadow: "nearest" }));
+    const odd = parseStudy(minimal({ proxyShadow: "closest" }));
+    assert.ok("scene" in plain && "scene" in nearest && "scene" in odd);
+    assert.equal(plain.scene.proxyShadow, "stacked");
+    assert.equal(nearest.scene.proxyShadow, "nearest");
+    assert.equal(odd.scene.proxyShadow, "stacked");
+});
+
+test("a camera's focus comes with its f-stop; the picture is blurred away from where it is focused", () => {
+    const view = (minimal()["views"] as Record<string, unknown>[])[0]!;
+    const cam = view["camera"] as Record<string, unknown>;
+    const parsed = parseStudy(
+        minimal({
+            views: [
+                { ...view, camera: { ...cam, lens: 38, focus: 1.6, fstop: 2 } },
+                { ...view, id: "b", camera: { ...cam, focus: 1.6 } },
+                { ...view, id: "c", camera: { ...cam, focus: -1, fstop: 2 } }
+            ]
+        })
+    );
+    assert.ok("scene" in parsed);
+    const [a, b, c] = parsed.scene.views.map((v) => v.camera);
+    assert.equal(a!.focus, 1.6);
+    assert.equal(a!.fstop, 2);
+    assert.equal(b!.focus, undefined);
+    assert.equal(c!.fstop, undefined);
+    // sharp where it is focused, more and more blurred behind; a 38 mm lens at f/2 focused at 1.6 m blurs a point
+    // 4.7 m away over 0.31 mm of its 36 mm sensor: too much to draw her things sharp there
+    near(blurAt(a!, 1.6), 0);
+    near(blurAt(a!, 4.7), 0.00847, 1e-4);
+    assert.ok(blurAt(a!, 4.7) > THING_BLUR && blurAt(a!, 1.8) < THING_BLUR);
+    assert.ok(blurAt(a!, 8) > blurAt(a!, 4.7));
+    // a camera without depth of field blurs nothing
+    assert.equal(blurAt(b!, 4.7), 0);
+});
+
+test("her things lying out of focus are left out of the picture only in a room that measured the light where they rest", () => {
+    const view = (minimal()["views"] as Record<string, unknown>[])[0]!;
+    const views = [{ ...view, camera: { ...(view["camera"] as Record<string, unknown>), lens: 38, focus: 1.6, fstop: 2 } }];
+    const side = [0.1, 0.1, 0.1];
+    const cup = { name: "杯子", at: [0.4, -0.2, 0.8], lights: { night: { key: null, all: [side, side, side, side, side, side] } } };
+    const plain = parseStudy(minimal({ views }));
+    const seated = parseStudy(minimal({ views, propLight: [cup] }));
+    assert.ok("scene" in plain && "scene" in seated);
+    const cam = seated.scene.views[0]!.camera;
+    assert.ok(blurAt(cam, 4.7) > THING_BLUR && blurAt(cam, 1.8) < THING_BLUR);
+    // a room that measured nothing (every room before this one could) draws them wherever they lie, as it always has
+    assert.equal(thingLeftOut(plain.scene, "杯子", plain.scene.views[0]!.camera, 4.7), false);
+    // the room that measured the light where her cup rests: no cup where its picture is blurred, the cup where it is sharp
+    assert.equal(thingLeftOut(seated.scene, "杯子", cam, 4.7), true);
+    assert.equal(thingLeftOut(seated.scene, "杯子", cam, 1.8), false);
+    // (in whatever lighting: it is the room's picture that is blurred there), and only what it measured
+    assert.equal(thingLeftOut(seated.scene, "书", cam, 4.7), false);
+});
+
+test("the light where her things rest: only what was measured in full, for lightings and lamps the room has", () => {
+    const side = [0.1, 0.1, 0.1];
+    const six = [side, side, side, side, side, side];
+    const parsed = parseStudy(
+        minimal({
+            lights: [{ name: "灯笼", type: "POINT", variant: "night", matrix: T(1, 0, 1), color: [1, 0.6, 0.3], energy: 9 }],
+            propLight: [
+                { name: "杯子", at: [0.4, -0.2, 0.8], size: 0.03, lights: { night: { key: "灯笼", all: six, rest: six }, day: { key: null, all: six }, dusk: { key: null, all: six } } },
+                { name: "书", at: [0.4, 0.3, 0.76], lights: { night: { key: "月亮", all: six, rest: six }, day: { key: "灯笼", all: [side, side] } } },
+                { name: "杯子", at: [0, 0, 0], lights: { night: { all: six } } },
+                { name: "笔", lights: { night: { all: six } } },
+                { at: [0, 0, 0], lights: { night: { all: six } } }
+            ]
+        })
+    );
+    assert.ok("scene" in parsed);
+    const [cup, book] = parsed.scene.propLight;
+    assert.equal(parsed.scene.propLight.length, 2);
+    assert.deepEqual(cup!.at, [0.4, -0.2, 0.8]);
+    assert.deepEqual(Object.keys(cup!.lights).sort(), ["day", "night"]);
+    assert.equal(cup!.lights["night"]!.key, "灯笼");
+    assert.equal(cup!.lights["day"]!.rest, null);
+    // a lamp the room does not have: all the light as measured, no lamp; six sides or nothing
+    assert.deepEqual(book!.lights["night"], { key: null, all: six, rest: null });
+    assert.equal(book!.lights["day"], undefined);
+    assert.deepEqual(parseStudy(minimal()), parseStudy(minimal({ propLight: [] })));
+});
+
+test("her things are lit by what was measured where they rest: the lamp's part turns with their sides and grows toward the lamp, squeezed toward white", () => {
+    // a lantern a metre to Blender's +x and a metre up from the thing: square to neither side it lights
+    const lantern: StudyLight = { name: "灯笼", type: "POINT", variant: "night", matrix: T(1, 0, 1), color: [1, 0.6, 0.3], energy: 9, spotSize: 1, spotBlend: 0, radius: 0.05 };
+    const K: V3 = [1.0, 0.5, 0.2];
+    const base = 0.05;
+    const bounce = 0.1;
+    const cos = [Math.SQRT1_2, 0, 0, 0, Math.SQRT1_2, 0];
+    // measured (Blender's +x -x +y -y +z -z): the sky's little light everywhere; the lantern's on the sides facing it,
+    // and bounced off the table onto the underside
+    const all = cos.map((c, i) => K.map((k) => lightToShown(base + k * c + (i === 5 ? bounce : 0))) as V3);
+    const rest = cos.map(() => [lightToShown(base), lightToShown(base), lightToShown(base)] as V3);
+    const entry: StudyPropLight = { name: "杯子", at: [0, 0, 0], lights: { night: { key: "灯笼", all, rest }, day: { key: null, all, rest: null } } };
+    assert.equal(thingLight(entry, "dusk", [lantern]), null);
+    assert.equal(thingLight(entry, null, [lantern]), null);
+    const light = thingLight(entry, "night", [lantern])!;
+    nearV(light.key, K, 1e-9);
+    assert.equal(light.lamp!.name, "灯笼");
+    assert.equal(light.lamp!.sun, false);
+    nearV(light.lamp!.at, blenderPoint([1, 0, 1]));
+    // what stays with its side: the sky's, and under the thing the lantern's light off the table (the app's -y)
+    light.sides.forEach((s, i) => nearV(s, i === 3 ? [base + bounce, base + bounce, base + bounce] : [base, base, base], 1e-9));
+    // a white side where it was measured shows what was measured: facing Blender's +x (the app's -x), up, and away
+    nearV(thingShade(light, [-1, 0, 0], light.at, 0.8), all[0]!, 1e-9);
+    nearV(thingShade(light, [0, 1, 0], light.at, 0.8), all[4]!, 1e-9);
+    nearV(thingShade(light, [1, 0, 0], light.at, 0.8), rest[1]!, 1e-9);
+    nearV(thingShade(light, [0, -1, 0], light.at, 0.8), all[5]!, 1e-9);
+    // square to the lantern it is brightest
+    const to: V3 = [-Math.SQRT1_2, Math.SQRT1_2, 0];
+    const square = thingShade(light, to, light.at, 0.8);
+    assert.ok(square[0] > all[0]![0]!);
+    near(shownToLight(square[0]), base + K[0], 1e-9);
+    // halfway to the lantern four times the lantern's light falls on it: brighter, never white, and paler (the
+    // blue that was a fifth of the red is now more of it)
+    const half: V3 = [light.lamp!.at[0] / 2, light.lamp!.at[1] / 2, light.lamp!.at[2] / 2];
+    const closer = thingShade(light, to, half, 0.8);
+    near(shownToLight(closer[0]), base + 4 * K[0], 1e-9);
+    assert.ok(closer[0] > square[0] && closer[0] < 1);
+    assert.ok(closer[2] / closer[0] > square[2] / square[0]);
+    // right at the lantern it grows no further than THING_NEAR times
+    const touching: V3 = [light.lamp!.at[0] * 0.99, light.lamp!.at[1] * 0.99, light.lamp!.at[2] * 0.99];
+    near(shownToLight(thingShade(light, to, touching, 0.8)[0]), base + THING_NEAR * K[0], 1e-9);
+    // something darker shows less; a flame burning a fifth brighter adds a fifth of the lantern's part alone
+    assert.ok(thingShade(light, to, light.at, 0.2)[0] < square[0] / 2);
+    near(shownToLight(thingShade(light, to, light.at, 0.8, 0.2)[0]), base + 1.2 * K[0], 1e-9);
+    near(thingShade(light, [1, 0, 0], light.at, 0.8, 0.2)[0], rest[1]![0]!, 1e-9);
+    // nothing measured without the lamp: every side as measured, no lamp
+    const day = thingLight(entry, "day", [lantern])!;
+    assert.equal(day.lamp, null);
+    nearV(day.key, [0, 0, 0]);
+    nearV(thingShade(day, [0, 1, 0], day.at, 0.8), all[4]!, 1e-9);
+    // a sun: the same from anywhere
+    const sun: StudyLight = { ...lantern, name: "太阳", type: "SUN", matrix: T(0, 0, 10) };
+    const noon = thingLight({ ...entry, lights: { night: { key: "太阳", all: cos.map((_, i) => K.map((k) => lightToShown(base + (i === 4 ? k : 0))) as V3), rest } } }, "night", [sun])!;
+    assert.equal(noon.lamp!.sun, true);
+    nearV(noon.lamp!.at, [0, 1, 0]);
+    nearV(noon.key, K, 1e-9);
+    nearV(thingShade(noon, [0, 1, 0], [50, -3, 20], 0.8), thingShade(noon, [0, 1, 0], noon.at, 0.8), 1e-12);
 });

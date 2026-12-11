@@ -12,6 +12,7 @@ from phrolova_voice.engine import (
     locate_segments,
     needed_speech,
     shift_subtitles,
+    soften_sentence_ends,
     speech_seconds,
     speech_units,
     split_sentences,
@@ -98,6 +99,26 @@ def test_needed_speech_grows_with_the_text():
     assert abs(needed_speech("我在这里等你。") - 0.6) < 1e-9
 
 
+def test_needed_speech_in_english_counts_words():
+    assert speech_units("I'm here. Don't go.") == 4  # a contraction is one word
+    assert abs(needed_speech("All right. I'll take my exit for now.") - 1.4) < 1e-9
+    assert abs(needed_speech("I heard you.") - 0.4) < 1e-9
+    assert needed_speech("Hm.") == 0.15
+
+
+def test_soften_sentence_ends_turns_inner_ends_into_commas():
+    assert soften_sentence_ends("All right. I'll take my exit for now.") == "All right, I'll take my exit for now."
+    assert soften_sentence_ends("Does it look good? Never mind. Don't answer that.") == \
+        "Does it look good, Never mind, Don't answer that."
+    assert soften_sentence_ends('Whatever happened to "back"? Hmm.') == 'Whatever happened to "back", Hmm.'
+    assert soften_sentence_ends("他说“好。”然后走了") == "他说“好，”然后走了"
+    # runs of marks, decimals, the last sentence end and a lone sentence stay as they are
+    for text in ("Wait... what?", "Really?! No.", "v1.2 is out", "I heard you.", "下雪了？"):
+        assert soften_sentence_ends(text) == text
+    for text in ("All right. Fine!", "嗯。好。"):
+        assert len(soften_sentence_ends(text)) == len(text)
+
+
 def test_split_sentences_keeps_each_sentence_end_with_its_sentence():
     assert split_sentences("下雪了？这么早？") == ["下雪了？", "这么早？"]
     assert split_sentences("让我想想……也许换个调会更好。") == ["让我想想……", "也许换个调会更好。"]
@@ -156,6 +177,18 @@ def test_stream_keeps_the_fullest_attempt_when_every_one_is_short():
     chunks = list(e.stream(text))
     assert len(e._tts.calls) == 3
     assert abs(sum(c.seconds for c in chunks) - 0.9) < 0.01
+
+
+def test_stream_makes_a_joined_sentence_again_without_its_inner_sentence_end():
+    # English sentences share a segment; the model stopped after "All right." every time
+    text = "All right. I'll take my exit for now."
+    soft = "All right, I'll take my exit for now."
+    e = engine({text: [whole(text, 0.6)], soft: [whole(soft, 2.0)]}, cuts=[text])
+    chunks = list(e.stream(text))
+    assert [c["text"] for c in e._tts.calls] == [text, soft]
+    assert abs(sum(c.seconds for c in chunks) - 2.4) < 0.01
+    subs = [s for c in chunks for s in c.subtitles]
+    assert [s["index"] for s in subs] == list(range(len(text)))  # still lined up with what she shows
 
 
 def test_stream_sends_a_streaming_segment_as_it_comes():
