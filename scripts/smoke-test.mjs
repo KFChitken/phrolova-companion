@@ -2510,6 +2510,38 @@ try {
         enReply.spoke && enReply.seen.includes("Welcome back.") && enReply.seen.includes("You took your time, didn't you?") && enReply.mouthMax > 0.1,
         `her English reply is spoken sentence by sentence, mouth moving (${enReply.seen.join(" / ")}; mouth ${enReply.mouthMax.toFixed(2)})`
     );
+    // her pre-made lines in English: a shake gets an English line, said live while it has no recording; made with
+    // her English voice into presets-en, it then plays from the file
+    await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
+    const enLib = await voiceHooks("return h.presets.status()");
+    check(
+        enLib?.language === "en" && enLib.lines >= 700 && enLib.ready === 0 && /presets-en$/.test(enLib.folder ?? ""),
+        `in English the library counts her English lines, kept in presets-en (${enLib?.language}, ${enLib?.lines} lines, ${enLib?.ready} recorded, ${enLib?.folder})`
+    );
+    const shakeEn = () => run.pet.evaluate(async () => {
+        const r = await window.__phrolova.presetVoice.react({ kind: "drag", zone: "shake" });
+        const t0 = performance.now();
+        let spoke = false;
+        while (performance.now() - t0 < 8000) {
+            await new Promise((res) => setTimeout(res, 40));
+            if (window.__phrolova.voice.speaking) spoke = true;
+            if (spoke && !window.__phrolova.voice.speaking) break;
+        }
+        return { kind: r?.kind, text: r?.text ?? "", audio: r?.audio ?? null, spoke };
+    });
+    const enLive = await shakeEn();
+    check(
+        enLive.kind === "line" && /[A-Za-z]/.test(enLive.text) && !/[\u3400-\u9fff]/.test(enLive.text) && enLive.audio === null && enLive.spoke,
+        `shaken, she says an English line, live in her English voice (${enLive.kind}: ${enLive.text}; recorded ${enLive.audio}; spoke ${enLive.spoke})`
+    );
+    const enMade = await voiceHooks("return h.presets.make(a)", ["drag"]);
+    const enDir = join(userData, "voice", "presets-en");
+    const enFlacs = existsSync(enDir) ? readdirSync(enDir).filter((f) => /^[0-9a-f]{12}\.flac$/.test(f)) : [];
+    check(enMade > 20 && enFlacs.length === enMade, `her English voice makes the English recordings into presets-en (${enMade} made, ${enFlacs.length} files)`);
+    await sleep(10_500); // a new run of drags
+    const enRec = await shakeEn();
+    check(enRec.kind === "line" && !!enRec.audio && enFlacs.includes(`${enRec.audio}.flac`) && enRec.spoke, `…and then plays it from its file (${enRec.text}; ${enRec.audio})`);
+
     await hearWin.locator("#voice-language").selectOption("zh");
     await sleep(400);
     langHealth = await waitForLanguage("zh");

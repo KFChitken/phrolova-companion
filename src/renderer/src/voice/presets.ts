@@ -3,7 +3,7 @@
 // from the recording itself), said live when the recording isn't there yet, or shown as text when her voice is off.
 import type { CompanionApi } from "../../../preload/index";
 import type { Action, Emotion } from "../../../shared/chat";
-import { type Happening, type PresetPlace, presetUnits, type Reaction } from "../../../shared/presets";
+import { type Happening, isEnglishText, type PresetPlace, presetUnits, type Reaction } from "../../../shared/presets";
 import { revealedLength, type SpokenUnit } from "../../../shared/voice";
 import type { VoicePlayer } from "./player";
 
@@ -106,7 +106,8 @@ export function attachPresets(h: PresetHost): PresetVoice {
         if (r.sound && h.voice.ready && h.voice.speak(text, opts)) return;
         // text only: the bubble, then the line is over after about as long as it would take to say
         h.say(text);
-        window.setTimeout(() => end("done"), 900 + Array.from(text).length * 180);
+        const sayMs = isEnglishText(text) ? text.split(/\s+/).filter(Boolean).length * 330 : Array.from(text).length * 180;
+        window.setTimeout(() => end("done"), 900 + sayMs);
     }
 
     async function react(what: Happening): Promise<Reaction | null> {

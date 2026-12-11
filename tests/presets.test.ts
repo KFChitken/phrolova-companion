@@ -35,6 +35,8 @@ import { type BodyNow, rayShell, rayToSegment, type ShellNow, touchZone, type V3
 const readBatch = (name: string): PresetLine[] => (JSON.parse(readFileSync(new URL(`../src/main/presets/${name}`, import.meta.url), "utf8")) as { lines: PresetLine[] }).lines;
 const STEP1 = readBatch("lines-step1.json");
 const STEP2 = readBatch("lines-step2.json");
+const STEP1_EN = readBatch("lines-step1-en.json");
+const STEP2_EN = readBatch("lines-step2-en.json");
 /** Every line, as the app ships them */
 const LINES = shippedLines([STEP1, STEP2]);
 
@@ -81,6 +83,35 @@ test("the catalog: every line is complete, its mouth codes match its text, and n
     }
     // no sensitive or flirting lines in the second batch
     assert.ok(!STEP2.some((l) => l.feel === "暧昧" || l.zone === "sensitive"));
+});
+
+test("the English lines: one per Chinese line, same situation and voice, English text with word mouth codes", async () => {
+    const { createHash } = await import("node:crypto");
+    for (const [zh, en] of [[STEP1, STEP1_EN], [STEP2, STEP2_EN]] as const) {
+        assert.equal(en.length, zh.length);
+        en.forEach((e, i) => {
+            const c = zh[i]!;
+            assert.equal(e.id, `en.${c.id}`);
+            assert.equal(e.lang, "en", e.id);
+            assert.equal(c.lang, undefined, c.id);
+            for (const k of ["cat", "zone", "stage", "mood", "feel", "emotion", "place", "action", "item", "activity", "dark", "turnAway", "press"] as const) {
+                assert.deepEqual(e[k], c[k], `${e.id} ${k}`);
+            }
+            assert.doesNotMatch(e.text, /[\u3400-\u9fff]/, e.id);
+            assert.match(e.text, /[A-Za-z]/, e.id);
+            assert.equal(e.audio, createHash("sha1").update(`${e.emotion}\0${e.text}`).digest("hex").slice(0, 12), e.id);
+            assert.equal(Array.from(e.mouth).length, Array.from(e.text).length, e.id);
+            assert.match(e.mouth, /^[aiueonAIUEON-]+$/);
+            // a word's letters share its shape (only its first letter may say the lips meet first)
+            for (const m of e.text.matchAll(/[A-Za-z0-9]+(?:['’][A-Za-z]+)*/g)) {
+                const codes = e.mouth.slice(m.index!, m.index! + m[0].length);
+                assert.equal(new Set(codes.slice(1)).size <= 1 && codes.slice(1).toLowerCase() === codes.slice(1), true, `${e.id} ${m[0]} ${codes}`);
+                assert.equal(codes[0]!.toLowerCase(), (codes[1] ?? codes[0]!).toLowerCase(), `${e.id} ${m[0]} ${codes}`);
+            }
+            // the same hard line as the Chinese ones
+            assert.doesNotMatch(e.text, /\b(moan|pant|feels? (so )?good|touch me more|keep touching|don't stop)\b/i, e.id);
+        });
+    }
 });
 
 test("stages: stranger lines only while strangers, later ones from their stage on, teasing from the start when allowed", () => {
@@ -441,6 +472,18 @@ test("lip timing from a recording: characters spread over the parts with sound, 
     // silence only: spread over the whole clip rather than nothing
     const quiet = presetUnits("嗯。", "n-", new Float32Array(rate), rate);
     assert.equal(quiet.length, 1);
+    // English: one unit per word, its share of the sound going by its syllables; apostrophes stay in the word
+    const en = presetUnits("Don't touch. My hair.", "ooooo-aaaaa--Aa-eeee-", samples, rate);
+    assert.deepEqual(en.map((u) => [u.text, u.index, u.endIndex, u.viseme, u.closeFirst]), [
+        ["Don't", 0, 5, "o", false],
+        ["touch", 6, 11, "a", false],
+        ["My", 13, 15, "a", true],
+        ["hair", 16, 20, "e", false]
+    ]);
+    assert.ok(Math.abs(en[0]!.start - 0.3) < 0.05 && en[1]!.end <= 0.92, "the first two words fill the first part");
+    assert.ok(Math.abs(en[2]!.start - 1.3) < 0.06, `after the pause (${en[2]!.start})`);
+    const two = presetUnits("My music.", "Aa-Uuuuu-", new Float32Array(rate).map((_v, i) => 0.3 * Math.sin(i / 7)), rate);
+    assert.ok(two[1]!.end - two[1]!.start > 1.5 * (two[0]!.end - two[0]!.start), "a two-syllable word gets more time than one");
 });
 
 // ---------- where a click lands ----------

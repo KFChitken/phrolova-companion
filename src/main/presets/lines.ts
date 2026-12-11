@@ -1,8 +1,11 @@
 // Every pre-made line written so far, as the app ships them (more batches join this list). Only text and mouth
-// shapes: the recordings live in userData/voice/presets and are never part of the repository.
+// shapes: the recordings live in userData/voice/presets (presets-en for the English lines) and are never part of the
+// repository. The English lines (lang "en", ids "en.…") are the Chinese ones translated, for 「她说的语言」 English.
 import { type PresetLine, shippedLines } from "../../shared/presets";
 import { catalog } from "./brain";
 import step1 from "./lines-step1.json";
+import step1en from "./lines-step1-en.json";
 import step2 from "./lines-step2.json";
+import step2en from "./lines-step2-en.json";
 
-export const PRESET_LINES: PresetLine[] = shippedLines([catalog(step1), catalog(step2)]);
+export const PRESET_LINES: PresetLine[] = shippedLines([catalog(step1), catalog(step2), catalog(step1en), catalog(step2en)]);
