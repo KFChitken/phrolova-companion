@@ -40,7 +40,9 @@ import {
     keyLight,
     lightAt,
     lightPose,
+    LOOK_DAY,
     lightsFor,
+    type LookTuning,
     type StudyLight,
     type StudyPrefs,
     type StudyScene,
@@ -629,20 +631,16 @@ export interface HerLights {
      * Turns on the lights of a lighting (variant), bright as `prefs` says, at her chest (app space). `exposure`:
      * how bright her lit side should be there (herExposure, from the room's grey ball); with it and `prefs.blend`
      * her lamps are set to give just that, and the room's picture (look.ts) lights the rest of her in place of the
-     * ambient light. null: as before (the brightest lighting at full strength, the rest as much darker as their ball).
+     * ambient light (`tuning`: how much of it the lamps give, how much of their colour is taken off). null: as before
+     * (the brightest lighting at full strength, the rest as much darker as their ball).
      */
-    apply(variant: StudyVariant | null, prefs: StudyPrefs, chest: Vector3, average: Color3, exposure?: number | null): void;
+    apply(variant: StudyVariant | null, prefs: StudyPrefs, chest: Vector3, average: Color3, exposure?: number | null, tuning?: Pick<LookTuning, "keyShare" | "adapt">): void;
     readonly shadow: ShadowGenerator | null;
     readonly key: string | null;
     /** the lamp that casts her shadow, for the stand-ins (null when none does) */
     readonly lamp: ShadowLamp | null;
     readonly lights: Light[];
 }
-
-/** Matched to the room: the share of her lit side's light that comes from the lamps (the room's picture gives the rest) */
-const KEY_SHARE = 0.9;
-/** Matched to the room: how much of a lamp's colour her eyes (and ours) take off */
-const ADAPT = 0.25;
 
 const WARM = new Color3(1.0, 0.8, 0.6);
 const COOL = new Color3(0.72, 0.82, 1.0);
@@ -690,7 +688,7 @@ export function setupHerLights(scene: Scene, stage: { hemi: { intensity: number;
         get lights() {
             return made;
         },
-        apply(variant, prefs, chest, average, exposure = null) {
+        apply(variant, prefs, chest, average, exposure = null, tuning = LOOK_DAY) {
             const matched = prefs.blend && exposure !== null;
             for (const l of made) l.dispose();
             shadow?.dispose();
@@ -714,7 +712,7 @@ export function setupHerLights(scene: Scene, stage: { hemi: { intensity: number;
                 const rel = Math.min(1, e / keyE);
                 if (matched) {
                     // (the room's own picture lights the rest of her)
-                    light.intensity = (exposure * KEY_SHARE * weight(l) * prefs.brightness) / shared;
+                    light.intensity = (exposure * tuning.keyShare * weight(l) * prefs.brightness) / shared;
                 } else {
                     // the key at full strength, the rest as much weaker as they are in the room (but never lost)
                     light.intensity = (l === k ? 1.05 : 0.18 + 0.6 * Math.sqrt(rel)) * prefs.brightness;
@@ -722,7 +720,7 @@ export function setupHerLights(scene: Scene, stage: { hemi: { intensity: number;
                 const c = new Color3(...l.color).toGammaSpace();
                 // matched: a little of the lamp's colour taken off, as eyes used to a warm room see it (her mint
                 // hair stays hers under an orange lamp, not grey)
-                light.diffuse = (matched ? Color3.Lerp(c, new Color3(1, 1, 1).scale(Math.max(c.r, c.g, c.b)), ADAPT) : c).multiply(warm);
+                light.diffuse = (matched ? Color3.Lerp(c, new Color3(1, 1, 1).scale(Math.max(c.r, c.g, c.b)), tuning.adapt) : c).multiply(warm);
                 if (light instanceof PointLight || light instanceof SpotLight) light.range = 4000;
                 made.push(light);
                 if (l === k && !(light instanceof PointLight)) {

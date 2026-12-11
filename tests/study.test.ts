@@ -17,6 +17,10 @@ import {
     FLOWER_DAYS,
     flowerOfDay,
     herExposure,
+    isNightLighting,
+    LOOK_DAY,
+    LOOK_NIGHT,
+    lookTuning,
     herLevel,
     IDLE_CLOCK,
     isBedActivity,
@@ -159,12 +163,16 @@ test("matched to the room: her lit side as bright as its grey ball says, where s
     );
     assert.ok("scene" in parsed);
     const [night, day] = parsed.scene.variants as [StudyVariant, StudyVariant];
-    // white would show as bright as the ball over mid-grey: day full, night dark (no floor of 0.3 any more),
-    // a little brighter than strictly true, and never quite black
+    // white would show as bright as the ball over mid-grey: day full; a dark lighting dark, a little brighter than
+    // strictly true, and never quite black
     near(herExposure(day, [], null, null)!, 1);
-    const dark = herExposure(night, [], null, null)!;
+    const dark = herExposure(night, [], null, null, LOOK_DAY)!;
     assert.ok(dark > 0.04 / 0.46 && dark <= 0.3, `${dark}`);
-    assert.equal(herExposure({ ...night, grey: 0.001 }, [], null, null), 0.3);
+    assert.equal(herExposure({ ...night, grey: 0.001 }, [], null, null, LOOK_DAY), 0.3);
+    // the night's own lightings keep her brighter still (as Breeze picked)
+    assert.ok(LOOK_NIGHT.floor > LOOK_DAY.floor);
+    assert.equal(herExposure(night, [], null, null), LOOK_NIGHT.floor);
+    assert.ok(herExposure({ ...night, grey: 0.2 }, [], null, null)! > herExposure({ ...night, grey: 0.2 }, [], null, null, LOOK_DAY)!);
     assert.equal(herExposure({ ...night, grey: null }, [], null, null), null);
     // where the ball was measured: over her seat, a balustrade outdoors, else the basin
     const probe = probeOf(parsed.scene)!;
@@ -178,6 +186,32 @@ test("matched to the room: her lit side as bright as its grey ball says, where s
     near(at, 1);
     const far = herExposure(day, [lamp], probe, [2.1, 0.2, 1.2])!;
     assert.ok(far < at && far >= at * 0.6 ** 0.7 - 1e-9, `${far} vs ${at}`);
+});
+
+test("night's lightings: night phases, lamps out, hours past midnight; not dawn, dusk or blue hour", () => {
+    const v = (o: Partial<StudyVariant>): StudyVariant => ({ id: "x", name: "x", hours: null, ambient: [0, 0, 0], grey: null, sounds: {}, when: null, ...o });
+    const nights: Partial<StudyVariant>[] = [
+        { id: "夜里", name: "夜里", hours: [19, 6] },
+        { id: "夜里_水汽", name: "夜里_水汽", hours: [19, 6], steam: true },
+        { id: "熄灯", name: "熄灯", when: "asleep" },
+        { id: "night", name: "夜里", hours: [19, 5], phase: "night" },
+        { id: "rainNight", name: "雨夜", phase: "night", weather: "rain" },
+        { id: "late", name: "深夜" }
+    ];
+    for (const o of nights) assert.equal(isNightLighting(v(o)), true, o.id);
+    const days: Partial<StudyVariant>[] = [
+        { id: "傍晚", name: "傍晚", hours: [17, 19] },
+        { id: "早晨", name: "早晨", hours: [6, 10] },
+        { id: "dawn", name: "清晨", hours: [5, 8], phase: "dawn" },
+        { id: "blue", name: "蓝调", hours: [18, 19], phase: "blue" },
+        { id: "golden", name: "黄昏", hours: [17, 18], phase: "golden" },
+        { id: "rain", name: "雨天", phase: "day", weather: "rain" }
+    ];
+    for (const o of days) assert.equal(isNightLighting(v(o)), false, o.id);
+    assert.equal(isNightLighting(null), false);
+    assert.equal(lookTuning(v({ when: "asleep" })), LOOK_NIGHT);
+    assert.equal(lookTuning(v({ hours: [10, 17] })), LOOK_DAY);
+    assert.equal(lookTuning(null), LOOK_DAY);
 });
 
 test("her key light is the desk lamp beside her, not a weak moon far away", () => {

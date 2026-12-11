@@ -784,6 +784,69 @@ export interface LookGrade {
     gain: number;
 }
 
+/** How her look is matched to a room in one lighting */
+export interface LookTuning {
+    /** herExposure: the grey ball's brightness (over white's) to this power, then kept within floor..ceiling */
+    curve: number;
+    floor: number;
+    ceiling: number;
+    /** the share of her lit side's light that comes from the lamps (the room's picture gives the rest) */
+    keyShare: number;
+    /** how much of a lamp's colour her eyes (and ours) take off */
+    adapt: number;
+    /** how strongly the room's picture round her lights her */
+    env: number;
+    /** the least light on the side of her the camera sees, against her lamps' (a dark room's camera still sees her) */
+    fill: number;
+    /** how her colours meet the picture's own */
+    grade: LookGrade;
+    /** how dark the shaded side of her body goes (her face keeps its own, gentler shade) */
+    depth: number;
+}
+
+/** By day, at dawn and dusk: as close to the room's own light as she looks right */
+export const LOOK_DAY: Readonly<LookTuning> = {
+    curve: 0.7,
+    floor: 0.3,
+    ceiling: 1.25,
+    keyShare: 0.9,
+    adapt: 0.25,
+    env: 0.7,
+    fill: 0.7,
+    grade: { saturation: 0.94, lift: 0.5, gain: 1 },
+    depth: 0.5
+};
+
+/** At night (lamps out and rainy nights too): brighter, her own colours, shallower shade (as Breeze picked) */
+export const LOOK_NIGHT: Readonly<LookTuning> = {
+    curve: 0.6,
+    floor: 0.38,
+    ceiling: 1.3,
+    keyShare: 1,
+    adapt: 0.35,
+    env: 0.8,
+    fill: 0.9,
+    grade: { saturation: 1, lift: 0.35, gain: 1 },
+    depth: 0.45
+};
+
+/**
+ * Whether a lighting is one of the night's: an outdoor room's night phase (dry or rainy), the lamps out while she
+ * sleeps, hours that run past midnight, or a name that says so. Dawn, dusk and blue hour are not.
+ */
+export function isNightLighting(v: Pick<StudyVariant, "id" | "name" | "hours" | "when" | "phase"> | null): boolean {
+    if (!v) return false;
+    if (v.phase) return v.phase === "night";
+    if (v.when === "asleep") return true;
+    if (v.hours && v.hours[0] > v.hours[1]) return true;
+    return /夜|night/i.test(`${v.id} ${v.name}`);
+}
+
+/** How her look is matched to the room in a lighting: night's brighter one or the day's */
+export function lookTuning(v: Pick<StudyVariant, "id" | "name" | "hours" | "when" | "phase"> | null): Readonly<LookTuning> {
+    return isNightLighting(v) ? LOOK_NIGHT : LOOK_DAY;
+}
+
 /**
  * Where the room measured its grey ball (Blender space), as study_export.py does: the scene's own spot (a deck's
  * balustrade, 1.25 m up), else 40 cm over her seat, else 1.25 m over where she stands at the basin. null = none.
@@ -808,9 +871,15 @@ export function probeOf(scene: Pick<StudyScene, "kind" | "anchors">): V3 | null 
  * would show about g / 0.46 (mid-grey's place on the room's tone curve). Away from where the ball was, as much more
  * or less as the lamps put there (seen through the screen's gamma, and only so far: the lamps' sums are rough).
  * Dark lightings stay brighter than strictly true, as eyes used to the dark see them (and she is still there to see,
- * not a shadow at the balustrade at night). null = not measured.
+ * not a shadow at the balustrade at night): the lighting's tuning says how much. null = not measured.
  */
-export function herExposure(variant: StudyVariant | null, lights: StudyLight[], probe: V3 | null, at: V3 | null): number | null {
+export function herExposure(
+    variant: StudyVariant | null,
+    lights: StudyLight[],
+    probe: V3 | null,
+    at: V3 | null,
+    tuning: Pick<LookTuning, "curve" | "floor" | "ceiling"> = lookTuning(variant)
+): number | null {
     if (!variant?.grey) return null;
     let t = variant.grey / 0.46;
     if (probe && at) {
@@ -820,7 +889,7 @@ export function herExposure(variant: StudyVariant | null, lights: StudyLight[], 
         const ball = sum(probe);
         if (there > 0 && ball > 0) t *= Math.min(1.5, Math.max(0.6, (there / ball) ** (1 / 2.2)));
     }
-    return Math.min(1.25, Math.max(0.3, t ** 0.7));
+    return Math.min(tuning.ceiling, Math.max(tuning.floor, t ** tuning.curve));
 }
 
 // ---------- her spots ----------

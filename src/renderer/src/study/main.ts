@@ -56,7 +56,7 @@ import {
     viewFor,
     herExposure,
     herLevel,
-    type LookGrade,
+    lookTuning,
     probeOf
 } from "../../../shared/study";
 import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
@@ -110,11 +110,6 @@ const bubble = $("bubble");
 const loading = $("loading");
 const fade = $("fade");
 const U = METERS_TO_MMD;
-/** Matched to the room: how strongly the room's picture round her lights her, and how her colours meet its own */
-const LOOK_ENV = 0.7;
-/** Matched to the room: the least light on the side of her the camera sees, against her lamps' (a dark room's camera still sees her) */
-const LOOK_FILL = 0.7;
-const LOOK_GRADE: LookGrade = { saturation: 0.94, lift: 0.5, gain: 1 };
 
 // What she says when you come in, poke her, start or end focus time and leave, in bed, in the shower, pointing
 // things out on the terrace: her pre-made lines, chosen by the main process (by the room, her mood, how close you
@@ -611,9 +606,11 @@ async function boot(): Promise<void> {
         const at = chest();
         if (prefs.blend) {
             // matched to the room: her lamps as bright as its grey ball says for where she is, the picture round her the rest
-            const exposure = herExposure(variant, scene.lights, probe, toBlender(at));
-            lights.apply(variant, prefs, at, backdrop.average, exposure);
-            look.setLight(LOOK_ENV * prefs.brightness, (exposure ?? 0.5) * LOOK_FILL, LOOK_GRADE);
+            // (night's lightings brighter than the rest, as Breeze picked: lookTuning)
+            const tuning = lookTuning(variant);
+            const exposure = herExposure(variant, scene.lights, probe, toBlender(at), tuning);
+            lights.apply(variant, prefs, at, backdrop.average, exposure, tuning);
+            look.setLight(tuning.env * prefs.brightness, (exposure ?? 0.5) * tuning.fill, tuning.grade, tuning.depth);
         } else {
             // as bright as the room is round her in this lighting (her brightness setting on top)
             lights.apply(variant, { ...prefs, brightness: prefs.brightness * herLevel(scene.variants, variant) }, at, backdrop.average);

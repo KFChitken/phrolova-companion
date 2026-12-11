@@ -217,9 +217,9 @@ export interface HerLook {
     frame(her: { centre: [number, number]; radius: number }, camera: { right: Vector3; up: Vector3; forward: Vector3; aspect: number }): void;
     /**
      * How strongly the room's picture lights her (with her lamps), the least light from behind the camera (gamma
-     * space), and how her colours are graded towards the picture
+     * space), how her colours are graded towards the picture, and how dark her body's shade goes
      */
-    setLight(env: number, fill: number, grade: LookGrade): void;
+    setLight(env: number, fill: number, grade: LookGrade, depth?: number): void;
     readonly state: Readonly<LookState>;
 }
 
@@ -320,8 +320,9 @@ export function setupHerLook(scene: Scene, materials: MmdStandardMaterial[], fla
     const FACE = /face|顔|颜|脸|eye|目|眉|brow|mouth|口|頬|cheek|blush/i;
     const faces = materials.filter((m) => FACE.test(m.name));
     const body = materials.filter((m) => !FACE.test(m.name));
+    let depth = 0.5;
     const shade = (on: boolean): void => {
-        shading.apply(body.map((m) => ({ material: m, flag: flags.get(m) ?? 0x1f })), on, 0.75, 0.5);
+        shading.apply(body.map((m) => ({ material: m, flag: flags.get(m) ?? 0x1f })), on, 0.75, depth);
     };
     const faceShading = new SoftShading(scene);
     const shadeFace = (on: boolean): void => {
@@ -414,10 +415,14 @@ export function setupHerLook(scene: Scene, materials: MmdStandardMaterial[], fla
             state.up.copyFrom(cam.up);
             state.forward.copyFrom(cam.forward);
         },
-        setLight(strength, fill, grade) {
+        setLight(strength, fill, grade, shadeDepth = depth) {
             state.env = strength;
             state.fill = fill;
             state.grade = grade;
+            if (shadeDepth !== depth) {
+                depth = shadeDepth;
+                if (state.on) shade(true);
+            }
         }
     };
 }
