@@ -52,6 +52,8 @@ import {
     type StudyView,
     toHerSpace,
     type V3,
+    rainyDay,
+    type StudyRain,
     variantFor,
     viewFor,
     herExposure,
@@ -188,6 +190,14 @@ async function boot(): Promise<void> {
         return { phase: skyHold.phase, elevation, rising };
     };
     const skyNow = (): SkyNow | null => (outdoors ? (skyHold ?? { phase: sunNow().phase, rain: !!weather && isRain(weather.code) }) : null);
+    // a study with rainy-day lightings: its rainy days (the real weather when you let it ask, else a day or two a week)
+    const rainyRoom = !outdoors && scene.variants.some((v) => v.weather === "rain");
+    const rainNow = (): boolean => {
+        if (!rainyRoom) return false;
+        if (prefs.rain !== "auto") return prefs.rain === "on";
+        if (prefs.weather && weather) return isRain(weather.code);
+        return rainyDay(new Date());
+    };
     /** A point of her at a spot, for choosing the view: her chest at her desk or on her feet, her head on the pillow */
     const spotPoint = (at: Spot): V3 => {
         const a = at === "bed" ? (anchorOf(scene, "pillow") ?? anchorOf(scene, "bed")) : null;
@@ -228,7 +238,7 @@ async function boot(): Promise<void> {
     };
     // a bedroom's (a washroom's, a terrace's) views each show one part of it: the one that shows where she is
     let view: StudyView = cutsToHer ? viewAt(startSpot, preferred) : preferred;
-    let variant = variantFor(scene.variants, hour0, false, false, skyNow());
+    let variant = variantFor(scene.variants, hour0, false, false, skyNow(), rainNow());
     /** The night-light pictures of a view in this lighting (one per group of lights) */
     const lightsFor = (v: StudyView): string[] => v.plates.find((p) => p.variant === variant?.id)?.lights ?? [];
     const plateFor = (v: StudyView): string | null => (v.plates.find((p) => p.variant === variant?.id) ?? v.plates[0])?.file ?? null;
@@ -885,7 +895,8 @@ async function boot(): Promise<void> {
     $<HTMLInputElement>("chat-text").addEventListener("focus", noteInput);
     $<HTMLInputElement>("chat-text").addEventListener("keydown", noteInput);
     const lookAtYou = (ms: number): void => {
-        attentionUntil = Math.max(attentionUntil, performance.now() + ms);
+        // on her own clock: a recording draws its frames far slower than they play
+        attentionUntil = Math.max(attentionUntil, herClock + ms);
     };
     // her pre-made lines; no talking in a room you are not looking at (the end of focus time while you are on another
     // desktop), nor in the corner window
@@ -1174,7 +1185,7 @@ async function boot(): Promise<void> {
     function updateVariant(fadeMs = 6000): void {
         const ms = cutting ? 0 : fadeMs;
         const held = variantHold ? (scene.variants.find((x) => x.id === variantHold) ?? null) : null;
-        const next = held ?? variantFor(scene.variants, new Date().getHours(), doing === "sleep", false, skyNow());
+        const next = held ?? variantFor(scene.variants, new Date().getHours(), doing === "sleep", false, skyNow(), rainNow());
         if (next?.id === variant?.id) return;
         variant = next;
         sound.setVariant(next, ms);
@@ -1189,36 +1200,47 @@ async function boot(): Promise<void> {
     // ---------- the roof terrace: the real weather, her face while you talk, a glance your way ----------
     const fetchWeather = async (): Promise<void> => {
         const had = weather;
-        weather = outdoors && prefs.weather ? await api.home.skyWeather(skyPlace()).catch(() => null) : null;
+        weather = (outdoors || rainyRoom) && prefs.weather ? await api.home.skyWeather(skyPlace()).catch(() => null) : null;
         if (had?.code !== weather?.code) updateVariant(6000);
         updateContext();
     };
-    if (outdoors) {
+    if (outdoors || rainyRoom) {
         void fetchWeather();
         window.setInterval(() => void fetchWeather(), 15 * 60_000);
         // the light of day changes what she sees (the chat is told)
         window.setInterval(() => updateContext(), 60_000);
     }
-    /** Talking to her at the balustrade: the view of her face (the one you chose comes back once you have stopped a while) */
+    /** Where talking to her cuts to a view of her face: at the balustrade, or at the desk in a study */
+    const faceSpot = (): boolean => (deck ? spot === "rail" : scene.kind === "study" && spot === "desk");
+    /** Talking to her there: the view of her face (the one you chose comes back once you have stopped a while) */
     function cutToFace(): void {
         lastTalk = performance.now();
-        if (!deck || mini || moving || spot !== "rail" || chatCut) return;
+        if (mini || moving || !faceSpot() || chatCut) return;
         // where she really is (leaning over the coping her chest and head are well in front of her mark)
         const c = chest();
-        const close = viewFor(scene.views, [[c.x, c.y + 0.3 * U, c.z], c.asArray() as V3], null);
+        // indoors, only a view from in front of her (her face, not the back of her chair)
+        const m = mesh.getWorldMatrix().m;
+        const ahead = new Vector3(-m[8]!, -m[9]!, -m[10]!).normalize();
+        const facing = deck
+            ? scene.views
+            : scene.views.filter((v) => {
+                  const to = Vector3.FromArray(cameraPose(v.camera).pos).subtract(c);
+                  return Vector3.Dot(to.normalize(), ahead) > 0.25;
+              });
+        const close = viewFor(facing, [[c.x, c.y + 0.3 * U, c.z], c.asArray() as V3], null);
         if (!close || close === view) return;
         // pointing, watched from behind her: to her face, and from there back to the view you were on
         chatCut = pointCut ?? view;
         pointCut = null;
         void showView(close, 900);
     }
-    if (deck) {
+    if (deck || scene.kind === "study") {
         window.setInterval(() => {
             if (!present || mini) return;
             if (chatCut && !chatUi.talking() && performance.now() - lastTalk > 25_000 && !moving) {
                 const back = chatCut;
                 chatCut = null;
-                if (spot === "rail") void showView(back, 1500);
+                if (faceSpot()) void showView(back, 1500);
             }
             // looking out, now and then she glances at you
             if (spot === "rail" && doing === "gaze" && !chatUi.talking() && Math.random() < 0.07) lookAtYou(1800 + Math.random() * 1500);
@@ -1255,9 +1277,23 @@ async function boot(): Promise<void> {
         toast("换好就回来……");
         window.setTimeout(() => location.reload(), 400);
     });
-    // out of doors: the place the sky follows (the sun worked out here; its weather asked for only when you tick it)
-    if (outdoors) {
+    // out of doors: the place the sky follows (the sun worked out here; its weather asked for only when you tick it);
+    // a study with rainy days: where its weather comes from, or rain / no rain
+    if (outdoors || rainyRoom) {
         $("sky-settings").hidden = false;
+        if (rainyRoom) {
+            $("sky-settings").querySelector("h4")!.textContent = "窗外的天气";
+            $("rain-settings").hidden = false;
+            const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("#rain-seg button"));
+            const mark = (): void => buttons.forEach((b) => b.classList.toggle("on", b.dataset["rain"] === prefs.rain));
+            mark();
+            for (const b of buttons)
+                b.addEventListener("click", () => {
+                    savePrefs({ rain: b.dataset["rain"] as StudyRain });
+                    mark();
+                    updateVariant(4000);
+                });
+        }
         const city = $<HTMLInputElement>("sky-city");
         const results = $<HTMLSelectElement>("sky-results");
         const status = $("sky-status");
@@ -1903,7 +1939,7 @@ async function boot(): Promise<void> {
         const now = performance.now();
         if (now - lastInput > 8000) document.body.classList.add("idle-ui");
         // she looks up at you while you talk, then goes back to what she was doing
-        const wantAttention = chatUi.talking() || now < attentionUntil ? 1 : 0;
+        const wantAttention = chatUi.talking() || herClock < attentionUntil ? 1 : 0;
         attention += (wantAttention - attention) * Math.min(1, dt * (wantAttention ? 3 : 1.2));
         poser.attention = attention;
         frameDt = dt;
@@ -1922,6 +1958,9 @@ async function boot(): Promise<void> {
             if (stand.done && !moving) nextActivity();
         } else {
             poser.update(dt);
+            // a moment free at her desk, she looks up at you now and then
+            const glance = poser.takeGlance();
+            if (glance > 0 && !chatUi.talking()) lookAtYou(glance);
             if (poser.done && !moving) nextActivity();
         }
         behavior.setEyesClosed((spot === "bed" && bed ? bed.pose.eyes : isStandingSpot(spot) && stand ? stand.pose.eyes : poser.pose.eyes) > 0.6);
@@ -2063,6 +2102,11 @@ async function boot(): Promise<void> {
             /** Tests and pictures: hold one of the room's lightings (null: the hour's) */
             holdVariant: (id: string | null) => {
                 variantHold = id;
+                updateVariant(0);
+            },
+            /** Tests and pictures: rain or not (as the setting does) */
+            setRain: (r: StudyRain) => {
+                savePrefs({ rain: r });
                 updateVariant(0);
             },
             /** Tests and pictures: hold the room this steamy (null: as her shower makes it) */
