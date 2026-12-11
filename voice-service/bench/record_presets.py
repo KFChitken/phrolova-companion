@@ -12,6 +12,9 @@ looks for them (voice/presets for Chinese, voice/presets-en for English); what t
 manifest-<name>.json next to them, after every line, so a stopped run carries on where it was. Lines that share a
 recording (same emotion and text) are made once.
 
+--redo-below SCORE makes again the recordings whose check scored below SCORE (after a fix in the voice, say). The
+earlier take is copied to --backup first, and put back when the new one scores lower.
+
 It stops by itself when the Mac runs on battery below --min-battery percent. Nothing is played. A copy of each
 recording goes to --listen (one folder per kind of line, named "<id> <text>.flac") with 说明.txt listing the lines
 the check was unsure of.
@@ -85,6 +88,8 @@ def main() -> int:
     ap.add_argument("--listen", type=Path, default=None, help="copy the recordings here for listening")
     ap.add_argument("--min-battery", type=int, default=20)
     ap.add_argument("--limit", type=int, default=0, help="make at most this many (0: all)")
+    ap.add_argument("--redo-below", type=float, default=None, help="make again the recordings that scored below this")
+    ap.add_argument("--backup", type=Path, default=Path("before-redo"), help="where earlier takes go before a redo")
     ap.add_argument("--fake", action="store_true", help="tones instead of her voice, no recogniser (to try the script)")
     args = ap.parse_args()
 
@@ -102,6 +107,8 @@ def main() -> int:
             continue
         seen.add(l["audio"])
         if not (folder / f"{l['audio']}.flac").exists():
+            todo.append(l)
+        elif args.redo_below is not None and manifest.get(l["audio"], {}).get("score", 1) < args.redo_below:
             todo.append(l)
     print(f"{len(lines)} lines, {len(seen)} recordings, {len(todo)} to make -> {folder}", flush=True)
 
@@ -150,6 +157,11 @@ def main() -> int:
                     print(f"stopping: on battery at {pct}%", flush=True)
                     break
             t0 = time.time()
+            final = folder / f"{l['audio']}.flac"
+            before = manifest.get(l["audio"]) if final.exists() else None
+            if before is not None:
+                args.backup.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(final, args.backup / final.name)
             code, r = request(f"{url}/presets/make", token, {"stem": l["audio"], "text": l["text"], "emotion": l["emotion"],
                                                               "attempts": 3, "check": True, "language": args.language})
             if code != 200:
@@ -159,10 +171,17 @@ def main() -> int:
                     return 1
                 continue
             made += 1
-            manifest[l["audio"]] = {"id": l["id"], "text": l["text"], "emotion": l["emotion"], **r}
-            write_json(manifest_path, manifest)
+            kept = before is not None and r.get("score", 0) < before.get("score", 0)
+            if kept:  # the earlier take was better: put it back
+                tmp = folder / f".{final.name}.tmp"
+                shutil.copy2(args.backup / final.name, tmp)
+                os.replace(tmp, final)
+            else:
+                manifest[l["audio"]] = {"id": l["id"], "text": l["text"], "emotion": l["emotion"], **r}
+                write_json(manifest_path, manifest)
+            was = f" (was {before.get('score', 0):.2f}{', kept it' if kept else ''})" if before is not None else ""
             print(f"[{i + 1}/{len(todo)}] {r['score']:.2f} {'ok ' if r['ok'] else 'NO '} x{r['attempts']} "
-                  f"{r['seconds']:.1f}s in {time.time() - t0:.1f}s  {l['text']}  | heard: {r['heard']}", flush=True)
+                  f"{r['seconds']:.1f}s in {time.time() - t0:.1f}s{was}  {l['text']}  | heard: {r['heard']}", flush=True)
     finally:
         service.send_signal(signal.SIGTERM)
         try:
