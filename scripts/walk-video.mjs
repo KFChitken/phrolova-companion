@@ -1,9 +1,10 @@
 // A short screen recording of her walking on the desktop (macOS), for seeing what the walking looks like on a real
 // screen with her real model and walking motion.
-//   node scripts/walk-video.mjs <her .pmx> <走路.vmd> <out .mov> [--seconds 95] [--short]
+//   node scripts/walk-video.mjs <her .pmx> <走路.vmd> <out .mov> [--seconds 95] [--short] [--fast <快走.vmd>] [--happy <开心.vmd>]
 // She walks to the other side and back to her spot, strolls twice, steps aside from a (pretend) mouse behind her and
 // back, walks to the middle of the screen as at bedtime, and goes back to her spot. --short: only to the other side
-// and back (for comparing walking motions; give --seconds to match, about 25).
+// and back (for comparing walking motions; give --seconds to match, about 25). --fast / --happy: then also a short
+// walk away and back in her quick walk (sulking, in a hurry) and in her happy walk.
 // Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched); if her own
 // app is running, both of her are on the screen. Records the main screen with `screencapture -v`, which needs Screen
 // Recording permission for the app the command runs in (System Settings → 隐私与安全性 → 录屏与系统录音).
@@ -21,12 +22,26 @@ if (process.platform !== "darwin") {
 const args = process.argv.slice(2);
 const at = args.indexOf("--seconds");
 const seconds = at >= 0 ? Number(args.splice(at, 2)[1]) || 95 : 95;
+const styleArg = (flag) => {
+    const i = args.indexOf(flag);
+    return i >= 0 ? resolve(args.splice(i, 2)[1] ?? "") : null;
+};
+const styles = [
+    ["fast", "快走", styleArg("--fast")],
+    ["happy", "开心", styleArg("--happy")]
+].filter(([, , path]) => path);
+for (const [, , path] of styles) {
+    if (!existsSync(path)) {
+        console.error(`no such walking motion: ${path}`);
+        process.exit(2);
+    }
+}
 const shortAt = args.indexOf("--short");
 const short = shortAt >= 0;
 if (short) args.splice(shortAt, 1);
 const [model, walkVmd, out] = args.map((a) => resolve(a));
 if (!model || !walkVmd || !out || !existsSync(model) || !existsSync(walkVmd)) {
-    console.error("usage: node scripts/walk-video.mjs <her .pmx> <走路.vmd> <out .mov> [--seconds 95]");
+    console.error("usage: node scripts/walk-video.mjs <her .pmx> <走路.vmd> <out .mov> [--seconds 95] [--short] [--fast <快走.vmd>] [--happy <开心.vmd>]");
     process.exit(2);
 }
 mkdirSync(dirname(out), { recursive: true });
@@ -43,6 +58,7 @@ const idleDir = join(work, "待机动作");
 mkdirSync(userData, { recursive: true });
 mkdirSync(join(idleDir, "走路"), { recursive: true });
 copyFileSync(walkVmd, join(idleDir, "走路", "走路.vmd"));
+for (const [, name, path] of styles) copyFileSync(path, join(idleDir, "走路", `${name}.vmd`));
 writeFileSync(join(userData, "config.json"), JSON.stringify({ models: [{ name: basename(model, ".pmx"), path: model }], currentModel: model, rotation: 0 }, null, 2));
 
 const app = await electron.launch({
@@ -57,7 +73,7 @@ try {
     const pet = await app.firstWindow();
     // which walking motion she uses, and how (one stride of a walk that walks off, the pace)
     pet.on("console", (m) => {
-        if (m.text().includes("[待机] 走路")) console.log(m.text());
+        if (m.text().includes("[待机] 走路") || m.text().includes("按她的腿调步子")) console.log(m.text());
     });
     await pet.waitForFunction(() => !!window.__phrolova?.stage?.model, null, { timeout: 90_000 });
     const h = (fn, a) => app.evaluate((_e, [body, arg]) => new Function("h", "a", body)(globalThis.__phrolovaMain, arg), [fn, a]);
@@ -100,6 +116,18 @@ try {
     await walked("to the other side");
     await h("return h.walk.menuClick(false, '回自己的位置')");
     await walked("back to her spot");
+    // her other walks: a little way towards the middle of the screen and back
+    for (const [style, name] of styles) {
+        // her window has given back the room for her skirt by now (it keeps it a moment after she stops)
+        await sleep(1000);
+        const st = await h("return h.state()");
+        const home = st.bounds.x;
+        const toMiddle = st.bounds.x + st.bounds.width / 2 < st.workArea.x + st.workArea.width / 2 ? 1 : -1;
+        void h("return h.walk.to(a[0], a[1])", [home + toMiddle * Math.round(st.workArea.width * 0.3), style]);
+        await walked(`${name} (${style}): away`);
+        void h("return h.walk.to(a[0], a[1])", [home, style]);
+        await walked(`${name} (${style}): back`);
+    }
     if (!short) {
         await h("h.walk.set(a)", { stroll: "often" });
         void h("return h.walk.stroll(false)");

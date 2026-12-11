@@ -12,6 +12,7 @@ import { type HomeFeature, setupHome } from "./home";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
 import { setupWalk, type WalkFeature } from "./walk";
+import type { WalkStyle } from "../shared/walk";
 import { type PhoneFeature, setupPhone } from "./phone";
 import { type PresetsFeature, setupPresets } from "./presets";
 import { fakeSpawner, Tailscale } from "./phone/tailscale";
@@ -2308,7 +2309,7 @@ function exposeForTests(): void {
         workshopDir: () => workshop?.libraryDir(),
         startFall,
         walk: {
-            to: (x: number) => walker?.walkTo(x, "test", { asked: true }),
+            to: (x: number, style?: WalkStyle) => walker?.walkTo(x, "test", { asked: true, style }),
             state: () => walker?.test.state() ?? null,
             stroll: (far: boolean) => walker?.test.stroll(far),
             aside: () => walker?.test.aside(),
