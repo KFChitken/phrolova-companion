@@ -43,6 +43,24 @@ export const RULES = `# 回复格式（程序要解析，必须遵守）
 - 对方真的难过、身体不舒服的时候，你可以嘴硬，但不落井下石，不拿这个怼对方。
 - 可以损人，用短句、反问和音乐比喻；不说侮辱人的脏话，不用网络梗。对方说得太过分时，你也可以晾对方一会儿：只回「……」，或者说要去练琴了。`;
 
+/**
+ * 「她说的语言」 English: she speaks English (Rae Lim's voice reads it out); the tags, the program's commands in
+ * them, her character card and her memory stay Chinese
+ */
+export function inLanguage(rules: string, language: "zh" | "en"): string {
+    if (language !== "en") return rules;
+    return rules
+        .replace(
+            "- 用中文，只写她说出口的话。",
+            [
+                "- 用英文说话：自然的口语英文，就像她在英文版里说话那样。还是同一个人，性格、语气、你们的关系和记忆都不变。对方用中文还是英文说，你都用英文回。只写她说出口的话。",
+                "- 标签〔…〕照旧用中文写（情绪、动作和里面的指令都不变），只有标签后面说出口的句子用英文。下面例子里的中文句子，你说的时候换成英文。",
+                "- 人名、地名照常写英文（Breeze、Fractsidus、the Black Shores……），不夹中文字。"
+            ].join("\n")
+        )
+        .replace("- 每句不超过 40 个字，最多 5 句。", "- 每句不超过 20 个英文单词，最多 5 句。");
+}
+
 /** How freely she teases, by the setting on 「她的权利」 */
 export function teasingRule(mode: TeasingMode): string {
     return mode === "open"
@@ -207,7 +225,13 @@ export function characterText(persona: string, pastOverview: string | null): str
     ].join("\n");
 }
 
-export function buildSystem(persona: string, memory: MemorySnapshot, pastOverview: string | null = null, life: LifeSettings | null = null): SystemBlock[] {
+export function buildSystem(
+    persona: string,
+    memory: MemorySnapshot,
+    pastOverview: string | null = null,
+    life: LifeSettings | null = null,
+    language: "zh" | "en" = "zh"
+): SystemBlock[] {
     const diaries = memory.recentDiaries.length
         ? memory.recentDiaries.map((d) => `<diary day="${d.day}">\n${d.text.trim()}\n</diary>`).join("\n")
         : "（还没有日记）";
@@ -242,7 +266,7 @@ export function buildSystem(persona: string, memory: MemorySnapshot, pastOvervie
     return [
         {
             type: "text",
-            text: [characterText(persona, pastOverview), "", RULES, teasingRule(life?.teasing ?? "gradual"), "", moodRules(life?.temper ?? "free"), ...(life ? ["", lifeRules(life)] : [])].join("\n"),
+            text: [characterText(persona, pastOverview), "", inLanguage(RULES, language), teasingRule(life?.teasing ?? "gradual"), "", moodRules(life?.temper ?? "free"), ...(life ? ["", lifeRules(life)] : [])].join("\n"),
             cache_control: { type: "ephemeral" }
         },
         { type: "text", text: mem, cache_control: { type: "ephemeral" } }

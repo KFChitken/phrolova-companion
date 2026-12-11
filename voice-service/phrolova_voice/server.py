@@ -91,17 +91,41 @@ def plain(text: str) -> str:
     return _PLAIN.sub("", text or "")
 
 
+_HAN = re.compile(r"[\u3400-\u9fff]")
+_WORD = re.compile(r"[0-9A-Za-z]+")
+_CONTRACTIONS = (("won't", "will not"), ("can't", "can not"), ("n't", " not"), ("'re", " are"), ("'m", " am"),
+                 ("'ll", " will"), ("'ve", " have"), ("'d", " would"), ("'s", " is"))
+
+
+def english_words(text: str) -> list[str]:
+    """Lower-case words with contractions spelt out, so "you're" and "you are" match"""
+    text = (text or "").lower().replace("’", "'")
+    for short, full in _CONTRACTIONS:
+        text = text.replace(short, full)
+    return _WORD.findall(text)
+
+
 def score(text: str, heard: str) -> float:
+    if not _HAN.search(text or "") and _WORD.search(text or ""):
+        # an English line: compared word by word (the recogniser spells contractions its own way)
+        want, got = english_words(text), english_words(heard)
+        return round(difflib.SequenceMatcher(None, want, got).ratio(), 3) if want else 1.0
     a, b = plain(text), plain(heard)
     if not a:
         return 1.0
     return round(difflib.SequenceMatcher(None, a, b).ratio(), 3)
 
 
+def expected_seconds(text: str) -> float:
+    """About how long she takes to say it: 0.25 s a Chinese character, 0.3 s an English word"""
+    han = len(_HAN.findall(text or ""))
+    words = len(_WORD.findall(_HAN.sub(" ", text or "")))
+    return 0.25 * han + 0.3 * words
+
+
 def length_ok(text: str, seconds: float) -> bool:
     """Not cut off, and not trailing on (a take that runs past three times its length went wrong)"""
-    chars = len(plain(text))
-    return 0.4 <= seconds <= 3 * (0.25 * chars + 0.6)
+    return 0.4 <= seconds <= 3 * (expected_seconds(text) + 0.6)
 
 
 def _line(obj: dict) -> bytes:
@@ -372,7 +396,7 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
                         log.exception("checking a pre-made line failed")
                 s = score(req.text, heard) if checking else 1.0
                 good = length_ok(req.text, seconds) and s >= PASS_SCORE
-                rank = (good, s, -abs(seconds - 0.25 * len(plain(req.text))))
+                rank = (good, s, -abs(seconds - expected_seconds(req.text)))
                 if best is None or rank > best["rank"]:
                     best = {"rank": rank, "pcm": pcm, "rate": rate, "seconds": seconds, "heard": heard, "score": s, "ok": good}
                 if good:
