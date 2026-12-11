@@ -214,6 +214,18 @@ vec3 ripples(vec2 P, float lod, float soft, out float ok) {
     ok = openWater(uv, soft);
     return picture(uv, lod) - texture2DLodEXT(textureSampler, uv, soft).rgb;
 }
+
+const vec3 LUMA = vec3(0.3, 0.6, 0.1);
+// The water to one side of a place in the picture, off widths of the picture away: what it looks like there
+// without its ripples (rgb), and whether it is open water (a)
+vec4 aside(vec2 uv, float off, float soft) {
+    vec2 at = vec2(uv.x + off, uv.y);
+    return vec4(texture2DLodEXT(textureSampler, at, soft).rgb, openWater(at, soft));
+}
+// … the darker of two such places (one that is not open water does not count, unless neither is)
+vec4 darker(vec4 a, vec4 b) {
+    return dot(a.rgb, LUMA) + 9.0 * (1.0 - a.a) < dot(b.rgb, LUMA) + 9.0 * (1.0 - b.a) ? a : b;
+}
 #endif
 
 void main(void) {
@@ -270,13 +282,27 @@ void main(void) {
         // far off, where they are a pixel or two each, they come and go as well
         moving *= mix(1.0, 0.35 + 1.3 * fleck, (1.0 - seen) * sea.z);
         w = mix(w, calm + moving, open * life.z);
-        // Where the sun lies on the water (a streak much brighter than the water round it, or water all but
-        // white), points of it flash brighter as the waves turn them our way
-        float lum = dot(w, vec3(0.3, 0.6, 0.1));
-        float even = dot(calm, vec3(0.3, 0.6, 0.1));
-        float lit = max(smoothstep(0.05, 0.22, lum - even), 0.6 * smoothstep(0.86, 0.98, even)) * open;
-        float flash = max(glint - 1.0, 0.0);
+        // Points of light on the water (much brighter than the water round them, or water all but white) flash
+        // brighter as the waves turn them our way
+        float even = dot(calm, LUMA);
+        float lit = max(smoothstep(0.05, 0.22, dot(w, LUMA) - even), 0.6 * smoothstep(0.86, 0.98, even)) * open;
+        float more = glint - 1.0;
+        float flash = max(more, 0.0);
         w *= 1.0 + lit * min(flash * flash, 1.5);
+        // Where the sun lies on the water: a streak up the picture, all but white, brighter than the water on both
+        // sides of it. What it adds to that water is the sun mirrored by the waves, so it breaks up as their
+        // reflections of the town's lights do: its edges and its near end shimmer. Its middle stays nearly whole:
+        // burnt out, it has more light than the picture can show
+        float glow = smoothstep(0.78, 0.9, even) * open;
+        if (glow > 0.0) {
+            vec4 left = darker(aside(at, -0.06, soft), aside(at, -0.14, soft));
+            vec4 right = darker(aside(at, 0.06, soft), aside(at, 0.14, soft));
+            vec3 beside = dot(left.rgb, LUMA) > dot(right.rgb, LUMA) ? left.rgb : right.rgb;
+            float rest = dot(beside, LUMA);
+            float white = smoothstep(0.75, 1.0, clamp((even - rest) / max(1.0 - rest, 0.02), 0.0, 1.0));
+            // (only where the water on both sides is there to tell by: not next to the shore, or between balusters)
+            w += max(calm - beside, 0.0) * (glow * left.a * right.a) * (more < 0.0 ? more * (1.0 - 0.8 * white) : more);
+        }
 #endif
         c = mix(c, w, wet);
     }
