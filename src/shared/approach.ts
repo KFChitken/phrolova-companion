@@ -519,6 +519,17 @@ export const LEAVE_EASE_SEC = 0.8;
  */
 export const HAPPY_FACE: Readonly<Partial<FaceState>> = { smile: 0.65, eyeSmile: 0.35, mouthUpL: 0.3, mouthUpR: 0.3, blush: 0.25 };
 
+/**
+ * Walking with her hands behind her back, her head sways a very little from side to side, about once a stride
+ * (Breeze: 特别微小摇头). Degrees: tilt to her left (+) and turn, `t` seconds into the walk; `weight` fades it in and out.
+ */
+export const HEAD_SWAY = { tilt: 2, turn: 1, hz: 0.75 };
+export function headSway(t: number, weight: number): { tilt: number; turn: number } {
+    const w = Math.min(1, Math.max(0, weight));
+    const s = Math.sin(2 * Math.PI * HEAD_SWAY.hz * t);
+    return { tilt: HEAD_SWAY.tilt * s * w, turn: HEAD_SWAY.turn * s * w };
+}
+
 /** The visits she walks up to with her hands behind her back (the cross ones walk without) */
 export function handsBehind(kind: ApproachKind): boolean {
     return kind === "cute" || kind === "greet" || kind === "smile";
@@ -600,7 +611,9 @@ export const FACE_MORPHS: Partial<Record<FaceChannel, string[]>> = {
     browSad: ["困る", "为难"],
     halfEyes: ["じと目", "ジト目", "半目", "半眼"],
     wide: ["びっくり", "驚き", "惊讶"],
-    blush: ["照れ", "頬染め", "脸红", "blush"],
+    // FaceRed first: on her official model 照れ/照れ2 are drawn lines and FaceRed is the soft rosy blush (the fixed
+    // models make 照れ and FaceRed the same blush)
+    blush: ["FaceRed", "照れ", "頬染め", "脸红", "blush"],
     pout: ["ん", "∧"],
     frown: ["∧", "口角下げ"],
     blink: ["まばたき", "眨眼", "blink", "闭眼"]

@@ -17,6 +17,7 @@ import {
     HAPPY_FACE,
     WALK_SMILE,
     handsBehind,
+    headSway,
     approachWalk,
     normalizeApproach,
     planApproach,
@@ -250,6 +251,8 @@ test("face channels find the official model's morphs, any width of kana", () => 
     assert.equal(m.get("halfEyes"), "じと目");
     assert.equal(m.get("browDownL"), "下左");
     assert.equal(m.get("blush"), "照れ");
+    // her official model: FaceRed is the soft rosy blush (照れ there is drawn lines), so it goes first
+    assert.equal(resolveFaceMorphs([...names, "FaceRed"]).get("blush"), "FaceRed");
     assert.equal(m.get("pout"), "ん");
     assert.equal(m.get("frown"), "∧");
     assert.equal(m.get("blink"), "まばたき");
@@ -453,6 +456,17 @@ test("Breeze's notes on the third video: smiling up to you the brows are eased, 
     assert.ok(blinkHeld(SCENES.smile, 2));
     // the walk back eases to the walking face: no narrowed eyes left on it
     assert.equal(faceAt(SCENES.smile, SCENES.smile.leaveAt + 2).squint, 0);
+});
+
+test("walking with her hands behind her, her head sways a very little, and not at all when it is faded out", () => {
+    let most = 0;
+    for (let t = 0; t < 4; t += 0.02) {
+        const s = headSway(t, 1);
+        most = Math.max(most, Math.abs(s.tilt));
+        assert.ok(Math.abs(s.tilt) <= 2.5 && Math.abs(s.turn) <= 1.5);
+    }
+    assert.ok(most > 1.5, `it does sway (${most.toFixed(2)}°)`);
+    assert.deepEqual(headSway(0.33, 0), { tilt: 0, turn: 0 });
 });
 
 test("the gentle visits walk with her hands behind her back; the cross ones don't", () => {

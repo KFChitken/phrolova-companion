@@ -30,6 +30,7 @@ import {
     resolveFaceMorphs,
     REST_FACE,
     handsBehind,
+    headSway,
     sceneFor,
     type ScreenRect
 } from "../../shared/approach";
@@ -128,6 +129,8 @@ const BEHIND_IN_MS = 700;
  * (Breeze: walking up hands behind, the shoulders swung too much)
  */
 const BEHIND_UPPER_STILL = 0.6;
+/** The head's sway eases in and out over this long at each end of the walk (s) */
+const SWAY_EASE_SEC = 0.5;
 /** Her fingers moving: from nearly straight to a little bent (the arm pose's finger amounts) */
 const FINGERS_OPEN = 2;
 const FINGERS_BENT = 10;
@@ -411,6 +414,13 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
         }
         return behind;
     }
+    /** The head's sway: only while she walks there or back with her hands behind her, eased in and out over the walk */
+    function swayWeight(v: Visit, now: number): number {
+        if (!handsBehind(v.req.kind) || (v.phase !== "in" && v.phase !== "out")) return 0;
+        const t = (now - v.since) / 1000;
+        const len = v.phase === "in" ? v.plan.inSec : v.plan.outSec;
+        return smooth(Math.min(1, t / SWAY_EASE_SEC)) * smooth(Math.min(1, Math.max(0, len - t) / SWAY_EASE_SEC));
+    }
     function behindWeight(v: Visit, now: number): number {
         if (!handsBehind(v.req.kind)) return 0;
         if (v.phase === "home") return 1 - smooth((now - v.since) / FACE_OFF_MS);
@@ -463,9 +473,11 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
                 const k = 1 - smooth((now - v.since) / 1000 / v.scene.headLag);
                 lag = clamp(-(opts.motion.yaw - v.backFrom), -1.0, 1.0) * k;
             }
-            const yaw = -f.turn * DEG + lag;
+            // walking there or back with her hands behind her, a very small sway of the head
+            const sway = headSway((now - v.since) / 1000, swayWeight(v, now));
+            const yaw = -(f.turn + sway.turn) * DEG + lag;
             const pitch = -f.nod * DEG;
-            const roll = -f.tilt * DEG;
+            const roll = -(f.tilt + sway.tilt) * DEG;
             if (yaw || pitch || roll) {
                 ctx.rotate(neck, Quaternion.RotationYawPitchRoll(yaw * 0.4, pitch * 0.4, roll * 0.4));
                 ctx.rotate(head, Quaternion.RotationYawPitchRoll(yaw * 0.6, pitch * 0.6, roll * 0.6));
