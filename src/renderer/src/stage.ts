@@ -195,6 +195,8 @@ export async function loadModel(
         buildPhysics: physics
     });
     installBodyContact(model, () => physics, needsStrands, () => bodyContact);
+    const legIk = steadyLegIk(model);
+    if (legIk) console.info(`[弗洛洛] 腿的 IK：每帧算 ${LEG_IK_ITERATIONS} 次（模型自己设的是 ${legIk} 次）`);
     // the chest's own physics, built MMD's way (otherwise a wide chest rig sits lifted while she stands still)
     if (useMmdChestJoints(model, stage.chest) > 0) console.info(`[弗洛洛] 胸部：${stage.chest.mmdJoints} 个胸部关节按 MMD 原版方式算`);
     stage.mesh = mesh;
@@ -205,6 +207,27 @@ export async function loadModel(
     // 方便在开发者工具里查看这个模型实际用的骨骼和表情名
     console.info("[弗洛洛] 骨骼:", model.runtimeBones.map((b) => b.name).join(", "));
     console.info("[弗洛洛] 表情:", stage.morphNames.join(", "));
+}
+
+/**
+ * How many times a frame her leg IK solves, at least. MMD's IK closes in on a target slowly when the leg is near
+ * straight (as when walking: a foot right under her, or pushing off behind): babylon-mmd's own solver on a leg like
+ * hers ends 0.2 short at 15 times, 0.05–0.08 at 40 (what models usually ask), under 0.01 from 128 up to 0.99 of the
+ * leg. Costs about 0.1 ms a leg a frame while a leg is near straight; it stops as soon as the foot is on its target
+ */
+export const LEG_IK_ITERATIONS = 128;
+
+/** Her leg IK solves at least LEG_IK_ITERATIONS times a frame. Returns what her model asked when that was fewer, else 0 */
+function steadyLegIk(model: MmdModel): number {
+    let was = 0;
+    for (const bone of model.runtimeBones) {
+        if (bone.name !== "左足ＩＫ" && bone.name !== "右足ＩＫ") continue;
+        const solver = (bone as unknown as { ikSolver?: { iteration: number } | null }).ikSolver;
+        if (!solver || solver.iteration >= LEG_IK_ITERATIONS) continue;
+        was = Math.max(was, solver.iteration);
+        solver.iteration = LEG_IK_ITERATIONS;
+    }
+    return was;
 }
 
 /**

@@ -28,6 +28,7 @@ import {
     TEMPERS,
     type TemperMode
 } from "../../shared/life";
+import { MOOD_AWAY, type MoodAway, SEEK_CHOICES, STROLL_PACES, type StrollPace, type WalkSettings } from "../../shared/walk";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -98,6 +99,13 @@ export function setupRights(): void {
         sit.appendChild(o);
     }
 
+    const stroll = $<HTMLSelectElement>("walk-stroll");
+    for (const p of STROLL_PACES) stroll.append(new Option(p.label, p.id));
+    const seek = $<HTMLSelectElement>("walk-seek");
+    for (const c of SEEK_CHOICES) seek.append(new Option(c.label, String(c.min)));
+    const moodAway = $<HTMLSelectElement>("walk-mood");
+    for (const m of MOOD_AWAY) moodAway.append(new Option(m.label, m.id));
+
     const temper = $<HTMLSelectElement>("temper");
     for (const t of TEMPERS) temper.append(new Option(t.label, t.id));
 
@@ -152,9 +160,28 @@ export function setupRights(): void {
         temper.value = s.settings.temper;
         $("temper-note").textContent = `${TEMPERS.find((t) => t.id === s.settings.temper)?.note ?? ""}。会不会生气、什么时候消气，由她自己决定；她不会拿「要走」吓你，托她的提醒照样提醒。`;
         $("mood-note").textContent = describeMood(s);
+        renderWalk(s.settings.walk);
         renderOutings(s);
         renderActions(s);
     }
+
+    // ---- 她会走动 ----
+    function renderWalk(w: WalkSettings): void {
+        $<HTMLInputElement>("walk-on").checked = w.enabled;
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>(".walk-detail"))) el.hidden = !w.enabled;
+        stroll.value = w.stroll;
+        $("walk-stroll-note").textContent = STROLL_PACES.find((p) => p.id === w.stroll)?.note ?? "";
+        $<HTMLInputElement>("walk-aside").checked = w.stepAside;
+        seek.value = String(w.seekAfterMin);
+        moodAway.value = w.moodAway;
+        $("walk-mood-note").textContent = MOOD_AWAY.find((m) => m.id === w.moodAway)?.note ?? "";
+    }
+    const setWalk = (patch: Partial<WalkSettings>): void => void life.setSettings({ walk: patch }).then(render);
+    $<HTMLInputElement>("walk-on").addEventListener("change", (e) => setWalk({ enabled: (e.target as HTMLInputElement).checked }));
+    stroll.addEventListener("change", () => setWalk({ stroll: stroll.value as StrollPace }));
+    $<HTMLInputElement>("walk-aside").addEventListener("change", (e) => setWalk({ stepAside: (e.target as HTMLInputElement).checked }));
+    seek.addEventListener("change", () => setWalk({ seekAfterMin: Number(seek.value) }));
+    moodAway.addEventListener("change", () => setWalk({ moodAway: moodAway.value as MoodAway }));
 
     // ---- 她能动手的 ----
     const own = $<HTMLSelectElement>("act-own");

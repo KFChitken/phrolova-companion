@@ -18,6 +18,10 @@
 //       reply, a dance that would walk out of the window kept in place with its song and room for her arms, conducting
 //       on her own only when you are away and it isn't quiet, not the moment the Mac wakes, looking at the mouse only
 //       when it comes near
+//  9d. walking on the desktop (scripts/smoke-walk.mjs): asked to walk she turns sideways and steps at her own pace,
+//       turns back and doesn't save that turn; a click or hiding stops her; her spot and the 「走动」 menu; strolls wait
+//       for a pause, not in meetings, at night or behind a full-screen app; she steps aside for a busy mouse and comes
+//       back; on a window's top she stays on it or hops down to go further; bedtime; 「她会走动」 on the rights page
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -63,6 +67,7 @@ import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
+import { walkSmoke } from "./smoke-walk.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, washroomSmoke } from "./smoke-study.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
@@ -631,6 +636,11 @@ try {
     }
     await run.app.close();
     // the other tests: an empty idle folder again
+    rmSync(idleDir, { recursive: true, force: true });
+    mkdirSync(idleDir, { recursive: true });
+
+    // ---------- walking on the desktop ----------
+    await walkSmoke({ launch, check, sleep, near, configPath, work, idleDir, makeTestModel, makeHomeMotions, shots });
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 
@@ -2510,6 +2520,38 @@ try {
         enReply.spoke && enReply.seen.includes("Welcome back.") && enReply.seen.includes("You took your time, didn't you?") && enReply.mouthMax > 0.1,
         `her English reply is spoken sentence by sentence, mouth moving (${enReply.seen.join(" / ")}; mouth ${enReply.mouthMax.toFixed(2)})`
     );
+    // her pre-made lines in English: a shake gets an English line, said live while it has no recording; made with
+    // her English voice into presets-en, it then plays from the file
+    await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
+    const enLib = await voiceHooks("return h.presets.status()");
+    check(
+        enLib?.language === "en" && enLib.lines >= 700 && enLib.ready === 0 && /presets-en$/.test(enLib.folder ?? ""),
+        `in English the library counts her English lines, kept in presets-en (${enLib?.language}, ${enLib?.lines} lines, ${enLib?.ready} recorded, ${enLib?.folder})`
+    );
+    const shakeEn = () => run.pet.evaluate(async () => {
+        const r = await window.__phrolova.presetVoice.react({ kind: "drag", zone: "shake" });
+        const t0 = performance.now();
+        let spoke = false;
+        while (performance.now() - t0 < 8000) {
+            await new Promise((res) => setTimeout(res, 40));
+            if (window.__phrolova.voice.speaking) spoke = true;
+            if (spoke && !window.__phrolova.voice.speaking) break;
+        }
+        return { kind: r?.kind, text: r?.text ?? "", audio: r?.audio ?? null, spoke };
+    });
+    const enLive = await shakeEn();
+    check(
+        enLive.kind === "line" && /[A-Za-z]/.test(enLive.text) && !/[\u3400-\u9fff]/.test(enLive.text) && enLive.audio === null && enLive.spoke,
+        `shaken, she says an English line, live in her English voice (${enLive.kind}: ${enLive.text}; recorded ${enLive.audio}; spoke ${enLive.spoke})`
+    );
+    const enMade = await voiceHooks("return h.presets.make(a)", ["drag"]);
+    const enDir = join(userData, "voice", "presets-en");
+    const enFlacs = existsSync(enDir) ? readdirSync(enDir).filter((f) => /^[0-9a-f]{12}\.flac$/.test(f)) : [];
+    check(enMade > 20 && enFlacs.length === enMade, `her English voice makes the English recordings into presets-en (${enMade} made, ${enFlacs.length} files)`);
+    await sleep(10_500); // a new run of drags
+    const enRec = await shakeEn();
+    check(enRec.kind === "line" && !!enRec.audio && enFlacs.includes(`${enRec.audio}.flac`) && enRec.spoke, `…and then plays it from its file (${enRec.text}; ${enRec.audio})`);
+
     await hearWin.locator("#voice-language").selectOption("zh");
     await sleep(400);
     langHealth = await waitForLanguage("zh");

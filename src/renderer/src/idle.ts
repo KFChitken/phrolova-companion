@@ -8,6 +8,7 @@ import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Quaternion } from "@babylonjs/core/Maths/math.vector";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
+import { MmdMovableBoneAnimationTrack } from "babylon-mmd/esm/Loader/Animation/mmdAnimationTrack";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import type { Action } from "../../shared/chat";
@@ -39,8 +40,10 @@ import {
     travelPath,
     WANDER_LIMIT
 } from "../../shared/idle";
+import { dropCentre, fitStride, type LegRest, type StrideFit, walkCycle, walkPace, type WalkStyle } from "../../shared/walk";
 import { armRotations } from "./armPose";
 import { makeConducting } from "./conduct";
+import { walkSpeed } from "./home/clipInfo";
 import { loadVmd, Mixer } from "./home/mixer";
 import { toLocalUrl, type Stage } from "./stage";
 
@@ -67,6 +70,12 @@ export interface IdleDirector {
     readonly posed: boolean;
     /** Hidden: the music stops */
     pause(): void;
+    /** Walking on the desktop: her walking step (this walk, else the usual one) fades in at her own pace; null when she has no walking motion */
+    startWalk(style?: WalkStyle): Promise<{ unitsPerSec: number } | null>;
+    /** …and fades back to standing */
+    stopWalk(): void;
+    /** Walking on the desktop */
+    readonly walking: boolean;
     /** Tests */
     readonly debug: {
         planner: IdlePlanner;
@@ -125,6 +134,39 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
 
     // ---- her skeleton by name, for the bones that must follow her centre when a dance is kept in place ----
     const skeleton = bones.map((b) => ({ name: b.name, parent: b.parentBone?.name ?? null }));
+    /** Her legs at rest, for fitting a walk's steps to them (shared/walk.ts fitStride) */
+    const legs: LegRest[] = (["左", "右"] as const).flatMap((side) => {
+        const hip = find(side + "足");
+        const knee = find(side + "ひざ");
+        const ankle = find(side + "足首");
+        const toeBone = find(side + "つま先");
+        if (!hip || !knee || !ankle) return [];
+        const [h, k, a] = [restY(hip), restY(knee), restY(ankle)];
+        const t = toeBone ? restY(toeBone) : null;
+        return [{ side, hip: [h.x, h.y, h.z], ankle: [a.x, a.y, a.z], ...(t ? { toe: [t.x, t.y, t.z] as [number, number, number] } : {}), leg: Vector3.Distance(h, k) + Vector3.Distance(k, a) }];
+    });
+    /** A walk with its feet as fitted to her legs (a key on every frame) and her hips as low as the fit says */
+    const withStride = (animation: MmdAnimation, fit: StrideFit): MmdAnimation => {
+        dropCentre(animation.movableBoneTracks, fit);
+        const tracks = animation.movableBoneTracks.map((t) => {
+            const side = /^([左右])足ＩＫ$/.exec(t.name)?.[1];
+            const foot = side ? fit.legs[side]?.foot : undefined;
+            if (!foot) return t;
+            const n = foot.frameNumbers.length;
+            const out = new MmdMovableBoneAnimationTrack(t.name, n);
+            out.frameNumbers.set(foot.frameNumbers);
+            out.positions.set(foot.positions);
+            out.rotations.set(foot.rotations);
+            out.physicsToggles.set(foot.physicsToggles);
+            // straight lines between the keys (one a frame)
+            for (let i = 0; i < n; i++) {
+                for (let axis = 0; axis < 3; axis++) out.positionInterpolations.set([20, 107, 20, 107], i * 12 + axis * 4);
+                out.rotationInterpolations.set([20, 107, 20, 107], i * 4);
+            }
+            return out;
+        });
+        return new MmdAnimation(animation.name, animation.boneTracks, tracks, animation.morphTracks, animation.propertyTrack, animation.cameraTrack);
+    };
 
     /** The travel taken out of each dance kept in place (per frame, her own space): her steps on the stage */
     const travels = new Map<string, Float32Array>();
@@ -188,7 +230,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     const reachSeen = new Map<string, ModelExtent>();
 
     const standName = (): string => (planner.stand && mixer.has(key(planner.stand)) ? key(planner.stand) : "rest");
-    const show = (name: string, playOpts: { frame?: number; run?: boolean } = {}): void => {
+    const show = (name: string, playOpts: { frame?: number; run?: boolean; rate?: number } = {}): void => {
         if (name === showing && playOpts.frame === undefined) return;
         showing = name;
         mixer.play(name, playOpts);
@@ -328,11 +370,11 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     const run = async (cmd: IdleCommand): Promise<void> => {
         if (cmd.type === "stand") {
             await ensure(cmd.clip);
-            if (!planner.action) show(standName());
+            if (!planner.action && !walking) show(standName());
             return;
         }
         if (cmd.type === "stop") {
-            show(standName());
+            if (!walking) show(standName());
             stopMusic();
             window.clearTimeout(giveBack);
             giveBack = window.setTimeout(() => report(null), GIVE_BACK_MS);
@@ -387,7 +429,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         }
         await Promise.all(next.clips.filter((c) => c.kind === "stand").map(ensure));
         preloadGestures();
-        if (!planner.action) show(standName());
+        if (!planner.action && !walking) show(standName());
     });
     api.idle.onDo((what) => {
         const clip = what === "gesture" || what === "big" ? what : (planner.all.find((c) => c.id === what) ?? BUILTIN_CLIPS.find((c) => c.id === what) ?? null);
@@ -395,6 +437,47 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         const cmd = planner.request(clip, Date.now());
         if (cmd) void run(cmd);
     });
+
+    // ---- walking on the desktop (renderer/walk.ts turns her; the main process moves the window) ----
+    let walking = false;
+    type WalkStep = { name: string; path: string; unitsPerSec: number; rate: number };
+    /** Each walk's motion as loaded (by its animation's name) */
+    const walkSteps = new Map<string, WalkStep>();
+    /** Her walking motion for this walk (missing: the usual one), kept in place, at its own pace (null: none, she steps the built-in way) */
+    const ensureWalk = async (style: WalkStyle = "default"): Promise<WalkStep | null> => {
+        const path = (style !== "default" ? state.walks?.[style] : undefined) ?? state.walk ?? null;
+        if (!path) return null;
+        const name = path === state.walk ? "walk" : `walk:${style}`;
+        const had = walkSteps.get(name);
+        if (had?.path === path && mixer.has(name)) return had;
+        const raw = await loadVmd(stage, name, path);
+        if (!raw) return null;
+        const clip: IdleClip = { id: name, name: "走路", kind: "walk", path, music: null, night: false, loop: true };
+        // a walk that walks off across the floor (most MMD walks): one steady stride of it, looped in place, at the
+        // pace it travels; a walk in place (Mixamo): all of it, at the pace its feet slide back. Measured before
+        // anything is kept in place
+        const cycle = rootWander(raw.movableBoneTracks) > WANDER_LIMIT * body ? walkCycle(raw.movableBoneTracks) : null;
+        const madeSpeed = cycle ? cycle.unitsPerSec : walkSpeed(raw);
+        let animation = prepare(raw, clip);
+        // her steps fitted to her legs (in heels her back foot would hang off the floor at the push-off); shorter
+        // steps walk slower, so the feet still don't slide
+        const stride = fitStride(animation.movableBoneTracks, legs, cycle);
+        if (stride) animation = withStride(animation, stride);
+        const pace = walkPace((madeSpeed ?? stride?.sweep ?? 0) * (stride?.scale ?? 1) || null);
+        if (mixer.has(name) && showing !== name) mixer.remove(name);
+        if (!mixer.has(name)) mixer.addAnimation(name, animation, true, cycle ?? undefined);
+        const step: WalkStep = { name, path, ...pace };
+        walkSteps.set(name, step);
+        console.info(
+            `[待机] 走路：${path}（${cycle ? `往前走的动作，取第 ${cycle.from}–${cycle.to} 帧原地循环，` : ""}每秒 ${step.unitsPerSec.toFixed(1)}，速度 ${step.rate.toFixed(2)} 倍${
+                stride
+                    ? `；按她的腿调步子：脚最远够到腿长的 ${stride.before.toFixed(3)} → ${stride.after.toFixed(3)}，步子 ${stride.scale.toFixed(2)} 倍${stride.drop > 0 ? `，臀部低 ${stride.drop.toFixed(2)}` : ""}${Object.values(stride.legs).some((l) => l.lifted > 0.01) ? `，脚踩进地面的地方抬回地面（最多 ${Math.max(...Object.values(stride.legs).map((l) => l.lifted)).toFixed(2)}）` : ""}`
+                    : ""
+            }）`
+        );
+        return step;
+    };
+    const isWalk = (name: string | null): boolean => name === "walk" || !!name?.startsWith("walk:");
 
     // ---- every frame ----
     let lastDecide = 0;
@@ -415,7 +498,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
                     // the main process reports every 5 s: never count more than that on top of its last report
                     userIdleSec: env.idleSec + Math.min(ENV_STALE_SEC, Math.max(0, (t - env.at) / 1000)),
                     quiet: env.quiet,
-                    busy: opts.busy()
+                    busy: opts.busy() || walking
                 })
             );
         }
@@ -445,7 +528,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         lookWeight(): number {
             const near = cursorNear(cursor, { width: window.innerWidth, height: window.innerHeight });
             const attention = opts.attention() || performance.now() < attentionUntil;
-            return lookWeight(state.settings.look, { near, attention, acting: !!planner.action });
+            return lookWeight(state.settings.look, { near, attention, acting: !!planner.action || walking });
         },
         bodyAction(a: Action): void {
             const clip = clipForAction(a, [...planner.all]);
@@ -471,16 +554,40 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             return !!planner.action;
         },
         get posed(): boolean {
-            if (planner.action) return true;
-            for (const [name, weight] of mixer.weights()) if (name.startsWith("act:") && weight > 0.01) return true;
+            if (planner.action || walking) return true;
+            for (const [name, weight] of mixer.weights()) if ((name.startsWith("act:") || isWalk(name)) && weight > 0.01) return true;
             return false;
         },
         pause(): void {
+            walking = false;
             if (planner.interrupt(Date.now())) runAll([{ type: "stop" }]);
             stopMusic();
             // hidden: back on her spot at once
             offset.setAll(0);
             mesh.position.setAll(0);
+        },
+        async startWalk(style: WalkStyle = "default"): Promise<{ unitsPerSec: number } | null> {
+            walking = true;
+            // a gesture or a dance stops: she sets off from standing
+            if (planner.interrupt(Date.now())) {
+                stopMusic();
+                show(standName());
+            }
+            const step = await ensureWalk(style).catch((err: unknown) => {
+                console.warn("[待机] 走路动作读不了，用程序自带的走法", err);
+                return null;
+            });
+            if (!walking || !step) return null;
+            show(step.name, { rate: step.rate });
+            return { unitsPerSec: step.unitsPerSec };
+        },
+        stopWalk(): void {
+            walking = false;
+            planner.interrupt(Date.now());
+            if (isWalk(showing)) show(standName());
+        },
+        get walking(): boolean {
+            return walking;
         },
         debug: {
             planner,

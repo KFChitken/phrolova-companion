@@ -11,6 +11,8 @@ import { type ChatFeature, setupChat } from "./chat";
 import { callHomeFor, callRoomOptions, type HomeFeature, setupHome } from "./home";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
+import { setupWalk, type WalkFeature } from "./walk";
+import type { WalkStyle } from "../shared/walk";
 import { type PhoneFeature, setupPhone } from "./phone";
 import { type PresetsFeature, setupPresets } from "./presets";
 import { fakeSpawner, Tailscale } from "./phone/tailscale";
@@ -104,6 +106,8 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     }
     const modelExtents: Record<string, ModelExtent> = {};
     for (const [path, extent] of Object.entries(raw.modelExtents ?? {})) if (isModelExtent(extent)) modelExtents[path] = extent;
+    const walkReach: Record<string, number> = {};
+    for (const [path, r] of Object.entries(raw.walkReach ?? {})) if (typeof r === "number" && Number.isFinite(r) && r > 0) walkReach[path] = r;
     const models: ModelEntry[] = [];
     for (const m of Array.isArray(raw.models) ? raw.models : []) {
         const entry = normalizeModelEntry(m);
@@ -116,6 +120,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
         armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) },
         modelSettings,
         modelExtents,
+        walkReach,
         chat: normalizeChatSettings(raw.chat)
     } as AppConfig;
     if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
@@ -127,6 +132,11 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     merged.home = normalizeHome(raw.home);
     merged.idle = normalizeIdle(raw.idle);
     merged.life = normalizeLife(raw.life);
+    const spot = raw.walkSpot as unknown;
+    merged.walkSpot =
+        spot && typeof spot === "object" && Number.isFinite((spot as { x: unknown }).x) && Number.isFinite((spot as { y: unknown }).y)
+            ? { x: Math.round((spot as { x: number }).x), y: Math.round((spot as { y: number }).y) }
+            : null;
     merged.phone = normalizePhone(raw.phone);
     merged.presets = normalizePresets(raw.presets);
     return merged;
@@ -373,6 +383,8 @@ function called(e: CalledEvent): void {
     const target = home?.isPresent() ? home.window() : pet;
     if (!target || target.isDestroyed()) return;
     target.webContents.send("voice:called", e);
+    // on the desktop she turns and comes a little closer
+    if (e.kind === "hearing" && target === pet) walker?.called();
 }
 
 function listen(): void {
@@ -605,12 +617,46 @@ let fitRetry: NodeJS.Timeout | null = null;
 
 function currentExtent(): ModelExtent | null {
     const path = config.currentModel;
-    const own = (path && config.modelExtents[path]) || null;
+    let own = (path && config.modelExtents[path]) || null;
+    if (!pet) return own;
+    const area = screen.getDisplayMatching(pet.getBounds()).workArea;
+    // while she walks or turns round, room for her skirt and hair swinging out as far as they did last time (when that
+    // is clearly more than standing); the same way as for a dance
+    const reach = path ? config.walkReach[path] : undefined;
+    if (walkRoom && own && reach && reach > own.radius * WALK_ROOM_FROM) own = withRoom(own, { ...own, radius: reach }, SIZE_PRESETS[config.size], area);
     // while she conducts or dances, room for her arms too (given back when she stops), but never so much that she
     // would have to be drawn smaller
     const dance = idle?.extent() ?? null;
-    if (!dance || !pet) return own;
-    return withRoom(own, dance, SIZE_PRESETS[config.size], screen.getDisplayMatching(pet.getBounds()).workArea);
+    if (!dance) return own;
+    return withRoom(own, dance, SIZE_PRESETS[config.size], area);
+}
+
+// ---------- room for her skirt while she walks or turns round (renderer/walk.ts asks) ----------
+
+let walkRoom = false;
+/** Room for a swing only past this share of how far she reaches standing (a short skirt needs none) */
+const WALK_ROOM_FROM = 1.08;
+/** A size change for the walking room keeps her middle where it is, even partly off the screen */
+let fitKeepsMiddle = false;
+/** Her window's width for her standing (no room for a walk or a dance): what walking measures by */
+function bodyWidth(): number {
+    if (!pet) return 0;
+    const path = config.currentModel;
+    const own = (path && config.modelExtents[path]) || null;
+    return fitPetWindow(own, SIZE_PRESETS[config.size], screen.getDisplayMatching(pet.getBounds()).workArea).width;
+}
+/** Her window as walking sees it (main/walk.ts WalkHost.bounds): as wide as for her standing, about her middle */
+function walkBounds(): Rect {
+    if (!pet || pet.isDestroyed()) return { x: 0, y: 0, width: 0, height: 0 };
+    const b = pet.getBounds();
+    const w = Math.min(b.width, bodyWidth());
+    return { x: b.x + (b.width - w) / 2, y: b.y, width: w, height: b.height };
+}
+/** Move her window so that walking's view of it is at (x, y) */
+function walkMove(x: number, y: number): void {
+    if (!pet || pet.isDestroyed()) return;
+    const b = pet.getBounds();
+    movePet(x - (b.width - Math.min(b.width, bodyWidth())) / 2, y);
 }
 
 /**
@@ -625,6 +671,9 @@ function applyFit(): void {
         fitRetry = setTimeout(applyFit, 400);
         return;
     }
+    // asked for once (room for her skirt coming or going), whether or not the size changes
+    const keepMiddle = fitKeepsMiddle || walkRoom;
+    fitKeepsMiddle = false;
     const b = pet.getBounds();
     const workArea = screen.getDisplayMatching(b).workArea;
     const fit = fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], workArea);
@@ -642,8 +691,9 @@ function applyFit(): void {
     // a window grown around wide wings near the edge of the screen moves in, so the screen does not cut them off;
     // room for a dance doesn't move her (an arm may go past the edge for a moment)
     let x = Math.round(footX - fit.width / 2);
-    if (fit.width <= workArea.width && !idle?.extent()) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
-    pet.setBounds({ x, y: Math.round(footY - fit.height * footRatioOf(petFrame)), width: fit.width, height: fit.height });
+    if (fit.width <= workArea.width && !idle?.extent() && !keepMiddle) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
+    // `|| 0`: never -0 (setBounds refuses it)
+    pet.setBounds({ x: x || 0, y: Math.round(footY - fit.height * footRatioOf(petFrame)) || 0, width: fit.width, height: fit.height });
 }
 
 /** The pet measured the model she wears (posed, with what is hidden left out) */
@@ -697,8 +747,9 @@ let fall: {
     /** She has really left the ground, and the pet has been told (she lifts her arms and draws her feet up) */
     aloft: boolean;
 } | null = null;
-/** Why she falls: let go after being carried or clicked, the window she stood on went away, or settling down */
-type FallCause = "drop" | "gone" | "settle";
+/** Why she falls: let go after being carried or clicked, the window she stood on went away, settling down, or she hopped
+ *  down off a window to walk further */
+type FallCause = "drop" | "gone" | "settle" | "hop";
 let glide: { x: number; y: number; tx: number; ty: number; timer: NodeJS.Timeout } | null = null;
 /** Reported by the pet: feet position as a fraction of the window height, and scene units per screen pixel */
 let metrics = { footRatio: 0.972, worldPerPx: 0.038 };
@@ -719,9 +770,12 @@ let recentFalls: number[] = [];
 
 /** Move the pet window and tell it where it is now (it replays the movement in the scene for the physics) */
 function movePet(x: number, y: number): void {
-    if (!pet) return;
-    pet.setPosition(Math.round(x), Math.round(y));
-    pet.webContents.send("pet:pos", { x: Math.round(x), y: Math.round(y) });
+    if (!pet || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    // `|| 0`: just left of 0 rounds to -0, which setPosition refuses (an uncaught error in the main process)
+    const ix = Math.round(x) || 0;
+    const iy = Math.round(y) || 0;
+    pet.setPosition(ix, iy);
+    pet.webContents.send("pet:pos", { x: ix, y: iy });
 }
 /** Same gravity as the physics in the scene (98 units/s²), converted to screen pixels */
 const gravityPx = (): number => 98 / Math.max(0.005, metrics.worldPerPx);
@@ -729,7 +783,7 @@ const footOffset = (): number => (pet ? pet.getBounds().height * metrics.footRat
 
 function displayUnderPet(): Electron.Display {
     const b = pet!.getBounds();
-    return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) });
+    return screen.getDisplayNearestPoint({ x: Math.round(b.x + b.width / 2) || 0, y: Math.round(b.y + b.height / 2) || 0 });
 }
 
 /**
@@ -751,6 +805,8 @@ function updateWatcher(): void {
 }
 
 function stopFall(): void {
+    // carried, falling, hidden, put back in the corner: a walk on the desktop stops too
+    if (walker?.walking) walker.stop("被拎起来、掉下去、藏起来或回到角落");
     if (fall) clearInterval(fall.timer);
     fall = null;
     if (glide) clearInterval(glide.timer);
@@ -762,7 +818,13 @@ function stopFall(): void {
 let walk: NodeJS.Timeout | null = null;
 /** Bedtime: she comes over to the middle of the screen she stands on (only along the bottom of the screen) */
 function comeOver(): void {
-    if (!pet || hidden || dragging || fall || walk || perch?.kind !== "ground") return;
+    if (!pet || hidden || dragging || fall || walk) return;
+    // she walks over (turned sideways, stepping) when she may walk about; otherwise the old slide along the bottom
+    if (walker && config.life.walk.enabled) {
+        void walker.toMiddle();
+        return;
+    }
+    if (perch?.kind !== "ground") return;
     const b = pet.getBounds();
     const area = displayUnderPet().workArea;
     const from = b.x;
@@ -868,6 +930,9 @@ function stepFall(): void {
         movePet(nx, landing.footY - fo);
         pet.webContents.send("pet:land", speed, { on: landing.perch.kind === "window" ? "window" : "ground", cause });
         updateWatcher();
+        // where you put her down is her own spot (she walks back to it); a hop off a window goes on walking
+        if (cause === "drop" || !config.walkSpot) walker?.noteSpot();
+        walker?.landed(landing.perch.kind === "window" ? "window" : "ground");
         return;
     }
     fall.x = nx;
@@ -918,6 +983,11 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
     }
     perch = update.perch;
     if (update.dx || update.dy) {
+        // walking along it: the walk carries the window's move along
+        if (walker?.walking) {
+            walker.shift(update.dx, update.dy);
+            return;
+        }
         const base = glide ? { x: glide.tx, y: glide.ty } : { x: b.x, y: b.y };
         glideTo(base.x + update.dx, base.y + update.dy);
     }
@@ -941,7 +1011,10 @@ function finishDrag(moved: boolean, how: string): void {
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
         startFall(v.vx, v.vy, moved ? "drop" : "settle");
-    } else updateWatcher();
+    } else {
+        updateWatcher();
+        if (moved) walker?.noteSpot();
+    }
 }
 
 /**
@@ -991,6 +1064,7 @@ function resetPosition(): void {
     const { x, y } = defaultPetPosition(b, screen.getPrimaryDisplay().workArea);
     movePet(x, y);
     perch = null;
+    walker?.noteSpot();
     if (hidden) showPet();
     else void settle();
 }
@@ -1075,16 +1149,18 @@ function bringPetBack(): void {
 /** When she was hidden (for how long she was away, when she comes back) */
 let hiddenAt = 0;
 
-function hidePet(quiet = false): void {
+/** `how.away`: she walked off the screen herself (no goodbye either, but she is not at home) */
+function hidePet(quiet = false, how: { away?: boolean } = {}): void {
+    const away = !!how.away;
     if (!pet || hidden) return;
     hidden = true;
     hiddenAt = Date.now();
     stopFall();
     updateWatcher();
     pet.setIgnoreMouseEvents(true, { forward: true });
-    pet.webContents.send("pet:hide", { quiet });
+    pet.webContents.send("pet:hide", { quiet: quiet || away, away });
     // the pet says goodbye and fades out, then answers "pet:hidden-ready"; put it away anyway if it does not
-    hideTimer = setTimeout(tuckPetAway, quiet ? 1000 : 2500);
+    hideTimer = setTimeout(tuckPetAway, quiet || away ? 1000 : 2500);
 }
 
 function showPet(): void {
@@ -1107,6 +1183,8 @@ function showPet(): void {
     pet.webContents.send("pet:show", { awayMs: hiddenAt ? Date.now() - hiddenAt : 0 });
     // the window she stood on may have moved or closed meanwhile
     void settle();
+    // she had walked off the screen: back to her spot
+    walker?.shown();
 }
 
 function togglePet(): void {
@@ -1730,7 +1808,7 @@ function turnTo(degrees: number): void {
 /** The right-click menu; the menu bar icon gets the same items with show / hide on top */
 function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
     const hideItem: Electron.MenuItemConstructorOptions = {
-        label: forTray && (hidden || !pet) ? "显示弗洛洛" : "藏起来",
+        label: forTray && (hidden || !pet) ? (walker?.away ? "她走开了 · 叫她回来" : "显示弗洛洛") : "藏起来",
         accelerator: registeredShortcut ?? undefined,
         registerAccelerator: false,
         click: () => togglePet()
@@ -1757,6 +1835,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         },
         ...(forTray ? [] : [hideItem]),
         { label: "回到屏幕右下角", enabled: !!pet, click: () => resetPosition() },
+        ...(walker && config.currentModel ? walker.menuItems(forTray) : []),
         {
             label: "松手后落下",
             type: "checkbox",
@@ -1903,6 +1982,25 @@ function registerIpc(): void {
 
     // Falling, turning, hiding
     ipcMain.on("pet:extent", (_e, extent: unknown) => noteExtent(extent));
+    // room for her skirt while she walks or turns round, and how far it swung (renderer/walk.ts)
+    ipcMain.on("walk:room", (_e, on: unknown) => {
+        if ((on === true) === walkRoom) return;
+        walkRoom = on === true;
+        fitKeepsMiddle = true;
+        applyFit();
+    });
+    ipcMain.on("walk:reach", (_e, r: unknown) => {
+        const path = config.currentModel;
+        if (!path || typeof r !== "number" || !Number.isFinite(r) || r <= 0) return;
+        if (r <= (config.walkReach[path] ?? 0) * 1.02) return;
+        config.walkReach[path] = Math.round(r * 1000) / 1000;
+        console.log(`[走动] 走路和转身时裙摆最远甩到 ${r.toFixed(2)}（站着 ${config.modelExtents[path]?.radius.toFixed(2) ?? "?"}）`);
+        saveConfigSoon();
+        if (walkRoom) {
+            fitKeepsMiddle = true;
+            applyFit();
+        }
+    });
     ipcMain.handle("pet:get-frame", () => petFrame);
     ipcMain.on("pet:metrics", (_e, m: { footRatio: number; worldPerPx: number }) => {
         if (!(m.footRatio > 0.5 && m.footRatio <= 1 && m.worldPerPx > 0)) return;
@@ -1973,6 +2071,7 @@ function registerIpc(): void {
 let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
 let idle: IdleFeature | null = null;
+let walker: WalkFeature | null = null;
 let phone: PhoneFeature | null = null;
 let presets: PresetsFeature | null = null;
 let workshop: Workshop | null = null;
@@ -2021,10 +2120,21 @@ app.whenReady().then(() => {
         },
         preload: join(here, "../preload/index.cjs"),
         loadPage,
-        touches: () => presets?.contextLines() ?? [],
+        touches: () => [...(presets?.contextLines() ?? []), ...(walker?.contextLines() ?? [])],
+        aboutToSpeak: (reason) => walker?.aboutToSpeak(reason === "bedtime"),
         touchSummary: (upTo) => presets?.summarySince(upTo) ?? "",
-        presetSay: (what) => presets?.say(what) ?? null,
-        presetBack: (awayMs) => presets?.back(awayMs) ?? null
+        presetSay: (what) => {
+            const said = presets?.say(what) ?? null;
+            // her own words, unasked (sitting too long, bedtime): she comes over to say them, as when she speaks first
+            if (said !== null && (what.kind === "sit" || what.kind === "bedtime")) walker?.aboutToSpeak(what.kind === "bedtime");
+            return said;
+        },
+        presetBack: (awayMs) => {
+            // you are back: she comes over to greet you
+            const said = presets?.back(awayMs) ?? null;
+            if (said !== null) walker?.aboutToSpeak(false);
+            return said;
+        }
     });
     presets = setupPresets({
         getConfig: () => config,
@@ -2119,6 +2229,62 @@ app.whenReady().then(() => {
             return { x: b.x + b.width / 2, y: b.y + b.height * metrics.footRatio, workArea: screen.getDisplayMatching(b).workArea };
         }
     });
+    walker = setupWalk({
+        getConfig: () => config,
+        saveConfig,
+        setWalk: (patch) => {
+            config.life = normalizeLife({ ...config.life, walk: { ...config.life.walk, ...patch } });
+            saveConfig();
+            chat?.life.settingsChanged();
+        },
+        getPet: () => pet,
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && (!!perch || !config.dropToSurface),
+        surface: () => {
+            if (!pet || pet.isDestroyed()) return null;
+            const d = displayUnderPet();
+            const screenOf = { screen: d.workArea, display: d.bounds };
+            if (perch?.kind === "window") return { kind: "window", span: { x: perch.bounds.x, width: perch.bounds.width }, ...screenOf };
+            // on the ground, or (松手后落下 off) at whatever height you left her
+            if (perch?.kind === "ground" || !config.dropToSurface) return { kind: "ground", span: { x: d.workArea.x, width: d.workArea.width }, ...screenOf };
+            return null;
+        },
+        bounds: walkBounds,
+        move: walkMove,
+        cursor: () => cursorPoint(),
+        quiet: () => !!chat && (chat.life.focusing() || chat.life.meeting() || chat.life.watchingTogether()),
+        fullScreenInFront: async () => {
+            // one fresh look at the window list (macOS): the front window covering its whole screen
+            watcher.start(400);
+            await watcher.fresh(800);
+            const front = (watcher.latest ?? [])[0];
+            updateWatcher();
+            if (!front) return false;
+            const d = screen.getDisplayMatching(front).bounds;
+            return front.x <= d.x + 1 && front.y <= d.y + 1 && front.width >= d.width - 2 && front.height >= d.height - 2;
+        },
+        hop: (dir, clear) => {
+            // a small hop up and to the side: fast enough sideways that she is past the window's edge when her feet
+            // are back at its height (the sideways speed fades a little in the air, hence the extra)
+            const up = 300;
+            const airborne = (2 * up) / gravityPx();
+            startFall(dir * Math.max(200, (clear / airborne) * 1.2), -up, "hop");
+        },
+        mood: () => chat?.life.mood() ?? null,
+        chatBusy: () => chat?.talking() ?? false,
+        lastChatAt: () => chat?.lastHeardAt() ?? 0,
+        hideAway: () => {
+            hidePet(false, { away: true });
+            // quit meanwhile, she starts at her own spot next time, not half off the screen
+            setTimeout(() => {
+                if (hidden && walker?.away && config.walkSpot) {
+                    config.windowPos = { ...config.walkSpot };
+                    saveConfig();
+                }
+            }, 1000);
+        },
+        show: showPet,
+        logEvent: (text) => chat?.logEvent(text)
+    });
     createPetWindow();
     createTray();
     registerShortcut();
@@ -2179,6 +2345,46 @@ function exposeForTests(): void {
         },
         workshopDir: () => workshop?.libraryDir(),
         startFall,
+        walk: {
+            to: (x: number, style?: WalkStyle) => walker?.walkTo(x, "test", { asked: true, style }),
+            state: () => walker?.test.state() ?? null,
+            stroll: (far: boolean) => walker?.test.stroll(far),
+            aside: () => walker?.test.aside(),
+            setEnv: (env: { idleSec?: number; quiet?: boolean; hour?: number; fullScreen?: boolean } | null) => walker?.test.setEnv(env),
+            set: (patch: Partial<AppConfig["life"]["walk"]>) => {
+                config.life = normalizeLife({ ...config.life, walk: { ...config.life.walk, ...patch } });
+                saveConfig();
+                chat?.life.settingsChanged();
+            },
+            menu: (forTray: boolean) =>
+                (walker?.menuItems(forTray)[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined)
+                    ?.filter((i) => i.type !== "separator")
+                    .map((i) => ({ label: i.label, enabled: i.enabled !== false })) ?? [],
+            /** Click one of the 「走动」 menu's commands (not the switches) */
+            menuClick: (forTray: boolean, label: string) => {
+                const item = (walker?.menuItems(forTray)[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined)?.find((i) => i.label === label);
+                if (!item?.click || item.enabled === false) return false;
+                (item.click as () => void)();
+                return true;
+            },
+            strollSoon: () => walker?.test.strollSoon(),
+            unattendedFor: (min: number) => walker?.test.unattendedFor(min),
+            visit: () => walker?.test.visit() ?? null,
+            expire: () => walker?.test.expire(),
+            clearVisit: () => walker?.test.clearVisit(),
+            mood: () => walker?.test.mood() ?? null,
+            peekTell: () => walker?.test.peekTell() ?? [],
+            /** She heard her name (as the wake word does, without the listening that follows) */
+            called: () => walker?.called(),
+            aboutToSpeak: (bedtime: boolean) => walker?.aboutToSpeak(bedtime),
+            away: () => walker?.away ?? false,
+            hidden: () => hidden,
+            hide: () => hidePet(),
+            show: () => showPet(),
+            tray: () => menuTemplate(true).map((i) => i.label ?? null),
+            comeOver,
+            perch: () => perch?.kind ?? null
+        },
         chat: {
             script: (replies: string[]) => chat?.test.script(replies),
             requests: () => chat?.test.requests() ?? [],
@@ -2287,6 +2493,7 @@ function releaseEverything(): void {
     released = true;
     home?.dispose();
     idle?.dispose();
+    walker?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     ears?.dispose();

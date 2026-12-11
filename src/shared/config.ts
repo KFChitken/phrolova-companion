@@ -58,6 +58,8 @@ export interface AppConfig {
     bodyContact: boolean;
     size: SizePreset;
     windowPos: { x: number; y: number } | null;
+    /** Her own spot on the desktop (the window's top-left): where you last put her down; she walks back to it */
+    walkSpot: { x: number; y: number } | null;
     /** 没有待机动作时的手臂姿势（有 VMD 待机动作时由动作决定，这里不起作用） */
     armPose: ArmPose;
     /** 渲染风格：mmd = 模型原本的 MMD 着色；snowbreak = 尘白禁区游戏风 */
@@ -66,6 +68,11 @@ export interface AppConfig {
     modelSettings: Record<string, ModelSettings>;
     /** How far each model reaches, as last measured (not a setting: the pet window is sized to it, see shared/fit.ts) */
     modelExtents: Record<string, ModelExtent>;
+    /**
+     * How far each model's skirt and hair swung out from the axis she turns around while she walked or turned round
+     * (scene units, the most so far): her window grows that wide about her middle meanwhile (not a setting)
+     */
+    walkReach: Record<string, number>;
     /** Which way she faces, in degrees: 0 = facing the screen, positive = her face turns toward the right of the screen */
     rotation: number;
     /** After being dropped she falls onto the window below her, or onto the bottom of the screen */
@@ -138,9 +145,10 @@ export function removeModel(config: AppConfig, path: string): AppConfig {
     const models = config.models.filter((m) => m.path !== path);
     const { [path]: _removed, ...modelSettings } = config.modelSettings;
     const { [path]: _extent, ...modelExtents } = config.modelExtents ?? {};
+    const { [path]: _reach, ...walkReach } = config.walkReach ?? {};
     let currentModel = config.currentModel;
     if (currentModel === path) currentModel = (models[index] ?? models[index - 1])?.path ?? null;
-    return { ...config, models, modelSettings, modelExtents, currentModel };
+    return { ...config, models, modelSettings, modelExtents, walkReach, currentModel };
 }
 
 export type RenderStyle = "mmd" | "snowbreak";
@@ -185,10 +193,12 @@ export const DEFAULT_CONFIG: AppConfig = {
     bodyContact: true,
     size: "M",
     windowPos: null,
+    walkSpot: null,
     armPose: { ...ARM_PRESETS[0]!.pose },
     renderStyle: "mmd",
     modelSettings: {},
     modelExtents: {},
+    walkReach: {},
     rotation: 0,
     dropToSurface: true,
     hideShortcut: "Control+Alt+P",

@@ -20,10 +20,12 @@ the app generated when it started this process.
     POST /wake/feed?session=S&sensitivity=normal  raw 16 kHz 16-bit PCM (at most 2 s) -> {"state", "error", "hits"}
                       (「常开耳朵」: listens for her name only; the model loads the first time; nothing is kept)
     POST /wake/reset?session=S  forget that listener's stream (204)
-    POST /presets/make    {"stem", "text", "emotion"?, "attempts"?, "check"?} -> {"seconds", "attempts", "heard",
-                          "score", "ok", "checked"}: says a pre-made line, listens to it (when the recogniser is
-                          ready and "check" is on), tries again if it came out wrong, and writes the best take to
-                          <voice dir>/presets/<stem>.flac (lossless, 32 kHz mono). Closing the connection stops it.
+    POST /presets/make    {"stem", "text", "emotion"?, "attempts"?, "check"?, "language"?} -> {"seconds", "attempts",
+                          "heard", "score", "ok", "checked"}: says a pre-made line, listens to it (when the recogniser
+                          is ready and "check" is on), tries again if it came out wrong, and writes the best take to
+                          <voice dir>/presets/<stem>.flac (presets-en/ for the English voice; lossless, 32 kHz mono).
+                          "language": the line's; 409 when this service speaks the other one. Closing the
+                          connection stops it.
 
 Closing the connection cancels synthesis; the app does that to interrupt her.
 """
@@ -79,6 +81,7 @@ class MakeRequest(BaseModel):
     emotion: str | None = Field(default=None, max_length=16)
     attempts: int = Field(default=3, ge=1, le=6)
     check: bool = True
+    language: str | None = Field(default=None, pattern=r"^(zh|en)$")
 
 
 # A take passes when the recogniser hears at least this much of the line
@@ -358,6 +361,9 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
             raise HTTPException(status_code=501, detail="no folder for pre-made lines")
         if engine.state != "ready":
             raise HTTPException(status_code=503, detail=f"voice is {engine.state}")
+        speaks = engine.info().get("language", "zh")
+        if req.language is not None and req.language != speaks:
+            raise HTTPException(status_code=409, detail=f"this voice speaks {speaks}, not {req.language}")
         try:
             import numpy as np
             import soundfile as sf
