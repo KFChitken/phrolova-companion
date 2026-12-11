@@ -971,6 +971,15 @@ export function blurAt(cam: StudyCamera, depth: number): number {
 /** Her things are not drawn lying where the picture is blurred more than this (a share of its width): sharp, they would stand out */
 export const THING_BLUR = 0.004;
 
+/**
+ * Whether one of her things (by its name in the room's props) lying `depth` metres in front of a camera is left out
+ * of the picture: where the picture is too blurred for it, and only in a room that measured the light where it rests
+ * (that room seats it in its picture). Every other room draws her things wherever they lie, as it always has.
+ */
+export function thingLeftOut(scene: Pick<StudyScene, "propLight">, node: string, cam: StudyCamera, depth: number): boolean {
+    return scene.propLight.some((e) => e.name === node) && blurAt(cam, depth) > THING_BLUR;
+}
+
 // ---------- her light, matched to the room's ----------
 
 /** How her colours are graded towards the room's picture: saturation (1 = her own), how far her darkest darks go towards the room's, overall gain */

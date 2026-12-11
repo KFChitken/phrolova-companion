@@ -12,6 +12,7 @@ import {
     shownToLight,
     THING_BLUR,
     THING_NEAR,
+    thingLeftOut,
     thingLight,
     thingShade,
     type StudyPropLight,
@@ -980,6 +981,25 @@ test("a camera's focus comes with its f-stop; the picture is blurred away from w
     assert.ok(blurAt(a!, 8) > blurAt(a!, 4.7));
     // a camera without depth of field blurs nothing
     assert.equal(blurAt(b!, 4.7), 0);
+});
+
+test("her things lying out of focus are left out of the picture only in a room that measured the light where they rest", () => {
+    const view = (minimal()["views"] as Record<string, unknown>[])[0]!;
+    const views = [{ ...view, camera: { ...(view["camera"] as Record<string, unknown>), lens: 38, focus: 1.6, fstop: 2 } }];
+    const side = [0.1, 0.1, 0.1];
+    const cup = { name: "杯子", at: [0.4, -0.2, 0.8], lights: { night: { key: null, all: [side, side, side, side, side, side] } } };
+    const plain = parseStudy(minimal({ views }));
+    const seated = parseStudy(minimal({ views, propLight: [cup] }));
+    assert.ok("scene" in plain && "scene" in seated);
+    const cam = seated.scene.views[0]!.camera;
+    assert.ok(blurAt(cam, 4.7) > THING_BLUR && blurAt(cam, 1.8) < THING_BLUR);
+    // a room that measured nothing (every room before this one could) draws them wherever they lie, as it always has
+    assert.equal(thingLeftOut(plain.scene, "杯子", plain.scene.views[0]!.camera, 4.7), false);
+    // the room that measured the light where her cup rests: no cup where its picture is blurred, the cup where it is sharp
+    assert.equal(thingLeftOut(seated.scene, "杯子", cam, 4.7), true);
+    assert.equal(thingLeftOut(seated.scene, "杯子", cam, 1.8), false);
+    // (in whatever lighting: it is the room's picture that is blurred there), and only what it measured
+    assert.equal(thingLeftOut(seated.scene, "书", cam, 4.7), false);
 });
 
 test("the light where her things rest: only what was measured in full, for lightings and lamps the room has", () => {

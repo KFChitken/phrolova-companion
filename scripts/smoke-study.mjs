@@ -129,6 +129,10 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
 
     const props = await page.evaluate(() => [...window.__study.props.props.values()].map((p) => `${p.name}${p.made ? "(made)" : ""}`).sort());
     check(props.join(",") === "book,cup,pen(made)", `her cup and book are found, and she gets a pen (${props.join(", ")})`);
+    // this room's camera is focused close to its lens: the desk is out of focus in such a picture. Only a room that
+    // measured the light where her things lie leaves them out there (a roof terrace); this one draws them as it always has
+    const lying = await page.evaluate(() => ["cup", "book"].map((n) => window.__study.props.props.get(n).meshes.every((m) => m.isVisible)));
+    check(lying.every(Boolean), `her cup and book are drawn on the desk though this camera's picture is out of focus there (${lying})`);
 
     // tea: the cup in her hand a few seconds in, back on the desk at the end
     await page.evaluate(() => window.__study.start("tea", 15));

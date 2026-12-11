@@ -480,6 +480,8 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
     const lit = new Map<PropName, ThingState>();
     const litMaterials = new Map<Material, ThingState>();
     const blurred = new Set<PropName>();
+    /** The things taken out of the picture here (lying where it is out of focus): nothing else's drawing is touched */
+    const leftOut = new Set<PropName>();
     let flame: ((lamp: string) => number) | null = null;
     const luma = (r: number, g: number, b: number): number => 0.2126 * r + 0.7152 * g + 0.0722 * b;
     /** Each frame: every thing's light goes toward its lighting's, and from the room's to her lamps' as she takes it up */
@@ -500,8 +502,11 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
             st.shine = Math.min(1, (up / (1 + up)) / 0.5);
         }
         for (const [name, p] of props) {
-            const show = !(blurred.has(name) && held[name] <= 0);
-            for (const m of p.meshes) if (m.isVisible !== show) m.isVisible = show;
+            const out = blurred.has(name) && held[name] <= 0;
+            if (out === leftOut.has(name)) continue;
+            if (out) leftOut.add(name);
+            else leftOut.delete(name);
+            for (const m of p.meshes) m.isVisible = !out;
         }
     };
 

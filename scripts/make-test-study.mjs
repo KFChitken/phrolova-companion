@@ -230,7 +230,9 @@ export function makeTestStudy(dir) {
             {
                 id: "书桌旁",
                 name: "书桌旁",
-                camera: { matrix: lookAt([1.2, -2.0, 1.25], [0.2, 0, 0.85]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+                // (focused on something close to the lens, wide open: the desk is well out of focus. This room measured
+                // no light where her things lie, so they are drawn there all the same)
+                camera: { matrix: lookAt([1.2, -2.0, 1.25], [0.2, 0, 0.85]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO", focus: 0.6, fstop: 1.4 },
                 width: 320,
                 height: 180,
                 plates: [
@@ -361,7 +363,7 @@ export const TEST_DECK = {
  * pictures added to it), the sea marked and a picture of what is where in the view, and a lantern with the
  * picture of what it lights. Its stand-ins take her shadow on the face the camera sees only (a pot on the table is a
  * box in a box), the light where her cup rests was measured by day, and the balustrade's camera is focused on her
- * (the table behind is out of focus there). Returns the .study.json path.
+ * (the table behind is out of focus there), the one by the table on the table. Returns the .study.json path.
  */
 export function makeTestDeck(dir) {
     const study = JSON.parse(readFileSync(makeTestStudy(dir), "utf8"));
@@ -405,6 +407,8 @@ export function makeTestDeck(dir) {
         { id: "白天", name: "白天", hours: [5, 19], ambient: [0.3, 0.3, 0.32], sounds: {}, phase: "day" }
     ];
     study.views[0].plates.push({ variant: "白天", file: "plates/书桌旁-白天.png" });
+    // (the camera by the table is focused on the table here: her cup is sharp in its picture)
+    study.views[0].camera.focus = 1.96;
     study.views.push({
         id: "栏杆边",
         name: "栏杆边",

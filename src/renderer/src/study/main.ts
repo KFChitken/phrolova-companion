@@ -21,7 +21,6 @@ import {
     activitySeconds,
     anchorOf,
     anchorPose,
-    blurAt,
     BELL_MIX,
     bellOf,
     CLOCK_BELL,
@@ -60,7 +59,7 @@ import {
     variantFor,
     viewFor,
     herExposure,
-    THING_BLUR,
+    thingLeftOut,
     thingLight,
     herLevel,
     lookTuning,
@@ -1898,7 +1897,7 @@ async function boot(): Promise<void> {
     const capsuleData = new Float32Array(MAX_CAPSULES * 8);
     // (behind the shower's glass: none)
     stage.scene.onBeforeRenderObservable.add(() => proxies.setCapsules(capsuleData, spot === "shower" ? 0 : capsules.update(capsuleData)));
-    // her things lying on the desk in the room's light keep its lamp's light off the desk too; where the room's picture
+    // her things lying on the desk in the room's light keep its lamp's light off the desk too; where that room's picture
     // is out of focus they are not drawn at all (sharp, they would stand out of it)
     const thingData = new Float32Array(MAX_THINGS * 8);
     const slabData = new Float32Array(MAX_SLABS * 8);
@@ -1906,7 +1905,7 @@ async function boot(): Promise<void> {
     const ahead = new Vector3();
     stage.scene.onBeforeRenderObservable.add(() => {
         camera.getDirectionToRef(Axis.Z, ahead);
-        for (const p of props.props.values()) props.setBlurred(p.name, blurAt(view.camera, Vector3.Dot(p.pivot.subtract(camera.position), ahead) / U) > THING_BLUR);
+        for (const p of props.props.values()) props.setBlurred(p.name, thingLeftOut(scene, p.node, view.camera, Vector3.Dot(p.pivot.subtract(camera.position), ahead) / U));
         const t = props.shadows(thingData, slabData);
         proxies.setThings(thingData, t.capsules, slabData, t.slabs, t.lamp ? { at: new Vector3(...t.lamp.at), sun: t.lamp.sun, size: lampSize(t.lamp.name) } : null, thingShare);
     });
