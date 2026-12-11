@@ -479,9 +479,11 @@ let forcedClickThrough = false;
 /** Tests: a screen point used instead of the real cursor position */
 let fakeCursor: { x: number; y: number } | null = null;
 const cursorPoint = (): Electron.Point => fakeCursor ?? screen.getCursorScreenPoint();
-let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
-/** Where she was before you carried her to one of her doors: her window goes back there once she is out of sight */
+let dragOrigin: { cursor: Electron.Point; win: number[]; size: number[] } | null = null;
+/** Where her feet were before you carried her to one of her doors: her window goes back there once she is out of sight */
 let returnSpot: Point | null = null;
+/** When checkStuckDrag last looked (it runs every 33 ms while the main process keeps up) */
+let lastStuckCheck = 0;
 
 function createPetWindow(): void {
     // quitting: a new window now would keep the app from ever quitting (see quitting.ts)
@@ -1012,7 +1014,9 @@ function finishDrag(moved: boolean, how: string): void {
     dragging = false;
     // let go over one of the doors to her rooms: she goes in there instead of dropping
     const went = doors?.letGo(moved ? cursorPoint() : null) ?? null;
-    if (went) return goInThroughDoor(went.room.path, went.room.name, went.inside, origin ? { x: origin.win[0]!, y: origin.win[1]! } : null, how);
+    // where her feet were: picked up in mid-step her window was wider than it will be when she comes out
+    const feet = origin ? { x: origin.win[0]! + origin.size[0]! / 2, y: origin.win[1]! + origin.size[1]! * metrics.footRatio } : null;
+    if (went) return goInThroughDoor(went.room.path, went.room.name, went.inside, feet, how);
     logDrop(`let go (${how}), ${moved ? "carried" : "only clicked"}${config.dropToSurface ? "" : "; 松手后落下 is off, so she stays there"}`);
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
@@ -1049,7 +1053,12 @@ function goInThroughDoor(room: string, name: string, inside: Point, from: Point 
  * While the button really is held, every move of the mouse reaches the page and moves her along with it.
  */
 function checkStuckDrag(cursor: Electron.Point, bounds: Electron.Rectangle): void {
-    if (!dragging || !dragOrigin || Date.now() - lastDragMoveAt < 300) return;
+    const now = Date.now();
+    // the main process was busy (a window opening, say): the page's moves may still be waiting in line, look again
+    const busy = now - lastStuckCheck > 150;
+    lastStuckCheck = now;
+    // while the doors' window opens her page can be slow to report the mouse (a new page starting up): wait longer
+    if (busy || !dragging || !dragOrigin || now - lastDragMoveAt < (doors?.opening() ? 1500 : 300)) return;
     const ex = dragOrigin.win[0]! + cursor.x - dragOrigin.cursor.x;
     const ey = dragOrigin.win[1]! + cursor.y - dragOrigin.cursor.y;
     if (Math.hypot(ex - bounds.x, ey - bounds.y) < 24) return;
@@ -1154,7 +1163,8 @@ function tuckPetAway(): void {
     tuckedAway = true;
     // carried to a door at the top of the screen: back where you picked her up, for when she comes out again
     if (returnSpot) {
-        movePet(returnSpot.x, returnSpot.y);
+        const b = pet.getBounds();
+        movePet(Math.round(returnSpot.x - b.width / 2), Math.round(returnSpot.y - footOffset()));
         perch = null;
         returnSpot = null;
     }
@@ -1993,7 +2003,7 @@ function registerIpc(): void {
         buttonUpSnapshots = 0;
         perch = null;
         dragSamples = [];
-        dragOrigin = { cursor: cursorPoint(), win: pet.getPosition() };
+        dragOrigin = { cursor: cursorPoint(), win: pet.getPosition(), size: pet.getSize() };
         logDrop(`picked up (window ${dragOrigin.win.join(",")}, cursor ${dragOrigin.cursor.x},${dragOrigin.cursor.y})`);
         doors?.pickedUp(dragOrigin.cursor);
         updateWatcher();
@@ -2006,6 +2016,8 @@ function registerIpc(): void {
         const y = dragOrigin.win[1]! + p.y - dragOrigin.cursor.y;
         movePet(x, y);
         doors?.carried(p);
+        // opening the doors' window can keep the main process busy for a moment: that is not the page going quiet
+        lastDragMoveAt = Date.now();
         const now = Date.now();
         dragSamples.push({ t: now, x, y });
         while (dragSamples.length > 2 && now - dragSamples[0]!.t > 150) dragSamples.shift();

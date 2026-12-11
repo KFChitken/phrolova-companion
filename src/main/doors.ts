@@ -29,6 +29,11 @@ export interface DoorsFeature {
      * go away), or null (the doors fade away and she drops as always). `inside`: where she goes in, on the screen.
      */
     letGo: (cursor: Point | null) => { room: DoorRoom; inside: Point } | null;
+    /**
+     * The doors' window is being made and loaded (and a moment after): its new page takes the computer's attention
+     * for a while, so her own page may report the mouse late
+     */
+    opening: () => boolean;
     /** Tests: where the doors are now (null: not shown) */
     state: () => { strip: DoorStrip; hover: number; glow: number; visible: boolean } | null;
     dispose: () => void;
@@ -42,6 +47,8 @@ export function setupDoors(host: DoorsHost): DoorsFeature {
     let workArea: Rect | null = null;
     let view: DoorsView | null = null;
     let closeTimer: NodeJS.Timeout | null = null;
+    /** Until when the doors' window counts as opening (see `opening`) */
+    let settleUntil = 0;
 
     function send(): void {
         if (win && !win.isDestroyed() && loaded && view) win.webContents.send("doors:view", view);
@@ -55,6 +62,7 @@ export function setupDoors(host: DoorsHost): DoorsFeature {
         strip = null;
         view = null;
         loaded = false;
+        settleUntil = 0;
         if (w && !w.isDestroyed()) w.destroy();
     }
 
@@ -62,6 +70,8 @@ export function setupDoors(host: DoorsHost): DoorsFeature {
         const rooms = host.rooms();
         if (!rooms.length) return;
         destroy();
+        const t0 = Date.now();
+        settleUntil = Number.POSITIVE_INFINITY;
         workArea = screen.getDisplayNearestPoint(cursor).workArea;
         strip = doorStrip(rooms, workArea);
         view = { doors: strip.doors.map((d) => ({ name: d.name, last: d.last, local: d.local, picture: d.picture })), hover: -1, glow: doorsGlow(strip.bounds, workArea, cursor), phase: "shown" };
@@ -96,6 +106,7 @@ export function setupDoors(host: DoorsHost): DoorsFeature {
         w.webContents.on("did-finish-load", () => {
             if (win !== w) return;
             loaded = true;
+            settleUntil = Date.now() + 800;
             send();
             if (w.isDestroyed()) return;
             w.showInactive();
@@ -105,6 +116,7 @@ export function setupDoors(host: DoorsHost): DoorsFeature {
         });
         if (process.env["PHROLOVA_DEBUG"]) w.webContents.on("console-message", (e) => console.log(`[doors:${e.level}] ${e.message}`));
         host.loadPage(w, "doors.html", "");
+        console.log(`[doors] ${strip.doors.length} doors at the top of the screen (window made in ${Date.now() - t0} ms)`);
     }
 
     function update(cursor: Point): void {
@@ -157,6 +169,7 @@ export function setupDoors(host: DoorsHost): DoorsFeature {
             const { local: _l, rect, ...room } = door;
             return { room, inside: { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height * 0.62) } };
         },
+        opening: () => Date.now() < settleUntil,
         state: () => (strip && view ? { strip, hover: view.hover, glow: view.glow, visible: !!win && !win.isDestroyed() && win.isVisible() } : null),
         dispose: destroy
     };

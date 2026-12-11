@@ -62,13 +62,20 @@ export async function doorsSmoke({ launch, check, sleep, configPath, writeFileSy
     /** Where the page's own mouse is (in the pet window): it only has to keep moving, the cursor is the fake one */
     let pp = { x: 0, y: 0 };
     let wiggle = 0;
+    /** The longest the page took to take one mouse move (logged with DOORS_LOG) */
+    let slowest = 0;
     /** Carry on to `to` from `from` (screen), in steps */
     const stepTo = async (from, to) => {
-        const steps = Math.max(2, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 45));
+        // steps shorter than the 24 px the main process allows before it decides the release was lost: under xvfb's
+        // software drawing the page can take 300 ms and more to take one mouse move, and the window may lag a step
+        const steps = Math.max(2, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 18));
         for (let k = 1; k <= steps; k++) {
-            await hooks("h.setFakeCursor(a)", { x: Math.round(from.x + ((to.x - from.x) * k) / steps), y: Math.round(from.y + ((to.y - from.y) * k) / steps) });
+            // the page hears of the move first (button down), then the cursor is there
             wiggle++;
-            await run.pet.mouse.move(pp.x + (wiggle % 2), pp.y - (wiggle % 3)); // the page sees the mouse move (button down)
+            const t0 = Date.now();
+            await run.pet.mouse.move(pp.x + (wiggle % 2), pp.y - (wiggle % 3));
+            slowest = Math.max(slowest, Date.now() - t0);
+            await hooks("h.setFakeCursor(a)", { x: Math.round(from.x + ((to.x - from.x) * k) / steps), y: Math.round(from.y + ((to.y - from.y) * k) / steps) });
             await sleep(40);
         }
     };
@@ -94,7 +101,8 @@ export async function doorsSmoke({ launch, check, sleep, configPath, writeFileSy
     let st = await state();
     const start = st.bounds;
     const low = { x: start.x + Math.round(start.width / 2), y: start.y + Math.round(start.height * 0.45) - 200 };
-    const before = await carry(low);
+    const feetBefore = { x: Math.round(start.x + start.width / 2), y: Math.round(start.y + st.footOffset) };
+    await carry(low);
     let ds = await waitFor(async () => {
         const d = await doors();
         return d?.visible ? d : null;
@@ -141,7 +149,13 @@ export async function doorsSmoke({ launch, check, sleep, configPath, writeFileSy
     }, 20_000);
     check(!!opened && opened.present, `the home opens in the bedroom (${opened?.room ?? (await homeState())?.room ?? "not open"})`);
     st = await state();
-    check(st.hidden && st.bounds.x === before.x && st.bounds.y === before.y, `her desktop window is put away where you picked her up (${st.bounds.x},${st.bounds.y} vs ${before.x},${before.y})`);
+    // her feet where they were (her window may have grown or shrunk around her since, e.g. lifted)
+    const feetAt = (s) => ({ x: Math.round(s.bounds.x + s.bounds.width / 2), y: Math.round(s.bounds.y + s.footOffset) });
+    const putAt = feetAt(st);
+    check(
+        st.hidden && Math.abs(putAt.x - feetBefore.x) <= 1 && Math.abs(putAt.y - feetBefore.y) <= 1,
+        `her desktop window is put away where you picked her up (feet ${putAt.x},${putAt.y} vs ${feetBefore.x},${feetBefore.y})`
+    );
     const said = await waitFor(async () => (await hooks("return h.presets.reactions()")).find((r) => r.n > r0 && r.what.what.kind !== "drag") ?? null, 15_000);
     const bedLines = CARRIED.filter((l) => l.zone === "bedroom").map((l) => l.text);
     check(
@@ -158,7 +172,7 @@ export async function doorsSmoke({ launch, check, sleep, configPath, writeFileSy
     check(closed, "出门 closes the home");
     await sleep(2500);
     st = await state();
-    check(!st.hidden && st.visible && st.perch?.kind === "ground" && Math.abs(st.bounds.x - before.x) <= 1, `she is back on the desktop where she was (${st.bounds.x},${st.bounds.y}, ${st.perch?.kind})`);
+    check(!st.hidden && st.visible && st.perch?.kind === "ground" && Math.abs(feetAt(st).x - feetBefore.x) <= 1, `she is back on the desktop where she was (feet ${feetAt(st).x},${feetAt(st).y}, ${st.perch?.kind})`);
     await run.pet.evaluate(() => document.body.classList.contains("going-in")).then((v) => check(!v, "at full size again"));
 
     // ---------- let go anywhere else: she drops as always ----------
@@ -222,6 +236,7 @@ export async function doorsSmoke({ launch, check, sleep, configPath, writeFileSy
     await run.pet.mouse.up();
     await sleep(2000);
 
+    if (process.env.DOORS_LOG) console.log(`    (the page took up to ${slowest} ms to take a mouse move)`);
     check(run.errors.length === 0, `no errors carrying her home${run.errors.length ? ": " + run.errors.slice(0, 3).join(" | ") : ""}`);
     await run.app.close();
 }
