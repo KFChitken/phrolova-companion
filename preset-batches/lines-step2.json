@@ -2209,9 +2209,9 @@
    "mood": "any",
    "feel": "平静",
    "emotion": "平静",
-   "text": "好了，收心。",
+   "text": "好了，把心收回来吧。",
    "place": "study",
-   "audio": "e70161339eed"
+   "audio": "27e13d1494d2"
   },
   {
    "id": "break_end.any.008",
@@ -2438,10 +2438,10 @@
    "mood": "忙",
    "feel": "不悦",
    "emotion": "不悦",
-   "text": "拍子乱了。",
+   "text": "你一碰，拍子就乱了。",
    "place": "study",
    "activity": "tap",
-   "audio": "9224e0f4e278"
+   "audio": "6b1aabe5bef1"
   },
   {
    "id": "poke.any.123",
@@ -2989,9 +2989,9 @@
    "mood": "any",
    "feel": "微笑",
    "emotion": "微笑",
-   "text": "你来了。屋里刚收拾过。",
+   "text": "你来了。我刚把屋子收拾好。",
    "place": "home",
-   "audio": "b31b22aea548"
+   "audio": "8d17669543b5"
   },
   {
    "id": "arrive.any.010",
@@ -3169,9 +3169,9 @@
    "mood": "any",
    "feel": "哀伤",
    "emotion": "哀伤",
-   "text": "又要走了啊。",
+   "text": "这么快，又要出门了啊。",
    "place": "home",
-   "audio": "a90c89467089"
+   "audio": "cd76e960a88a"
   },
   {
    "id": "leave.any.007",
