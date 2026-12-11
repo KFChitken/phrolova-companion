@@ -372,11 +372,13 @@ async function boot(): Promise<void> {
     const config = await api.getConfig();
     let stage: Stage | null = null;
     let behavior: Behavior | null = null;
-    if (config.currentModel) {
+    // calling from one of her rooms: she wears what she wears there (chosen as the call begins), else the pet's
+    const herModel = (showingRoom ? home?.wear?.model : null) ?? config.currentModel;
+    if (herModel) {
         try {
             stage = await createStage(canvas, { physics: config.physics, resolution: size.width / Math.max(1, canvas.clientWidth), manualLoop: true });
-            await loadModel(stage, config.currentModel, config.physics, chestFor(config, config.currentModel), config.bodyContact);
-            attachParts(stage, partChoiceFor(config, config.currentModel));
+            await loadModel(stage, herModel, config.physics, chestFor(config, herModel), config.bodyContact);
+            attachParts(stage, showingRoom && home?.wear?.model === herModel ? home.wear.parts : partChoiceFor(config, herModel));
             if (config.renderStyle === "snowbreak") {
                 try {
                     applySnowbreakStyle(stage);
@@ -390,7 +392,7 @@ async function boot(): Promise<void> {
             if (stand?.path) await loadIdleMotion(stage, stand.path).catch((err: unknown) => console.error("[通话] 待机动作加载失败", err));
             frameBust(stage, distance);
             const camera = stage.camera;
-            behavior = attachBehavior(stage, { armPose: armPoseFor(config, config.currentModel), lookAt: () => camera.position });
+            behavior = attachBehavior(stage, { armPose: armPoseFor(config, herModel), lookAt: () => camera.position });
             attachMouth(stage, behavior, voice);
         } catch (err) {
             console.error("[通话] 模型加载失败", err);

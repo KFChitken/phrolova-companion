@@ -3,6 +3,8 @@
 // Units are MMD units (1 unit = 8 cm) and degrees. Yaw 0 = she faces -Z (like the model's own front);
 // her facing direction for a yaw is forward(yaw).
 
+import { normalizeWearMap, type RoomWear } from "./roomWear.ts";
+
 export type Vec3 = [number, number, number];
 
 export interface RoomEntry {
@@ -43,6 +45,8 @@ export interface HomeSettings {
      * the shower; a file whose name ends in "-只有人声" (vocals only) is chosen over the same song with music
      */
     songFolder: string | null;
+    /** What she wears in each room (by the room's path): its own model and parts; a room not in here: as the pet */
+    wear: Record<string, RoomWear>;
 }
 
 export interface CornerBounds {
@@ -84,7 +88,8 @@ export const DEFAULT_HOME: HomeSettings = {
     studySounds: DEFAULT_STUDY_SOUNDS,
     studyMusicFolder: null,
     studySoundFolder: null,
-    songFolder: null
+    songFolder: null,
+    wear: {}
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -122,7 +127,8 @@ export function normalizeHome(raw: unknown): HomeSettings {
         studySounds: soundLevels(r["studySounds"]),
         studyMusicFolder: str(r["studyMusicFolder"]),
         studySoundFolder: str(r["studySoundFolder"]),
-        songFolder: str(r["songFolder"])
+        songFolder: str(r["songFolder"]),
+        wear: normalizeWearMap(r["wear"], rooms.map((x) => x.path))
     };
 }
 

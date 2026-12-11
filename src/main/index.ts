@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 import { broadcast } from "./broadcast";
 import { type ChatFeature, setupChat } from "./chat";
-import { callHomeFor, callRoomOptions, type HomeFeature, setupHome } from "./home";
+import { callHomeFor, callRoomOptions, type HomeFeature, setupHome, wearIn } from "./home";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
 import { setupWalk, type WalkFeature } from "./walk";
@@ -59,7 +59,7 @@ import { WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
 import { readModelInfo, scanModels } from "./modelScan";
 import { setupModelsWindow, type ModelsWindow } from "./modelsWindow";
-import { displayName, gameChoices, groupByGame, type ModelPlace, type ModelsWindowState, placeOf } from "../shared/wardrobe";
+import { displayName, gameChoices, groupByGame, isPhrolovaPlace, type ModelPlace, type ModelsWindowState, placeOf } from "../shared/wardrobe";
 
 // Tests: keep the config in a throwaway folder instead of the real one
 if (process.env["PHROLOVA_USER_DATA"]) app.setPath("userData", process.env["PHROLOVA_USER_DATA"]);
@@ -1729,6 +1729,12 @@ function placeFor(m: ModelEntry): ModelPlace {
     return placeOf(m.path, readModelInfo(m.path), m.group);
 }
 
+/** One of hers (「鸣潮 → 弗洛洛」 in the wardrobe): what she may wear at home */
+function isHers(path: string): boolean {
+    const m = config.models.find((x) => x.path === path);
+    return !!m && isPhrolovaPlace(placeFor(m));
+}
+
 /** Put models under a game / character by hand, or (null) back to working it out */
 function setModelGroup(paths: string[], group: { game: string; character: string | null } | null): void {
     for (const m of config.models) {
@@ -2150,6 +2156,7 @@ app.whenReady().then(() => {
         showPet,
         petBounds: () => (pet && !pet.isDestroyed() ? pet.getBounds() : null),
         wardrobeMenu,
+        isHers,
         preload: join(here, "../preload/index.cjs"),
         loadPage,
         logEvent: (text, together, ended) => chat?.logEvent(text, together, ended),
@@ -2171,7 +2178,7 @@ app.whenReady().then(() => {
         loadPage,
         profile: () => chat?.life.profile() ?? null,
         hasModel: () => !!config.currentModel,
-        callHome: (id) => callHomeFor(config.home, id),
+        callHome: (id) => callHomeFor(config.home, id, (room) => wearIn(config, room, isHers)),
         callRooms: () => callRoomOptions(config.home),
         pet: { visible: () => !!pet && !pet.isDestroyed() && !hidden, hide: () => hidePet(true), show: showPet },
         onProfile: (cb) => chat?.life.onProfile(cb) ?? (() => undefined),

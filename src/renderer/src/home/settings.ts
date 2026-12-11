@@ -35,6 +35,8 @@ export interface SettingsPanel {
     readonly open: boolean;
     toggle(on?: boolean): void;
     refresh(): void;
+    /** Shows one of its tabs */
+    showTab(tab: "light" | "quality" | "her"): void;
 }
 
 export function setupSettings(host: SettingsHost): SettingsPanel {
@@ -43,12 +45,11 @@ export function setupSettings(host: SettingsHost): SettingsPanel {
 
     // ---- tabs ----
     const tabs = Array.from(panel.querySelectorAll<HTMLButtonElement>(".tabs button"));
-    for (const t of tabs) {
-        t.addEventListener("click", () => {
-            for (const x of tabs) x.classList.toggle("on", x === t);
-            for (const id of ["light", "quality", "her"]) $(`tab-${id}`).classList.toggle("show", id === t.dataset["tab"]);
-        });
-    }
+    const showTab = (tab: string): void => {
+        for (const x of tabs) x.classList.toggle("on", x.dataset["tab"] === tab);
+        for (const id of ["light", "quality", "her"]) $(`tab-${id}`).classList.toggle("show", id === tab);
+    };
+    for (const t of tabs) t.addEventListener("click", () => showTab(t.dataset["tab"] ?? "light"));
     $("settings-close").addEventListener("click", () => toggle(false));
 
     // ---- lighting ----
@@ -164,6 +165,7 @@ export function setupSettings(host: SettingsHost): SettingsPanel {
             return open;
         },
         toggle,
-        refresh
+        refresh,
+        showTab
     };
 }

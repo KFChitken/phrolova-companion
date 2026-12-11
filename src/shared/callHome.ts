@@ -3,6 +3,7 @@
 // looks like she is calling from home. Which room: the one she is in, else the first of her study, bedroom and roof
 // terrace (the washroom is not a place to call from). Pure code: the main process picks the room, the call window
 // paints it, the tests check both.
+import type { PartChoice } from "./parts.ts";
 import type { SkyPlace } from "./sky.ts";
 import { anchorOf, anchorPose, plateUv, ROOM_KINDS, type RoomKind, type SkyNow, type StudyScene, type StudyVariant, variantFor } from "./study.ts";
 
@@ -24,6 +25,8 @@ export interface CallHome {
     place: SkyPlace | null;
     /** Where across the picture to centre the phone-shaped piece (0 left .. 1 right): the window, the balustrade or her seat */
     center: number;
+    /** What she wears in that room (left out: what she wears as your pet) */
+    wear?: { model: string | null; parts: PartChoice };
 }
 
 /** What to look at behind her, in order: the window, the balustrade, her seat, her desk */

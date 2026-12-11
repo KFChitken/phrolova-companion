@@ -15,7 +15,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { CALL_ROOM_KINDS, type CallHome, callHomeOf } from "../shared/callHome";
 import { type CallRoomOption, HOME_BACKGROUND } from "../shared/call";
 import type { TogetherKind } from "../shared/chat";
-import type { AppConfig } from "../shared/config";
+import { type AppConfig, partChoiceFor } from "../shared/config";
 import {
     type ClipName,
     CORNER_MAX,
@@ -54,6 +54,7 @@ import {
     visitStartText
 } from "../shared/study";
 import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, type SkyPlace, type Weather } from "../shared/sky";
+import { NO_WEAR, normalizeRoomWear, resolveWear, type RoomWear, type WearState, wearWithModel, wearWithParts } from "../shared/roomWear";
 
 export interface HomeHost {
     getConfig: () => AppConfig;
@@ -66,6 +67,8 @@ export interface HomeHost {
     petBounds: () => Electron.Rectangle | null;
     /** The wardrobe (shared with the pet's menu) */
     wardrobeMenu: () => MenuItemConstructorOptions[];
+    /** A model is one of hers: in the wardrobe's 「鸣潮 → 弗洛洛」 (what she may wear at home) */
+    isHers: (path: string) => boolean;
     preload: string;
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
     /** A line in the chat log for her memory (a visit to the study is time you two spent together) */
@@ -86,6 +89,8 @@ export interface HomeState {
     platform: NodeJS.Platform;
     /** The room came with a suggested layout (and the one in use is not it) */
     suggested: boolean;
+    /** What she wears in this room */
+    wear: WearState;
 }
 
 /** What the study window (a room rendered ahead of time in Blender) gets when it starts */
@@ -113,6 +118,8 @@ export interface StudyState {
     fromRoom: { music: boolean; mine: boolean };
     /** Her songbook (songs in her voice, made on this computer): what she may sing in the shower */
     songs: string[];
+    /** What she wears in this room */
+    wear: WearState;
 }
 
 export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "study-sound-folder" | "song-folder" | "vmd";
@@ -239,6 +246,25 @@ export function readStudy(room: string): { scene: StudyScene | null; error: stri
 
 const isStudy = (room: RoomEntry | null): boolean => !!room && STUDY_FILE.test(room.path);
 
+/**
+ * A room's own choice of what she wears there. Before rooms had theirs in config.json (home.wear), a study kept
+ * its model in its own settings file (StudyPrefs.model): still read when the room has nothing in home.wear.
+ */
+export function ownWearOf(h: HomeSettings, room: RoomEntry): RoomWear {
+    return h.wear[room.path] ?? (isStudy(room) ? { model: readStudyPrefs(room.path).model, hidden: {} } : NO_WEAR);
+}
+
+/** What she wears in a room (null: none, as the pet) */
+export function wearIn(config: AppConfig, room: RoomEntry | null, isHers: (path: string) => boolean): WearState {
+    return resolveWear({
+        own: room ? ownWearOf(config.home, room) : NO_WEAR,
+        models: config.models,
+        hers: isHers,
+        current: config.currentModel,
+        partsOf: (p) => partChoiceFor(config, p)
+    });
+}
+
 /** A room's id as a call's background: "room:" and 8 hex digits of its file's path */
 const callRoomId = (path: string): string => `room:${createHash("sha1").update(path).digest("hex").slice(0, 8)}`;
 
@@ -247,7 +273,7 @@ const callRoomId = (path: string): string => `room:${createHash("sha1").update(p
  * a room she walks around in), the one she is in first; named by their kind, or by their own name when two are of a
  * kind. Each read now, through the camera you last used there.
  */
-function callRooms(h: HomeSettings): CallHome[] {
+function callRooms(h: HomeSettings, wear?: (room: RoomEntry) => WearState): CallHome[] {
     const current = h.rooms.find((r) => r.path === h.currentRoom) ?? null;
     const found: { room: RoomEntry; scene: StudyScene }[] = [];
     for (const room of [...(current ? [current] : []), ...h.rooms.filter((r) => r !== current)]) {
@@ -260,7 +286,10 @@ function callRooms(h: HomeSettings): CallHome[] {
         const twin = found.filter((f) => f.scene.kind === scene.kind).length > 1;
         const prefs = readStudyPrefs(room.path);
         const home = callHomeOf(scene, dirname(room.path), prefs.view, prefs.place, callRoomId(room.path), twin ? room.name : ROOM_KINDS[scene.kind].label);
-        if (home) out.push(home);
+        if (!home) continue;
+        // she wears what she wears in that room
+        const w = wear?.(room);
+        out.push(w ? { ...home, wear: { model: w.model, parts: w.parts } } : home);
     }
     return out;
 }
@@ -268,9 +297,12 @@ function callRooms(h: HomeSettings): CallHome[] {
 /** The rooms a call can show, for the phone's background button */
 export const callRoomOptions = (h: HomeSettings): CallRoomOption[] => callRooms(h).map((r) => ({ id: r.id, label: r.label }));
 
-/** A call's room background: "home" = the room she is in (else the first she could call from), or one room by its id */
-export function callHomeFor(h: HomeSettings, id: string): CallHome | null {
-    const rooms = callRooms(h);
+/**
+ * A call's room background: "home" = the room she is in (else the first she could call from), or one room by its
+ * id; with what she wears in it, when `wear` says
+ */
+export function callHomeFor(h: HomeSettings, id: string, wear?: (room: RoomEntry) => WearState): CallHome | null {
+    const rooms = callRooms(h, wear);
     return id === HOME_BACKGROUND ? (rooms[0] ?? null) : (rooms.find((r) => r.id === id) ?? null);
 }
 
@@ -327,6 +359,78 @@ export function setupHome(host: HomeHost): HomeFeature {
     const home = (): HomeSettings => config().home;
     const currentRoom = (): RoomEntry | null => home().rooms.find((r) => r.path === home().currentRoom) ?? home().rooms[0] ?? null;
 
+    // ---------- what she wears in each room ----------
+
+    const wearOf = (room: RoomEntry | null): WearState => wearIn(config(), room, host.isHers);
+
+    /**
+     * A study's model from before rooms had theirs in config.json moves there the first time the room is opened
+     * (and leaves the study's settings file, so a later save of the study's settings cannot bring it back)
+     */
+    function moveOldWear(room: RoomEntry): void {
+        if (!isStudy(room) || home().wear[room.path]) return;
+        const prefs = readStudyPrefs(room.path);
+        if (!prefs.model) return;
+        home().wear[room.path] = { model: prefs.model, hidden: {} };
+        host.saveConfig();
+        try {
+            writeFileSync(studyPrefsFile(room.path), JSON.stringify({ ...prefs, model: null }, null, 2), "utf8");
+        } catch (err) {
+            console.warn("[家] 书房设置写不了：", String(err));
+        }
+    }
+
+    /** Keeps a room's choice; returns whether the model she wears there changed (the room page loads her again) */
+    function setWear(room: RoomEntry, next: RoomWear): boolean {
+        const before = wearOf(room).model;
+        moveOldWear(room);
+        const w = normalizeRoomWear(next);
+        if (w.model || Object.keys(w.hidden).length) home().wear[room.path] = w;
+        else delete home().wear[room.path];
+        host.saveConfig();
+        return wearOf(room).model !== before;
+    }
+
+    /** A choice from the room's wardrobe menu: the room page darkens and has her change when it is another model */
+    function chooseWear(room: RoomEntry, model: string | null): void {
+        const changed = setWear(room, wearWithModel(wearOf(room).own, model));
+        if (win && !win.isDestroyed()) win.webContents.send("home:wear-changed", changed);
+    }
+
+    /** The room's 衣柜 button: what she wears in this room (only her models), and the pet's wardrobe below it */
+    function roomWardrobeMenu(room: RoomEntry): MenuItemConstructorOptions[] {
+        const w = wearOf(room);
+        const following = !w.own.model;
+        const petLabel = !w.pet
+            ? "跟桌宠一样"
+            : w.pet.hers || !w.choices.length
+              ? `跟桌宠一样（${w.pet.name}）`
+              : `跟桌宠一样（桌宠现在穿的不是她，这里穿${w.name ?? "她"}）`;
+        const items: MenuItemConstructorOptions[] = [
+            { label: `她在「${room.name}」穿`, enabled: false },
+            { label: petLabel, type: "checkbox", checked: following, click: () => chooseWear(room, null) },
+            { type: "separator" }
+        ];
+        if (!w.choices.length) items.push({ label: "（衣柜里还没有「鸣潮 → 弗洛洛」的模型）", enabled: false });
+        for (const c of w.choices) {
+            const missing = !existsSync(c.path);
+            items.push({
+                label: missing ? `${c.name}（找不到文件）` : c.name,
+                type: "checkbox",
+                checked: w.own.model === c.path,
+                enabled: !missing,
+                click: () => chooseWear(room, c.path)
+            });
+        }
+        items.push(
+            { type: "separator" },
+            { label: "在这里摘掉哪些配件…", enabled: !!w.model, click: () => win?.webContents.send("home:wear-parts") },
+            { type: "separator" },
+            { label: "桌宠穿的（没设的房间也跟着）", submenu: host.wardrobeMenu() }
+        );
+        return items;
+    }
+
     function state(): HomeState {
         const room = currentRoom();
         const layout = room ? readLayout(room.path) : null;
@@ -339,12 +443,13 @@ export function setupHome(host: HomeHost): HomeFeature {
             .map((f) => join(home().musicFolder!, f));
         const suggested = room ? readSuggested(room.path) : null;
         const same = !!suggested && !!layout && JSON.stringify({ ...suggested, lighting: null }) === JSON.stringify({ ...layout, lighting: null });
-        return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same };
+        return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same, wear: wearOf(room) };
     }
 
     function studyState(isMini: boolean): StudyState | null {
         const room = currentRoom();
         if (!room || !isStudy(room)) return null;
+        moveOldWear(room);
         const study = readStudy(room.path);
         // the folders the room brings, for as long as you have not picked your own
         const ofRoom = (p: string | null | undefined): string | null => {
@@ -372,7 +477,8 @@ export function setupHome(host: HomeHost): HomeFeature {
             musicFolder,
             mineFolder,
             fromRoom,
-            songs
+            songs,
+            wear: wearOf(room)
         };
     }
 
@@ -754,6 +860,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     function removeRoom(path: string): void {
         const h = home();
         h.rooms = h.rooms.filter((r) => r.path !== path);
+        delete h.wear[path];
         if (h.currentRoom === path) h.currentRoom = h.rooms[0]?.path ?? null;
         host.saveConfig();
         if (!win) return;
@@ -848,7 +955,8 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!fromHome(e) || !room || !isStudy(room)) return;
         const file = studyPrefsFile(room.path);
         mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, JSON.stringify(normalizeStudyPrefs(raw), null, 2), "utf8");
+        // what she wears is kept in config.json (home.wear), not here
+        writeFileSync(file, JSON.stringify({ ...normalizeStudyPrefs(raw), model: null }, null, 2), "utf8");
     });
     ipcMain.on("home:save-layout", (e, raw: unknown) => {
         const room = currentRoom();
@@ -870,7 +978,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     });
     ipcMain.handle("home:set-settings", (e, patch: Partial<HomeSettings>) => {
         if (!fromHome(e) || !patch || typeof patch !== "object") return home();
-        const { rooms: _r, currentRoom: _c, ...rest } = patch;
+        const { rooms: _r, currentRoom: _c, wear: _w, ...rest } = patch;
         config().home = normalizeHome({ ...home(), ...rest });
         host.saveConfig();
         return home();
@@ -917,8 +1025,24 @@ export function setupHome(host: HomeHost): HomeFeature {
     });
     ipcMain.on("home:menu", (e, which: "wardrobe" | "rooms") => {
         if (!fromHome(e) || !win) return;
-        const items = which === "wardrobe" ? host.wardrobeMenu() : roomsMenu();
+        const room = currentRoom();
+        const items = which === "wardrobe" ? (room ? roomWardrobeMenu(room) : host.wardrobeMenu()) : roomsMenu();
         Menu.buildFromTemplate(items).popup({ window: win });
+    });
+    // what she wears here, from the room's settings: a model (null: as the pet) …
+    ipcMain.handle("home:set-wear-model", (e, model: unknown) => {
+        const room = currentRoom();
+        if (!fromHome(e) || !room || (model !== null && typeof model !== "string")) return null;
+        const changed = setWear(room, wearWithModel(wearOf(room).own, model));
+        return { changed, wear: wearOf(room) };
+    });
+    // … and the parts she has off with a model here (null: as the pet has them); seen at once, nothing loads again
+    ipcMain.handle("home:set-wear-parts", (e, model: unknown, hidden: unknown) => {
+        const room = currentRoom();
+        if (!fromHome(e) || !room || typeof model !== "string" || !model) return null;
+        const list = Array.isArray(hidden) ? hidden.filter((k): k is string => typeof k === "string") : null;
+        setWear(room, wearWithParts(wearOf(room).own, model, list));
+        return wearOf(room);
     });
     // she has walked out of the door
     ipcMain.on("home:left", (e) => {

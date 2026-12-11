@@ -29,7 +29,6 @@ import {
     normalizeStudyPrefs,
     parseStudy,
     pickActivity,
-    roomModel,
     plateUv,
     probeOf,
     roomSoundLevels,
@@ -804,12 +803,8 @@ test("her flowers: the same bunch all day and for a few days, then the next one"
     assert.ok(runs.slice(1, -1).every((n) => n === FLOWER_DAYS));
 });
 
-test("what she wears in a room: its own model while that is in the wardrobe, otherwise the pet's", () => {
-    const models = [{ path: "/a/原皮.pmx" }, { path: "/a/睡衣.pmx" }];
-    assert.equal(roomModel(normalizeStudyPrefs({}), models, "/a/原皮.pmx"), "/a/原皮.pmx");
-    assert.equal(roomModel(normalizeStudyPrefs({ model: "/a/睡衣.pmx" }), models, "/a/原皮.pmx"), "/a/睡衣.pmx");
-    // taken out of the wardrobe since: back to the pet's
-    assert.equal(roomModel(normalizeStudyPrefs({ model: "/a/旧的.pmx" }), models, "/a/原皮.pmx"), "/a/原皮.pmx");
+test("a room's old model setting is still read (it moves to config.json)", () => {
+    assert.equal(normalizeStudyPrefs({ model: "/a/睡衣.pmx" }).model, "/a/睡衣.pmx");
     assert.equal(normalizeStudyPrefs({ model: 3 }).model, null);
 });
 

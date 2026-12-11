@@ -11,7 +11,7 @@ import type { MmdStandardMaterial } from "babylon-mmd/esm/Loader/mmdStandardMate
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 
 import type { CompanionApi } from "../../../preload/index";
-import { armPoseFor, chestFor, partChoiceFor } from "../../../shared/config";
+import { armPoseFor, chestFor } from "../../../shared/config";
 import type { Action, Emotion } from "../../../shared/chat";
 import { EMPTY_STUDY_RECORD, type LifeStatus, type StudyRecord, studiedText } from "../../../shared/life";
 import { actionAllowed, audioName, METERS_TO_MMD, type HomeSettings, type StudySoundLevels } from "../../../shared/home";
@@ -39,7 +39,6 @@ import {
     lengthText,
     pickActivity,
     type RoomActivity,
-    roomModel,
     sightsOf,
     type SkyNow,
     type Spot,
@@ -59,13 +58,15 @@ import {
     herExposure,
     herLevel,
     lookTuning,
-    probeOf
+    probeOf,
+    ROOM_KINDS
 } from "../../../shared/study";
 import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
 import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
 import { attachParts } from "../modelParts";
+import { markChanging, setupWearBox, wasChanging } from "../roomWear";
 import { applySnowbreakStyle } from "../renderStyle";
 import { createStage, loadModel, toLocalUrl } from "../stage";
 import { attachChatVoice } from "../voice/chatVoice";
@@ -140,6 +141,8 @@ async function boot(): Promise<void> {
     if (!state) return message("这不是书房。");
     const { config, room } = state;
     $("loading-sub").textContent = room.name;
+    // back after a change of clothes
+    if (wasChanging()) loading.firstElementChild!.textContent = "……她在换衣服，稍等。";
     if (!state.scene) return message(`书房打不开：<br />${state.error ?? "不知道为什么"}`);
     const scene = state.scene;
     for (const w of state.warnings) console.warn("[书房]", w);
@@ -315,8 +318,8 @@ async function boot(): Promise<void> {
     }
 
     // ---------- her ----------
-    // what she wears here: this room's own choice (settings), or what she wears as your pet
-    const herModel = roomModel(prefs, config.models, config.currentModel);
+    // what she wears here: one of her models, this room's own choice (its 衣柜 button and settings) or the pet's
+    const herModel = state.wear.model;
     if (!herModel) return message("衣柜里还没有她的模型。<br />先在桌宠右键菜单里「添加模型」。");
     try {
         // her forearms rest on the desk and her hand holds her chin: keeping her arms out of her body would push them off
@@ -325,7 +328,7 @@ async function boot(): Promise<void> {
         console.error(err);
         return message(`她的模型读不了：<br />${String(err)}`);
     }
-    attachParts(stage, partChoiceFor(config, herModel));
+    const herParts = attachParts(stage, state.wear.parts);
     // her hair and clothes rest on her bed instead of hanging through it
     if (scene.kind === "bedroom") {
         const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes);
@@ -1264,18 +1267,34 @@ async function boot(): Promise<void> {
     slider("set-brightness", "brightness", (v) => `${Math.round(v * 100)}%`);
     slider("set-warmth", "warmth", (v) => (Math.abs(v) < 0.05 ? "原样" : v > 0 ? "暖" : "冷"));
     slider("set-shadow", "shadow", (v) => `${Math.round(v * 100)}%`);
-    // what she wears in this room (the page starts again with her in it)
-    const modelPick = $<HTMLSelectElement>("set-model");
-    const petName = config.models.find((m) => m.path === config.currentModel)?.name;
-    modelPick.replaceChildren(
-        new Option(petName ? `跟桌宠一样（${petName}）` : "跟桌宠一样", ""),
-        ...config.models.map((m) => new Option(m.name, m.path))
-    );
-    modelPick.value = prefs.model && config.models.some((m) => m.path === prefs.model) ? prefs.model : "";
-    modelPick.addEventListener("change", () => {
-        savePrefs({ model: modelPick.value || null });
-        toast("换好就回来……");
-        window.setTimeout(() => location.reload(), 400);
+    // what she wears in this room: another model loads her again, in the dark (the page starts again with her in it)
+    let changing = false;
+    const changeClothes = (): void => {
+        if (changing) return;
+        changing = true;
+        panel.classList.remove("show");
+        toast("她去换衣服……", 1500);
+        fade.classList.add("on");
+        markChanging();
+        window.setTimeout(() => location.reload(), 700);
+    };
+    const wearBox = mini
+        ? null
+        : setupWearBox({
+              box: $("wear-box"),
+              wear: state.wear,
+              stage,
+              parts: herParts,
+              api: api.home,
+              roomWord: ROOM_KINDS[scene.kind].label,
+              changeClothes
+          });
+    api.home.onWearChanged((changed) => {
+        if (changed) changeClothes();
+    });
+    api.home.onWearParts(() => {
+        toggleSettings(true);
+        wearBox?.reveal();
     });
     // out of doors: the place the sky follows (the sun worked out here; its weather asked for only when you tick it);
     // a study with rainy days: where its weather comes from, or rain / no rain
@@ -1861,7 +1880,8 @@ async function boot(): Promise<void> {
         api.home.studyActivity(doing);
         window.setTimeout(arrive, 900);
     });
-    api.home.onReloadModel(() => location.reload());
+    // the pet changed clothes (or her render style or physics): the room has her change too, when it follows the pet
+    api.home.onReloadModel(() => changeClothes());
 
     // ---------- every frame ----------
     let last = performance.now();
