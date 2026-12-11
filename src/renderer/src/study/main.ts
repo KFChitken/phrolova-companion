@@ -2,6 +2,7 @@
 // her own things — writing, reading, tea, looking out of the window — and studying with you: focus time with a
 // timer, quiet while you work, a break after it. Talking, her voice and listening work as in the walk-around home.
 // The same page is the corner window (mini): while you study on another desktop, just her at her desk, quietly.
+import type { Light } from "@babylonjs/core/Lights/light";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
@@ -34,6 +35,7 @@ import {
     isStandingSpot,
     isWashActivity,
     lengthText,
+    lightsFor as lampsFor,
     pickActivity,
     type RoomActivity,
     roomModel,
@@ -53,6 +55,7 @@ import {
     viewFor,
     herLevel
 } from "../../../shared/study";
+import { isFlame } from "../../../shared/living";
 import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
 import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
@@ -228,11 +231,11 @@ async function boot(): Promise<void> {
         const s = variantFor(scene.variants, new Date().getHours(), false, true);
         return s?.steam ? (v.plates.find((p) => p.variant === s.id)?.file ?? null) : null;
     };
-    const backdrop = createBackdrop(stage.scene, state.dir);
+    // out of doors: the sea moving in the room's own pictures, the town's lights coming on, the lighthouse, gulls, rain
+    const fx = outdoors ? createDeckFx(stage.scene, state.dir, scene) : null;
+    const backdrop = createBackdrop(stage.scene, state.dir, fx ? (name, file) => fx.plateLayer(name, file) : undefined);
     const steamLayer = washroom && scene.variants.some((v) => v.steam) ? createSteamLayer(stage.scene, state.dir) : null;
-    // out of doors: the town's lights coming on, the lighthouse, gulls, rain
     const sights = sightsOf(scene);
-    const fx = outdoors ? createDeckFx(stage.scene, state.dir, sights.find((x) => x.name === "灯塔")?.pos ?? null) : null;
     // the stand-ins read the room's share map at the picture's place, so they follow its fit too (once they exist)
     let fitTo: ((scale: [number, number], offset: [number, number]) => void) | null = null;
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
@@ -1817,6 +1820,9 @@ async function boot(): Promise<void> {
     const wind = deck ? createWind(stage) : null;
     let townLevels: [number, number, number] = [0, 0, 0];
     let townAt = -Infinity;
+    /** Her lights that are a flame's (a lantern's), each with its steady strength: they waver as the picture's does */
+    let flames: { light: Light; steady: number; n: number }[] = [];
+    let flamesOf: Light[] | null = null;
     const deckFrame = (dt: number): void => {
         if (!fx) return;
         const now = performance.now();
@@ -1829,7 +1835,21 @@ async function boot(): Promise<void> {
         const day = sun.phase === "day" || sun.phase === "dawn" ? 1 : sun.phase === "golden" ? 0.6 : 0;
         const speed = (weather?.wind ?? SEA_BREEZE.wind) + rain * 2;
         wind?.update(dt, SEA_BREEZE.windFrom, speed);
-        fx.update(dt, { view, lights: townLevels, gulls: day * (1 - rain), rain, wind: wind?.push ?? 0 });
+        fx.update(dt, { view, lights: townLevels, gulls: day * (1 - rain), rain, wind: wind?.push ?? 0, phase: sun.phase, elevation: sun.elevation, windSpeed: speed });
+        // the lanterns' light on her (her lights are made anew whenever the light changes: `study-<i>` is the i-th
+        // lamp of this lighting). The one the picture has its share of first: the two waver as one
+        if (lights.lights !== flamesOf) {
+            flamesOf = lights.lights;
+            const lamps = lampsFor(scene.lights, variant?.id ?? null);
+            const shared = view.plates.find((p) => p.variant === variant?.id)?.shareLight ?? null;
+            let n = 0;
+            flames = [];
+            for (const light of flamesOf) {
+                const lamp = lamps[Number(light.name.slice("study-".length))];
+                if (lamp && isFlame(lamp.name)) flames.push({ light, steady: light.intensity, n: lamp.name === shared ? 0 : ++n });
+            }
+        }
+        for (const f of flames) f.light.intensity = f.steady * (1 + fx.flame(f.n));
     };
     let frozen = false;
     const frame = (dt: number): void => {

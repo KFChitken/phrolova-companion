@@ -649,6 +649,100 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     await run.app.close();
 }
 
+/**
+ * A look at the roof terrace's picture on the screen. `look(dt, want)` draws the next frame `dt` seconds on (the
+ * clock is stopped) and reads it back, in parts of the room's picture well to either side of her (TEST_DECK's rows
+ * and columns): how bright each is (`mean`), how many of its pixels differ from the frame looked at before by more
+ * than a few levels (`changed` of `n`), by how much at most (`max`); with `want`, how bright the room's own picture
+ * is in the same places. Also the lantern's flame then, and how strong each of her lamps is.
+ */
+function deckLook(page) {
+    const { rows, lit } = TEST_DECK;
+    const sides = [
+        [6, lit - 22],
+        [320 - lit + 22, 314]
+    ];
+    const parts = {
+        sky: { rows: [3, rows.far - 3], cols: sides },
+        // (gulls fly over the upper part by day)
+        seaTop: { rows: [rows.sea + 3, 89], cols: sides },
+        seaLow: { rows: [96, rows.near - 3], cols: sides },
+        lit: { rows: [rows.near + 6, 174], cols: [sides[0]] },
+        still: { rows: [rows.near + 6, 174], cols: [sides[1]] }
+    };
+    return (dt, want = false) =>
+        page.evaluate(
+            async ([d, withWant, parts]) => {
+                const S = window.__study;
+                S.step(d);
+                // (read in the same breath: the frame is gone once the page has shown it)
+                const gl = S.stage.engine._gl;
+                const w = gl.drawingBufferWidth;
+                const h = gl.drawingBufferHeight;
+                const px = new Uint8Array(w * h * 4);
+                const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+                if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                if (bound) gl.bindFramebuffer(gl.FRAMEBUFFER, bound);
+                const before = window.__deckLook?.length === px.length ? window.__deckLook : null;
+                window.__deckLook = px;
+                const flame = S.fx.flame(0);
+                const on = S.scene.lights.filter((l) => l.variant === null || l.variant === S.variant());
+                const lamps = Object.fromEntries(S.lights.lights.map((l) => [on[Number(l.name.slice("study-".length))]?.name ?? l.name, l.intensity]));
+                const plate = S.stage.scene.layers.filter((l) => l.name.startsWith("plate-") && l.texture).pop();
+                const size = plate.texture.getSize();
+                const m = plate.texture.getTextureMatrix().m;
+                let own = null;
+                if (withWant) {
+                    const img = new Image();
+                    img.crossOrigin = "anonymous";
+                    img.src = plate.texture.url;
+                    await img.decode();
+                    const c = document.createElement("canvas");
+                    c.width = img.naturalWidth;
+                    c.height = img.naturalHeight;
+                    const g = c.getContext("2d");
+                    g.drawImage(img, 0, 0);
+                    own = g.getImageData(0, 0, c.width, c.height).data;
+                }
+                const out = {};
+                for (const name of Object.keys(parts)) out[name] = { n: 0, mean: 0, want: 0, changed: 0, max: 0 };
+                for (let y = 1; y < h; y += 2) {
+                    for (let x = 1; x < w; x += 2) {
+                        // the picture's own place at this pixel of the window (the window may show less than all of it)
+                        const u = (x + 0.5) / w;
+                        const v = (y + 0.5) / h;
+                        const col = (m[0] * u + m[4] * v + m[8]) * size.width;
+                        const row = (1 - (m[1] * u + m[5] * v + m[9])) * size.height;
+                        for (const name in parts) {
+                            const p = parts[name];
+                            if (row < p.rows[0] || row >= p.rows[1] || !p.cols.some((c) => col >= c[0] && col < c[1])) continue;
+                            const o = out[name];
+                            const i = (y * w + x) * 4;
+                            o.n++;
+                            o.mean += (px[i] + px[i + 1] + px[i + 2]) / 3;
+                            if (own) {
+                                const j = (Math.floor(row) * size.width + Math.floor(col)) * 4;
+                                o.want += (own[j] + own[j + 1] + own[j + 2]) / 3;
+                            }
+                            if (before) {
+                                const diff = Math.max(Math.abs(px[i] - before[i]), Math.abs(px[i + 1] - before[i + 1]), Math.abs(px[i + 2] - before[i + 2]));
+                                if (diff > 12) o.changed++;
+                                if (diff > o.max) o.max = diff;
+                            }
+                        }
+                    }
+                }
+                for (const o of Object.values(out)) {
+                    o.mean /= o.n || 1;
+                    o.want /= o.n || 1;
+                }
+                return { flame, lamps, parts: out, size: [w, h] };
+            },
+            [dt, want, parts]
+        );
+}
+
 export async function deckSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work }) {
     const roomPath = makeTestDeck(join(work, "deck"));
     writeFileSync(
@@ -733,11 +827,59 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     check(st.context.includes("夜里"), `the chat is told it is night (${st.context})`);
     const layers = await page.evaluate(() => window.__study.stage.scene.layers.filter((l) => l.isEnabled && l.name.startsWith("deck-lights")).length);
     check(layers === 3, `the lights are drawn (${layers} layers)`);
+
+    // The picture is alive (deck.ts): the room's picture, each group of lights and the lighthouse are drawn with
+    // their own shaders, the windows' pictures cut into their lights (the pictures are read a moment after they load)
+    const living = async (want, ms = 60_000) => {
+        const until = Date.now() + ms;
+        for (;;) {
+            await run_(0.25);
+            const l = (await state()).fx.living;
+            if (want(l) || Date.now() > until) return l;
+            await sleep(250);
+        }
+    };
+    const brief = (l) => JSON.stringify({ plates: l.plates, lights: l.lights, beams: l.beams, cut: l.cut, share: l.share, shaders: l.shaders });
+    let alive = await living((l) => l.shaders && l.plates === 1 && l.lights === 3 && l.beams === 1 && l.cut === 2 && l.share === 1);
+    check(alive.shaders && alive.plates === 1 && alive.lights === 3 && alive.beams === 1, `the picture is drawn alive: the room's picture, its three groups of lights, the lighthouse's beam (${brief(alive)})`);
+    check(alive.cut === 2 && alive.share === 1, `the windows' two pictures are cut into their lights (each shimmers on its own), the night's picture has the lantern's share of its light (${brief(alive)})`);
+    check(alive.sea.wobble === 1 && alive.sea.level === TEST_DECK.sea[2] && alive.blur["栏杆边"] === 0, `the sea is where the room marks it, the view in focus (${JSON.stringify(alive.sea)}, ${JSON.stringify(alive.blur)})`);
+    // … and what is on the screen (the film's grain off: it changes every pixel every frame)
+    await page.evaluate(() => window.__study.film.setOn(false));
+    const look = deckLook(page);
+    const seen = [await look(0.25, true), await look(0.6)];
+    // (until the lantern's flame has wavered a little: it does all the time, by a tenth or so)
+    const flames = () => seen.map((l) => l.flame);
+    while (seen.length < 14 && Math.max(...flames()) - Math.min(...flames()) < 0.03) seen.push(await look(0.37));
+    const parts = (l) => JSON.stringify(Object.fromEntries(Object.entries(l.parts).map(([k, v]) => [k, `${v.changed}/${v.n} ≤${v.max}`])));
+    check(seen[1].parts.seaTop.n > 200 && seen[1].parts.still.n > 200 && seen[1].parts.lit.n > 200, `the look takes in the sea and the terrace to either side of her (${parts(seen[1])})`);
+    check(seen[1].parts.seaTop.changed >= 12 && seen[1].parts.seaLow.changed >= 12, `night: the lights on the water break up and the streaks lying on it move (${parts(seen[1])})`);
+    // (her own soft shadow on the floor may come and go by a level or two there; the sea's changes are tens of levels)
+    const still = Math.max(...seen.slice(1).map((l) => l.parts.still.max));
+    check(still <= 6 && Math.abs(seen[0].parts.still.mean - seen[0].parts.still.want) < 3, `… the terrace itself keeps still, and is the room's own picture (changes by ${still} at most; ${seen[0].parts.still.mean.toFixed(1)} for ${seen[0].parts.still.want.toFixed(1)})`);
+    const lo = seen.reduce((a, b) => (b.flame < a.flame ? b : a));
+    const hi = seen.reduce((a, b) => (b.flame > a.flame ? b : a));
+    const waver = (1 + hi.flame) / (1 + lo.flame);
+    check(
+        waver > 1.01 && Math.abs(hi.parts.lit.mean / lo.parts.lit.mean - waver) < 0.012,
+        `the lantern's flame wavers, and what it lights in the picture with it (${(hi.parts.lit.mean / lo.parts.lit.mean).toFixed(4)} for ${waver.toFixed(4)}, ${seen.length} looks)`
+    );
+    check(
+        lo.lamps["灯笼"] > 0 && Math.abs(hi.lamps["灯笼"] / lo.lamps["灯笼"] - waver) < 1e-4 && Object.keys(lo.lamps).every((k) => k === "灯笼" || lo.lamps[k] === hi.lamps[k]),
+        `… and its light on her (${JSON.stringify(lo.lamps)}, ${JSON.stringify(hi.lamps)})`
+    );
+
     await page.evaluate(() => window.__study.setSky({ phase: "day", rain: false }));
     await sleep(1000);
     await run_(2);
     st = await state();
     check(st.variant === "白天" && st.fx.lights.every((f) => !f) && st.fx.levels[0] === 0, `day: the day's lighting, no town lights (${st.variant}, ${JSON.stringify(st.fx)})`);
+    alive = await living((l) => l.shaders && l.plates === 1 && l.lights === 0 && l.beams === 0 && l.share === 0);
+    check(alive.shaders && alive.plates === 1 && alive.lights === 0 && alive.beams === 0 && alive.share === 0, `by day the lights' layers, the lighthouse's beam and the lantern are gone (${brief(alive)})`);
+    const day = [await look(0.25, true), await look(0.6)];
+    check(day[1].parts.seaLow.changed >= 12, `day: the sea's ripples travel (${parts(day[1])})`);
+    check(day[1].parts.still.max <= 6 && Math.abs(day[0].parts.still.mean - day[0].parts.still.want) < 3, `… the terrace keeps still (${day[1].parts.still.max}; ${day[0].parts.still.mean.toFixed(1)} for ${day[0].parts.still.want.toFixed(1)})`);
+    await page.evaluate(() => window.__study.film.setOn(window.__study.prefs().film));
 
     // pointing at the lighthouse (she names it most times: here every time)
     const beforeSight = await lastReaction(hooks);

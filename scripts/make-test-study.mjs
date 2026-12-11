@@ -321,24 +321,42 @@ export const TEST_DECK = {
     // the balustrade a metre and a half in front of the desk's camera side, its top a metre up; she stands 50 cm back from it
     rail: [0, -1.6, 0],
     top: [0, -2.1, 1.0],
-    lighthouse: [-200, -300, 20]
+    lighthouse: [-200, -300, 20],
+    // the sea ten metres below, and a lantern on the balustrade beside her
+    sea: [0, -60, -10],
+    lantern: [0.7, -2.0, 1.25],
+    // The balustrade view's pictures (320 x 180), from the top: sky down to row `far`, the far shore to `sea`, the
+    // sea to `near` (the horizon is at row 53), the terrace itself below. The lantern lights what is left of
+    // column `lit` (it stands at the picture's left; she is in the middle)
+    rows: { far: 40, sea: 60, near: 120 },
+    lit: 80
 };
 
 /**
  * The test study made a roof terrace (into the same folder): a balustrade marked, a second camera on it, a
  * lighthouse to point at, its lightings by the light of day (the night one with the town's lights, three
- * pictures added to it). Returns the .study.json path.
+ * pictures added to it), the sea marked and a picture of what is where in the view, and a lantern with the
+ * picture of what it lights. Returns the .study.json path.
  */
 export function makeTestDeck(dir) {
     const study = JSON.parse(readFileSync(makeTestStudy(dir), "utf8"));
-    const { rail, top, lighthouse } = TEST_DECK;
+    const { rail, top, lighthouse, sea, lantern, rows, lit } = TEST_DECK;
     const plate = (name, at) => writeFileSync(join(dir, "plates", name), png(320, 180, at));
-    const shade = (base) => (x, y) => base.map((c) => Math.round(c * (0.5 + y / 180)));
+    const shade = (base) => (x, y) => base.map((c) => Math.min(255, Math.round(c * (0.5 + y / 180))));
+    const water = (y) => y >= rows.sea && y < rows.near;
     plate("书桌旁-白天.png", shade([140, 150, 170]));
-    plate("栏杆边-白天.png", shade([120, 160, 200]));
-    plate("栏杆边-夜里.png", shade([20, 25, 45]));
-    // the town's lights: warm dots, a different few in each group
+    // by day the sea has ripples (short dashes, lighter than the water)
+    const day = shade([120, 160, 200]);
+    plate("栏杆边-白天.png", (x, y) => day(x, y).map((c) => (water(y) && ((x >> 2) * 5 + y * 3) % 7 === 0 ? Math.min(255, c + 45) : c)));
+    // by night a few stars, and streaks of light lying on the water
+    const night = shade([20, 25, 45]);
+    plate("栏杆边-夜里.png", (x, y) => (y < rows.far && (x * 13 + y * 29) % 211 === 0 ? [230, 230, 255] : water(y) && x % 37 < 2 ? [200, 160, 90] : night(x, y)));
+    // the town's lights: warm dots, a different few in each group (the lower ones lie on the water)
     for (const k of [1, 2, 3]) plate(`栏杆边-夜里-lights${k}.png`, (x, y) => ((x * 7 + y * 3 + k * 11) % 53 === 0 && y < 90 ? [255, 200, 120] : [0, 0, 0]));
+    // what is where: the sky green, the far shore blue, the sea red (and blue: it is far too), the terrace black
+    plate("栏杆边-mask.png", (x, y) => (y < rows.far ? [0, 255, 0] : y < rows.sea ? [0, 0, 255] : y < rows.near ? [255, 0, 255] : [0, 0, 0]));
+    // how much of the night's light is the lantern's: all of it at the left, none elsewhere
+    plate("栏杆边-夜里-share.png", (x) => (x < lit ? [255, 255, 255] : [0, 0, 0]));
     writeFileSync(
         join(dir, "proxies.glb"),
         glb([
@@ -362,13 +380,16 @@ export function makeTestDeck(dir) {
         width: 320,
         height: 180,
         plates: [
-            { variant: "夜里", file: "plates/栏杆边-夜里.png", lights: [1, 2, 3].map((k) => `plates/栏杆边-夜里-lights${k}.png`) },
+            { variant: "夜里", file: "plates/栏杆边-夜里.png", share: "plates/栏杆边-夜里-share.png", shareLight: "灯笼", lights: [1, 2, 3].map((k) => `plates/栏杆边-夜里-lights${k}.png`) },
             { variant: "白天", file: "plates/栏杆边-白天.png" }
-        ]
+        ],
+        mask: "plates/栏杆边-mask.png"
     });
+    study.lights.push({ name: "灯笼", type: "POINT", variant: "夜里", matrix: trs(lantern), color: [1, 0.62, 0.3], energy: 25, radius: 0.03 });
     study.anchors["栏杆"] = { matrix: trs(rail) };
     study.anchors["扶手"] = { matrix: trs(top) };
     study.anchors["景_灯塔"] = { matrix: trs(lighthouse) };
+    study.anchors["景_海"] = { matrix: trs(sea) };
     const path = join(dir, "测试观景台.study.json");
     writeFileSync(path, JSON.stringify(study, null, 1));
     return path;

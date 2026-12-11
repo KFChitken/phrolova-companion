@@ -113,7 +113,11 @@ export interface Backdrop {
     readonly texture: Texture | null;
 }
 
-export function createBackdrop(scene: Scene, dir: string): Backdrop {
+/**
+ * The room's picture behind her. `make` may give the layer a still picture is drawn with (a roof terrace's, whose
+ * sea moves: deck.ts); a plain one otherwise
+ */
+export function createBackdrop(scene: Scene, dir: string, make?: (name: string, file: string) => Layer | null): Backdrop {
     const layers: Layer[] = [];
     let size: [number, number] = [1920, 1080];
     let scale: [number, number] = [1, 1];
@@ -177,7 +181,8 @@ export function createBackdrop(scene: Scene, dir: string): Backdrop {
         async show(file, ms = 2500) {
             if (file === current) return;
             current = file;
-            const layer = new Layer(`plate-${layers.length}`, null, scene, true);
+            const name = `plate-${layers.length}`;
+            const layer = (VIDEO.test(file) ? null : make?.(name, file)) ?? new Layer(name, null, scene, true);
             layer.color = new Color4(1, 1, 1, layers.length ? 0 : 1);
             if (VIDEO.test(file)) {
                 const tex = new VideoTexture(`plate-video`, url(file), scene, false, false, Texture.TRILINEAR_SAMPLINGMODE, { autoPlay: true, loop: true, muted: true, autoUpdateTexture: true });
