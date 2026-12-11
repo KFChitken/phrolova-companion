@@ -24,6 +24,8 @@ export interface Walker {
     halt(): void;
     /** She turns round (not walking): room for her skirt swinging out for this long (ms) */
     roomFor(ms: number): void;
+    /** Her window has (asked for) room for her skirt just now */
+    readonly roomOn: boolean;
 }
 
 export interface WalkerOptions {
@@ -205,6 +207,9 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
             if (aside.feed(performance.now(), p, { width: window.innerWidth, height: window.innerHeight }, onHer)) api.walk.aside();
         },
         halt,
-        roomFor: (ms) => room(ms)
+        roomFor: (ms) => room(ms),
+        get roomOn() {
+            return roomOn;
+        }
     };
 }

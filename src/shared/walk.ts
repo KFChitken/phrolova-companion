@@ -106,94 +106,204 @@ export function walkCycle(tracks: readonly PositionTrack[]): { from: number; to:
 // ---------- her steps, fitted to her legs ----------
 
 type Vec3 = [number, number, number];
-/** One of her legs in its rest pose (her own space): the hip joint (足), the ankle (足首), the leg's length */
+export type Quat = [number, number, number, number];
+/** A walk's bone track as babylon-mmd keeps it: positions with their curves, and turns (x, y, z, w) with theirs */
+export interface WalkTrack extends PositionTrack {
+    /** 12 a key: x, y, z each x1, x2, y1, y2 (0–127); none: straight lines */
+    positionInterpolations?: ArrayLike<number>;
+    rotations?: ArrayLike<number>;
+    /** 4 a key: x1, x2, y1, y2 (0–127) */
+    rotationInterpolations?: ArrayLike<number>;
+    physicsToggles?: ArrayLike<number>;
+}
+/** One of her legs in its rest pose (her own space): the hip joint (足), the ankle (足首), the toe (つま先), the leg's length */
 export interface LegRest {
     side: "左" | "右";
     hip: Vec3;
     ankle: Vec3;
+    /** Her toe, for keeping the foot out of the floor; none: only the ankle is kept out of it */
+    toe?: Vec3;
     leg: number;
 }
-/** How a walk's steps were fitted to her legs (fitStride), to apply (applyStride) */
+/** A foot IK track fitted to her legs, a key on every frame (straight lines between them), to play instead */
+export interface FittedFoot {
+    frameNumbers: Uint32Array;
+    positions: Float32Array;
+    rotations: Float32Array;
+    physicsToggles: Uint8Array;
+}
+/** How a walk's steps were fitted to her legs (fitStride), to apply (fittedTracks, dropCentre) */
 export interface StrideFit {
     /** Steps this much of their length (1 = as made) */
     scale: number;
     /** Her hips this much lower throughout (units) */
     drop: number;
-    /** Per leg: the middle of the foot's sweep on the floor (z, as keyed), and how far the foot is raised to the floor */
-    legs: Record<string, { middle: number; raise: number; heel: number }>;
+    /** Per leg: the middle of the foot's sweep on the floor (z, as keyed), how far it moves forward (her heels), the
+     * most it was lifted out of the floor, and its track as fitted */
+    legs: Record<string, { middle: number; heel: number; lifted: number; foot: FittedFoot }>;
     /** The farthest a foot is from its hip as a share of her leg: as made, and fitted */
     before: number;
     after: number;
     /** How fast a foot on the floor sweeps back, as made (units a second at 30 frames); null: it can't tell */
     sweep: number | null;
 }
-/** A foot never asks for more of her leg than this (her ankle can't reach further, and the foot lifts off the floor) */
-export const STRIDE_REACH = 0.985;
+/**
+ * A foot never asks for more of her leg than this. Measured on her (walk-probe): her leg's IK settles on its target
+ * while it asks up to about 0.96 of her leg; nearer straight, it falls short by up to 0.2 (a heel sinks or hangs)
+ */
+export const STRIDE_REACH = 0.95;
 /** Steps get no shorter than this share before her hips go lower instead (a little at a time, up to STRIDE_DROP) */
-const STRIDE_MIN_SCALE = 0.75;
-const STRIDE_DROP = 0.03;
+const STRIDE_MIN_SCALE = 0.7;
+const STRIDE_DROP = 0.06;
 
-/** Where a track puts a bone at a frame (straight lines between keys) */
-function pointAt(t: PositionTrack, frame: number): Vec3 {
+/** MMD's curve between two keys: how far along (0–1) at `x` of the way in time (as babylon-mmd plays it) */
+function bezier(x1: number, x2: number, y1: number, y2: number, x: number): number {
+    let c = 0.5;
+    let t = c;
+    let s = 1 - t;
+    let sst3 = 0;
+    let stt3 = 0;
+    let ttt = 0;
+    for (let i = 0; i < 15; i++) {
+        sst3 = 3 * s * s * t;
+        stt3 = 3 * s * t * t;
+        ttt = t * t * t;
+        const ft = sst3 * x1 + stt3 * x2 + ttt - x;
+        if (Math.abs(ft) < 1e-5) break;
+        c *= 0.5;
+        t += ft < 0 ? c : -c;
+        s = 1 - t;
+    }
+    return sst3 * y1 + stt3 * y2 + ttt;
+}
+function slerp(a: Quat, b: Quat, k: number): Quat {
+    let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    const sign = d < 0 ? -1 : 1;
+    d = Math.abs(d);
+    let wa = 1 - k;
+    let wb = k;
+    if (d < 0.9999) {
+        const th = Math.acos(d);
+        wa = Math.sin((1 - k) * th) / Math.sin(th);
+        wb = Math.sin(k * th) / Math.sin(th);
+    }
+    const q: Quat = [wa * a[0] + sign * wb * b[0], wa * a[1] + sign * wb * b[1], wa * a[2] + sign * wb * b[2], wa * a[3] + sign * wb * b[3]];
+    const n = Math.hypot(...q) || 1;
+    return [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
+}
+/** Turn a vector by a quaternion */
+function rotate(q: Quat, v: Vec3): Vec3 {
+    const [x, y, z, w] = q;
+    const tx = 2 * (y * v[2] - z * v[1]);
+    const ty = 2 * (z * v[0] - x * v[2]);
+    const tz = 2 * (x * v[1] - y * v[0]);
+    return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+
+/** Where a track puts a bone at a frame, and how it turns it, the way it plays (its curves when it has them) */
+export function sampleAt(t: WalkTrack, frame: number): { p: Vec3; q: Quat; physics: number } {
     const f = t.frameNumbers;
     const n = f.length;
-    const at = (i: number): Vec3 => [t.positions[i * 3]!, t.positions[i * 3 + 1]!, t.positions[i * 3 + 2]!];
-    if (!n) return [0, 0, 0];
-    if (frame <= f[0]!) return at(0);
-    if (frame >= f[n - 1]!) return at(n - 1);
+    const pAt = (i: number): Vec3 => [t.positions[i * 3]!, t.positions[i * 3 + 1]!, t.positions[i * 3 + 2]!];
+    const r = t.rotations;
+    const qAt = (i: number): Quat => (r && r.length >= (i + 1) * 4 ? [r[i * 4]!, r[i * 4 + 1]!, r[i * 4 + 2]!, r[i * 4 + 3]!] : [0, 0, 0, 1]);
+    const phys = (i: number): number => t.physicsToggles?.[i] ?? 0;
+    if (!n) return { p: [0, 0, 0], q: [0, 0, 0, 1], physics: 0 };
+    if (frame <= f[0]!) return { p: pAt(0), q: qAt(0), physics: phys(0) };
+    if (frame >= f[n - 1]!) return { p: pAt(n - 1), q: qAt(n - 1), physics: phys(n - 1) };
     let i = 1;
-    while (i < n && f[i]! < frame) i++;
-    const k = (frame - f[i - 1]!) / Math.max(1, f[i]! - f[i - 1]!);
-    const a = at(i - 1);
-    const b = at(i);
-    return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+    while (i < n && f[i]! <= frame) i++;
+    if (f[i - 1] === frame) return { p: pAt(i - 1), q: qAt(i - 1), physics: phys(i - 1) };
+    const g = (frame - f[i - 1]!) / Math.max(1, f[i]! - f[i - 1]!);
+    const pi = t.positionInterpolations;
+    const curve = (axis: number): number => {
+        if (!pi || pi.length < (i + 1) * 12) return g;
+        const o = i * 12 + axis * 4;
+        return bezier(pi[o]! / 127, pi[o + 1]! / 127, pi[o + 2]! / 127, pi[o + 3]! / 127, g);
+    };
+    const a = pAt(i - 1);
+    const b = pAt(i);
+    const ri = t.rotationInterpolations;
+    const rk = ri && ri.length >= (i + 1) * 4 ? bezier(ri[i * 4]! / 127, ri[i * 4 + 1]! / 127, ri[i * 4 + 2]! / 127, ri[i * 4 + 3]! / 127, g) : g;
+    return {
+        p: [a[0] + (b[0] - a[0]) * curve(0), a[1] + (b[1] - a[1]) * curve(1), a[2] + (b[2] - a[2]) * curve(2)],
+        q: slerp(qAt(i - 1), qAt(i), rk),
+        physics: phys(i - 1)
+    };
+}
+
+/**
+ * How high her toe and her heel (straight under her ankle) are above the floor, for a foot keyed at offset `y` from
+ * her rest ankle and turned by `q` (its IK's turn, which turns the foot): against where they stand at rest, so 0 is on
+ * the floor and below 0 is in it. Without a toe, both are her ankle's height above where it stands.
+ */
+export function footHeights(leg: LegRest, y: number, q: Quat): { toe: number; heel: number } {
+    if (!leg.toe) return { toe: y, heel: y };
+    const floor = Math.min(leg.toe[1], leg.ankle[1]);
+    const toe = leg.ankle[1] + y + rotate(q, [leg.toe[0] - leg.ankle[0], leg.toe[1] - leg.ankle[1], leg.toe[2] - leg.ankle[2]])[1] - floor;
+    const heel = leg.ankle[1] + y + rotate(q, [0, leg.toe[1] - leg.ankle[1], 0])[1] - floor;
+    return { toe, heel };
+}
+/** How far (units) such a foot goes into the floor (0 when it doesn't) */
+function intoFloor(leg: LegRest, y: number, q: Quat): number {
+    const h = footHeights(leg, y, q);
+    return Math.max(0, -Math.min(h.toe, h.heel));
 }
 
 /**
  * Fit a walk (kept in place) to her legs. Walks are made for a flat-footed model whose ankle stands under its hip; in
  * high heels her ankle stands behind it (and higher), so as made the back foot asks for more leg than she has at the
  * push-off, and the IK leaves it hanging off the floor. Fitted: each foot's keys move forward by how far her ankle
- * stands behind her hip (as on the model the walk was made for); a walk that puts its feet below the floor has them
- * raised to it; and when a foot still can't reach, her steps get shorter (about their middle), then her hips a little
- * lower. Hips are taken from her centre's keys (the bends of her waist left out), so it keeps a little in hand.
- * `range`: the frames that play (a stride cycle), null for all. Null when the walk keys no foot IK.
+ * stands behind her hip (as on the model the walk was made for); wherever a foot (turned as keyed: a heel striking,
+ * toes pushing off) would go into the floor, it is lifted just onto it; and when a foot still asks for too much of her
+ * leg, her steps get shorter (about their middle), then her hips a little lower. Sampled on every frame the way the
+ * walk plays (its curves), so the fitted feet are a key on every frame. Hips are taken from her centre's keys (the
+ * bends of her waist left out), so it keeps a little in hand. `range`: the frames that play (a stride cycle), null for
+ * all. Null when the walk keys no foot IK.
  */
-export function fitStride(tracks: readonly PositionTrack[], legs: readonly LegRest[], range: { from: number; to: number } | null): StrideFit | null {
-    const feet = legs.map((l) => ({ l, t: tracks.find((t) => t.name === `${l.side}足ＩＫ`) })).filter((x): x is { l: LegRest; t: PositionTrack } => !!x.t && x.t.frameNumbers.length > 1);
+export function fitStride(tracks: readonly WalkTrack[], legs: readonly LegRest[], range: { from: number; to: number } | null): StrideFit | null {
+    const feet = legs.map((l) => ({ l, t: tracks.find((t) => t.name === `${l.side}足ＩＫ`) })).filter((x): x is { l: LegRest; t: WalkTrack } => !!x.t && x.t.frameNumbers.length > 1);
     if (!feet.length) return null;
     const centers = tracks.filter((t) => CENTER_BONES.includes(t.name));
-    const first = range?.from ?? Math.min(...feet.map((x) => x.t.frameNumbers[0]!));
-    const last = range?.to ?? Math.max(...feet.map((x) => x.t.frameNumbers[x.t.frameNumbers.length - 1]!));
-    const frames: number[] = [];
-    for (let f = first; f <= last; f++) frames.push(f);
-    if (frames.length < 2) return null;
-    const lift = frames.map((f) => centers.reduce((y, c) => y + pointAt(c, f)[1], 0));
+    const span = (t: WalkTrack): [number, number] => [t.frameNumbers[0]!, t.frameNumbers[t.frameNumbers.length - 1]!];
+    const keyFirst = Math.min(...feet.map((x) => span(x.t)[0]));
+    const keyLast = Math.max(...feet.map((x) => span(x.t)[1]));
+    const first = Math.max(keyFirst, range?.from ?? keyFirst);
+    const last = Math.min(keyLast, range?.to ?? keyLast);
+    if (last - first < 1) return null;
+    // every frame of the feet's keys (all of them are fitted); the ones that play judge the fit
+    const all: number[] = [];
+    for (let f = keyFirst; f <= keyLast; f++) all.push(f);
+    const plays = (f: number): boolean => f >= first && f <= last;
+    const centreY = new Map(all.filter(plays).map((f) => [f, centers.reduce((y, c) => y + sampleAt(c, f).p[1], 0)]));
 
     let sweep: number[] = [];
     const sides = feet.map(({ l, t }) => {
-        const keyed = frames.map((f) => pointAt(t, f));
-        const ys = keyed.map((p) => p[1]);
+        const played = all.map((f) => sampleAt(t, f));
+        const out = played.map((s) => intoFloor(l, s.p[1], s.q));
+        const judged = all.map((f, i) => ({ f, p: played[i]!.p, up: out[i]! })).filter((x) => plays(x.f));
+        const ys = judged.map((x) => x.p[1] + x.up);
         const lo = Math.min(...ys);
         const hi = Math.max(...ys);
         // on the floor: its lowest quarter
         const floor = lo + (hi - lo) * 0.25;
-        const down = keyed.filter((p) => p[1] <= floor);
-        const zs = (down.length ? down : keyed).map((p) => p[2]);
+        const down = judged.filter((x, i) => ys[i]! <= floor);
+        const zs = (down.length ? down : judged).map((x) => x.p[2]);
         const middle = (Math.min(...zs) + Math.max(...zs)) / 2;
-        for (let i = 1; i < keyed.length; i++)
-            if (keyed[i]![1] <= floor && keyed[i - 1]![1] <= floor) sweep.push(Math.hypot(keyed[i]![0] - keyed[i - 1]![0], keyed[i]![2] - keyed[i - 1]![2]) * 30);
-        return { l, keyed, middle, raise: Math.max(0, -lo), heel: l.hip[2] - l.ankle[2] };
+        for (let i = 1; i < judged.length; i++)
+            if (ys[i]! <= floor && ys[i - 1]! <= floor) sweep.push(Math.hypot(judged[i]!.p[0] - judged[i - 1]!.p[0], judged[i]!.p[2] - judged[i - 1]!.p[2]) * 30);
+        return { l, played, out, judged, middle, heel: l.hip[2] - l.ankle[2] };
     });
     const reach = (scale: number, drop: number, fitted: boolean): number => {
         let most = 0;
         for (const s of sides)
-            s.keyed.forEach((p, i) => {
-                const hip: Vec3 = [s.l.hip[0], s.l.hip[1] + lift[i]! - drop, s.l.hip[2]];
+            for (const { f, p, up } of s.judged) {
+                const hip: Vec3 = [s.l.hip[0], s.l.hip[1] + centreY.get(f)! - drop, s.l.hip[2]];
                 const foot: Vec3 = fitted
-                    ? [s.l.ankle[0] + p[0], s.l.ankle[1] + p[1] + s.raise, s.l.ankle[2] + s.heel + s.middle + scale * (p[2] - s.middle)]
+                    ? [s.l.ankle[0] + p[0], s.l.ankle[1] + p[1] + up, s.l.ankle[2] + s.heel + s.middle + scale * (p[2] - s.middle)]
                     : [s.l.ankle[0] + p[0], s.l.ankle[1] + p[1], s.l.ankle[2] + p[2]];
                 most = Math.max(most, Math.hypot(foot[0] - hip[0], foot[1] - hip[1], foot[2] - hip[2]) / s.l.leg);
-            });
+            }
         return most;
     };
     const longest = (drop: number): number => {
@@ -216,31 +326,33 @@ export function fitStride(tracks: readonly PositionTrack[], legs: readonly LegRe
         scale = longest(drop);
     }
     sweep = sweep.filter((v) => v > 0.05).sort((a, b) => a - b);
+    const fitted = (s: (typeof sides)[number]): FittedFoot => {
+        const n = all.length;
+        const foot: FittedFoot = { frameNumbers: new Uint32Array(n), positions: new Float32Array(n * 3), rotations: new Float32Array(n * 4), physicsToggles: new Uint8Array(n) };
+        all.forEach((f, i) => {
+            const { p, q, physics } = s.played[i]!;
+            foot.frameNumbers[i] = f;
+            foot.positions.set([p[0], p[1] + s.out[i]!, s.heel + s.middle + scale * (p[2] - s.middle)], i * 3);
+            foot.rotations.set(q, i * 4);
+            foot.physicsToggles[i] = physics;
+        });
+        return foot;
+    };
     return {
         scale,
         drop,
-        legs: Object.fromEntries(sides.map((s) => [s.l.side, { middle: s.middle, raise: s.raise, heel: s.heel }])),
+        legs: Object.fromEntries(sides.map((s) => [s.l.side, { middle: s.middle, heel: s.heel, lifted: Math.max(0, ...s.judged.map((x) => x.up)), foot: fitted(s) }])),
         before: reach(1, 0, false),
         after: reach(scale, drop, true),
         sweep: sweep.length >= 3 ? sweep[Math.floor(sweep.length / 2)]! : null
     };
 }
 
-/** Apply a fitted stride to the walk's tracks (in place): the foot IK keys, and her centre's height */
-export function applyStride(tracks: readonly PositionTrack[], fit: StrideFit): void {
-    for (const t of tracks) {
-        const m = /^([左右])足ＩＫ$/.exec(t.name);
-        const leg = m ? fit.legs[m[1]!] : undefined;
-        if (!leg) continue;
-        for (let i = 0; i < t.frameNumbers.length; i++) {
-            t.positions[i * 3 + 1] = t.positions[i * 3 + 1]! + leg.raise;
-            t.positions[i * 3 + 2] = leg.heel + leg.middle + fit.scale * (t.positions[i * 3 + 2]! - leg.middle);
-        }
-    }
-    if (fit.drop > 0) {
-        const centre = tracks.find((t) => t.name === CENTER_BONES[0]) ?? tracks.find((t) => CENTER_BONES.includes(t.name));
-        if (centre) for (let i = 0; i < centre.frameNumbers.length; i++) centre.positions[i * 3 + 1] = centre.positions[i * 3 + 1]! - fit.drop;
-    }
+/** Her hips lower by the fit's drop (her centre's keys, in place) */
+export function dropCentre(tracks: readonly PositionTrack[], fit: StrideFit): void {
+    if (!(fit.drop > 0)) return;
+    const centre = tracks.find((t) => t.name === CENTER_BONES[0]) ?? tracks.find((t) => CENTER_BONES.includes(t.name));
+    if (centre) for (let i = 0; i < centre.frameNumbers.length; i++) centre.positions[i * 3 + 1] = centre.positions[i * 3 + 1]! - fit.drop;
 }
 
 /**

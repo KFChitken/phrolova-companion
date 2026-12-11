@@ -8,6 +8,7 @@ import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Quaternion } from "@babylonjs/core/Maths/math.vector";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
+import { MmdMovableBoneAnimationTrack } from "babylon-mmd/esm/Loader/Animation/mmdAnimationTrack";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import type { Action } from "../../shared/chat";
@@ -39,7 +40,7 @@ import {
     travelPath,
     WANDER_LIMIT
 } from "../../shared/idle";
-import { applyStride, fitStride, type LegRest, walkCycle, walkPace, type WalkStyle } from "../../shared/walk";
+import { dropCentre, fitStride, type LegRest, type StrideFit, walkCycle, walkPace, type WalkStyle } from "../../shared/walk";
 import { armRotations } from "./armPose";
 import { makeConducting } from "./conduct";
 import { walkSpeed } from "./home/clipInfo";
@@ -138,10 +139,34 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         const hip = find(side + "足");
         const knee = find(side + "ひざ");
         const ankle = find(side + "足首");
+        const toeBone = find(side + "つま先");
         if (!hip || !knee || !ankle) return [];
         const [h, k, a] = [restY(hip), restY(knee), restY(ankle)];
-        return [{ side, hip: [h.x, h.y, h.z], ankle: [a.x, a.y, a.z], leg: Vector3.Distance(h, k) + Vector3.Distance(k, a) }];
+        const t = toeBone ? restY(toeBone) : null;
+        return [{ side, hip: [h.x, h.y, h.z], ankle: [a.x, a.y, a.z], ...(t ? { toe: [t.x, t.y, t.z] as [number, number, number] } : {}), leg: Vector3.Distance(h, k) + Vector3.Distance(k, a) }];
     });
+    /** A walk with its feet as fitted to her legs (a key on every frame) and her hips as low as the fit says */
+    const withStride = (animation: MmdAnimation, fit: StrideFit): MmdAnimation => {
+        dropCentre(animation.movableBoneTracks, fit);
+        const tracks = animation.movableBoneTracks.map((t) => {
+            const side = /^([左右])足ＩＫ$/.exec(t.name)?.[1];
+            const foot = side ? fit.legs[side]?.foot : undefined;
+            if (!foot) return t;
+            const n = foot.frameNumbers.length;
+            const out = new MmdMovableBoneAnimationTrack(t.name, n);
+            out.frameNumbers.set(foot.frameNumbers);
+            out.positions.set(foot.positions);
+            out.rotations.set(foot.rotations);
+            out.physicsToggles.set(foot.physicsToggles);
+            // straight lines between the keys (one a frame)
+            for (let i = 0; i < n; i++) {
+                for (let axis = 0; axis < 3; axis++) out.positionInterpolations.set([20, 107, 20, 107], i * 12 + axis * 4);
+                out.rotationInterpolations.set([20, 107, 20, 107], i * 4);
+            }
+            return out;
+        });
+        return new MmdAnimation(animation.name, animation.boneTracks, tracks, animation.morphTracks, animation.propertyTrack, animation.cameraTrack);
+    };
 
     /** The travel taken out of each dance kept in place (per frame, her own space): her steps on the stage */
     const travels = new Map<string, Float32Array>();
@@ -433,11 +458,11 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         // anything is kept in place
         const cycle = rootWander(raw.movableBoneTracks) > WANDER_LIMIT * body ? walkCycle(raw.movableBoneTracks) : null;
         const madeSpeed = cycle ? cycle.unitsPerSec : walkSpeed(raw);
-        const animation = prepare(raw, clip);
+        let animation = prepare(raw, clip);
         // her steps fitted to her legs (in heels her back foot would hang off the floor at the push-off); shorter
         // steps walk slower, so the feet still don't slide
         const stride = fitStride(animation.movableBoneTracks, legs, cycle);
-        if (stride) applyStride(animation.movableBoneTracks, stride);
+        if (stride) animation = withStride(animation, stride);
         const pace = walkPace((madeSpeed ?? stride?.sweep ?? 0) * (stride?.scale ?? 1) || null);
         if (mixer.has(name) && showing !== name) mixer.remove(name);
         if (!mixer.has(name)) mixer.addAnimation(name, animation, true, cycle ?? undefined);
@@ -446,7 +471,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         console.info(
             `[待机] 走路：${path}（${cycle ? `往前走的动作，取第 ${cycle.from}–${cycle.to} 帧原地循环，` : ""}每秒 ${step.unitsPerSec.toFixed(1)}，速度 ${step.rate.toFixed(2)} 倍${
                 stride
-                    ? `；按她的腿调步子：脚最远够到腿长的 ${stride.before.toFixed(3)} → ${stride.after.toFixed(3)}，步子 ${stride.scale.toFixed(2)} 倍${stride.drop > 0 ? `，臀部低 ${stride.drop.toFixed(2)}` : ""}${Object.values(stride.legs).some((l) => l.raise > 0) ? "，脚抬回地面" : ""}`
+                    ? `；按她的腿调步子：脚最远够到腿长的 ${stride.before.toFixed(3)} → ${stride.after.toFixed(3)}，步子 ${stride.scale.toFixed(2)} 倍${stride.drop > 0 ? `，臀部低 ${stride.drop.toFixed(2)}` : ""}${Object.values(stride.legs).some((l) => l.lifted > 0.01) ? `，脚踩进地面的地方抬回地面（最多 ${Math.max(...Object.values(stride.legs).map((l) => l.lifted)).toFixed(2)}）` : ""}`
                     : ""
             }）`
         );
