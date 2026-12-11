@@ -48,6 +48,15 @@ def test_tries_again_and_keeps_the_best_when_it_never_comes_out_right(tmp_path):
     assert (tmp_path / "presets" / f"{STEM}.flac").exists()
 
 
+def test_later_takes_read_sentence_ends_inside_the_line_as_commas(tmp_path):
+    engine = FakeEngine(seconds_per_char=0.05, language="en")
+    text = "All right. I'll take my exit for now."
+    r = client(tmp_path, FakeStt("All right."), engine).post(
+        "/presets/make", json={"stem": STEM, "text": text, "attempts": 3}, headers=AUTH)
+    assert r.status_code == 200 and not r.json()["ok"]
+    assert [c["text"] for c in engine.calls] == [text] + ["All right, I'll take my exit for now."] * 2
+
+
 def test_without_a_recogniser_or_with_check_off_only_the_length_counts(tmp_path):
     r = client(tmp_path).post("/presets/make", json={"stem": STEM, "text": "别碰乐谱。"}, headers=AUTH)
     assert r.json()["ok"] and not r.json()["checked"]
