@@ -954,3 +954,92 @@ export async function washroomSmoke({ launch, check, sleep, configPath, writeFil
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 }
+
+/** Her chat log's lines of time spent together of one kind, oldest first (every day's file) */
+function togetherLog(userData, kind) {
+    const logDir = join(userData, "弗洛洛的记忆", "聊天记录");
+    return (existsSync(logDir) ? readdirSync(logDir) : [])
+        .filter((f) => f.endsWith(".jsonl"))
+        .flatMap((f) => readFileSync(join(logDir, f), "utf8").split("\n"))
+        .filter((l) => l.trim())
+        .map((l) => JSON.parse(l))
+        .filter((e) => e.role === "event" && e.together === kind)
+        .sort((a, b) => new Date(a.t).getTime() - new Date(b.t).getTime());
+}
+
+// A sunset watched together (sunsetSmoke): on her terrace with the sun held at golden hour, then at the blue hour
+//   (it went into the sea in between) with you there long enough (PHROLOVA_SUNSET_MIN_MS shortens the five minutes):
+//   she says one of her lines for the first sunset you watched together, her chat log has it (the first one, at the
+//   balustrade), the chat on the terrace knows how many you watched; leaving at golden hour she says the line for
+//   leaving before it sets, and the visit's line says you watched the sunset together
+export async function sunsetSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work, userData }) {
+    const SUNSET_LINES = JSON.parse(readFileSync(new URL("../src/main/presets/lines-sunset.json", import.meta.url), "utf8")).lines;
+    const roomPath = makeTestDeck(join(work, "deck-sunset"));
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "测试模型（有腿）", path: modelPath }], currentModel: modelPath, home: { rooms: [{ name: "测试观景台", path: roomPath }], currentRoom: roomPath } }, null, 2)
+    );
+    const run = await launch({ PHROLOVA_FAKE_CHAT: "1", PHROLOVA_STUDY_VISIT_MS: "1000", PHROLOVA_SUNSET_MIN_MS: "3000", TZ: zoneAt(18) });
+    const hooks = (fn) => run.app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
+    const sunsetsBefore = userData ? togetherLog(userData, "sunset").length : 0;
+    const opened = run.app.waitForEvent("window");
+    await hooks("h.home.open()");
+    const page = await opened;
+    run.watch(page, "deck-sunset");
+    await page.waitForFunction(() => !!window.__study, null, { timeout: 90_000 });
+    await sleep(1500);
+
+    // golden hour, the sun 3° up and going down: the main process sees it, and you there
+    await page.evaluate(() => window.__study.setSky({ phase: "golden", rain: false }));
+    await sleep(800);
+    let sun = (await hooks("return h.home.state()")).sunset;
+    check(!!sun && sun.present && sun.elevation === 3 && !sun.rising && !sun.sawSet, `golden hour on her terrace, you there (${JSON.stringify(sun)})`);
+    check((await hooks("return h.home.atSunset()")) === true, "the sun going down: the chat may know about your sunsets");
+    // there longer than the (shortened) stay round it, then it goes into the sea
+    await sleep(3500);
+    const before = await lastReaction(hooks);
+    await page.evaluate(() => window.__study.setSky({ phase: "blue", rain: false }));
+    const said = await waitReaction(hooks, (r) => r.what.what.kind === "sunset", before, 8000);
+    const firstLines = new Set(SUNSET_LINES.filter((l) => l.cat === "sunset" && l.zone === "first").map((l) => l.text));
+    check(said?.what.what.zone === "first" && firstLines.has(said.reaction.text), `the moment it sets she says a line for your first sunset together (${said?.what.what.zone}: ${said?.reaction.text})`);
+    sun = (await hooks("return h.home.state()")).sunset;
+    check(sun?.sawSet && sun.counted, `you were there when it set, long enough: it counts (${JSON.stringify(sun)})`);
+    const times = await hooks("return h.chat.sunsets()");
+    check(times.length === sunsetsBefore + 1, `the chat counts it (${times.length})`);
+    if (userData) {
+        const logged = togetherLog(userData, "sunset").slice(sunsetsBefore);
+        check(
+            logged.length === 1 && logged[0].text.includes("落进海里") && logged[0].text.includes("栏杆边") && (sunsetsBefore ? /第 \d+ 次/.test(logged[0].text) : logged[0].text.includes("第一次一起看日落")),
+            `her chat log keeps it as time together (${logged.map((e) => e.text).join(" / ")})`
+        );
+    }
+
+    // talking on the terrace in the blue hour after it: the chat knows how many you watched
+    const asked = (await hooks("return h.chat.requests()")).length;
+    await page.locator("#chat-text").fill("好看吗");
+    await page.locator("#chat-text").press("Enter");
+    for (let i = 0; i < 100 && (await hooks("return h.chat.requests()")).length <= asked; i++) await sleep(100);
+    const lastUser = String((await hooks("return h.chat.requests()")).at(-1)?.messages.at(-1)?.content ?? "");
+    check(/你们在观景台一起看过 \d+ 次日落，上一次是今天/.test(lastUser), `the chat on the terrace knows the sunsets you watched (${lastUser.match(/你们在观景台[^\n]*/)?.[0]})`);
+    check(lastUser.includes("今天你们一起度过的时间") && lastUser.includes("落进海里"), "and that this one is not in her diary yet");
+    // her reply said in full (she says nothing over her own reply)
+    await page.waitForFunction(() => !window.__study.talking(), null, { timeout: 30_000 });
+
+    // golden again (held), you leave: her line for leaving before it sets, and the visit's line has the sunset
+    await page.evaluate(() => window.__study.setSky({ phase: "golden", rain: false }));
+    await sleep(500);
+    const beforeLeave = await lastReaction(hooks);
+    const closed = page.waitForEvent("close", { timeout: 40_000 });
+    await page.locator("#btn-out").click();
+    const left = await waitReaction(hooks, (r) => r.what.what.kind === "leave", beforeLeave, 8000);
+    const leaveLines = new Set(SUNSET_LINES.filter((l) => l.cat === "leave" && l.zone === "deck_golden").map((l) => l.text));
+    check(left?.what.what.zone === "deck_golden" && leaveLines.has(left.reaction.text), `leaving at golden hour: 「不看完再走吗」 kind of line (${left?.reaction.text})`);
+    await closed;
+    if (userData) {
+        await sleep(500);
+        const end = togetherLog(userData, "study").at(-1);
+        check(!!end && end.text.startsWith("对方离开了观景台") && end.text.endsWith("你们一起看了日落。"), `the visit's line says you watched the sunset together (${end?.text})`);
+    }
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+}

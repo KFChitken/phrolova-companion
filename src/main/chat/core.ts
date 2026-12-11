@@ -19,7 +19,8 @@ import type { HeardVoice } from "../../shared/listen";
 import { type LifeCommand, type LifeSettings, localDate, type SeenLink } from "../../shared/life";
 import { consolidate, type ConsolidationExtras } from "./consolidate";
 import { buildJudgeRequest, judged, judgeModel, readVerdict, VERDICT_SCHEMA } from "./judge";
-import { shiftDay, type MemoryStore } from "./memory";
+import { dayKey, shiftDay, type MemoryStore } from "./memory";
+import { sunsetsText } from "../../shared/sunset";
 import type { OfflineTurn } from "../../shared/offline";
 import { buildContext, buildSystem, countSentences, formatTime, type ProactiveCue, proactiveNote, type SystemBlock, userContent } from "./prompt";
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
@@ -64,6 +65,11 @@ export interface CoreDeps {
     touches?: () => string[];
     /** The touches since her memory was last reorganised, in words, for her diary */
     touchSummary?: () => string;
+    /**
+     * You are with her on her terrace as the sun goes down (`evening`), and when the sunsets you watched together
+     * there went down (ms, oldest first)
+     */
+    sunsets?: () => { evening: boolean; times: number[] };
     /** What a turn that carried a picture cost (pictures have their own daily cap) */
     onImageCost?: (usd: number) => void;
     /** Whose models answer now, for error messages ("Claude", "阿里云百炼") */
@@ -787,7 +793,13 @@ export class ChatCore {
             oldDiaries,
             pastEntries,
             teased: this.teasedRecently(),
-            life: [...this.lifeLines(cue, source === "phone" || source === "call", text ? { text, lastReply } : null), ...this.togetherLines(), ...this.touchLines(), ...extraLines],
+            life: [
+                ...this.lifeLines(cue, source === "phone" || source === "call", text ? { text, lastReply } : null),
+                ...this.togetherLines(),
+                ...this.sunsetLines(recentDays),
+                ...this.touchLines(),
+                ...extraLines
+            ],
             seen
         });
         this.pokes = 0;
@@ -824,6 +836,26 @@ export class ChatCore {
             return ["今天你们一起度过的时间（还没写进日记）：", ...recent.map((e) => `- ${hhmm(e.t)} ${e.text}`)];
         } catch (err) {
             this.deps.log?.(`[对话] 读一起度过的时间出错：${(err as Error).message}`);
+            return [];
+        }
+    }
+
+    /**
+     * On her terrace as the sun goes down: how many sunsets you watched together there and when the last was, with
+     * that evening's diary when it is older than the last week's (those are always with her)
+     */
+    private sunsetLines(recentDays: Set<string>): string[] {
+        try {
+            const s = this.deps.sunsets?.();
+            const last = s?.times[s.times.length - 1];
+            if (!s?.evening || last === undefined) return [];
+            const lines = [sunsetsText(s.times, this.now().getTime())];
+            const day = dayKey(new Date(last));
+            const diary = recentDays.has(day) ? null : this.deps.memory.readDiary(day)?.trim();
+            if (diary) lines.push("那天的日记：", `<diary day="${day}">\n${diary}\n</diary>`);
+            return lines;
+        } catch (err) {
+            this.deps.log?.(`[对话] 读一起看过的日落出错：${(err as Error).message}`);
             return [];
         }
     }

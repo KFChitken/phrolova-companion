@@ -36,6 +36,7 @@ import {
     STUDY_FILE
 } from "../shared/home";
 import {
+    isRailActivity,
     isRoomActivity,
     normalizeStudyPrefs,
     noteVisitActivity,
@@ -54,6 +55,19 @@ import {
     visitStartText
 } from "../shared/study";
 import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, type SkyPlace, type Weather } from "../shared/sky";
+import {
+    EVENING_BOTTOM,
+    EVENING_TOP,
+    eveningSeen,
+    eveningText,
+    newSunsetWatch,
+    SUNSET_MIN_MS,
+    type SunsetEvent,
+    sunsetPresence,
+    sunsetSky,
+    type SunsetWatch,
+    watchedText
+} from "../shared/sunset";
 
 export interface HomeHost {
     getConfig: () => AppConfig;
@@ -72,6 +86,8 @@ export interface HomeHost {
     logEvent?: (text: string, together?: TogetherKind, ended?: boolean) => void;
     /** Focus time is running: studying together, she stays at her desk in the study while you are away */
     focusing?: () => boolean;
+    /** When the sunsets you watched together from her terrace went down (ms, oldest first), from her chat log */
+    sunsets?: () => number[];
 }
 
 /** What the home window gets when it starts */
@@ -138,6 +154,8 @@ export interface HomeFeature {
     flushVisit: () => void;
     /** She is in her home, not on the desktop: you are there, she stays home while you are away, or she studies */
     keepsHer: () => boolean;
+    /** You are with her on her terrace as the sun goes down (golden hour or the blue hour after it) */
+    atSunset: () => boolean;
     /** Focus time started or ended: studying, she stays at her desk; once it is over she follows you out */
     focusChanged: () => void;
     /** The corner window, while it is open (you talk to her there while you study elsewhere) */
@@ -393,6 +411,10 @@ export function setupHome(host: HomeHost): HomeFeature {
     let stayedToStudy = false;
     // tests shorten the wait before a visit counts
     const visitMinMs = Number(process.env["PHROLOVA_STUDY_VISIT_MS"]) || VISIT_MIN_MS;
+    /** This visit's evening (on her terrace only): the sun going down while you are there */
+    let sunset: SunsetWatch | null = null;
+    // tests shorten the stay round the sunset that counts
+    const sunsetMinMs = Number(process.env["PHROLOVA_SUNSET_MIN_MS"]) || SUNSET_MIN_MS;
 
     function clearVisitTimers(): void {
         if (visitStartTimer) clearTimeout(visitStartTimer);
@@ -420,11 +442,32 @@ export function setupHome(host: HomeHost): HomeFeature {
     function endVisit(): void {
         clearVisitTimers();
         const v = visit;
+        const w = sunset;
         visit = null;
+        sunset = null;
         if (!v) return;
         const now = Date.now();
         if (!v.logged && visitActiveMs(v, now) < visitMinMs) return;
-        host.logEvent?.(visitEndText(v, now), "study", true);
+        const evening = w ? eveningText(eveningSeen(w, now, sunsetMinMs)) : "";
+        host.logEvent?.(visitEndText(v, now) + evening, "study", true);
+    }
+
+    // ---------- the sun going down from her terrace, for her memory ----------
+    // The page reports the sky it shows (the real sun where you are); here it is matched with you looking at it.
+
+    function onSunset(events: SunsetEvent[]): void {
+        for (const e of events) {
+            if (e.kind === "set") {
+                // the moment it goes into the sea: she says a word (not in the rain: there was no sun to see)
+                if (e.rain || !win || win.isDestroyed()) continue;
+                const zone = !e.counted ? "plain" : (host.sunsets?.() ?? []).length ? "again" : "first";
+                win.webContents.send("home:sunset", { zone });
+            } else {
+                const a = visit?.current?.activity;
+                const where = a && isRailActivity(a) ? "栏杆边" : "长椅上";
+                host.logEvent?.(watchedText(e, where, host.sunsets?.() ?? [], Date.now()), "sunset");
+            }
+        }
     }
 
     /** Starts, pauses, resumes or ends the visit to match the window: open on a study, and you looking at it */
@@ -439,7 +482,10 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!visit) {
             if (!together) return;
             visit = startVisit(want.path, want.name, now, readStudy(want.path).scene?.kind ?? "study");
+            sunset = visit.kind === "deck" ? newSunsetWatch(now, false) : null;
         }
+        // the sun going down counts only while the terrace is in front of you (not studying on another desktop)
+        if (sunset) onSunset(sunsetPresence(sunset, now, present, sunsetMinMs));
         if (together) {
             if (visitAwayTimer) clearTimeout(visitAwayTimer);
             visitAwayTimer = null;
@@ -809,6 +855,13 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!(fromHome(e) || fromMini(e)) || !visit || !isRoomActivity(a)) return;
         noteVisitActivity(visit, a, Date.now());
     });
+    // the sky her terrace shows now (the page works the sun out where you are), for the sunset you may watch together
+    ipcMain.on("home:sky-now", (e, raw: unknown) => {
+        if (!fromHome(e) || !sunset || !raw || typeof raw !== "object") return;
+        const { elevation, rising, rain } = raw as { elevation?: unknown; rising?: unknown; rain?: unknown };
+        if (typeof elevation !== "number" || !Number.isFinite(elevation) || Math.abs(elevation) > 90) return;
+        onSunset(sunsetSky(sunset, Date.now(), elevation, rising === true, rain === true, sunsetMinMs));
+    });
     // the roof terrace's sky: a place found by its name, the weather there now. Open-Meteo (free, no account) is
     // asked only for the name you typed or the place's coordinates; nothing about you goes with it
     const weatherCache = new Map<string, Weather>();
@@ -949,6 +1002,10 @@ export function setupHome(host: HomeHost): HomeFeature {
             endVisit();
         },
         keepsHer: () => !!win && !win.isDestroyed() && (present || !home().followOut || stayedToStudy),
+        atSunset: () => {
+            const w = sunset;
+            return !!w && present && w.elevation !== null && !w.rising && w.elevation <= EVENING_TOP && w.elevation >= EVENING_BOTTOM;
+        },
         focusChanged,
         miniWindow: () => (mini && !mini.isDestroyed() ? mini : null),
         test: {
@@ -961,6 +1018,7 @@ export function setupHome(host: HomeHost): HomeFeature {
                 bounds: win && !win.isDestroyed() ? win.getBounds() : null,
                 room: currentRoom()?.path ?? null,
                 visit: visit ? { name: visit.name, logged: visit.logged, away: visit.since === null, doing: visit.current?.activity ?? null } : null,
+                sunset: sunset ? { ...sunset } : null,
                 stayed: stayedToStudy,
                 mini: mini && !mini.isDestroyed() ? { bounds: mini.getBounds(), visible: mini.isVisible(), onTop: mini.isAlwaysOnTop() } : null
             }),

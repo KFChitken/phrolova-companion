@@ -250,9 +250,9 @@ export function withPicture(text: string, picture: string | undefined): string {
 
 /**
  * Time spent together: a visit to her study, a stretch of focus time she kept you company through, a video you
- * watched together (陪你看) or one you gave her to watch
+ * watched together (陪你看) or one you gave her to watch, a sunset you watched together from her terrace
  */
-export type TogetherKind = "study" | "focus" | "watch";
+export type TogetherKind = "study" | "focus" | "watch" | "sunset";
 
 /**
  * Whether entries not yet in her memory are worth a call to fold them in: something you said, or time you spent
