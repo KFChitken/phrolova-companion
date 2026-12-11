@@ -284,6 +284,39 @@ def world_bounds(obs):
             hi = Vector(map(max, hi, w))
     return lo, hi
 
+def stand_in(name, obs, c, ratio=1.0):
+    """A plain copy of things that are in the pictures (their meshes as they stand, joined, no materials), for the
+    stand-ins' collection `c`: where it is in front of her it hides her and what she holds, and it takes her shadow.
+    `ratio` < 1 thins its faces (Decimate, collapse). None when there is nothing to copy."""
+    obs = [o for o in obs if o and o.type == "MESH"]
+    if not obs:
+        return None
+    bpy.context.view_layer.update()
+    deps = bpy.context.evaluated_depsgraph_get()
+    bm = bmesh.new()
+    for o in obs:
+        ev = o.evaluated_get(deps)
+        me = ev.to_mesh()
+        me.transform(o.matrix_world)
+        bm.from_mesh(me)
+        ev.to_mesh_clear()
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new(name, me)
+    c.objects.link(ob)
+    if ratio < 1.0:
+        mod = ob.modifiers.new("thin", "DECIMATE")
+        mod.ratio = ratio
+        bpy.context.view_layer.update()
+        thin = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+        ob.modifiers.clear()
+        ob.data = thin
+        bpy.data.meshes.remove(me)
+        thin.name = name
+    return ob
+
 def squash_below(root, cut, drop):
     """Shortens a piece of furniture by `drop` metres in its legs only: everything below `cut` metres (from its
     foot) is squeezed, the top keeps its shape"""
@@ -1090,7 +1123,8 @@ def desk_set(desk_z, seat_xy, seat_yaw_deg, props_coll, furn_coll, M, page="pape
     """Builds her open notebook, inkwell, pen, cup and paperback exactly as the study has them in front of her seat
     (her hand poses were tuned on these shapes and places), then moves the lot, as one rigid piece, to a seat at
     seat_xy facing seat_yaw_deg (0 = facing -Y, -90 = facing -X as in the study). `page`: the notebook's paper
-    (M["paper"] ruled, M["score"] staves). Returns {pen, cup, book}."""
+    (M["paper"] ruled, M["score"] staves). Returns {pen, cup, book}, the notebook's middle before the move, the move,
+    and where the cup's and the book's middles end up on the desk (cup_at, book_at: to slide them elsewhere)."""
     HER = Vector((-0.30, 0.22, 0.0))
     made = []
     # the notebook and the inkwell (in the study's own places)
@@ -1169,7 +1203,8 @@ def desk_set(desk_z, seat_xy, seat_yaw_deg, props_coll, furn_coll, M, page="pape
     for ob in made + [pen, cup, book]:
         ob.matrix_world = move @ ob.matrix_world
     bpy.context.view_layer.update()
-    return {"pen": pen, "cup": cup, "book": book, "notebook": nb, "move": move}
+    at = lambda p: move @ Vector((-p.x, p.y, desk_z))  # mirrored as the things were
+    return {"pen": pen, "cup": cup, "book": book, "notebook": nb, "move": move, "cup_at": at(S_MUG), "book_at": at(S_BOOK)}
 
 def seat_frame(seat_xy, seat_yaw_deg):
     """Point (forward, right, up) metres, seen from a seat facing seat_yaw_deg (0 = -Y), to world"""
