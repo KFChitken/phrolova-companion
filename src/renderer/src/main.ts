@@ -109,8 +109,11 @@ function turnAway(ms: number): void {
     if (!m || turnedAway) return;
     turnedAway = true;
     const before = (-m.yaw * 180) / Math.PI;
+    // her skirt swings out as she turns: room for it
+    walker?.roomFor(3000);
     m.rotateTo(before + 160);
     window.setTimeout(() => {
+        walker?.roomFor(3000);
         m.rotateTo(before);
         window.setTimeout(() => (turnedAway = false), 1500);
     }, ms);
@@ -538,7 +541,8 @@ async function boot(): Promise<void> {
         armPose: () => armNow,
         held: moving,
         busy: () => chatUi.talking() || chatUi.input.isOpen() || atHome || turnedAway || (idle?.acting ?? false),
-        inputOpen: () => chatUi.input.isOpen()
+        inputOpen: () => chatUi.input.isOpen(),
+        reach: () => measureModel(stage)?.radius ?? null
     });
     if (restingFace() !== "平静") behavior.setEmotion(restingFace());
     const mouth = attachMouth(stage, behavior, voice);

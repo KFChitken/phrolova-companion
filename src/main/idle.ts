@@ -23,6 +23,7 @@ import {
     MUSIC_EXTENSIONS,
     normalizeIdle
 } from "../shared/idle";
+import { walkFiles } from "../shared/walk";
 import { LIBRARY_FOLDERS } from "../shared/workshop";
 
 export interface IdleHost {
@@ -115,8 +116,10 @@ export function setupIdle(host: IdleHost): IdleFeature {
     };
     /** Her walking step: one in the idle folder's 走路, else the home's 走路.vmd (the same walk she uses there) */
     const walkPath = (): string | null => {
-        const own = clips.find((c) => c.kind === "walk" && c.path);
-        if (own?.path) return own.path;
+        // the usual walk (named 走路, or the first that is none of her other walks); with only other walks, the first
+        const mine = clips.filter((c) => c.kind === "walk" && c.path).map((c) => ({ name: c.name, path: c.path! }));
+        const own = walkFiles(mine).default ?? mine[0]?.path;
+        if (own) return own;
         const dir = host.getConfig().home.motionFolder;
         if (!dir) return null;
         for (const name of CLIPS.walk) {
@@ -125,7 +128,12 @@ export function setupIdle(host: IdleHost): IdleFeature {
         }
         return null;
     };
-    const state = (): IdleState => ({ settings: settings(), clips, folder: folder(), walk: walkPath() });
+    const walks = (): IdleState["walks"] => {
+        const own = walkFiles(clips.filter((c) => c.kind === "walk" && c.path).map((c) => ({ name: c.name, path: c.path! })));
+        delete own.default;
+        return own;
+    };
+    const state = (): IdleState => ({ settings: settings(), clips, folder: folder(), walk: walkPath(), walks: walks() });
     const send = (channel: string, ...args: unknown[]): void => {
         const pet = host.getPet();
         if (pet && !pet.isDestroyed()) pet.webContents.send(channel, ...args);

@@ -10,6 +10,7 @@
 //   stepping aside: the mouse busy behind her (not on her) for two seconds, and back once it has gone
 //   on a window's top: she stays on it on her own; sent further, she walks to its edge, hops down and goes on
 //   bedtime: she walks to the middle of the screen
+//   her walks: the usual one, the quick one while she is put out (her mood's tone), the happy one while pleased
 //   the rights page has 「她会走动」, saved to the config
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +21,9 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
     makeHomeMotions(motions);
     mkdirSync(join(idleDir, "走路"), { recursive: true });
     copyFileSync(join(motions, "走路.vmd"), join(idleDir, "走路", "走路.vmd"));
+    // her other walks: quick (put out, in a hurry) and happy; the same steps here, told apart by name
+    copyFileSync(join(motions, "走路.vmd"), join(idleDir, "走路", "快走.vmd"));
+    copyFileSync(join(motions, "走路.vmd"), join(idleDir, "走路", "开心.vmd"));
     const legs = join(work, "walk-model", "有腿.pmx");
     mkdirSync(join(work, "walk-model"), { recursive: true });
     makeTestModel(legs, { legs: true, ikParents: true });
@@ -49,6 +53,7 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await sleep(1500);
         const idleState = await h("return h.idle.state()");
         check(typeof idleState?.walk === "string" && idleState.walk.endsWith("走路.vmd"), `her walking motion is found in the 走路 folder (${idleState?.walk})`);
+        check(idleState?.walks?.fast?.endsWith("快走.vmd") && idleState?.walks?.happy?.endsWith("开心.vmd") && !idleState?.walks?.near, `and her quick and happy walks beside it (${JSON.stringify(idleState?.walks)})`);
         let st = await state();
         const w = st.bounds.width;
         const area = st.workArea;
@@ -250,6 +255,42 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await standStill();
         st = await state();
         check(near(st.bounds.x + w / 2, area.x + area.width / 2, 2), `at bedtime she walks to the middle of the screen (centre ${st.bounds.x + w / 2})`);
+
+        // ---- which walk: as her mood says (she sets it in her tags), and quick out of your way ----
+        /** The walking motions she plays on her way to the other side and back */
+        const walksPlayed = async () => {
+            const seen = new Set();
+            for (const where of ["走到另一边", "回自己的位置"]) {
+                await h("return h.walk.menuClick(false, a)", where);
+                await waitFor(async () => (await walkState()).walking, 2000, 50);
+                await waitFor(async () => {
+                    const now = await p("return p.idle.debug.playing()");
+                    if (now.startsWith("walk")) seen.add(now);
+                    return !(await walkState()).walking;
+                }, 20_000, 50);
+                await standStill();
+            }
+            return [...seen];
+        };
+        const moodSays = async (reply) => {
+            await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
+            await h("h.chat.script(a)", [reply]);
+            await run.pet.evaluate(() => window.companion.chat.send("测试心情"));
+            await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
+            await sleep(500);
+        };
+        await waitFor(async () => (await h("return h.walk.perch()")) === "ground" && !(await state()).falling, 5000);
+        let played = await walksPlayed();
+        check(played.length === 1 && played[0] === "walk", `her usual walk while nothing is up (${played.join(", ")})`);
+        await moodSays("〔不悦·心情=懒得理他，2，测试〕……哦。");
+        played = await walksPlayed();
+        check(played.length === 1 && played[0] === "walk:fast", `put out, she walks quickly (${played.join(", ")})`);
+        await moodSays("〔开心·心情=有点得意，2，测试〕嘿嘿。");
+        played = await walksPlayed();
+        check(played.length === 1 && played[0] === "walk:happy", `pleased, she walks happily (${played.join(", ")})`);
+        await moodSays("〔平静·心情=平常〕好吧。");
+        played = await walksPlayed();
+        check(played.length === 1 && played[0] === "walk", `her mood gone, her usual walk again (${played.join(", ")})`);
 
         // ---- the rights page ----
         const rightsPromise = run.app.waitForEvent("window");

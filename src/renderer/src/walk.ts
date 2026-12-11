@@ -4,7 +4,7 @@
 // carried, so her hair and skirt swing with the walk. It also tells the main process when the mouse is busy behind
 // her (she steps aside) and when you click her or open the input bar (she stops).
 import type { ArmPose } from "../../shared/config";
-import { AsideWatch, WALK_PACE, WALK_SPEED, WALK_YAW } from "../../shared/walk";
+import { AsideWatch, isWalkStyle, WALK_PACE, WALK_SPEED, WALK_YAW } from "../../shared/walk";
 import type { PoseContext } from "./behavior";
 import { createPoser, type PoseAmounts, type Poser } from "./home/poses";
 import type { IdleDirector } from "./idle";
@@ -22,6 +22,8 @@ export interface Walker {
     noteCursor(p: { x: number; y: number }, onHer: boolean): void;
     /** You clicked her or opened the input bar: she stops where she is */
     halt(): void;
+    /** She turns round (not walking): room for her skirt swinging out for this long (ms) */
+    roomFor(ms: number): void;
 }
 
 export interface WalkerOptions {
@@ -34,12 +36,18 @@ export interface WalkerOptions {
     busy: () => boolean;
     /** The input bar is open: you want to talk to her, so any walk stops */
     inputOpen: () => boolean;
+    /** How far she reaches from the axis she turns around right now (fit.ts measureModel), null if unknown */
+    reach?: () => number | null;
 }
 
 /** She turns this long (ms) before the window starts to move */
 const TURN_MS = 260;
 /** Turning back to the way she faced takes about this long (ms) */
 const TURN_BACK_MS = 900;
+/** Her skirt and hair settle this long (ms) after she stops and turns back: her window keeps its room till then */
+const SETTLE_MS = 1500;
+/** How often to measure how far they swing out while she walks or turns (ms) */
+const REACH_EVERY_MS = 700;
 
 export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
     const api = window.companion;
@@ -62,7 +70,50 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
     const aside = new AsideWatch();
     const degreesNow = (): number => (-opts.motion.yaw * 180) / Math.PI;
 
-    api.walk.onStart(({ id, dir, asked }) => {
+    // ---- room for her skirt: walking or turning round it swings out far past where it hangs when she stands, so her
+    // window grows about her middle meanwhile (main/index.ts), as far as it swung last time, and learns how far ----
+    let roomOn = false;
+    let roomUntil = 0;
+    let reachMax = 0;
+    let reachSent = 0;
+    let roomTimer: number | undefined;
+    const measure = (): void => {
+        try {
+            const r = opts.reach?.() ?? null;
+            if (r !== null && Number.isFinite(r)) reachMax = Math.max(reachMax, r);
+        } catch (err) {
+            console.warn("[走动] 量不了裙摆甩多远", err);
+        }
+        // tell as soon as it swings clearly further, so even the first walk gets its room after a step or two
+        if (reachMax > reachSent * 1.05) {
+            reachSent = reachMax;
+            api.walk.reach(reachMax);
+        }
+    };
+    const roomTick = (): void => {
+        measure();
+        if (walking || performance.now() < roomUntil) {
+            roomTimer = window.setTimeout(roomTick, REACH_EVERY_MS);
+            return;
+        }
+        roomTimer = undefined;
+        roomOn = false;
+        if (reachMax > reachSent) api.walk.reach(reachMax);
+        reachMax = 0;
+        reachSent = 0;
+        api.walk.room(false);
+    };
+    /** Room from now until at least `ms` from now (and while she walks) */
+    const room = (ms: number): void => {
+        roomUntil = Math.max(roomUntil, performance.now() + ms);
+        if (!roomOn) {
+            roomOn = true;
+            api.walk.room(true);
+        }
+        if (roomTimer === undefined) roomTimer = window.setTimeout(roomTick, REACH_EVERY_MS);
+    };
+
+    api.walk.onStart(({ id, dir, asked, style }) => {
         // carried or falling: not now; talking or turned away: only when you asked
         if (opts.held() || (!asked && opts.busy())) {
             api.walk.ready(id, 0);
@@ -74,11 +125,12 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
         current = id;
         walking = true;
         turning = true;
+        room(TURN_MS + TURN_BACK_MS + SETTLE_MS);
         askedWalk = asked;
         halting = false;
         opts.motion.rotateTo(dir * WALK_YAW);
         const t0 = performance.now();
-        void (opts.idle ? opts.idle.startWalk() : Promise.resolve(null)).then((step) => {
+        void (opts.idle ? opts.idle.startWalk(isWalkStyle(style) ? style : "default") : Promise.resolve(null)).then((step) => {
             if (current !== id || !walking) return;
             let unitsPerSec: number;
             if (step) {
@@ -109,6 +161,7 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
         opts.motion.rotateTo(faced);
         window.clearTimeout(turnBack);
         turnBack = window.setTimeout(() => (turning = false), TURN_BACK_MS);
+        room(TURN_BACK_MS + SETTLE_MS);
     };
     api.walk.onStop(stopped);
 
@@ -144,12 +197,14 @@ export function attachWalk(stage: Stage, opts: WalkerOptions): Walker {
             poser.apply(ctx, amounts);
         },
         noteCursor(p, onHer): void {
-            if (walking || turning || opts.held() || opts.busy()) {
+            // her window is wider than she is meanwhile: what is beside her in it isn't behind her
+            if (walking || turning || roomOn || opts.held() || opts.busy()) {
                 aside.feed(performance.now(), { x: -1, y: -1 }, { width: 1, height: 1 }, false);
                 return;
             }
             if (aside.feed(performance.now(), p, { width: window.innerWidth, height: window.innerHeight }, onHer)) api.walk.aside();
         },
-        halt
+        halt,
+        roomFor: (ms) => room(ms)
     };
 }

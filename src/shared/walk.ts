@@ -103,6 +103,146 @@ export function walkCycle(tracks: readonly PositionTrack[]): { from: number; to:
     return unitsPerSec > 1 ? { from, to, unitsPerSec } : null;
 }
 
+// ---------- her steps, fitted to her legs ----------
+
+type Vec3 = [number, number, number];
+/** One of her legs in its rest pose (her own space): the hip joint (足), the ankle (足首), the leg's length */
+export interface LegRest {
+    side: "左" | "右";
+    hip: Vec3;
+    ankle: Vec3;
+    leg: number;
+}
+/** How a walk's steps were fitted to her legs (fitStride), to apply (applyStride) */
+export interface StrideFit {
+    /** Steps this much of their length (1 = as made) */
+    scale: number;
+    /** Her hips this much lower throughout (units) */
+    drop: number;
+    /** Per leg: the middle of the foot's sweep on the floor (z, as keyed), and how far the foot is raised to the floor */
+    legs: Record<string, { middle: number; raise: number; heel: number }>;
+    /** The farthest a foot is from its hip as a share of her leg: as made, and fitted */
+    before: number;
+    after: number;
+    /** How fast a foot on the floor sweeps back, as made (units a second at 30 frames); null: it can't tell */
+    sweep: number | null;
+}
+/** A foot never asks for more of her leg than this (her ankle can't reach further, and the foot lifts off the floor) */
+export const STRIDE_REACH = 0.985;
+/** Steps get no shorter than this share before her hips go lower instead (a little at a time, up to STRIDE_DROP) */
+const STRIDE_MIN_SCALE = 0.75;
+const STRIDE_DROP = 0.03;
+
+/** Where a track puts a bone at a frame (straight lines between keys) */
+function pointAt(t: PositionTrack, frame: number): Vec3 {
+    const f = t.frameNumbers;
+    const n = f.length;
+    const at = (i: number): Vec3 => [t.positions[i * 3]!, t.positions[i * 3 + 1]!, t.positions[i * 3 + 2]!];
+    if (!n) return [0, 0, 0];
+    if (frame <= f[0]!) return at(0);
+    if (frame >= f[n - 1]!) return at(n - 1);
+    let i = 1;
+    while (i < n && f[i]! < frame) i++;
+    const k = (frame - f[i - 1]!) / Math.max(1, f[i]! - f[i - 1]!);
+    const a = at(i - 1);
+    const b = at(i);
+    return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+}
+
+/**
+ * Fit a walk (kept in place) to her legs. Walks are made for a flat-footed model whose ankle stands under its hip; in
+ * high heels her ankle stands behind it (and higher), so as made the back foot asks for more leg than she has at the
+ * push-off, and the IK leaves it hanging off the floor. Fitted: each foot's keys move forward by how far her ankle
+ * stands behind her hip (as on the model the walk was made for); a walk that puts its feet below the floor has them
+ * raised to it; and when a foot still can't reach, her steps get shorter (about their middle), then her hips a little
+ * lower. Hips are taken from her centre's keys (the bends of her waist left out), so it keeps a little in hand.
+ * `range`: the frames that play (a stride cycle), null for all. Null when the walk keys no foot IK.
+ */
+export function fitStride(tracks: readonly PositionTrack[], legs: readonly LegRest[], range: { from: number; to: number } | null): StrideFit | null {
+    const feet = legs.map((l) => ({ l, t: tracks.find((t) => t.name === `${l.side}足ＩＫ`) })).filter((x): x is { l: LegRest; t: PositionTrack } => !!x.t && x.t.frameNumbers.length > 1);
+    if (!feet.length) return null;
+    const centers = tracks.filter((t) => CENTER_BONES.includes(t.name));
+    const first = range?.from ?? Math.min(...feet.map((x) => x.t.frameNumbers[0]!));
+    const last = range?.to ?? Math.max(...feet.map((x) => x.t.frameNumbers[x.t.frameNumbers.length - 1]!));
+    const frames: number[] = [];
+    for (let f = first; f <= last; f++) frames.push(f);
+    if (frames.length < 2) return null;
+    const lift = frames.map((f) => centers.reduce((y, c) => y + pointAt(c, f)[1], 0));
+
+    let sweep: number[] = [];
+    const sides = feet.map(({ l, t }) => {
+        const keyed = frames.map((f) => pointAt(t, f));
+        const ys = keyed.map((p) => p[1]);
+        const lo = Math.min(...ys);
+        const hi = Math.max(...ys);
+        // on the floor: its lowest quarter
+        const floor = lo + (hi - lo) * 0.25;
+        const down = keyed.filter((p) => p[1] <= floor);
+        const zs = (down.length ? down : keyed).map((p) => p[2]);
+        const middle = (Math.min(...zs) + Math.max(...zs)) / 2;
+        for (let i = 1; i < keyed.length; i++)
+            if (keyed[i]![1] <= floor && keyed[i - 1]![1] <= floor) sweep.push(Math.hypot(keyed[i]![0] - keyed[i - 1]![0], keyed[i]![2] - keyed[i - 1]![2]) * 30);
+        return { l, keyed, middle, raise: Math.max(0, -lo), heel: l.hip[2] - l.ankle[2] };
+    });
+    const reach = (scale: number, drop: number, fitted: boolean): number => {
+        let most = 0;
+        for (const s of sides)
+            s.keyed.forEach((p, i) => {
+                const hip: Vec3 = [s.l.hip[0], s.l.hip[1] + lift[i]! - drop, s.l.hip[2]];
+                const foot: Vec3 = fitted
+                    ? [s.l.ankle[0] + p[0], s.l.ankle[1] + p[1] + s.raise, s.l.ankle[2] + s.heel + s.middle + scale * (p[2] - s.middle)]
+                    : [s.l.ankle[0] + p[0], s.l.ankle[1] + p[1], s.l.ankle[2] + p[2]];
+                most = Math.max(most, Math.hypot(foot[0] - hip[0], foot[1] - hip[1], foot[2] - hip[2]) / s.l.leg);
+            });
+        return most;
+    };
+    const longest = (drop: number): number => {
+        if (reach(1, drop, true) <= STRIDE_REACH) return 1;
+        let lo = 0.5;
+        let hi = 1;
+        for (let i = 0; i < 24; i++) {
+            const mid = (lo + hi) / 2;
+            if (reach(mid, drop, true) <= STRIDE_REACH) lo = mid;
+            else hi = mid;
+        }
+        return lo;
+    };
+    const leg = Math.min(...sides.map((s) => s.l.leg));
+    let scale = longest(0);
+    let drop = 0;
+    // only her centre's keys can lower her hips
+    for (let d = 0.005; scale < STRIDE_MIN_SCALE && centers.length && d <= STRIDE_DROP + 1e-9; d += 0.005) {
+        drop = d * leg;
+        scale = longest(drop);
+    }
+    sweep = sweep.filter((v) => v > 0.05).sort((a, b) => a - b);
+    return {
+        scale,
+        drop,
+        legs: Object.fromEntries(sides.map((s) => [s.l.side, { middle: s.middle, raise: s.raise, heel: s.heel }])),
+        before: reach(1, 0, false),
+        after: reach(scale, drop, true),
+        sweep: sweep.length >= 3 ? sweep[Math.floor(sweep.length / 2)]! : null
+    };
+}
+
+/** Apply a fitted stride to the walk's tracks (in place): the foot IK keys, and her centre's height */
+export function applyStride(tracks: readonly PositionTrack[], fit: StrideFit): void {
+    for (const t of tracks) {
+        const m = /^([左右])足ＩＫ$/.exec(t.name);
+        const leg = m ? fit.legs[m[1]!] : undefined;
+        if (!leg) continue;
+        for (let i = 0; i < t.frameNumbers.length; i++) {
+            t.positions[i * 3 + 1] = t.positions[i * 3 + 1]! + leg.raise;
+            t.positions[i * 3 + 2] = leg.heel + leg.middle + fit.scale * (t.positions[i * 3 + 2]! - leg.middle);
+        }
+    }
+    if (fit.drop > 0) {
+        const centre = tracks.find((t) => t.name === CENTER_BONES[0]) ?? tracks.find((t) => CENTER_BONES.includes(t.name));
+        if (centre) for (let i = 0; i < centre.frameNumbers.length; i++) centre.positions[i * 3 + 1] = centre.positions[i * 3 + 1]! - fit.drop;
+    }
+}
+
 /**
  * The window's next speed (px/s): from `v`, with `left` px still to go at full speed `full` (px/s), `dt` s later. It
  * speeds up over WALK_EASE_SEC and slows down over the same before the end, but never crawls the last few pixels.
@@ -111,6 +251,55 @@ export function nextSpeed(v: number, left: number, full: number, dt: number): nu
     const accel = full / WALK_EASE_SEC;
     const brake = Math.sqrt(2 * accel * Math.max(0, left));
     return Math.max(full * 0.15, Math.min(full, v + accel * dt, brake));
+}
+
+// ---------- which walk ----------
+
+/**
+ * Her walks (Breeze, 2026-12-11): the usual one, a quick one (put out, or in a hurry), a happy one, and the one she comes
+ * up close to you with. Each is a file in the idle folder's 走路 folder, named for it; one that is missing is the usual
+ * walk, and the usual walk is the file named 走路 there (or, with no such name, the first that names no other walk).
+ */
+export type WalkStyle = "default" | "fast" | "happy" | "near";
+export const WALK_STYLE_NAMES: Record<WalkStyle, readonly string[]> = {
+    default: ["走路", "默认", "walk", "default"],
+    fast: ["快走", "赌气", "fast"],
+    happy: ["开心", "happy"],
+    near: ["走近", "near"]
+};
+const STYLE_ORDER: readonly WalkStyle[] = ["fast", "happy", "near", "default"];
+export const isWalkStyle = (s: unknown): s is WalkStyle => typeof s === "string" && s in WALK_STYLE_NAMES;
+
+/** The walk a motion file (its name, without .vmd) is for; null: it names none */
+export function walkStyleOfName(name: string): WalkStyle | null {
+    const n = name
+        .replace(/\.vmd$/i, "")
+        .trim()
+        .toLowerCase();
+    for (const style of STYLE_ORDER) if (WALK_STYLE_NAMES[style].some((w) => w.toLowerCase() === n)) return style;
+    return null;
+}
+
+/** Each walk's file among the walking motions found (in the order found) */
+export function walkFiles(found: readonly { name: string; path: string }[]): Partial<Record<WalkStyle, string>> {
+    const out: Partial<Record<WalkStyle, string>> = {};
+    for (const f of found) {
+        const style = walkStyleOfName(f.name);
+        if (style && !out[style]) out[style] = f.path;
+    }
+    out.default ??= found.find((f) => walkStyleOfName(f.name) === null)?.path;
+    if (!out.default) delete out.default;
+    return out;
+}
+
+/**
+ * Which walk now: the quick one when she is put out (her mood's tone cold) or in a hurry, the happy one when she is
+ * pleased (warm), else the usual. The program reads her mood; it never decides it (mood.ts).
+ */
+export function walkStyleFor(mood: { tone: string } | null, hurry: boolean): WalkStyle {
+    if (hurry || mood?.tone === "cold") return "fast";
+    if (mood?.tone === "warm") return "happy";
+    return "default";
 }
 
 // ---------- where she walks ----------

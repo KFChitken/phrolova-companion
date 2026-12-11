@@ -105,6 +105,8 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     }
     const modelExtents: Record<string, ModelExtent> = {};
     for (const [path, extent] of Object.entries(raw.modelExtents ?? {})) if (isModelExtent(extent)) modelExtents[path] = extent;
+    const walkReach: Record<string, number> = {};
+    for (const [path, r] of Object.entries(raw.walkReach ?? {})) if (typeof r === "number" && Number.isFinite(r) && r > 0) walkReach[path] = r;
     const models: ModelEntry[] = [];
     for (const m of Array.isArray(raw.models) ? raw.models : []) {
         const entry = normalizeModelEntry(m);
@@ -117,6 +119,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
         armPose: { ...DEFAULT_CONFIG.armPose, ...(raw.armPose ?? {}) },
         modelSettings,
         modelExtents,
+        walkReach,
         chat: normalizeChatSettings(raw.chat)
     } as AppConfig;
     if (!RENDER_STYLES.some((s) => s.id === merged.renderStyle)) merged.renderStyle = DEFAULT_CONFIG.renderStyle;
@@ -611,12 +614,46 @@ let fitRetry: NodeJS.Timeout | null = null;
 
 function currentExtent(): ModelExtent | null {
     const path = config.currentModel;
-    const own = (path && config.modelExtents[path]) || null;
+    let own = (path && config.modelExtents[path]) || null;
+    if (!pet) return own;
+    const area = screen.getDisplayMatching(pet.getBounds()).workArea;
+    // while she walks or turns round, room for her skirt and hair swinging out as far as they did last time (when that
+    // is clearly more than standing); the same way as for a dance
+    const reach = path ? config.walkReach[path] : undefined;
+    if (walkRoom && own && reach && reach > own.radius * WALK_ROOM_FROM) own = withRoom(own, { ...own, radius: reach }, SIZE_PRESETS[config.size], area);
     // while she conducts or dances, room for her arms too (given back when she stops), but never so much that she
     // would have to be drawn smaller
     const dance = idle?.extent() ?? null;
-    if (!dance || !pet) return own;
-    return withRoom(own, dance, SIZE_PRESETS[config.size], screen.getDisplayMatching(pet.getBounds()).workArea);
+    if (!dance) return own;
+    return withRoom(own, dance, SIZE_PRESETS[config.size], area);
+}
+
+// ---------- room for her skirt while she walks or turns round (renderer/walk.ts asks) ----------
+
+let walkRoom = false;
+/** Room for a swing only past this share of how far she reaches standing (a short skirt needs none) */
+const WALK_ROOM_FROM = 1.08;
+/** A size change for the walking room keeps her middle where it is, even partly off the screen */
+let fitKeepsMiddle = false;
+/** Her window's width for her standing (no room for a walk or a dance): what walking measures by */
+function bodyWidth(): number {
+    if (!pet) return 0;
+    const path = config.currentModel;
+    const own = (path && config.modelExtents[path]) || null;
+    return fitPetWindow(own, SIZE_PRESETS[config.size], screen.getDisplayMatching(pet.getBounds()).workArea).width;
+}
+/** Her window as walking sees it (main/walk.ts WalkHost.bounds): as wide as for her standing, about her middle */
+function walkBounds(): Rect {
+    if (!pet || pet.isDestroyed()) return { x: 0, y: 0, width: 0, height: 0 };
+    const b = pet.getBounds();
+    const w = Math.min(b.width, bodyWidth());
+    return { x: b.x + (b.width - w) / 2, y: b.y, width: w, height: b.height };
+}
+/** Move her window so that walking's view of it is at (x, y) */
+function walkMove(x: number, y: number): void {
+    if (!pet || pet.isDestroyed()) return;
+    const b = pet.getBounds();
+    movePet(x - (b.width - Math.min(b.width, bodyWidth())) / 2, y);
 }
 
 /**
@@ -648,7 +685,9 @@ function applyFit(): void {
     // a window grown around wide wings near the edge of the screen moves in, so the screen does not cut them off;
     // room for a dance doesn't move her (an arm may go past the edge for a moment)
     let x = Math.round(footX - fit.width / 2);
-    if (fit.width <= workArea.width && !idle?.extent()) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
+    const keepMiddle = fitKeepsMiddle || walkRoom;
+    fitKeepsMiddle = false;
+    if (fit.width <= workArea.width && !idle?.extent() && !keepMiddle) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
     // `|| 0`: never -0 (setBounds refuses it)
     pet.setBounds({ x: x || 0, y: Math.round(footY - fit.height * footRatioOf(petFrame)) || 0, width: fit.width, height: fit.height });
 }
@@ -1935,6 +1974,25 @@ function registerIpc(): void {
 
     // Falling, turning, hiding
     ipcMain.on("pet:extent", (_e, extent: unknown) => noteExtent(extent));
+    // room for her skirt while she walks or turns round, and how far it swung (renderer/walk.ts)
+    ipcMain.on("walk:room", (_e, on: unknown) => {
+        if ((on === true) === walkRoom) return;
+        walkRoom = on === true;
+        fitKeepsMiddle = true;
+        applyFit();
+    });
+    ipcMain.on("walk:reach", (_e, r: unknown) => {
+        const path = config.currentModel;
+        if (!path || typeof r !== "number" || !Number.isFinite(r) || r <= 0) return;
+        if (r <= (config.walkReach[path] ?? 0) * 1.02) return;
+        config.walkReach[path] = Math.round(r * 1000) / 1000;
+        console.log(`[走动] 走路和转身时裙摆最远甩到 ${r.toFixed(2)}（站着 ${config.modelExtents[path]?.radius.toFixed(2) ?? "?"}）`);
+        saveConfigSoon();
+        if (walkRoom) {
+            fitKeepsMiddle = true;
+            applyFit();
+        }
+    });
     ipcMain.handle("pet:get-frame", () => petFrame);
     ipcMain.on("pet:metrics", (_e, m: { footRatio: number; worldPerPx: number }) => {
         if (!(m.footRatio > 0.5 && m.footRatio <= 1 && m.worldPerPx > 0)) return;
@@ -2166,7 +2224,8 @@ app.whenReady().then(() => {
             if (perch?.kind === "ground" || !config.dropToSurface) return { kind: "ground", span: { x: d.workArea.x, width: d.workArea.width }, ...screenOf };
             return null;
         },
-        move: movePet,
+        bounds: walkBounds,
+        move: walkMove,
         cursor: () => cursorPoint(),
         quiet: () => !!chat && (chat.life.focusing() || chat.life.meeting() || chat.life.watchingTogether()),
         fullScreenInFront: async () => {
@@ -2185,7 +2244,8 @@ app.whenReady().then(() => {
             const up = 300;
             const airborne = (2 * up) / gravityPx();
             startFall(dir * Math.max(200, (clear / airborne) * 1.2), -up, "hop");
-        }
+        },
+        mood: () => chat?.life.mood() ?? null
     });
     createPetWindow();
     createTray();

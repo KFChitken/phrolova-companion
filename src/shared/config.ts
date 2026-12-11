@@ -68,6 +68,11 @@ export interface AppConfig {
     modelSettings: Record<string, ModelSettings>;
     /** How far each model reaches, as last measured (not a setting: the pet window is sized to it, see shared/fit.ts) */
     modelExtents: Record<string, ModelExtent>;
+    /**
+     * How far each model's skirt and hair swung out from the axis she turns around while she walked or turned round
+     * (scene units, the most so far): her window grows that wide about her middle meanwhile (not a setting)
+     */
+    walkReach: Record<string, number>;
     /** Which way she faces, in degrees: 0 = facing the screen, positive = her face turns toward the right of the screen */
     rotation: number;
     /** After being dropped she falls onto the window below her, or onto the bottom of the screen */
@@ -140,9 +145,10 @@ export function removeModel(config: AppConfig, path: string): AppConfig {
     const models = config.models.filter((m) => m.path !== path);
     const { [path]: _removed, ...modelSettings } = config.modelSettings;
     const { [path]: _extent, ...modelExtents } = config.modelExtents ?? {};
+    const { [path]: _reach, ...walkReach } = config.walkReach ?? {};
     let currentModel = config.currentModel;
     if (currentModel === path) currentModel = (models[index] ?? models[index - 1])?.path ?? null;
-    return { ...config, models, modelSettings, modelExtents, currentModel };
+    return { ...config, models, modelSettings, modelExtents, walkReach, currentModel };
 }
 
 export type RenderStyle = "mmd" | "snowbreak";
@@ -192,6 +198,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     renderStyle: "mmd",
     modelSettings: {},
     modelExtents: {},
+    walkReach: {},
     rotation: 0,
     dropToSurface: true,
     hideShortcut: "Control+Alt+P",

@@ -15,7 +15,13 @@ import {
     otherSide,
     STROLL_EVERY,
     StrollClock,
+    applyStride,
+    fitStride,
+    STRIDE_REACH,
     walkCycle,
+    walkFiles,
+    walkStyleFor,
+    walkStyleOfName,
     type StrollEnv,
     strollTarget,
     WALK_SPEED,
@@ -259,4 +265,77 @@ test("a walk that walks off (MMD): one steady stride from its middle, looped in 
     // a walk in place (it doesn't travel) and a motion without feet are not cut
     assert.equal(walkCycle(make(false)), null);
     assert.equal(walkCycle([{ name: "センター", frameNumbers: [0, 30], positions: [0, 0, 0, 0, 0, -10] }]), null);
+});
+
+test("her walks: each by its file's name in 走路, the usual one when one is missing; quick when put out or hurried, happy when pleased", () => {
+    assert.equal(walkStyleOfName("快走.vmd"), "fast");
+    assert.equal(walkStyleOfName("赌气"), "fast");
+    assert.equal(walkStyleOfName(" 开心 "), "happy");
+    assert.equal(walkStyleOfName("Near.VMD"), "near");
+    assert.equal(walkStyleOfName("走路"), "default");
+    assert.equal(walkStyleOfName("walking"), null);
+    const f = (name: string) => ({ name, path: `/m/走路/${name}.vmd` });
+    assert.deepEqual(walkFiles([f("开心"), f("走路"), f("快走")]), { happy: "/m/走路/开心.vmd", default: "/m/走路/走路.vmd", fast: "/m/走路/快走.vmd" });
+    // no file named 走路: the first that names no other walk is the usual one
+    assert.deepEqual(walkFiles([f("快走"), f("walking"), f("HOPHEAD")]), { fast: "/m/走路/快走.vmd", default: "/m/走路/walking.vmd" });
+    assert.deepEqual(walkFiles([f("开心")]), { happy: "/m/走路/开心.vmd" });
+    assert.deepEqual(walkFiles([]), {});
+    assert.equal(walkStyleFor(null, false), "default");
+    assert.equal(walkStyleFor({ tone: "cold" }, false), "fast");
+    assert.equal(walkStyleFor({ tone: "warm" }, false), "happy");
+    assert.equal(walkStyleFor({ tone: "warm" }, true), "fast");
+    assert.equal(walkStyleFor({ tone: "low" }, false), "default");
+    assert.equal(walkStyleFor({ tone: "calm" }, false), "default");
+});
+
+test("her steps fitted to her legs: in heels the back foot no longer asks for more leg than she has", () => {
+    // her legs (as measured on her model): ankle behind and below the hip joint, nearly straight standing
+    const legs = (["左", "右"] as const).map((side) => ({
+        side,
+        hip: [side === "左" ? 0.96 : -0.96, 11.8, 0.11] as [number, number, number],
+        ankle: [side === "左" ? 1.19 : -1.19, 1.77, 0.99] as [number, number, number],
+        leg: 10.08
+    }));
+    // a walk made for a flat-footed model: each foot sweeps 6 back on the floor, then swings forward lifted
+    const make = (floorY = 0, sweep = 6) => {
+        const frames: number[] = [];
+        const ik: number[] = [];
+        for (let f = 0; f <= 36; f++) {
+            frames.push(f);
+            const u = f / 36;
+            const onFloor = u < 0.6;
+            const z = onFloor ? -sweep / 2 + (u / 0.6) * sweep : sweep / 2 - ((u - 0.6) / 0.4) * sweep;
+            ik.push(0, onFloor ? floorY : floorY + Math.sin(((u - 0.6) / 0.4) * Math.PI) * 1.5, z);
+        }
+        const shifted = (k: number) => ({ name: "右足ＩＫ", frameNumbers: frames, positions: ik.map((v, i) => (i % 3 === 2 ? ik[((Math.floor(i / 3) + k) % frames.length) * 3 + 2]! : v)) });
+        return [
+            { name: "左足ＩＫ", frameNumbers: frames, positions: [...ik] },
+            shifted(18),
+            { name: "センター", frameNumbers: [0, 36], positions: [0, -0.2, 0, 0, -0.2, 0] }
+        ];
+    };
+    const tracks = make();
+    const fit = fitStride(tracks, legs, null);
+    assert.ok(fit);
+    assert.ok(fit.before > 1, `as made her foot is out of reach (${fit.before})`);
+    assert.ok(fit.after <= STRIDE_REACH + 1e-6, `fitted it isn't (${fit.after})`);
+    assert.ok(Math.abs(fit.legs["左"]!.heel - (0.11 - 0.99)) < 1e-9, "the foot moves forward by how far her ankle stands behind her hip");
+    assert.ok(fit.scale < 1 && fit.scale >= 0.5, `shorter steps (${fit.scale})`);
+    assert.ok(fit.sweep !== null && Math.abs(fit.sweep - 6 / (0.6 * 36) * 30) < 1, `the foot sweeps back at the walk's pace (${fit.sweep})`);
+    const zsOf = () => Array.from({ length: 37 }, (_, i) => tracks[0]!.positions[i * 3 + 2]!);
+    const madeZ = zsOf();
+    applyStride(tracks, fit);
+    const zs = zsOf();
+    const span = (a: number[]) => Math.max(...a) - Math.min(...a);
+    assert.ok(Math.abs(span(zs) - span(madeZ) * fit.scale) < 1e-6, "the sweep shortened about its middle");
+    assert.ok(Math.abs((Math.max(...zs) + Math.min(...zs)) / 2 - fit.legs["左"]!.heel - fit.legs["左"]!.middle - fit.scale * ((Math.max(...madeZ) + Math.min(...madeZ)) / 2 - fit.legs["左"]!.middle)) < 1e-6, "and moved forward");
+    if (fit.drop > 0) assert.ok(Math.abs(tracks[2]!.positions[1]! - (-0.2 - fit.drop)) < 1e-6, "her hips lower by the drop");
+    // a walk that puts the feet below the floor: raised to it
+    const sunk = fitStride(make(-0.5, 2), legs, null);
+    assert.ok(sunk && Math.abs(sunk.legs["左"]!.raise - 0.5) < 1e-9 && sunk.scale === 1 && sunk.drop === 0, JSON.stringify(sunk));
+    // only the frames that play count
+    const part = fitStride(make(), legs, { from: 0, to: 10 });
+    assert.ok(part && part.before < fit.before + 1e-9);
+    // no foot IK: nothing to fit
+    assert.equal(fitStride([{ name: "センター", frameNumbers: [0, 30], positions: [0, 0, 0, 0, 0, 0] }], legs, null), null);
 });

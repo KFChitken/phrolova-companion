@@ -4,6 +4,7 @@
 // .ts extensions: the Node test runner loads these files directly
 import type { Action } from "./chat.ts";
 import type { ModelExtent } from "./fit.ts";
+import type { WalkStyle } from "./walk.ts";
 
 /** When she follows the mouse with her eyes: when it comes near her (or you talk to her), always, or never */
 export type IdleLook = "near" | "always" | "never";
@@ -191,6 +192,8 @@ export interface IdleState {
     folder: string;
     /** Her walking motion for walking on the desktop (in 走路 there, else the home's 走路.vmd); null = a built-in step */
     walk?: string | null;
+    /** Her other walks in 走路 (shared/walk.ts WalkStyle): quick, happy, coming up close; missing = the usual walk */
+    walks?: Partial<Record<WalkStyle, string>>;
 }
 
 // ---------- when she does what ----------

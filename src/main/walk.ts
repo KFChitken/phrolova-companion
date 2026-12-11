@@ -18,7 +18,9 @@ import {
     STROLL_PACES,
     StrollClock,
     strollTarget,
-    type WalkSettings
+    type WalkSettings,
+    type WalkStyle,
+    walkStyleFor
 } from "../shared/walk";
 
 export interface WalkSurface {
@@ -41,7 +43,12 @@ export interface WalkHost {
     free: () => boolean;
     /** What she stands on; null in the air (or not settled yet) */
     surface: () => WalkSurface | null;
-    /** Move the window (the pet replays the movement for the physics) */
+    /**
+     * Her window as walking sees it: around her middle, as wide as for her standing. While she walks the real window is
+     * wider (room for her skirt swinging out), and grows and shrinks about her middle; walking never notices
+     */
+    bounds: () => Rect;
+    /** Move her window to this (as `bounds` gives it; the pet replays the movement for the physics) */
     move: (x: number, y: number) => void;
     cursor: () => { x: number; y: number };
     /** A meeting app is in front, focus time, or watching a video together */
@@ -50,14 +57,26 @@ export interface WalkHost {
     fullScreenInFront: () => Promise<boolean>;
     /** Jump down off the window she stands on, toward `dir`, her middle clearing `clear` px to the side */
     hop: (dir: 1 | -1, clear: number) => void;
+    /** Her mood as she set it (null: none): put out she walks quickly, pleased happily */
+    mood: () => { tone: string } | null;
 }
 
 /** Why she walks (in the log) */
 export type WalkWhy = "stroll" | "aside" | "back" | "come" | "other" | "spot" | "bedtime" | "test";
+/** Getting out of your way: her quick walk */
+const HURRIED: ReadonlySet<WalkWhy> = new Set(["aside"]);
+const STYLE_LOG: Record<WalkStyle, string> = { default: "平常走", fast: "快走", happy: "开心地走", near: "走近" };
+
+export interface WalkOpts {
+    /** You asked (the menus, a reply): only being carried or falling stops it */
+    asked?: boolean;
+    /** Which of her walks (default: as her mood and the hurry say) */
+    style?: WalkStyle;
+}
 
 export interface WalkFeature {
     /** Walk to this window x along what she stands on; true when she got there */
-    walkTo: (x: number, why: WalkWhy, opts?: { asked?: boolean }) => Promise<boolean>;
+    walkTo: (x: number, why: WalkWhy, opts?: WalkOpts) => Promise<boolean>;
     /** Stop at once (carried, falling, hidden, put back in the corner) */
     stop: (why: string) => void;
     /** The window she stands on moved by (dx, dy) while she walks on it */
@@ -130,21 +149,21 @@ export function setupWalk(host: WalkHost): WalkFeature {
         c.done(ok);
     };
 
-    const laneNow = (pet: BrowserWindow, surf: WalkSurface): Lane => laneOn(surf.span, pet.getBounds().width, surf.kind);
+    const laneNow = (pet: BrowserWindow, surf: WalkSurface): Lane => laneOn(surf.span, host.bounds().width, surf.kind);
 
     /** Off the window's edge: far enough to the side that she lands past it, not back on it */
     const hopOff = (dir: 1 | -1): void => {
         const pet = host.getPet();
         const surf = host.surface();
         if (!pet || pet.isDestroyed() || surf?.kind !== "window") return;
-        const b = pet.getBounds();
+        const b = host.bounds();
         const mid = b.x + b.width / 2;
         const edge = dir > 0 ? surf.span.x + surf.span.width : surf.span.x;
         log(`跳下窗口（往${dir > 0 ? "右" : "左"}）`);
         host.hop(dir, Math.abs(edge - mid) + HOP_CLEAR_PX);
     };
 
-    const walkTo = (targetX: number, why: WalkWhy, opts: { asked?: boolean } = {}): Promise<boolean> => {
+    const walkTo = (targetX: number, why: WalkWhy, opts: WalkOpts = {}): Promise<boolean> => {
         const pet = host.getPet();
         const surf = host.surface();
         if (!pet || pet.isDestroyed() || !surf || !host.free()) {
@@ -152,7 +171,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
             return Promise.resolve(false);
         }
         if (cur) finish(false, "换了地方去");
-        const b = pet.getBounds();
+        const b = host.bounds();
         const lane = laneOn(surf.span, b.width, surf.kind);
         let target = clampTo(lane, targetX);
         // on a window's top: further than its edge, she walks to the edge and hops down, then goes on
@@ -170,9 +189,11 @@ export function setupWalk(host: WalkHost): WalkFeature {
         }
         const dir: 1 | -1 = target > b.x ? 1 : -1;
         const id = nextId++;
+        // which of her walks: asked for, else as her mood and the hurry say
+        const style = opts.style ?? walkStyleFor(host.mood(), HURRIED.has(why));
         return new Promise<boolean>((resolve) => {
             cur = { id, phase: "turning", why, dir, x: b.x, target, v: 0, full: 0, last: Date.now(), timer: null, done: resolve };
-            log(`${why}：从 ${b.x} 走到 ${target}${hopAfter ? "，再跳下窗口" : ""}`);
+            log(`${why}：从 ${b.x} 走到 ${target}${hopAfter ? "，再跳下窗口" : ""}${style !== "default" ? `（${STYLE_LOG[style]}）` : ""}`);
             const timeout = setTimeout(() => {
                 if (cur?.id === id && cur.phase === "turning") finish(false, "她没回应");
             }, READY_MS);
@@ -187,7 +208,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
                 c.last = Date.now();
                 c.timer = setInterval(step, 16);
             });
-            send("walk:start", { id, dir, asked: !!opts.asked });
+            send("walk:start", { id, dir, asked: !!opts.asked, style });
         }).then((ok) => {
             if (ok && hopAfter) {
                 goingOn = { x: targetX, why, asked: !!opts.asked, until: Date.now() + HOP_GOES_ON_MS };
@@ -202,8 +223,8 @@ export function setupWalk(host: WalkHost): WalkFeature {
         const pet = host.getPet();
         if (!c || !pet || pet.isDestroyed()) return finish(false, "窗口没了");
         if (!host.free()) return finish(false, "被拎起来、掉下去或藏起来了");
-        const [px, py] = pet.getPosition() as [number, number];
-        // something else moved the window (resized around her, put back in the corner): that walk is over
+        const { x: px, y: py } = host.bounds();
+        // something else moved her window (carried, put back in the corner; growing about her middle does not): that walk is over
         if (Math.abs(px - Math.round(c.x)) > 2) return finish(false, "窗口被挪了");
         const now = Date.now();
         const dt = Math.min(0.05, Math.max(0.001, (now - c.last) / 1000));
@@ -230,7 +251,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
     const noteSpot = (): void => {
         const pet = host.getPet();
         if (!pet || pet.isDestroyed()) return;
-        const [x, y] = pet.getPosition() as [number, number];
+        const { x, y } = host.bounds();
         host.getConfig().walkSpot = { x, y };
         host.saveConfig();
         aside = null;
@@ -242,7 +263,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
     const spotX = (surf: WalkSurface, pet: BrowserWindow): number | null => {
         const s = host.getConfig().walkSpot;
         if (!s) return null;
-        const w = pet.getBounds().width;
+        const w = host.bounds().width;
         const mid = s.x + w / 2;
         if (mid < surf.display.x || mid >= surf.display.x + surf.display.width) return null;
         return clampTo(spotHere(surf, pet) ? laneNow(pet, surf) : laneOn({ x: surf.screen.x, width: surf.screen.width }, w, "ground"), s.x);
@@ -250,7 +271,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
     /** Her spot is on what she stands on now (the bottom of the screen, or this window's top: put down on it) */
     const spotHere = (surf: WalkSurface, pet: BrowserWindow): boolean => {
         const s = host.getConfig().walkSpot;
-        return !!s && (surf.kind === "ground" || Math.abs(s.y - pet.getBounds().y) <= 3);
+        return !!s && (surf.kind === "ground" || Math.abs(s.y - host.bounds().y) <= 3);
     };
 
     // ---- strolling ----
@@ -266,7 +287,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
             log("前面是全屏的，不闲逛");
             return false;
         }
-        const b = pet.getBounds();
+        const b = host.bounds();
         const lane = laneNow(pet, surf);
         // on a window her spot is not on: she strolls about where she is
         const home = (spotHere(surf, pet) ? spotX(surf, pet) : null) ?? b.x;
@@ -298,7 +319,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
         const pet = host.getPet();
         const surf = host.surface();
         if (!s.enabled || !s.stepAside || !pet || pet.isDestroyed() || !surf || cur || !host.free()) return false;
-        const b = pet.getBounds();
+        const b = host.bounds();
         const target = asideFrom(host.cursor().x, b.x, b.width, laneNow(pet, surf));
         if (target === null || Math.abs(target - b.x) < NEAR_PX) return false;
         // where she stood before the first step aside (stepping aside again keeps it)
@@ -316,7 +337,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
         const a = aside;
         const pet = host.getPet();
         if (!a || cur || !pet || pet.isDestroyed()) return;
-        const b = pet.getBounds();
+        const b = host.bounds();
         // carried away or walked elsewhere since: she no longer means to go back
         if (Math.abs(b.x - a.at) > 3 || now > a.until) {
             aside = null;
@@ -342,11 +363,11 @@ export function setupWalk(host: WalkHost): WalkFeature {
         if (!g || Date.now() > g.until || on !== "ground") return;
         // a moment to land and straighten up first (her knees still bent: she isn't ready yet, so a few more tries)
         const pet = host.getPet();
-        const landedAt = pet && !pet.isDestroyed() ? pet.getBounds().x : null;
+        const landedAt = pet && !pet.isDestroyed() ? host.bounds().x : null;
         const attempt = (n: number): void => {
             void walkTo(g.x, g.why, { asked: g.asked }).then((ok) => {
                 const p = host.getPet();
-                const still = !!p && !p.isDestroyed() && p.getBounds().x === landedAt;
+                const still = !!p && !p.isDestroyed() && host.bounds().x === landedAt;
                 if (!ok && still && !cur && host.free() && n < 5) setTimeout(() => attempt(n + 1), 400);
             });
         };
@@ -358,7 +379,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
         const pet = host.getPet();
         const surf = host.surface();
         if (!pet || !surf) return Promise.resolve(false);
-        const b = pet.getBounds();
+        const b = host.bounds();
         const c = host.cursor();
         const d = surf.display;
         // the mouse is on another screen: to the side of hers that is nearest to it
@@ -370,7 +391,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
         const pet = host.getPet();
         const surf = host.surface();
         if (!pet || !surf) return Promise.resolve(false);
-        const b = pet.getBounds();
+        const b = host.bounds();
         // on a window's top: the other end of the screen (she hops down on the way)
         const lane = laneOn(surf.kind === "window" ? { x: surf.screen.x, width: surf.screen.width } : surf.span, b.width, "ground");
         return walkTo(otherSide(b.x, lane), "other", { asked: true });
@@ -386,7 +407,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
         const pet = host.getPet();
         const surf = host.surface();
         if (!pet || !surf) return Promise.resolve(false);
-        const w = pet.getBounds().width;
+        const w = host.bounds().width;
         return walkTo(Math.round(surf.screen.x + (surf.screen.width - w) / 2), "bedtime", { asked: true });
     };
 
@@ -396,7 +417,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
         const surf = host.surface();
         const can = !!pet && !!surf && host.free();
         const spot = can ? spotX(surf, pet) : null;
-        const away = spot !== null && !!pet && Math.abs(pet.getBounds().x - spot) > 10;
+        const away = spot !== null && !!pet && Math.abs(host.bounds().x - spot) > 10;
         return [
             {
                 label: "走动",
@@ -436,7 +457,7 @@ export function setupWalk(host: WalkHost): WalkFeature {
             if (!c || !pet) return;
             c.x += dx;
             c.target += dx;
-            const [, py] = pet.getPosition() as [number, number];
+            const { y: py } = host.bounds();
             host.move(c.x, py + dy);
         },
         get walking() {
