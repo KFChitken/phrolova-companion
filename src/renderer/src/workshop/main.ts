@@ -21,6 +21,7 @@ import { Panels } from "./panels";
 import { onViewPlane } from "./poseMath";
 import { toQuat } from "./rig";
 import { WorkshopScene } from "./scene";
+import { SetPieces } from "./sets";
 import { TimelineUi } from "./timelineUi";
 import { type TweakState, Tweaks } from "./tweak";
 import { toast } from "./ui";
@@ -86,6 +87,7 @@ async function start(): Promise<void> {
     let gizmo: PoseGizmo | null = null;
     let timeline: TimelineUi | null = null;
     let tweaks: Tweaks | null = null;
+    let sets: SetPieces | null = null;
     /** 撤销「还原」 (until something else changes) */
     let resetUndo: (() => Promise<void>) | null = null;
 
@@ -166,6 +168,7 @@ async function start(): Promise<void> {
             fillModels();
             syncUndo();
             layout();
+            sets?.castChanged();
         },
         placed: (a) => {
             // moved while a dance is on her: it goes with that play of it (边播边调)
@@ -184,7 +187,8 @@ async function start(): Promise<void> {
                 frame(cast.visible().length > 1 ? "all" : "full", false);
                 framedOnce = true;
             } else if (added) frame("all");
-        }
+        },
+        extraChips: () => sets?.chips() ?? []
     });
 
     timeline = new TimelineUi({
@@ -216,7 +220,9 @@ async function start(): Promise<void> {
             gizmo?.reset();
             panels?.sync();
             syncUndo();
-        }
+        },
+        stageLengths: () => sets?.lengths() ?? [],
+        released: (owner) => sets?.release(owner)
     });
 
     tweaks = new Tweaks({
@@ -398,6 +404,28 @@ async function start(): Promise<void> {
         tweaks
     });
 
+    sets = new SetPieces({
+        api,
+        scene,
+        settings,
+        save,
+        cast,
+        libraryDir: state.libraryDir,
+        timeline: () => timeline,
+        busy: (text) => {
+            busy.hidden = text === null;
+            if (text !== null) busy.textContent = text;
+        },
+        showLibrary: () => {
+            showLibrary(true);
+            library.show("set");
+        },
+        pictured: () => {
+            if (library.kind === "set") void library.refresh();
+        }
+    });
+    const setPieces = sets;
+
     const library: Library = new Library({
         api,
         scene,
@@ -429,7 +457,8 @@ async function start(): Promise<void> {
         screenshot,
         cast,
         combos,
-        models: () => models
+        models: () => models,
+        sets: setPieces
     });
 
     // ---------- the pose follows the editor ----------
@@ -844,9 +873,18 @@ async function start(): Promise<void> {
     canvas.addEventListener("pointerup", (e) => {
         const p = press;
         press = null;
-        if (!p || e.button !== 0 || cast.visible().length < 2) return;
+        if (!p || e.button !== 0) return;
         if (Math.hypot(e.offsetX - p.x, e.offsetY - p.y) > 4 || performance.now() - p.at > 500) return;
         const hit = scene.pickAt(e.offsetX, e.offsetY);
+        // a prop nearer than anyone's body: it gets the handles (a click elsewhere puts them away)
+        const prop = setPieces.pickAt(e.offsetX, e.offsetY);
+        const near = hit ? Vector3.Distance(hit.point, scene.view.globalPosition) : Infinity;
+        if (prop && prop.distance < near) {
+            setPieces.select(prop.piece);
+            return;
+        }
+        if (setPieces.selected) setPieces.select(null);
+        if (cast.visible().length < 2) return;
         const who = hit ? cast.actors.find((a) => a.rig?.loaded === hit.model) : null;
         if (who && who !== cast.selected) cast.select(who);
     });
@@ -911,7 +949,8 @@ async function start(): Promise<void> {
             e.preventDefault();
             timeline?.toggle();
         } else if (e.key === "Escape") {
-            gizmo?.select(null);
+            if (setPieces.selected) setPieces.select(null);
+            else gizmo?.select(null);
         } else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey) {
             frameByUser(e.shiftKey ? "all" : "full");
         }
@@ -939,6 +978,8 @@ async function start(): Promise<void> {
         await cast.start(members, wasSelected ? Math.max(0, members.indexOf(wasSelected)) : 0);
         if (lost) toast(`上次台上有 ${lost} 个人的模型文件找不到了，先没放上来`, 4200);
     } else busy.textContent = "还没有模型：点上面的「添加模型…」选一个 PMX（桌宠的衣柜里也会有）";
+    // the stages and props from last time (after the people: a prop goes back into her hand)
+    await setPieces.start(settings.sets);
 
     // hooks for the automatic tests (they drive the window with real mouse events and read the results here)
     (window as unknown as { __workshop: unknown }).__workshop = {
@@ -955,6 +996,7 @@ async function start(): Promise<void> {
         combos,
         media,
         tweaks,
+        sets: setPieces,
         settings,
         openModel,
         frame,

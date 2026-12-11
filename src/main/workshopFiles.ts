@@ -25,6 +25,7 @@ import {
 import type { FolderParts } from "../shared/dancers.ts";
 import { decodeSjis } from "../shared/sjis.ts";
 import { IDLE_FOLDER_NAME } from "../shared/idle.ts";
+import { SET_FOLDER_NAMES } from "../shared/sets.ts";
 
 /** The folder of one kind of file (姿势 / 动作 / 预设 / 截图) */
 export function kindFolder(root: string, kind: LibraryKind): string {
@@ -33,6 +34,8 @@ export function kindFolder(root: string, kind: LibraryKind): string {
 
 export function ensureLibrary(root: string): void {
     for (const kind of LIBRARY_KINDS) mkdirSync(kindFolder(root, kind), { recursive: true });
+    // 场景道具 holds a 场景 folder and a 道具 folder: which one a model is in says what it is
+    for (const name of Object.values(SET_FOLDER_NAMES)) mkdirSync(join(kindFolder(root, "set"), name), { recursive: true });
 }
 
 /**
@@ -200,6 +203,27 @@ function emptyFolder(dir: string): boolean {
     }
 }
 
+const SET_NAMES = new Set(Object.values(SET_FOLDER_NAMES));
+
+/** The one file of a kind in a folder (and the folders in it), from that folder; null when there is not exactly one */
+function onlyFile(dir: string, exts: readonly string[], depthLeft: number): string | null {
+    let entries;
+    try {
+        entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return null;
+    }
+    for (const e of entries) {
+        if (e.name.startsWith(".")) continue;
+        if (e.isFile() && exts.includes(extname(e.name).toLowerCase())) return e.name;
+        if (e.isDirectory() && depthLeft > 0 && !SKIP_FOLDERS.has(e.name)) {
+            const inner = onlyFile(join(dir, e.name), exts, depthLeft - 1);
+            if (inner) return join(e.name, inner);
+        }
+    }
+    return null;
+}
+
 export function listFolder(root: string, kind: LibraryKind, rel: string): FolderListing {
     let folder = LIBRARY_DEPTH[kind] > 0 ? rel : "";
     let dir = libraryFolder(root, kind, folder);
@@ -227,6 +251,20 @@ export function listFolder(root: string, kind: LibraryKind, rel: string): Folder
         if (entry.isDirectory()) {
             if (depth < LIBRARY_DEPTH[kind] && !SKIP_FOLDERS.has(name)) {
                 const count = countFiles(file, exts, LIBRARY_DEPTH[kind] - depth - 1);
+                // 场景道具: a folder holding one model (with its textures) is that model, shown as it (not the 场景 and
+                // 道具 folders themselves)
+                const only = kind === "set" && count === 1 && !(depth === 0 && SET_NAMES.has(name)) ? onlyFile(file, exts, LIBRARY_DEPTH[kind] - depth - 1) : null;
+                if (only) {
+                    const inside = only.split(sep).join("/");
+                    const rel = `${folder ? `${folder}/` : ""}${name}/${inside}`;
+                    try {
+                        const st = statSync(join(file, only));
+                        files.push({ name, rel, folder, file: join(file, only), mtime: st.mtimeMs, hasThumb: true });
+                    } catch {
+                        // vanished while listing
+                    }
+                    continue;
+                }
                 // a folder with none of these in it is someone's textures or the like; one with nothing at all was
                 // just made here (新建文件夹), to drag things into
                 if (count || emptyFolder(file)) folders.push({ name, path: folder ? `${folder}/${name}` : name, count });
@@ -243,7 +281,7 @@ export function listFolder(root: string, kind: LibraryKind, rel: string): Folder
         try {
             const st = statSync(file);
             if (!st.isFile()) continue;
-            const hasThumb = kind === "shot" || (kind !== "preset" && THUMB_EXT.some((x) => names.has((base + x).toLowerCase())));
+            const hasThumb = kind === "shot" || kind === "set" || (kind !== "preset" && THUMB_EXT.some((x) => names.has((base + x).toLowerCase())));
             files.push({ name: base, rel: folder ? `${folder}/${name}` : name, folder, file, mtime: st.mtimeMs, hasThumb });
         } catch {
             // vanished while listing

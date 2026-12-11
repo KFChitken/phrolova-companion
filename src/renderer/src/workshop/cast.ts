@@ -90,6 +90,8 @@ export interface CastDeps {
     busy: (text: string | null) => void;
     /** A model finished loading and has settled (framing the camera the first time, or everyone when one joins) */
     settled: (a: Actor, added: boolean) => void;
+    /** Chips after the people's (the stages and props of 场景道具 on the stage, and their 「＋」) */
+    extraChips?: () => HTMLElement[];
 }
 
 type Drag = { kind: "move"; a: Actor; dx: number; dz: number; lastReset: number } | { kind: "turn"; a: Actor; lastReset: number };
@@ -486,7 +488,7 @@ export class Cast {
             e.stopPropagation();
             this.openMenu(add);
         });
-        this.bar.replaceChildren(...chips, add);
+        this.bar.replaceChildren(...chips, add, ...(this.deps.extraChips?.() ?? []));
         this.built = "";
     }
 
