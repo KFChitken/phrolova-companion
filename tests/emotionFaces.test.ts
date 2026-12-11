@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { EMOTIONS } from "../src/shared/chat.ts";
-import { EMOTION_FACES, EMOTION_NOTES, faceWeights, resolveMorph, restingFace, toneOfFace } from "../src/shared/emotionFaces.ts";
+import { EMOTION_FACES, EMOTION_NOTES, faceWeights, resolveMorph, restingFace, SMILE_SHUT, toneOfFace } from "../src/shared/emotionFaces.ts";
 
 /** The facial morphs on her own model that these faces use (read from her PMX; the model is not in the repository) */
 const HERS = new Set([
@@ -67,6 +67,14 @@ test("a morph a model has only as 左 + 右 is used as the pair; names are tried
 test("微笑 is the smile from her walking up to you (HAPPY_FACE)", () => {
     const w = faceWeights(EMOTION_FACES.微笑, hers, undefined, true);
     assert.deepEqual(Object.fromEntries(w), { にこり: 0.65, 笑い目: 0.35, 口角上げ左: 0.3, 口角上げ右: 0.3, 照れ: 0.25 });
+});
+
+test("眯眼笑 is the smile's fullest from her walking up to you: eyes shut in a curve, not crossed with 笑い目", () => {
+    assert.deepEqual(Object.fromEntries(faceWeights(EMOTION_FACES.眯眼笑, hers, undefined, true)), { にこり: 0.65, 笑い: 1, 口角上げ左: 0.55, 口角上げ右: 0.55, 照れ: 0.25 });
+    const original = faceWeights(EMOTION_FACES.眯眼笑, hers);
+    assert.equal(original.get("FaceRed"), 0.25, "her original's soft blush");
+    assert.equal(original.has("笑い目"), false);
+    assert.deepEqual(resolveMorph(SMILE_SHUT, hers), ["笑い"], "and her blinking waits while 笑い shows");
 });
 
 test("on her model every face but 平静 moves something, and the drawn marks are at full weight", () => {
@@ -137,6 +145,7 @@ test("her resting face shows a mood she clearly has; a tear or a laugh is not he
     assert.equal(restingFace(mood("cold", 3, "思考")), "不悦");
     assert.equal(restingFace(mood("low", 2, "落泪")), "哀伤");
     assert.equal(restingFace(mood("warm", 2, "轻笑")), "微笑");
+    assert.equal(restingFace(mood("warm", 3, "眯眼笑")), "微笑", "a laugh with her eyes shut is not held");
     assert.equal(restingFace(mood("warm", 2, "得意")), "得意");
     assert.equal(restingFace(mood("calm", 3, "思考")), "平静");
 });

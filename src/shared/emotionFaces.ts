@@ -65,6 +65,16 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
             { names: BLUSH, weight: 0.2 }
         ]
     },
+    // the smile's fullest from her walking up to you (approach.ts SCENES.smile, Breeze 2026-12-11): eyes shut into
+    // an upward curve, no eye showing. 笑い alone (with 笑い目 too, her lids cross); blinking stops meanwhile
+    眯眼笑: {
+        morphs: [
+            { names: SMILE_BROWS, weight: 0.65 },
+            { names: ["笑い", "笑眼"], weight: 1 },
+            { names: CORNERS_UP, weight: 0.55 },
+            { names: BLUSH, weight: 0.25 }
+        ]
+    },
     // eyes narrowed, blushing, mouth corners up
     羞笑: {
         morphs: [
@@ -204,6 +214,7 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
 
 /** One line for each emotion (the prompt and the settings explain them with it) */
 export const EMOTION_NOTES: Partial<Record<Emotion, string>> = {
+    眯眼笑: "笑得眼睛眯成一条弯线，真的很开心的时候",
     羞笑: "眯着眼、脸红地笑",
     脸红: "脸很红，眼睛看向别处",
     期待: "盼着什么",
@@ -215,6 +226,9 @@ export const EMOTION_NOTES: Partial<Record<Emotion, string>> = {
     生气: "真被惹恼了",
     落泪: "掉眼泪，真的难过或感动时才用"
 };
+
+/** Her eyes shut in a smile (笑い): blinking on top of it pushes her lids through each other, so it waits */
+export const SMILE_SHUT = ["笑い", "笑眼"];
 
 /**
  * The morphs a model has for one entry: the first name it has, whole or as a 左 + 右 pair (口角上げ → 口角上げ左 +
@@ -254,7 +268,7 @@ export function faceWeights(
 /** cold = put out / angry, low = down, warm = pleased (MoodView["tone"]) */
 const COLD: Emotion[] = ["不悦", "生气", "皱眉", "无语"];
 const LOW: Emotion[] = ["哀伤", "落泪"];
-const WARM: Emotion[] = ["微笑", "轻笑", "羞笑", "害羞", "脸红", "期待", "得意"];
+const WARM: Emotion[] = ["微笑", "轻笑", "眯眼笑", "羞笑", "害羞", "脸红", "期待", "得意"];
 
 /** How a mood feels from the face she set it with */
 export function toneOfFace(face: Emotion | null): MoodView["tone"] {

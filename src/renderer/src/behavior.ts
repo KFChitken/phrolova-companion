@@ -6,7 +6,7 @@ import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import type { Action, Emotion, HeadAnchor } from "../../shared/chat";
 import type { ArmPose } from "../../shared/config";
-import { EMOTION_FACES, faceWeights as weightsOf } from "../../shared/emotionFaces";
+import { EMOTION_FACES, faceWeights as weightsOf, resolveMorph, SMILE_SHUT } from "../../shared/emotionFaces";
 import { createArmPoser } from "./armPose";
 import { ChestDriver } from "./chest";
 import type { Motion } from "./motion";
@@ -165,6 +165,8 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         for (const f of found) faceWeights.set(f.name, 0);
     }
     let faceTarget = new Map<string, number>();
+    // eyes shut in a smile (眯眼笑, 轻笑): no blinking over them
+    const smileShut = resolveMorph(SMILE_SHUT, hasMorph).filter((n) => n !== morphs.blink);
     // where her eyes go for an emotion (thinking: up and aside; a hard blush: away), blended in and out
     const glance = { yaw: 0, pitch: 0 };
     let glanceTarget = { yaw: 0, pitch: 0 };
@@ -416,7 +418,8 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         releaseUntouched();
 
         // ---- 眨眼 ----
-        if (blinkT < 0 && now > nextBlink) blinkT = now;
+        const shutInSmile = smileShut.some((n) => (faceWeights.get(n) ?? 0) > 0.05);
+        if (blinkT < 0 && now > nextBlink && !shutInSmile) blinkT = now;
         let blink = 0;
         if (blinkT >= 0) {
             const k = (now - blinkT) / 160;
