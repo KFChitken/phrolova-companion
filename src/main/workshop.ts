@@ -654,7 +654,13 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         // a model the combo was saved with that is not in the wardrobe (taken out since, or kept by the workshop
         // alone back then) comes back into it, as if added
         const modelsChanged = deps.addModels(people.map((p) => p.model)).length > 0;
-        const combo = mapLinks({ ...found.combo, people, selected: Math.min(found.combo.selected, people.length - 1) }, (link, role) => {
+        // what someone held whose model is gone goes down on the floor; the others follow their people
+        const place = found.combo.people.map((p) => people.indexOf(p));
+        const sets = found.combo.sets?.map((x) => {
+            const at = x.member.hold ? (place[x.member.hold.actor] ?? -1) : -1;
+            return { ...x, member: { ...x.member, hold: x.member.hold && at >= 0 ? { ...x.member.hold, actor: at } : null } };
+        });
+        const combo = mapLinks({ ...found.combo, people, selected: Math.min(found.combo.selected, people.length - 1), ...(sets ? { sets } : {}) }, (link, role) => {
             const file = fileOfSpot(root, link.at, LINK_EXTS[role]);
             if (!file) {
                 missing.push(`「${link.name}」`);

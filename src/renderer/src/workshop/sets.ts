@@ -57,6 +57,8 @@ export interface StageMotion {
     animation: MmdAnimation;
     kind: SetKind | null;
     model: string | null;
+    /** The file, for a combo to point at (null: not known) */
+    ref: string | null;
 }
 
 /** Whose dance a stage motion came with: it goes when that dance does */
@@ -85,7 +87,7 @@ export interface SetPiece {
     center: Vector3;
     /** Who holds it (null: on the floor) */
     holder: Actor | null;
-    motion: { name: string; handle: MmdRuntimeAnimationHandle; duration: number; owner: SetOwner | null } | null;
+    motion: { name: string; handle: MmdRuntimeAnimationHandle; duration: number; owner: SetOwner | null; ref: string | null } | null;
 }
 
 export interface SetsDeps {
@@ -107,7 +109,9 @@ export interface SetsDeps {
 type Mode = "move" | "turn" | "size";
 
 const MODE_LABEL: Record<Mode, string> = { move: "挪", turn: "转", size: "大小" };
-const KIND_ICON: Record<SetKind, string> = { scene: "🏛", prop: "🎤" };
+const KIND_ICON: Record<SetKind, string> = { scene: "🏛", prop: "📦" };
+/** A prop in someone's hand shows a hand, one on the ground a box */
+const iconOf = (p: SetPiece): string => (p.member.kind === "prop" && p.member.hold ? "✋" : KIND_ICON[p.member.kind]);
 
 /** 「场景/某舞台/stage.pmx」 → 「某舞台」: the folder it came in, else the file's own name */
 export function setName(file: string): string {
@@ -128,6 +132,8 @@ export class SetPieces {
     private dragging = false;
     private tools: HTMLElement;
     private floorHidden = false;
+    /** Its picture is being taken: it stands as it was made for a moment */
+    private picturing: SetPiece | null = null;
     private tmp = new Matrix();
     private tmp2 = new Matrix();
 
@@ -251,15 +257,16 @@ export class SetPieces {
                 });
                 container.addAllToScene();
                 const mesh = container.meshes[0] as MmdMesh;
+                // read before the runtime takes the model over (it lets go of the metadata)
+                p.bones = new Set(mesh.metadata.bones.map((b) => b.name));
+                const label = mesh.metadata.header.modelName;
+                if (label && /^(stage|model|舞台|ステージ|新規モデル)$/i.test(p.name)) p.name = label;
                 // no physics: a stage's curtains or a prop's tassel stay as they are (a held thing would fight its hand)
                 const model = ws.runtime.createMmdModel(mesh, { materialProxyConstructor: MmdStandardMaterialProxy, buildPhysics: false });
                 p.mmd = { mesh, model };
                 p.container = container;
                 p.root = mesh;
                 p.meshes = [mesh, ...mesh.getChildMeshes(false)].filter((m) => m.getTotalVertices() > 0);
-                p.bones = new Set(mesh.metadata.bones.map((b) => b.name));
-                const label = mesh.metadata.header.modelName;
-                if (label && /^(stage|model|舞台|ステージ|新規モデル)$/i.test(p.name)) p.name = label;
             } else if (ext === ".x") {
                 const r = await fetch(toLocalUrl(path));
                 if (!r.ok) throw new Error("文件读不了");
@@ -425,31 +432,45 @@ export class SetPieces {
     private hold(p: SetPiece, who: Actor, bone: HoldBone): void {
         p.holder = who;
         p.member.hold = { actor: Math.max(0, this.deps.cast.actors.indexOf(who)), bone };
-        p.member.pos = this.holdOffset(p, who, bone);
-        p.member.rot = [0, 0, 0, 1];
+        const at = this.holdPlace(p, who, bone);
+        p.member.pos = at.pos;
+        p.member.rot = at.rot;
         p.member.scale = 1;
         this.follow();
     }
 
     /**
-     * Where a newly held thing sits from its bone (MMD's bones stand unturned at rest, so this is as in the world):
-     * in a hand, its middle in the palm (halfway to the middle finger); on the head, standing on top of it; on the
-     * back, against it, behind her.
+     * Where a newly held thing sits from its bone (MMD's bones stand unturned at rest, so this is as in the world). In
+     * a hand: gripped across the fist, its long side pointing forward (as a hand at rest, palm down, holds a stick),
+     * its middle in the palm; on the head: standing on top of it; on the back: against it, behind her.
      */
-    private holdOffset(p: SetPiece, who: Actor, bone: HoldBone): [number, number, number] {
+    private holdPlace(p: SetPiece, who: Actor, bone: HoldBone): { pos: [number, number, number]; rot: [number, number, number, number] } {
         const r = who.rig;
         const c = p.center;
-        if (!r) return [round(-c.x), round(-c.y), round(-c.z)];
+        const out = (v: Vector3, q = Quaternion.Identity()): { pos: [number, number, number]; rot: [number, number, number, number] } => ({
+            pos: [round(v.x), round(v.y), round(v.z)],
+            rot: [q.x, q.y, q.z, q.w]
+        });
+        if (!r) return out(c.scale(-1));
         if (bone === "right" || bone === "left") {
             const side = bone === "right" ? "右" : "左";
             const wrist = r.bone(holdBoneName(bone, r.byName));
-            const finger = [`${side}中指１`, `${side}中指1`, `${side}人指１`, `${side}人指1`, `${side}手先`].map((n) => r.bone(n)).find((b) => b);
-            const reach = wrist && finger ? finger.restWorld.subtract(wrist.restWorld).scale(0.55) : Vector3.Zero();
-            return [round(reach.x - c.x), round(reach.y - c.y), round(reach.z - c.z)];
+            const finger = [`${side}中指２`, `${side}中指2`, `${side}人指２`, `${side}人指2`, `${side}手先`].map((n) => r.bone(n)).find((b) => b);
+            const palm = wrist && finger ? finger.restWorld.subtract(wrist.restWorld).scale(0.5) : Vector3.Zero();
+            const s = p.size;
+            const sides = [s.x, s.y, s.z].sort((a, b) => b - a);
+            const q = Quaternion.Identity();
+            // a stick (a microphone, a sword): its long side forward (MMD's models face -Z); a flat or round thing (a
+            // fan, a cup) stands as it was made, its face to the front
+            if (sides[1]! < sides[0]! * 0.5) {
+                const long = s.x >= s.y && s.x >= s.z ? Vector3.Right() : s.y >= s.z ? Vector3.Up() : Vector3.Forward();
+                Quaternion.FromUnitVectorsToRef(long, new Vector3(0, 0, -1), q);
+            }
+            return out(palm.subtract(c.applyRotationQuaternion(q)), q);
         }
-        if (bone === "head") return [round(-c.x), round(r.height * 0.14 - p.bottom), round(-c.z)];
-        // she faces -Z: behind her is +Z
-        return [round(-c.x), round(-c.y), round(r.height * 0.09 + p.size.z / 2 - c.z)];
+        if (bone === "head") return out(new Vector3(-c.x, r.height * 0.14 - p.bottom, -c.z));
+        // behind her is +Z
+        return out(new Vector3(-c.x, -c.y, r.height * 0.09 + p.size.z / 2 - c.z));
     }
 
     /** From the saved hold: who it is (her place in the cast); she is not there any more: on the floor */
@@ -496,7 +517,7 @@ export class SetPieces {
     private follow(): void {
         for (const p of this.pieces) {
             const root = p.root;
-            if (!root || !p.member.hold || (this.dragging && p === this.sel)) continue;
+            if (!root || !p.member.hold || (this.dragging && p === this.sel) || p === this.picturing) continue;
             const bone = this.boneWorld(p, this.tmp);
             if (!bone) continue;
             const m = p.member;
@@ -626,6 +647,36 @@ export class SetPieces {
         this.deps.cast.renderBar();
     }
 
+    /** What is on the stage, for a combo (the motions by their files) */
+    draft(): { member: SetMember; motion: { name: string; ref: string } | null }[] {
+        return this.pieces
+            .filter((p) => p.root)
+            .map((p) => ({
+                member: { ...p.member, pos: [...p.member.pos], rot: [...p.member.rot], hold: p.member.hold ? { ...p.member.hold } : null },
+                motion: p.motion?.ref ? { name: p.motion.name, ref: p.motion.ref } : null
+            }));
+    }
+
+    /**
+     * A combo's stages and props instead of what is there (after its people are on: a prop goes back into the hand it
+     * was in). Each one's motion goes on it, `owner`'s: it stops with that dance. Returns the names it could not load.
+     */
+    async replaceAll(list: { member: SetMember; motion: { name: string; animation: MmdAnimation; ref: string | null } | null }[], owner: SetOwner | null): Promise<string[]> {
+        this.clear();
+        await this.start(list.map((x) => x.member));
+        const lost: string[] = [];
+        for (const x of list) {
+            const p = this.pieces.find((q) => q.member === x.member);
+            if (!p) {
+                lost.push(`「${setName(x.member.file)}」`);
+                continue;
+            }
+            if (x.motion && p.mmd) this.attachMotion(p, x.motion, owner);
+        }
+        this.deps.cast.renderBar();
+        return lost;
+    }
+
     /** Everything off the stage (a combo is about to put its own on) */
     clear(): void {
         this.select(null);
@@ -696,7 +747,7 @@ export class SetPieces {
                 this.renderTools();
             }, this.mode === m, m === "move" ? "拖彩色箭头挪" : m === "turn" ? "拖圆环转" : "拖中间的方块放大缩小")
         );
-        const parts: (HTMLElement | string)[] = [el("span", { cls: "name", textContent: `${KIND_ICON[p.member.kind]} ${p.name}` }), el("span", { cls: "grp" }, ...modes)];
+        const parts: (HTMLElement | string)[] = [el("span", { cls: "name", textContent: `${iconOf(p)} ${p.name}` }), el("span", { cls: "grp" }, ...modes)];
         if (p.member.kind === "prop") {
             const holds = (Object.keys(HOLD_LABEL) as HoldBone[]).map((h) =>
                 btn(HOLD_LABEL[h], () => this.setHold(p, h), p.member.hold?.bone === h, `${h === "right" || h === "left" ? "拿在" : "放在"}选中那个人的${HOLD_LABEL[h]}`)
@@ -728,6 +779,7 @@ export class SetPieces {
         this.sync();
         this.applyMode();
         this.renderTools();
+        this.deps.cast.renderBar();
     }
 
     resetPlace(p: SetPiece): void {
@@ -750,7 +802,7 @@ export class SetPieces {
                 data: { set: String(p.id) },
                 title: `${p.member.kind === "scene" ? "场景" : "道具"}：${p.member.file}${p.holder ? `\n${this.deps.cast.nameOf(p.holder)}${p.member.hold ? HOLD_LABEL[p.member.hold.bone] : ""}拿着` : ""}${p.motion ? `\n正在跟着「${p.motion.name}」动` : ""}`
             });
-            chip.append(el("span", { cls: "icon", textContent: KIND_ICON[p.member.kind] }), el("span", { cls: "name", textContent: p.name }));
+            chip.append(el("span", { cls: "icon", textContent: iconOf(p) }), el("span", { cls: "name", textContent: p.name }));
             const eye = el("button", { cls: "mini eye", textContent: p.member.hidden ? "◌" : "👁", title: p.member.hidden ? "显示" : "先藏起来" });
             eye.addEventListener("click", (e) => {
                 e.stopPropagation();
@@ -790,7 +842,7 @@ export class SetPieces {
             if (!f || "preset" in f) continue;
             try {
                 const animation = await readMotion(this.deps.scene.scene, part.name, f.data);
-                read.push({ name: part.name, animation, kind: part.kind ?? null, model: part.model ?? null });
+                read.push({ name: part.name, animation, kind: part.kind ?? null, model: part.model ?? null, ref: f.ref ?? null });
             } catch {
                 // not a motion after all
             }
@@ -816,7 +868,7 @@ export class SetPieces {
             const i = r.model ? onStage.findIndex((p, k) => !linked.has(k) && p.member.file === r.model) : -1;
             if (i >= 0) {
                 linked.add(i);
-                this.attachMotion(onStage[i]!, r.animation, r.name, owner);
+                this.attachMotion(onStage[i]!, r, owner);
                 done.push(`「${r.name}」给了「${onStage[i]!.name}」`);
             } else rest.push(r);
         }
@@ -828,7 +880,7 @@ export class SetPieces {
         rest.forEach((r, i) => {
             const p = free[match[i]!];
             if (p) {
-                this.attachMotion(p, r.animation, r.name, owner);
+                this.attachMotion(p, r, owner);
                 done.push(`「${r.name}」给了「${p.name}」`);
             } else left.push(r);
         });
@@ -839,7 +891,7 @@ export class SetPieces {
                 const file = r.model ?? found[i] ?? null;
                 const p = file ? await this.add(file, { quiet: true, kind: r.kind ?? undefined, forMotion: true }) : null;
                 if (p?.mmd) {
-                    this.attachMotion(p, r.animation, r.name, owner);
+                    this.attachMotion(p, r, owner);
                     done.push(`「${p.name}」放上台了，跟着「${r.name}」动`);
                 } else missing.push(r.name);
             }
@@ -851,7 +903,8 @@ export class SetPieces {
     }
 
     /** A motion on a stage or prop, in step with the timeline (looping with the dance, or with the song) */
-    attachMotion(p: SetPiece, animation: MmdAnimation, name: string, owner: SetOwner | null): void {
+    attachMotion(p: SetPiece, m: Pick<StageMotion, "animation" | "name" | "ref">, owner: SetOwner | null): void {
+        const { animation, name } = m;
         const mmd = p.mmd;
         if (!mmd) return;
         this.detachMotion(p);
@@ -865,7 +918,7 @@ export class SetPieces {
             ra.animate = (t: number): void => animate(this.deps.timeline()?.stageFrame(t, duration) ?? t % duration);
         }
         this.deps.scene.runtime.setManualAnimationDuration(Number.MAX_SAFE_INTEGER);
-        p.motion = { name, handle, duration, owner };
+        p.motion = { name, handle, duration, owner, ref: m.ref };
         this.sync();
         this.deps.timeline()?.refresh();
     }
@@ -934,6 +987,19 @@ export class SetPieces {
         const before = { target: cam.target.clone(), alpha: cam.alpha, beta: cam.beta, radius: cam.radius };
         const attached = this.sel;
         this.gizmos.attachToNode(null);
+        // only it in the picture: the people and the other stages and props step out for a moment
+        const others = [
+            ...this.deps.cast.actors.map((a) => a.rig?.loaded.mesh ?? null),
+            ...this.pieces.filter((q) => q !== p).map((q) => q.root)
+        ].filter((n): n is NonNullable<typeof n> => !!n && n.isEnabled(false));
+        for (const n of others) n.setEnabled(false);
+        // as it was made (not as it is held or turned), so the picture is the same wherever it is on the stage
+        const root = p.root!;
+        const was = { pos: root.position.clone(), rot: root.rotationQuaternion?.clone() ?? null, scale: root.scaling.clone() };
+        this.picturing = p;
+        root.position.setAll(0);
+        root.rotationQuaternion = Quaternion.Identity();
+        root.scaling.setAll(1);
         try {
             const b = this.bounds(p);
             const center = Vector3.Center(b.min, b.max);
@@ -947,6 +1013,12 @@ export class SetPieces {
         } catch {
             return null;
         } finally {
+            this.picturing = null;
+            root.position.copyFrom(was.pos);
+            root.rotationQuaternion = was.rot;
+            root.scaling.copyFrom(was.scale);
+            root.computeWorldMatrix(true);
+            for (const n of others) n.setEnabled(true);
             cam.target.copyFrom(before.target);
             cam.alpha = before.alpha;
             cam.beta = before.beta;

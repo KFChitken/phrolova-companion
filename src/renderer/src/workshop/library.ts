@@ -564,7 +564,7 @@ export class Library {
         const entries: [string, () => void][] = [];
         if (kind === "set") {
             entries.push(["🏛 添加舞台、房间（场景）…", () => void this.addSets("scene")]);
-            entries.push(["🎤 添加道具…", () => void this.addSets("prop")]);
+            entries.push(["📦 添加道具…", () => void this.addSets("prop")]);
         }
         if (CAN_MOVE[kind]) entries.push(["📁 新建文件夹…", () => void this.newFolder()]);
         if (kind === "pose" || kind === "motion") entries.push(["📂 打开 .vpd / .vmd…", () => void this.importFile()]);
@@ -1212,7 +1212,7 @@ export class Library {
             }
             // a stage's or a prop's motion (its lights, a microphone): on the one it moves, not on her
             if (movesNoBody([...animation.boneTracks, ...animation.movableBoneTracks].map((t) => t.name))) {
-                const said = await this.deps.sets.placeMotions([{ name: f.name, animation, kind: null, model: null }], null);
+                const said = await this.deps.sets.placeMotions([{ name: f.name, animation, kind: null, model: null, ref: f.ref ?? null }], null);
                 this.deps.showTimeline();
                 this.say(said ? `「${f.name}」是舞台或道具的动作：${said}` : `「${f.name}」是舞台或道具的动作`, 6000, quiet);
                 return true;

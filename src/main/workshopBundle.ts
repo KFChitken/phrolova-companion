@@ -390,11 +390,18 @@ function setModelKind(file: string, size: number): SetKind | null {
     } catch {
         return null;
     }
-    if (ext !== ".x") {
-        const bones = new Set(modelBoneNames(ext, data));
-        if (BODY_BONES.filter((b) => bones.has(b)).length >= 4) return null;
+    // not really a model (a broken download): left out like the files it does not know
+    const magic = Buffer.from(data.subarray(0, 4)).toString("latin1");
+    if ((ext === ".pmx" && magic !== "PMX ") || (ext === ".pmd" && !magic.startsWith("Pmd")) || (ext === ".x" && magic !== "xof ")) return null;
+    try {
+        if (ext !== ".x") {
+            const bones = new Set(modelBoneNames(ext, data));
+            if (BODY_BONES.filter((b) => bones.has(b)).length >= 4) return null;
+        }
+        return guessSetKind(file, modelBounds(ext, data));
+    } catch {
+        return null;
     }
-    return guessSetKind(file, modelBounds(ext, data));
 }
 
 /** The files of a picked folder (and the folders in it), with what each seems to be and a first guess of its role */

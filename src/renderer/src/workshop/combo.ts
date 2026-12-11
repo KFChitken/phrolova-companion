@@ -14,6 +14,7 @@ import { faceOnly, motionContent, motionFile, poseFile, readMotion, readPose, si
 import { nameList } from "./library";
 import type { MediaOwner, StageMedia } from "./media";
 import type { WorkshopScene } from "./scene";
+import type { SetPieces } from "./sets";
 import type { TimelineUi } from "./timelineUi";
 import { newTweak, type Tweaks } from "./tweak";
 import { toast } from "./ui";
@@ -34,6 +35,8 @@ export interface ComboDeps {
     thumbnail: () => Promise<Uint8Array | undefined>;
     showTimeline: () => void;
     tweaks: Tweaks;
+    /** Stages and props on the stage (场景道具) */
+    sets: SetPieces;
 }
 
 export interface ComboDraft {
@@ -101,6 +104,7 @@ export class Combos {
             };
         });
         const cam = media.camera;
+        const sets = this.deps.sets.draft().map((x) => ({ member: x.member, motion: x.motion ? { name: x.motion.name, at: { ref: x.motion.ref } } : null }));
         const combo: ComboFile = {
             app: "phrolova-workshop",
             version: 1,
@@ -113,7 +117,8 @@ export class Combos {
                 music: media.music ? { name: media.music.name, at: { ref: media.music.ref } } : null,
                 musicOn: media.musicOn,
                 offset: media.offset
-            }
+            },
+            ...(sets.length ? { sets } : {})
         };
         return { combo, own, skipped: [...skipped], lost };
     }
@@ -228,7 +233,20 @@ export class Combos {
             } else missing.push(`音乐「${st.music.name}」`);
         }
 
-        const moving = cast.actors.some((a) => a.fileMotion || a.member.timeline.keys.length >= 2);
+        // the stages and props, as they were (the motions they played go with the first one's dance too)
+        const sets: Parameters<SetPieces["replaceAll"]>[0] = [];
+        for (const x of r.combo.sets ?? []) {
+            let motion: { name: string; animation: MmdAnimation; ref: string | null } | null = null;
+            if (x.motion && "ref" in x.motion.at) {
+                const anim = await read(x.motion);
+                if (anim) motion = { name: x.motion.name, animation: anim, ref: x.motion.at.ref };
+                else missing.push(`「${x.motion.name}」`);
+            }
+            sets.push({ member: x.member, motion });
+        }
+        missing.push(...(await this.deps.sets.replaceAll(sets, owner)));
+
+        const moving = cast.actors.some((a) => a.fileMotion || a.member.timeline.keys.length >= 2) || this.deps.sets.lengths().length > 0;
         if (moving) {
             this.deps.showTimeline();
             await timeline.restart();

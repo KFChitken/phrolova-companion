@@ -50,7 +50,10 @@ const MAX_COUNT = 2_000_000;
 
 class Tokens {
     private i = 0;
-    constructor(private readonly s: string) {}
+    private readonly s: string;
+    constructor(s: string) {
+        this.s = s;
+    }
 
     /** The next token: "{", "}", a number, a name, a string (as `"…` with its bytes), or null at the end */
     next(): string | null {
@@ -163,10 +166,12 @@ function skipBlock(t: Tokens): void {
 
 /** Numbers of a node from `at`, failing on a string where a number should be */
 class Reader {
-    constructor(
-        private readonly v: Value[],
-        public at = 0
-    ) {}
+    private readonly v: Value[];
+    at: number;
+    constructor(v: Value[], at = 0) {
+        this.v = v;
+        this.at = at;
+    }
     num(): number {
         const x = this.v[this.at++];
         if (typeof x !== "number") throw new Error(".x 文件格式不对（缺数字）");

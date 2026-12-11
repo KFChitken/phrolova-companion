@@ -386,24 +386,6 @@ async function start(): Promise<void> {
         }
     };
 
-    const combos: Combos = new Combos({
-        api,
-        scene,
-        cast,
-        editor,
-        timeline,
-        media,
-        frameAll: () => frame("all"),
-        modelsChanged: (m) => {
-            models = m;
-            fillModels();
-            cast.renderBar();
-        },
-        thumbnail: (): Promise<Uint8Array | undefined> => library.thumbnail(),
-        showTimeline: () => showTimeline(true),
-        tweaks
-    });
-
     sets = new SetPieces({
         api,
         scene,
@@ -425,6 +407,26 @@ async function start(): Promise<void> {
         }
     });
     const setPieces = sets;
+
+    const combos: Combos = new Combos({
+        api,
+        scene,
+        cast,
+        editor,
+        timeline,
+        media,
+        frameAll: () => frame("all"),
+        modelsChanged: (m) => {
+            models = m;
+            fillModels();
+            cast.renderBar();
+        },
+        thumbnail: (): Promise<Uint8Array | undefined> => library.thumbnail(),
+        showTimeline: () => showTimeline(true),
+        tweaks,
+        sets: setPieces
+    });
+
 
     const library: Library = new Library({
         api,

@@ -237,7 +237,7 @@ test("files of a downloaded dance: what each one is, and first guesses of its ro
     assert.deepEqual(roleFromValue(roleValue({ kind: "face", person: 3 })), { kind: "face", person: 3 });
 });
 
-test("导入 MMD 项目 copies the files given a role into a new folder of 动作 (the originals stay), which opens as one dance", () => {
+test("导入 MMD 项目 copies the files given a role into a new folder of 动作 (the originals stay), which opens as one dance", async () => {
     const { root, motions } = library();
     const src = mkdtempSync(join(tmpdir(), "project-"));
     put(join(src, "motion", "A.vmd"), dancer(1800, 1));
@@ -249,7 +249,7 @@ test("导入 MMD 项目 copies the files given a role into a new folder of 动�
     put(join(src, "不要的.vmd"), dancer(10));
     const before = readdirSync(src, { recursive: true }).sort().join();
     put(join(motions, "舞蹈", "已有的.vmd"), dancer(10));
-    const r = importProject(root, src, {
+    const r = await importProject(root, src, {
         name: "Catch Me",
         into: "舞蹈",
         roles: {
@@ -263,7 +263,7 @@ test("导入 MMD 项目 copies the files given a role into a new folder of 动�
             "../outside.vmd": { kind: "camera" }
         }
     });
-    assert.deepEqual(r, { folder: "舞蹈/Catch Me", copied: 6 });
+    assert.deepEqual(r, { folder: "舞蹈/Catch Me", copied: 6, models: 0, failed: [] });
     const dir = join(motions, "舞蹈", "Catch Me");
     assert.deepEqual(readdirSync(dir).sort(), [".workshop.json", "A.vmd", "B.vmd", "lip.vmd", "song.wav", "道具 扇子.vmd", "镜头.vmd"].sort());
     assert.equal(readdirSync(src, { recursive: true }).sort().join(), before);
@@ -276,8 +276,8 @@ test("导入 MMD 项目 copies the files given a role into a new folder of 动�
         ["B", "A"]
     );
     assert.deepEqual(
-        parts?.sets?.map((s) => s.name),
-        ["道具 扇子"]
+        parts?.sets?.map((s) => [s.name, s.kind, s.model]),
+        [["道具 扇子", "prop", undefined]]
     );
     assert.deepEqual(
         bundleCompanions(root, "舞蹈/Catch Me/A.vmd")?.map((c) => [c.kind, c.name]),
@@ -288,7 +288,7 @@ test("导入 MMD 项目 copies the files given a role into a new folder of 动�
         ]
     );
     // a second import with the same name gets a name of its own
-    assert.equal(importProject(root, src, { name: "Catch Me", into: "舞蹈", roles: { "motion/A.vmd": { kind: "body", person: 1 } } }).folder, "舞蹈/Catch Me 2");
+    assert.equal((await importProject(root, src, { name: "Catch Me", into: "舞蹈", roles: { "motion/A.vmd": { kind: "body", person: 1 } } })).folder, "舞蹈/Catch Me 2");
 });
 
 test("新建文件夹 and moving files (with what goes with them) and folders into another", () => {
