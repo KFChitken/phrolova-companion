@@ -97,7 +97,8 @@ export interface WalkDesign {
  * less and the leg stays straight.
  */
 export const GAME_WALK: WalkDesign = {
-    step: 0.42,
+    // a touch shorter than in her game (0.42): Breeze, 2026-12-11
+    step: 0.4,
     stepSec: 0.67,
     stance: 0.56,
     reach: 0.998,
