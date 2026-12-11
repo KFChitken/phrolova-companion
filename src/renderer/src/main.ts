@@ -22,6 +22,7 @@ import { reportSpeaking, VoicePlayer } from "./voice/player";
 import { attachPresets } from "./voice/presets";
 import { TouchBody, zoneAt } from "./touch";
 import { attachWalk, type Walker } from "./walk";
+import { attachApproach, type Approacher } from "./approach";
 
 declare global {
     interface Window {
@@ -39,6 +40,8 @@ let currentBehavior: Behavior | null = null;
 let currentIdle: IdleDirector | null = null;
 /** Walking on the desktop (set off by the main process); null before she has loaded */
 let walker: Walker | null = null;
+/** Walking up to you (renderer/approach.ts) */
+let approacher: Approacher | null = null;
 const chatUi = setupChatUi({
     bubble,
     form: document.getElementById("chat-input") as HTMLFormElement,
@@ -298,14 +301,32 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             setIgnore(true);
             hover = null;
             walker?.noteCursor(p, false);
+            approacher?.noteCursor(p);
             return;
         }
         setIgnore(!(isUi(document.elementFromPoint(p.x, p.y)) || (stage && isOverModel(stage, p.x, p.y))));
         noteHover(p.x, p.y);
         walker?.noteCursor(p, !ignoring);
+        approacher?.noteCursor(p);
     });
     window.addEventListener("mousedown", (e) => {
         if (e.button !== 0 || ignoring || isUi(e.target)) return;
+        // walked up to you: she isn't carried off from there; a click is a poke (twice: the input bar)
+        if (approacher?.active) {
+            const zone = stage ? zoneAt(stage, touchBody, e.clientX, e.clientY) : "any";
+            if (clickTimer !== undefined) {
+                window.clearTimeout(clickTimer);
+                clickTimer = undefined;
+                chatUi.input.open();
+            } else {
+                clickTimer = window.setTimeout(() => {
+                    clickTimer = undefined;
+                    approacher?.poked();
+                    react({ kind: "poke", zone });
+                }, 250);
+            }
+            return;
+        }
         if (e.altKey && motion) {
             rotating = true;
             lastX = e.screenX;
@@ -512,7 +533,7 @@ async function boot(): Promise<void> {
     const moving = (): boolean => !!motionRef && (motionRef.held > 0.01 || motionRef.air > 0.01 || motionRef.squat > 0.01);
     const idle = await attachIdle(stage, {
         armPose: armPoseFor(config, config.currentModel),
-        busy: () => moving() || chatUi.talking() || chatUi.input.isOpen() || atHome,
+        busy: () => moving() || chatUi.talking() || chatUi.input.isOpen() || atHome || (approacher?.active ?? false),
         attention: () => chatUi.talking() || chatUi.input.isOpen() || voice.speaking || moving()
     }).catch((err: unknown) => {
         console.error("待机动作出错，她只会站着", err);
@@ -529,9 +550,14 @@ async function boot(): Promise<void> {
     const behavior = attachBehavior(stage, {
         armPose: armPoseFor(config, config.currentModel),
         motion,
-        lookWeight: idle ? () => idle.lookWeight() : undefined,
+        // walking up to you she looks at you, not at the mouse
+        lookWeight: () => (approacher?.active ? 0 : (idle?.lookWeight() ?? 1)),
         bodyAction: (a) => idle?.bodyAction(a),
-        poseLayer: (ctx) => walker?.poseLayer(ctx)
+        poseLayer: (ctx) => {
+            walker?.poseLayer(ctx);
+            approacher?.poseLayer(ctx);
+        },
+        faceLayer: () => approacher?.face() ?? null
     });
     currentBehavior = behavior;
     let armNow = armPoseFor(config, config.currentModel);
@@ -540,9 +566,15 @@ async function boot(): Promise<void> {
         idle,
         armPose: () => armNow,
         held: moving,
-        busy: () => chatUi.talking() || chatUi.input.isOpen() || atHome || turnedAway || (idle?.acting ?? false),
+        busy: () => chatUi.talking() || chatUi.input.isOpen() || atHome || turnedAway || (idle?.acting ?? false) || (approacher?.active ?? false),
         inputOpen: () => chatUi.input.isOpen(),
         reach: () => measureModel(stage)?.radius ?? null
+    });
+    approacher = attachApproach(stage, {
+        motion,
+        idle,
+        armPose: () => armNow,
+        talking: () => chatUi.talking() || chatUi.input.isOpen()
     });
     if (restingFace() !== "平静") behavior.setEmotion(restingFace());
     const mouth = attachMouth(stage, behavior, voice);
@@ -559,7 +591,7 @@ async function boot(): Promise<void> {
     // Turning, falling and landing (driven by the main process). Turned away from you, or turned for a walk, her turn
     // isn't saved.
     motion.onRotationSettled((degrees) => {
-        if (!turnedAway && !walker?.turning) api.reportRotation(degrees);
+        if (!turnedAway && !walker?.turning && !approacher?.turning) api.reportRotation(degrees);
     });
     api.onRotateTo((degrees) => motion.rotateTo(degrees));
     api.onAir((on) => motion.setAir(on));
@@ -593,7 +625,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway , measure: () => measureModel(stage) };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, approacher, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway , measure: () => measureModel(stage) };
 }
 
 void boot();

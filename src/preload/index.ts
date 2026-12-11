@@ -31,6 +31,7 @@ import type { ModelsWindowState } from "../shared/wardrobe";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { CalledEvent, WakeConfig, WakeResult } from "../shared/wake";
+import type { ApproachRequest, ApproachStop } from "../shared/approach";
 import type { WalkStyle } from "../shared/walk";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
@@ -498,6 +499,20 @@ const api = {
         aside: (): void => ipcRenderer.send("walk:aside"),
         /** You clicked her or opened the input bar: she stops where she is */
         halt: (): void => ipcRenderer.send("walk:halt")
+    },
+    /** Walking up to you (main/approach.ts grows her window; renderer/approach.ts walks, zooms and makes faces) */
+    approach: {
+        onStart: (cb: (r: ApproachRequest) => void): void => {
+            ipcRenderer.on("approach:start", (_e, r: ApproachRequest) => cb(r));
+        },
+        /** "leave": go back now (typing, a menu); "abort": back at once, no walk (carried off, hidden) */
+        onStop: (cb: (why: ApproachStop) => void): void => {
+            ipcRenderer.on("approach:stop", (_e, why: ApproachStop) => cb(why));
+        },
+        /** The window that holds the whole walk (null: she stays where she is) */
+        window: (id: number, rect: { x: number; y: number; width: number; height: number } | null): void => ipcRenderer.send("approach:window", id, rect),
+        /** Back where she was: her window can shrink back */
+        done: (id: number): void => ipcRenderer.send("approach:done", id)
     },
     /** `quiet`: she went home, so she fades out without a goodbye line */
     onHide: (cb: (opts: { quiet: boolean }) => void): void => {

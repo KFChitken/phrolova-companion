@@ -11,7 +11,9 @@ import { type ChatFeature, setupChat } from "./chat";
 import { type HomeFeature, setupHome } from "./home";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
+import { setupApproach, type ApproachFeature } from "./approach";
 import { setupWalk, type WalkFeature } from "./walk";
+import type { ApproachKind } from "../shared/approach";
 import type { WalkStyle } from "../shared/walk";
 import { type PhoneFeature, setupPhone } from "./phone";
 import { type PresetsFeature, setupPresets } from "./presets";
@@ -665,6 +667,8 @@ function applyFit(): void {
     if (!pet) return;
     if (fitRetry) clearTimeout(fitRetry);
     fitRetry = null;
+    // walked up to you: her window holds the whole walk; it takes its own size again when she is back
+    if (approach?.active) return;
     if (dragging || fall || glide) {
         fitRetry = setTimeout(applyFit, 400);
         return;
@@ -804,6 +808,7 @@ function updateWatcher(): void {
 function stopFall(): void {
     // carried, falling, hidden, put back in the corner: a walk on the desktop stops too
     if (walker?.walking) walker.stop("被拎起来、掉下去、藏起来或回到角落");
+    approach?.abort("被拎起来、掉下去、藏起来或回到角落");
     if (fall) clearInterval(fall.timer);
     fall = null;
     if (glide) clearInterval(glide.timer);
@@ -1829,6 +1834,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         ...(forTray ? [] : [hideItem]),
         { label: "回到屏幕右下角", enabled: !!pet, click: () => resetPosition() },
         ...(walker && config.currentModel ? walker.menuItems(forTray) : []),
+        ...(approach && config.currentModel ? approach.menuItems() : []),
         {
             label: "松手后落下",
             type: "checkbox",
@@ -2065,6 +2071,8 @@ let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
 let idle: IdleFeature | null = null;
 let walker: WalkFeature | null = null;
+/** Walking up to you (main/approach.ts) */
+let approach: ApproachFeature | null = null;
 let phone: PhoneFeature | null = null;
 let presets: PresetsFeature | null = null;
 let workshop: Workshop | null = null;
@@ -2215,7 +2223,7 @@ app.whenReady().then(() => {
             chat?.life.settingsChanged();
         },
         getPet: () => pet,
-        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && (!!perch || !config.dropToSurface),
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && (!!perch || !config.dropToSurface) && !approach?.active,
         surface: () => {
             if (!pet || pet.isDestroyed()) return null;
             const d = displayUnderPet();
@@ -2247,6 +2255,29 @@ app.whenReady().then(() => {
             startFall(dir * Math.max(200, (clear / airborne) * 1.2), -up, "hop");
         },
         mood: () => chat?.life.mood() ?? null
+    });
+    approach = setupApproach({
+        getPet: () => pet,
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !(walker?.walking ?? false),
+        surface: () => {
+            if (!pet || pet.isDestroyed()) return null;
+            if (perch?.kind === "window") return "window";
+            return perch?.kind === "ground" || !config.dropToSurface ? "ground" : null;
+        },
+        workArea: () => (pet && !pet.isDestroyed() ? displayUnderPet().workArea : screen.getPrimaryDisplay().workArea),
+        setBounds: (r) => {
+            if (!pet || pet.isDestroyed()) return;
+            // she stays where she is in the scene: a jump, not a movement for the physics
+            fitJumpUntil = Date.now() + 500;
+            pet.setBounds({ x: Math.round(r.x) || 0, y: Math.round(r.y) || 0, width: Math.round(r.width), height: Math.round(r.height) });
+            const [x, y] = pet.getPosition() as [number, number];
+            pet.webContents.send("pet:pos", { x, y, jump: true });
+        },
+        mood: () => {
+            const m = chat?.life.mood() ?? null;
+            return m ? { tone: m.tone, strength: m.strength, since: m.since } : null;
+        },
+        refit: () => applyFit()
     });
     createPetWindow();
     createTray();
@@ -2332,6 +2363,10 @@ function exposeForTests(): void {
             },
             strollSoon: () => walker?.test.strollSoon(),
             comeOver,
+            approach: (kind: ApproachKind | "mood") => approach?.come(kind, "test"),
+            approachState: () => approach?.test.state() ?? null,
+            approachMenu: () =>
+                ((approach?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).filter((i) => i.type !== "separator").map((i) => i.label ?? ""),
             perch: () => perch?.kind ?? null
         },
         chat: {
@@ -2439,6 +2474,7 @@ function releaseEverything(): void {
     home?.dispose();
     idle?.dispose();
     walker?.dispose();
+    approach?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     ears?.dispose();
