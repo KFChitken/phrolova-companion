@@ -291,7 +291,7 @@ export class PresetBrain {
         // her back is turned: touches don't reach her (being carried off still does)
         if (isTouch && this.tracker.turnedAwayUntil(now) !== null) return { kind: "ignored" };
 
-        let need = what.kind === "poke" ? null : needFor(what);
+        let need = what.kind === "poke" ? null : needFor(what, new Date(now).getHours());
         let speak = true;
         let turnAwayMs: number | undefined;
         let followUp: string | null = null;
@@ -303,7 +303,7 @@ export class PresetBrain {
             speak = step.speak;
             turnAwayMs = step.turnAwayMs;
             warned = step.cat === "sensitive_again";
-            if (step.cat === "poke") need = { cat: "poke", zone: what.zone, ...(what.item ? { item: what.item } : {}), touch: true };
+            if (step.cat === "poke") need = { cat: "poke", zone: what.zone, ...(what.item ? { item: what.item } : {}), ...(req.activity ? { activity: req.activity } : {}), touch: true };
             else if (step.cat === "poke_repeat") need = { cat: "poke_repeat", zone: "any", level: step.level ?? 2, touch: true };
             else need = { cat: step.cat, zone: "sensitive", touch: true };
             if (step.cat === "sensitive_third") {
@@ -323,7 +323,7 @@ export class PresetBrain {
         const lang = this.deps.language?.() ?? "zh";
         const pool = this.deps.lines.filter((l) => (l.lang ?? "zh") === lang && !this.record(l.audio)?.bad);
         const result = pick(pool, need!, ctx, this.saved, this.rand, this.table, warned || this.tracker.warned(now));
-        const rowKey = rowFor(need!, ctx, this.table, warned).key;
+        const rowKey = rowFor(need!, ctx, this.table, warned, pool).key;
         if (!result || !speak || !settings.enabled || "silent" in result) {
             const face = result && "silent" in result ? result.silent : faceOf(topFeel(this.table[rowKey] ?? {}));
             this.noteTouched(kind, now, null);
@@ -491,6 +491,7 @@ function touchKind(what: Happening): string | null {
         case "stare":
         case "outfit":
         case "hide":
+        case "bed_poke":
             return what.kind;
         case "drag":
             return what.zone === "lift" || what.zone === "shake" || what.zone === "spin" ? what.zone : null;

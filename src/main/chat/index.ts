@@ -22,11 +22,13 @@ import {
     worthRemembering
 } from "../../shared/chat";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
+import type { Happening } from "../../shared/presets";
 import type { GiveResult } from "../../shared/sense";
 import { type LifeFeature, setupLife } from "../life";
 import { readVoice } from "../../shared/listen";
 import { BAILIAN_HOST, BailianProvider, testBailianKey } from "./bailian";
 import { setupBubble } from "./bubble";
+import { broadcast } from "../broadcast";
 import { Hearing, type HearingStatus } from "./hearing";
 import { ChatCore } from "./core";
 import { dayKey, MemoryStore } from "./memory";
@@ -73,6 +75,10 @@ export interface ChatHost {
     touches?: () => string[];
     /** The touches since her memory was last reorganised (`upTo`), for her diary */
     touchSummary?: (upTo: string | null) => string;
+    /** A pre-made line for something that happened (bedtime when she can't speak live, you put it off…): its text, or null */
+    presetSay?: (what: Happening) => string | null;
+    /** Back at the computer and she didn't speak live: a pre-made line, maybe */
+    presetBack?: (awayMs: number) => string | null;
 }
 
 /** What the phone page may do with the conversation (see src/main/phone) */
@@ -121,6 +127,8 @@ export interface ChatFeature {
     hearing: { status: () => HearingStatus; forget: () => void };
     /** She is answering (or speaking first) right now */
     busy: () => boolean;
+    /** When you last talked (null: not since she started) */
+    lastChat: () => Date | null;
     /**
      * Tests (PHROLOVA_FAKE_CHAT=1 only): what she answers next, the requests the fake model got, and what the
      * fake deciding model says next about speaking first (with none scripted she wants to speak)
@@ -186,9 +194,6 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     type WindowKind = "history" | "settings" | "rights" | "eyes";
     const windows = new Map<WindowKind, BrowserWindow>();
-    const broadcast = (channel: string, payload: unknown): void => {
-        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload);
-    };
 
     // created right below: the core asks it for context lines and hands it the commands in her replies
     let life: LifeFeature | null = null;
@@ -273,6 +278,8 @@ export function setupChat(host: ChatHost): ChatFeature {
             if (host.isHidden()) return null;
             return core.proactive(cue, opts);
         },
+        // her pre-made lines: when she can't speak live (bedtime, sitting too long), or for things with no live words
+        preset: (what) => (core.busy() ? null : (host.presetSay?.(what) ?? null)),
         send: (text, source, shot) => core.send(text, source, {}, shot ? { shot } : {}),
         busy: () => core.busy(),
         interrupt: () => core.interrupt("manual"),
@@ -494,11 +501,17 @@ export function setupChat(host: ChatHost): ChatFeature {
     let dayFoldDue = false;
     const timer = setInterval(() => {
         const decision = scheduler.tick(proactiveInput());
+        const back = scheduler.takeReturn();
+        let spoke = false;
         // telling you what she saw doesn't count toward her daily limit
         if (decision) {
             const turn = core.proactive(decision, { count: decision.reason !== "share" });
-            if (turn !== null && decision.reason === "sense") life?.takeSenseCue();
+            spoke = turn !== null;
+            if (spoke && decision.reason === "sense") life?.takeSenseCue();
         }
+        // back after a while and she said nothing live (no key, over budget, too soon after the last time…): one of
+        // her pre-made lines, which cost nothing. Not when you turned her speaking first off, nor while you focus
+        if (back !== null && !spoke && !core.busy() && settings().proactive && !(life?.focusing() ?? false)) host.presetBack?.(back);
         // A new day (4 AM): fold yesterday's talk into memory
         const today = memory.today();
         if (today !== lastDay) {
@@ -543,6 +556,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         logEvent,
         speakFirst: (cue) => (host.isHidden() ? null : core.proactive(cue, { count: false })),
         talking: () => core.busy(),
+        lastChat: () => core.lastChat(),
         stage: () => memory.stage(),
         dayOf: (t) => dayKey(new Date(t)),
         hearing: { status: () => hearing.status("mac"), forget: () => hearing.forget() },

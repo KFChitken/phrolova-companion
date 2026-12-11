@@ -434,7 +434,7 @@
         <div class="section-title">预设语音</div>
         <div class="group" id="presets-group">
           <div class="row">
-            <div class="label">点她、拎她、藏起叫回时说录好的台词<span class="note">按她的心情、你们的关系、连着碰了几次挑一句，最近 20 句不重样；不花钱。关掉以后只有表情和小动作</span></div>
+            <div class="label">说录好的台词<span class="note">点她、拎她、藏起叫回、在她房间里、你回来、催睡和久坐时（聊天模型用不了的时候）、你推迟睡觉、打开鸣潮。按她的心情、你们的关系、钟点挑一句，最近 20 句不重样；不花钱。关掉以后只有表情和小动作</span></div>
             <label class="switch"><input type="checkbox" id="presets-on" /><span></span></label>
           </div>
           <div class="row">
@@ -444,6 +444,15 @@
           <div class="row">
             <div class="label">每天最多接几句<span class="note">1 到 20；到了就只说录好的那句，第二天（凌晨 4 点）重新算</span></div>
             <input class="field" id="presets-per-day" type="number" min="1" max="20" step="1" />
+          </div>
+          <div class="row">
+            <div class="label">她自己嘀咕<span class="note">你在用电脑、10 分钟没跟她说话时，她在桌面上自言自语一句；开会、专注时不说</span></div>
+            <select class="field" id="presets-mumble">
+              <option value="off">不嘀咕</option>
+              <option value="rare">很少（约 2 小时一次）</option>
+              <option value="some">偶尔（约 45 分钟一次）</option>
+              <option value="often">常常（约 20 分钟一次）</option>
+            </select>
           </div>
           <div class="row stack">
             <div class="label">录好的<span class="note" id="presets-count"></span></div>
