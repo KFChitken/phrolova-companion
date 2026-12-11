@@ -226,6 +226,9 @@
       #timer-pick .seg { display: flex; border: 1px solid var(--brass-line); border-radius: 5px; overflow: hidden; margin-bottom: 8px; }
       #timer-pick .seg button { flex: 1; border: 0; border-radius: 0; padding: 5px 0; letter-spacing: 2px; background: transparent; }
       #timer-pick .seg button + button { border-left: 1px solid var(--brass-line); }
+      #timer-pick .seg[hidden] { display: none; }
+      #pick-bell-kinds { margin-top: 6px; }
+      #pick-bell-kinds button { letter-spacing: 0; font-size: 12px; }
       #timer-pick .pick-block { margin: 4px 0 6px; }
       #timer-pick .pick-head { display: flex; align-items: center; gap: 6px; }
       #timer-pick .what { width: 32px; color: var(--brass); letter-spacing: 2px; }
@@ -380,6 +383,7 @@
         <div class="wheels" id="pick-break-wheels"></div>
       </div>
       <label class="pick-check"><input type="checkbox" id="pick-bells" /> 开始和结束时响一声铃</label>
+      <div class="seg" id="pick-bell-kinds" hidden title="点一下听听"></div>
       <div class="record" id="study-record">
         <div class="rec-title">学习记录</div>
         <div class="rec-nums">

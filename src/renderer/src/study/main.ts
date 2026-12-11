@@ -21,6 +21,8 @@ import {
     anchorOf,
     anchorPose,
     BELL_MIX,
+    bellOf,
+    CLOCK_BELL,
     cameraPose,
     clockText,
     type ClockEvent,
@@ -1389,9 +1391,32 @@ async function boot(): Promise<void> {
     const bellsBox = $<HTMLInputElement>("pick-bells");
     bellsBox.addEventListener("change", () => {
         savePrefs({ bells: bellsBox.checked });
+        showBells();
         // so you know what it sounds like
         if (bellsBox.checked) sound.bell("start");
     });
+    // which bell, when the room brings bells of its own: each plays as you pick it (its start, then its end)
+    const bellKinds = $("pick-bell-kinds");
+    const bellNames = [...Object.keys(scene.sounds?.bells ?? {}), CLOCK_BELL];
+    const bellButtons = bellNames.map((name) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = name;
+        b.addEventListener("click", () => {
+            savePrefs({ bell: name });
+            sound.setBell(name);
+            showBells();
+            sound.bell("start");
+        });
+        bellKinds.appendChild(b);
+        return b;
+    });
+    const showBells = (): void => {
+        const now = bellOf(scene.sounds, prefs.bell);
+        for (const b of bellButtons) b.classList.toggle("on", b.textContent === now);
+        bellKinds.hidden = bellNames.length < 2 || !prefs.bells;
+    };
+    sound.setBell(prefs.bell);
     const recBars = $("rec-bars");
     showRecord = (): void => {
         const r = studied;
@@ -1426,6 +1451,7 @@ async function boot(): Promise<void> {
         showFocusPresets();
         showBreakPresets();
         bellsBox.checked = prefs.bells;
+        showBells();
         if (wheels) setWheels();
         $("set-study-length").textContent = prefs.countUp
             ? "正计时，学完了自己点结束"

@@ -210,6 +210,11 @@ export interface StudySounds {
      */
     music: string | null;
     mine: string | null;
+    /**
+     * Bells for a focus starting and ending, by name (a game's timer bells, say): a recording of each; the one you
+     * pick rings instead of the clock (a set without an end rings its start for both)
+     */
+    bells: Record<string, { start: string; end: string | null }>;
 }
 
 /**
@@ -228,6 +233,15 @@ export const HER_MIX: readonly { id: string; label: string; kinds: readonly HerS
 ];
 /** The bell's key in the mix */
 export const BELL_MIX = "her:bell";
+/** The bell that is the room's clock (or, with no clock, a soft bell of the app's own) */
+export const CLOCK_BELL = "钟声";
+
+/** The bell that rings for this room: the one picked, else the room's first set of bells, else the clock */
+export function bellOf(sounds: StudySounds | null, picked: string | null): string {
+    const names = Object.keys(sounds?.bells ?? {});
+    if (picked && (picked === CLOCK_BELL || names.includes(picked))) return picked;
+    return names[0] ?? CLOCK_BELL;
+}
 
 /** The mix key of one of her sounds */
 export function herMixKey(kind: HerSound): string {
@@ -485,7 +499,18 @@ function parseSounds(raw: unknown, warnings: string[]): StudySounds | null {
     }
     const music = str(raw["music"]);
     const mine = str(raw["mine"]);
-    return Object.keys(room).length || Object.keys(her).length || music || mine ? { room, her, music, mine } : null;
+    const bells: StudySounds["bells"] = {};
+    if (isObj(raw["bells"])) {
+        for (const [name, v] of Object.entries(raw["bells"]).slice(0, 12)) {
+            const start = relFile(isObj(v) ? v["start"] : v);
+            if (!start || name === CLOCK_BELL) {
+                warnings.push(`提示铃「${name}」没有文件，跳过了。`);
+                continue;
+            }
+            bells[name] = { start, end: isObj(v) ? relFile(v["end"]) : null };
+        }
+    }
+    return Object.keys(room).length || Object.keys(her).length || music || mine || Object.keys(bells).length ? { room, her, music, mine, bells } : null;
 }
 
 /** How loud each of the room's sounds is in a lighting (its own level × the lighting's), only the ones it has */
@@ -1237,6 +1262,8 @@ export interface StudyPrefs {
     countUp: boolean;
     /** A bell when a focus starts and when it or the break ends */
     bells: boolean;
+    /** Which bell (one of the room's sets of bells, or CLOCK_BELL); null = the room's first, else the clock */
+    bell: string | null;
     /** What she wears in this room: a wardrobe model's path (null = the one she wears as your pet) */
     model: string | null;
     /**
@@ -1259,6 +1286,7 @@ export const DEFAULT_STUDY_PREFS: StudyPrefs = {
     breakSeconds: 10 * 60,
     countUp: false,
     bells: true,
+    bell: null,
     model: null,
     place: null,
     weather: false
@@ -1279,6 +1307,7 @@ export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
         breakSeconds: Math.round(num(r["breakSeconds"] ?? (typeof r["breakMinutes"] === "number" ? r["breakMinutes"] * 60 : undefined), d.breakSeconds, 0, 3600)),
         countUp: r["countUp"] === true,
         bells: r["bells"] !== false,
+        bell: str(r["bell"]),
         model: str(r["model"]),
         place: placeOf(r["place"]),
         weather: r["weather"] === true
