@@ -131,6 +131,12 @@ const life = {
         ipcRenderer.on("life:status", listener);
         return () => ipcRenderer.off("life:status", listener);
     },
+    /** 〔唱歌〕 in a reply: one of her songs to sing (the pet) */
+    onSing: (cb: (song: { file: string; name: string }) => void): (() => void) => {
+        const listener = (_e: unknown, song: { file: string; name: string }): void => cb(song);
+        ipcRenderer.on("life:sing", listener);
+        return () => ipcRenderer.off("life:sing", listener);
+    },
     setSettings: (
         patch: Partial<Omit<LifeSettings, "bedtime" | "outings" | "actions" | "walk">> & {
             bedtime?: Partial<LifeSettings["bedtime"]>;

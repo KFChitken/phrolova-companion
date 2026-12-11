@@ -2,12 +2,35 @@
 // and "home" features. Everything here is plain data so it can cross IPC.
 import type { HeardVoice, SpeakerVerdict } from "./listen.ts";
 
-/** The emotions Claude may tag a sentence with; each maps to facial morphs on the pet */
-export const EMOTIONS = ["平静", "微笑", "轻笑", "害羞", "不悦", "惊讶", "哀伤", "思考"] as const;
+/** The emotions Claude may tag a sentence with; each maps to facial morphs on her (shared/emotionFaces.ts) */
+export const EMOTIONS = [
+    "平静",
+    "微笑",
+    "轻笑",
+    "眯眼笑",
+    "羞笑",
+    "害羞",
+    "脸红",
+    "期待",
+    "得意",
+    "惊讶",
+    "疑惑",
+    "思考",
+    "尴尬",
+    "无语",
+    "皱眉",
+    "不悦",
+    "生气",
+    "哀伤",
+    "落泪"
+] as const;
 export type Emotion = (typeof EMOTIONS)[number];
 
-/** Actions Claude may tag a sentence with. 点头 / 摇头 / 歪头 / 别过脸 are done with head bones; the rest need VMD motions */
-export const ACTIONS = ["点头", "摇头", "歪头", "别过脸", "抬手指挥", "抱臂", "行礼", "走过来", "走开"] as const;
+/**
+ * Actions Claude may tag a sentence with. 点头 / 摇头 / 歪头 / 别过脸 are done with head bones; the rest need VMD
+ * motions (抬手指挥 is also made in code); 跳舞 is one of her dances; 走过来 / 走开 walk her about
+ */
+export const ACTIONS = ["点头", "摇头", "歪头", "别过脸", "抬手指挥", "抱臂", "托腮", "行礼", "跳舞", "走过来", "走开"] as const;
 export type Action = (typeof ACTIONS)[number];
 /** Actions that walk her on the desktop: her rules list them only while she may walk about */
 export const WALK_ACTIONS: readonly Action[] = ["走过来", "走开"];

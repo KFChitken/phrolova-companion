@@ -308,7 +308,7 @@ const listDir = (dir: string | null): string[] => {
 };
 
 /** Audio files in a folder and the folders in it (a few levels down: a soundtrack keeps its mp3 and flac apart) */
-const listAudio = (dir: string | null, depth = 3): string[] => {
+export const listAudio = (dir: string | null, depth = 3): string[] => {
     if (!dir) return [];
     const out: string[] = [];
     let entries: Dirent[] = [];
