@@ -27,14 +27,17 @@ import {
     REACH_OF,
     resolveFaceMorphs,
     REST_FACE,
-    SCENES,
+    handsBehind,
+    sceneFor,
     type ScreenRect
 } from "../../shared/approach";
 import { type ArmPose, wrapDegrees } from "../../shared/config";
 import type { WalkStyle } from "../../shared/walk";
 import { armRotations } from "./armPose";
 import type { FaceOverride, PoseContext } from "./behavior";
-import { type Arm, findArm, reach, restPos } from "./conduct";
+import { type BehindBack, behindBack } from "./behindBack";
+import { type Arm, findArm, restPos } from "./conduct";
+import { type HandRest, type HelloHand, helloHand } from "./hello";
 import type { IdleDirector } from "./idle";
 import type { Motion } from "./motion";
 import type { Stage } from "./stage";
@@ -93,6 +96,8 @@ interface Visit {
     /** Her body's turn (radians) when she began turning back: the head lags behind it */
     backFrom: number;
     walkStarted: boolean;
+    /** performance.now() when the visit began */
+    begun: number;
 }
 
 /** Turning to face you or away takes about this long at most before she walks (ms) */
@@ -111,13 +116,14 @@ const BUSY_SPAN_MS = 1400;
 /** How far her eyes turn back toward you when her head turns away (radians) */
 const EYE_TURN_MAX = 0.3;
 const EYE_PITCH_MAX = 0.2;
-/** The hello: her right wrist in front of the right of her chest (shares of her arm's length from the shoulder: inward, up, forward) */
-const HELLO_AT = { inward: 0.08, up: -0.22, forward: 0.3 };
-/** …the elbow down and a little out */
-const HELLO_POLE = new Vector3(-0.4, -1, 0.15).normalize();
+/** The hello's wave: the hand rocks this far each way around the palm, this many times a second */
+const WAVE_DEG = 12;
+const WAVE_HZ = 1.8;
+/** Her hands go behind her back over this long as she sets off (ms); back home they come down with her face */
+const BEHIND_IN_MS = 700;
 /** Her fingers moving: from nearly straight to a little bent (the arm pose's finger amounts) */
 const FINGERS_OPEN = 2;
-const FINGERS_BENT = 14;
+const FINGERS_BENT = 10;
 const DEG = Math.PI / 180;
 const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v));
 const smooth = (u: number): number => {
@@ -145,6 +151,8 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
     const eyeR = bone("右目");
     const restY = (b: IMmdRuntimeBone | null): number | null => (b ? restPos(b).y : null);
     const rightArm: Arm | null = findArm(bones, "右");
+    const leftArm: Arm | null = findArm(bones, "左");
+    const upperArmTwist = bone("右腕捩");
     const morphs = resolveFaceMorphs(stage.morphNames);
 
     let visit: Visit | null = null;
@@ -304,7 +312,7 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             api.approach.done(req.id);
             return;
         }
-        const scene = SCENES[req.kind];
+        const scene = sceneFor(req.kind, req.tone);
         const ppu = window.innerHeight / view.height;
         const v: Visit = {
             id: req.id,
@@ -323,7 +331,8 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             chatting: false,
             talkAt: 0,
             backFrom: 0,
-            walkStarted: false
+            walkStarted: false,
+            begun: performance.now()
         };
         const at = startOf(v);
         // a first guess at her pace: only how long it takes changes once her walk tells its own
@@ -365,36 +374,36 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
     let trail: { t: number; x: number; y: number }[] = [];
 
     // ---- the greeting hand ----
-    /** Upper arm, forearm and forearm twist for the hello: worked out once, the palm turned to face you */
-    let hello: { arm: Quaternion; elbow: Quaternion; twist: Quaternion } | null = null;
-    function helloPose(arm: Arm): { arm: Quaternion; elbow: Quaternion; twist: Quaternion } {
+    /** The hello's arm, forearm turn and wrist: worked out once from her skeleton (hello.ts) */
+    let hello: HelloHand | null = null;
+    function helloPose(arm: Arm): HelloHand {
         if (hello) return hello;
-        const L = arm.a + arm.b;
-        // her right arm is on -X: inward is +X; she faces -Z
-        const target = arm.S.add(new Vector3(HELLO_AT.inward * L, HELLO_AT.up * L, -HELLO_AT.forward * L));
-        const solved = reach(arm, target, HELLO_POLE);
-        let twist = Quaternion.Identity();
-        // the palm's side at rest, from where her index and little fingers start (right hand: −(forearm × across))
-        const index = bone("右人指1");
-        const little = bone("右小指1");
-        if (index && little) {
-            const across = restPos(little).subtract(restPos(index));
-            const palm0 = Vector3.Cross(arm.f0, across).scale(-1);
-            if (palm0.lengthSquared() > 1e-10) {
-                palm0.normalize();
-                const fore = solved.arm.multiply(solved.elbow);
-                const f1 = arm.f0.rotateByQuaternionToRef(fore, new Vector3()).normalize();
-                const palm1 = palm0.rotateByQuaternionToRef(fore, new Vector3());
-                // toward you (−Z), as far as turning the forearm can bring it
-                const want = new Vector3(0, 0, -1).subtract(f1.scale(-f1.z)).normalize();
-                const angle = Math.acos(clamp(Vector3.Dot(palm1, want), -1, 1));
-                const tryTurn = (a: number): number => Vector3.Dot(palm1.rotateByQuaternionToRef(Quaternion.RotationAxis(f1, a), new Vector3()), want);
-                const best = tryTurn(angle) >= tryTurn(-angle) ? angle : -angle;
-                twist = Quaternion.RotationAxis(arm.f0, best);
-            }
-        }
-        hello = { arm: solved.arm, elbow: solved.elbow, twist };
+        hello = helloHand(arm, handRest(arm, "右"));
         return hello;
+    }
+    /** Where a hand's fingers start, at rest (standard names count the joints with full-width digits: 右人指１) */
+    function handRest(arm: Arm, side: "左" | "右"): HandRest | null {
+        const index = bone(side + "人指１", side + "人指1");
+        const little = bone(side + "小指１", side + "小指1");
+        const middle = bone(side + "中指１", side + "中指1");
+        if (!arm.wrist || !index || !little) return null;
+        return { wrist: restPos(arm.wrist), index: restPos(index), little: restPos(little), middle: middle ? restPos(middle) : null };
+    }
+
+    // ---- her hands behind her back, walking up and back (the gentle visits) ----
+    let behind: { arm: Arm; upperTwist: IMmdRuntimeBone | null; pose: BehindBack }[] | null = null;
+    function behindPoses(): { arm: Arm; upperTwist: IMmdRuntimeBone | null; pose: BehindBack }[] {
+        if (behind) return behind;
+        behind = [];
+        for (const [arm, side] of [[rightArm, "右"], [leftArm, "左"]] as const) {
+            if (arm) behind.push({ arm, upperTwist: bone(side + "腕捩"), pose: behindBack(arm, handRest(arm, side)) });
+        }
+        return behind;
+    }
+    function behindWeight(v: Visit, now: number): number {
+        if (!handsBehind(v.req.kind)) return 0;
+        if (v.phase === "home") return 1 - smooth((now - v.since) / FACE_OFF_MS);
+        return smooth((now - v.begun) / BEHIND_IN_MS);
     }
     let fingersOpen: Map<string, Quaternion> | null = null;
     let fingersCurled: Map<string, Quaternion> | null = null;
@@ -458,20 +467,38 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             if (f.gaze > 0 && (yaw || pitch)) {
                 ctx.rotate(eyes, Quaternion.RotationYawPitchRoll(clamp(-yaw, -EYE_TURN_MAX, EYE_TURN_MAX) * f.gaze, clamp(-pitch, -EYE_PITCH_MAX, EYE_PITCH_MAX) * f.gaze, 0));
             }
-            // hello: the right hand up at her chest, palm to you, the fingers moving
+            // her hands behind her back (the hello's hand comes out from there)
+            const bw = behindWeight(v, now);
+            if (bw > 0.001) {
+                for (const b of behindPoses()) {
+                    ctx.set(b.arm.arm, b.pose.arm, bw);
+                    ctx.set(b.upperTwist, Quaternion.Identity(), bw);
+                    ctx.set(b.arm.elbow, b.pose.elbow, bw);
+                    if (b.arm.twist) {
+                        ctx.set(b.arm.twist, b.pose.twist, bw);
+                        ctx.set(b.arm.wrist, b.pose.wrist, bw);
+                    } else ctx.set(b.arm.wrist, b.pose.twist.multiply(b.pose.wrist), bw);
+                }
+            }
+            // hello: the right hand up beside her face, palm to you, rocking a little, the fingers moving
             if (f.hand > 0.001 && rightArm) {
                 const pose = helloPose(rightArm);
                 const w = smooth(f.hand);
+                const t = (now - v.arrived) / 1000;
                 ctx.set(rightArm.arm, pose.arm, w);
+                // the IK counts on the upper arm not being turned along its length (a standing motion may turn it)
+                ctx.set(upperArmTwist, Quaternion.Identity(), w);
                 ctx.set(rightArm.elbow, pose.elbow, w);
-                // the palm to you: the forearm turns (its twist bone, else the wrist); the wrist straight
+                // the palm to you: the forearm turns (its twist bone, else the wrist), the wrist bends back a little
+                // and the hand rocks around the palm
+                const rock = pose.palm ? Quaternion.RotationAxis(pose.palm, f.wave * WAVE_DEG * DEG * Math.sin(t * Math.PI * 2 * WAVE_HZ)) : Quaternion.Identity();
+                const hand = pose.wrist.multiply(rock);
                 if (rightArm.twist) {
                     ctx.set(rightArm.twist, pose.twist, w);
-                    ctx.set(rightArm.wrist, Quaternion.Identity(), w);
-                } else ctx.set(rightArm.wrist, pose.twist, w);
+                    ctx.set(rightArm.wrist, hand, w);
+                } else ctx.set(rightArm.wrist, pose.twist.multiply(hand), w);
                 const { open, curled } = fingers();
-                const t = (now - v.arrived) / 1000;
-                const curl = f.wave * (0.5 - 0.5 * Math.cos(t * Math.PI * 2 * 2));
+                const curl = f.wave * (0.5 - 0.5 * Math.cos(t * Math.PI * 2 * WAVE_HZ));
                 for (const [name, q] of open) {
                     const b = bone(name);
                     const c = curled.get(name) ?? q;

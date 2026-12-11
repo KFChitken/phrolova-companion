@@ -45,6 +45,19 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
             const V = p.stage.camera.position.constructor;
             const eye = p.stage.model.runtimeBones.find((b) => b.name === "左目");
             const tmp = new V();
+            // her right hand, in her own space (she faces -Z there whichever way she is turned)
+            const hb = (n) => p.stage.model.runtimeBones.find((b) => b.name === n);
+            const hand = ["右ひじ", "右手首", "右人指１", "右小指１", "右中指１", "右中指３", "右腕", "左腕", "左手首"].map(hb);
+            const at = (b) => b.getWorldTranslationToRef(new V());
+            const handNow = () => {
+                if (hand.some((b) => !b)) return null;
+                const [el, wr, ix, lt, m1, m3, rs, ls, lw] = hand.map(at);
+                const fore = wr.subtract(el).normalize();
+                // the palm's side: −(fingers × index→little), as hello.ts reads it at rest
+                const palm = V.Cross(m3.subtract(m1), lt.subtract(ix)).scale(-1).normalize();
+                // how far behind her shoulders her wrists are (both)
+                return { up: fore.y, facing: -palm.z, behind: Math.min(wr.z - rs.z, lw.z - ls.z) };
+            };
             // after each frame is drawn: the camera and the window size it was drawn for
             window.__approachSampler = p.stage.scene.onAfterRenderObservable.add(() => {
                 const cam = p.stage.camera;
@@ -64,7 +77,8 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
                     deg: (((((-p.motion.yaw * 180) / Math.PI + 180) % 360) + 360) % 360) - 180,
                     playing: p.idle.debug.playing(),
                     wink: p.stage.model.morph.getMorphWeight("ウィンク"),
-                    active: p.approacher.active
+                    active: p.approacher.active,
+                    hand: handNow()
                 });
             });
         `);
@@ -124,6 +138,13 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
         check(near(await degrees(), 10, 1) && readConfig().rotation === 10, `back home she faces the way she did, and that is what is saved (${(await degrees()).toFixed(1)}°, saved ${readConfig().rotation})`);
         check(samples.some((s) => s.playing === "walk:near"), `her 走近 walk plays (${[...new Set(samples.map((s) => s.playing))].join(", ")})`);
         check(Math.max(...samples.map((s) => s.wink)) > 0.9 && samples.at(-1).wink === 0, `she winks, and the wink is let go after (${Math.max(...samples.map((s) => s.wink)).toFixed(2)})`);
+        const behind = samples.filter((s) => s.hand).map((s) => s.hand.behind);
+        const behindAfter = await p(`
+            const V = p.stage.camera.position.constructor;
+            const at = (n) => p.stage.model.runtimeBones.find((b) => b.name === n).getWorldTranslationToRef(new V());
+            return Math.min(at("右手首").z - at("右腕").z, at("左手首").z - at("左腕").z);
+        `);
+        check(behind.length > 0 && Math.max(...behind) > 0.4 && behindAfter < 0.2, `she walks up with her hands behind her back, and lets them down after (${Math.max(...behind).toFixed(2)} → ${behindAfter.toFixed(2)})`);
         await sleep(1500);
 
         // ---- 盯着你: the closest, just the chest up ----
@@ -180,6 +201,11 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
         check(inPlace === true && s2.every((s) => s.h === onWin.height && s.w === onWin.width), "on a window's top she does it where she is: the window doesn't change");
         check(s2.every((s) => Math.abs(s.ppu - s2[0].ppu) < 1e-6) && !s2.some((s) => s.playing === "walk:near"), "no zoom, no walking");
         check(s2.some((s) => s.active && Math.abs(s.deg) < 2), "she turns to you there");
+        // the hello: her forearm up and her palm to you (the first version held the hand at her chest, the forearm
+        // pointing at you, and showed you the back of her hand)
+        const hands = s2.filter((s) => s.hand).map((s) => s.hand);
+        const raised = hands.filter((x) => x.up > 0.8);
+        check(raised.length > 5 && Math.max(...raised.map((x) => x.facing)) > 0.85, `she says hello with her forearm up and her palm to you (up ${Math.max(...hands.map((x) => x.up)).toFixed(2)}, palm ${Math.max(...raised.map((x) => x.facing), -1).toFixed(2)})`);
         await h("h.setFakeWindows(a)", []);
         await sleep(1500);
         check(run.errors.length === 0, `no renderer errors while she came over${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);

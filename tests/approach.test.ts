@@ -14,6 +14,8 @@ import {
     EYE_LINE,
     faceAt,
     faceMorphWeights,
+    HAPPY_FACE,
+    handsBehind,
     leaveStyle,
     normalizeApproach,
     planApproach,
@@ -23,6 +25,7 @@ import {
     REACH_OF,
     resolveFaceMorphs,
     REST_FACE,
+    sceneFor,
     SCENES,
     stripApproachTag
 } from "../src/shared/approach.ts";
@@ -391,3 +394,38 @@ test("〔走近：…〕 in her reply names the kind and is taken out of what sh
     assert.equal(stripApproachTag("好啦 〔走近：卖萌〕 下次见"), "好啦 下次见");
     assert.equal(stripApproachTag("〔走近〕"), "");
 });
+
+test("pleased, she smiles her happy face all the way there and back, and the visit's own face never dips below it", () => {
+    assert.equal(sceneFor("cute", null), SCENES.cute);
+    assert.equal(sceneFor("cute", "calm"), SCENES.cute);
+    for (const kind of ["cute", "greet", "smile"] as const) {
+        const scene = sceneFor(kind, "warm");
+        const walking = faceAt(scene, -1);
+        for (const [ch, v] of Object.entries(HAPPY_FACE)) assert.ok(walking[ch as keyof typeof walking] >= v - 1e-9, `${kind} walks up with ${ch}`);
+        const back = faceAt(scene, scene.leaveAt + 2);
+        for (const [ch, v] of Object.entries(HAPPY_FACE)) assert.ok(back[ch as keyof typeof back] >= v - 1e-9, `${kind} walks back with ${ch}`);
+        for (let t = 0; t <= scene.leaveAt; t += 0.05) {
+            const f = faceAt(scene, t);
+            assert.ok(f.smile >= HAPPY_FACE.smile! - 1e-9 && f.mouthUpL >= HAPPY_FACE.mouthUpL! - 1e-9, `${kind} keeps smiling at ${t.toFixed(2)} s`);
+        }
+        // the visit's own moments are still there: the wink, the hello
+        if (kind === "cute") assert.equal(faceAt(scene, 1.0).wink, 1);
+        if (kind === "greet") assert.equal(faceAt(scene, 1.5).hand, 1);
+    }
+    // cross, she doesn't
+    assert.equal(sceneFor("stare", "warm"), SCENES.stare);
+    assert.equal(sceneFor("sulk", "warm"), SCENES.sulk);
+});
+
+test("Breeze's notes on the second video: the sulk blushes, the smile narrows her eyes, the stare is the first one again", () => {
+    assert.ok(faceAt(SCENES.sulk, 2).blush >= 0.6);
+    assert.ok(faceAt(SCENES.smile, 2).eyeSmile >= 0.6);
+    assert.ok(faceAt(SCENES.cute, 2).mouthUpL >= 0.6 && faceAt(SCENES.cute, 2).mouthUpR >= 0.5);
+    assert.equal(faceAt(SCENES.stare, 2).nod, 4);
+});
+
+test("the gentle visits walk with her hands behind her back; the cross ones don't", () => {
+    assert.ok(handsBehind("cute") && handsBehind("greet") && handsBehind("smile"));
+    assert.ok(!handsBehind("stare") && !handsBehind("sulk"));
+});
+

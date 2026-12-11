@@ -399,13 +399,13 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
         walkFace: {},
         keys: [
             { at: 0, tilt: 0, smile: 0, mouthUpL: 0 },
-            { at: 0.7, tilt: 8, smile: 0.3, mouthUpL: 0.4, wink: 0, browDownL: 0 },
+            { at: 0.7, tilt: 8, smile: 0.35, mouthUpL: 0.5, wink: 0, browDownL: 0 },
             { at: 0.82, wink: 1, browDownL: 0.3 },
             { at: 1.07, wink: 1, browDownL: 0.3 },
             { at: 1.27, wink: 0, browDownL: 0 },
-            { at: 1.3, tilt: 8, smile: 0.3, eyeSmile: 0 },
+            { at: 1.3, tilt: 8, smile: 0.35, eyeSmile: 0 },
             { at: 1.3, mouthUpR: 0 },
-            { at: 1.8, tilt: 4, smile: 0.5, eyeSmile: 0.2, mouthUpL: 0.4, mouthUpR: 0.3 }
+            { at: 1.8, tilt: 4, smile: 0.6, eyeSmile: 0.3, mouthUpL: 0.65, mouthUpR: 0.5 }
         ],
         leaveAt: 2.7,
         headLag: 0.5,
@@ -441,7 +441,7 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
             { at: 0.7, blink: 1 },
             { at: 0.85, blink: 0 },
             { at: 1.0, smile: 0, eyeSmile: 0, blush: 0, mouthUpL: 0, mouthUpR: 0, wide: 0.12 },
-            { at: 1.8, smile: 0.65, eyeSmile: 0.35, mouthUpL: 0.55, mouthUpR: 0.55, blush: 0.25, wide: 0, lean: 8, tilt: 5, nod: 0 },
+            { at: 1.8, smile: 0.65, eyeSmile: 0.65, mouthUpL: 0.55, mouthUpR: 0.55, blush: 0.25, wide: 0, lean: 8, tilt: 5, nod: 0 },
             { at: 2.4, lean: 0, tilt: 0 },
             { at: 2.7, nod: 5 },
             { at: 3.0, nod: 0 }
@@ -456,11 +456,11 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
         walkFace: { halfEyes: 0.35, browFlat: 0.4 },
         keys: [
             { at: 0, nod: 0, halfEyes: 0.35, browAngry: 0, mouthDownL: 0, mouthDownR: 0 },
-            { at: 0.6, nod: 8, halfEyes: 0.55, browAngry: 0.2, browFlat: 0.4, mouthDownL: 0.3, mouthDownR: 0.3, blink: 0 },
+            { at: 0.6, nod: 4, halfEyes: 0.55, browAngry: 0.2, browFlat: 0.4, mouthDownL: 0.3, mouthDownR: 0.3, blink: 0 },
             { at: 3.0, blink: 0 },
             { at: 3.2, blink: 1 },
             { at: 3.4, blink: 0 },
-            { at: 4.5, turn: 0, nod: 8, gaze: 1, halfEyes: 0.55 },
+            { at: 4.5, turn: 0, nod: 4, gaze: 1, halfEyes: 0.55 },
             { at: 5.3, turn: 25, nod: -4, halfEyes: 0.8, gaze: 0 }
         ],
         leaveAt: 5.3,
@@ -471,7 +471,7 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
     },
     sulk: {
         kind: "sulk",
-        walkFace: { pout: 0.4, frown: 0.3, browSad: 0.2, browAngry: 0.2, blush: 0.3 },
+        walkFace: { pout: 0.4, frown: 0.3, browSad: 0.2, browAngry: 0.2, blush: 0.7 },
         keys: [
             { at: 0, turn: 0, nod: 0, gaze: 1, blink: 0 },
             { at: 1.0, turn: 0, nod: 0, blink: 0, gaze: 1 },
@@ -493,6 +493,36 @@ const smooth = (u: number): number => u * u * (3 - 2 * u);
 
 /** Walking back, her face settles over this long (s) */
 export const LEAVE_EASE_SEC = 0.8;
+
+/**
+ * Her happy face, the one Breeze picked out of the first video (the smile at its fullest): what she wears walking up
+ * and back when she is pleased, and what the walking and the rest of her day use for happy too, so there is one smile.
+ * (On her model にこり is the brows; the mouth is 口角上げ.)
+ */
+export const HAPPY_FACE: Readonly<Partial<FaceState>> = { smile: 0.65, eyeSmile: 0.35, mouthUpL: 0.3, mouthUpR: 0.3, blush: 0.25 };
+
+/** The visits she walks up to with her hands behind her back (the cross ones walk without) */
+export function handsBehind(kind: ApproachKind): boolean {
+    return kind === "cute" || kind === "greet" || kind === "smile";
+}
+
+/**
+ * The visit as she does it in this mood: pleased, she smiles all the way there and back (her happy face under the
+ * visit's own, never less than it on the way)
+ */
+export function sceneFor(kind: ApproachKind, tone: MoodTone | null): ApproachScene {
+    const scene = SCENES[kind];
+    if (tone !== "warm" || scene.leave === "fast") return scene;
+    // the walking face gets all of it; a key only where it sets the channel (so it doesn't dip below on the way)
+    const lift = <T extends Partial<FaceState>>(f: T, all: boolean): T => {
+        const out = { ...f };
+        for (const [ch, v] of Object.entries(HAPPY_FACE) as [FaceChannel, number][]) {
+            if (all || out[ch] !== undefined) out[ch] = Math.max(out[ch] ?? 0, v);
+        }
+        return out;
+    };
+    return { ...scene, walkFace: lift(scene.walkFace, true), keys: scene.keys.map((k) => lift(k, false)) };
+}
 
 /**
  * Her face `t` seconds after she stopped (negative: still walking up). Each channel eases from one key that sets it
