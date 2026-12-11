@@ -94,6 +94,13 @@ export interface PoseContext {
     set(bone: IMmdRuntimeBone | null, rotation: Quaternion, weight?: number): void;
 }
 
+/** Morphs set outright on top of her own face for a while (each name: at least this weight) */
+export interface FaceOverride {
+    weights: ReadonlyMap<string, number>;
+    /** Her own blinking waits meanwhile (a stare) */
+    holdBlink: boolean;
+}
+
 export interface BehaviorOptions {
     armPose: ArmPose;
     motion?: Motion;
@@ -104,6 +111,8 @@ export interface BehaviorOptions {
     lookAt?: () => Vector3 | null;
     /** Extra poses (the home: walking, sitting, lying), applied after her own each frame */
     poseLayer?: (ctx: PoseContext) => void;
+    /** A face played on top of hers (the pet walking up to you): morph weights, and whether her own blinking waits */
+    faceLayer?: () => FaceOverride | null;
     /** How much she follows the mouse right now, 0..1 (the pet: only when it comes near; default always) */
     lookWeight?: () => number;
     /** 抬手指挥 / 抱臂 / 行礼 in a reply: motions of her whole body (the pet plays them, see idle.ts) */
@@ -418,6 +427,12 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         releaseUntouched();
 
         // ---- 眨眼 ----
+        const over = opts.faceLayer?.() ?? null;
+        if (over?.holdBlink) {
+            // a held stare: no blink of her own now, the next one a little after it ends
+            blinkT = -1;
+            nextBlink = Math.max(nextBlink, now + 600);
+        }
         const shutInSmile = smileShut.some((n) => (faceWeights.get(n) ?? 0) > 0.05);
         if (blinkT < 0 && now > nextBlink && !shutInSmile) blinkT = now;
         let blink = 0;
@@ -431,7 +446,7 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
             }
         }
         closedAmount += ((eyesClosed ? 1 : 0) - closedAmount) * Math.min(1, dt * 2.5);
-        if (morphs.blink) model.morph.setMorphWeight(morphs.blink, clamp(Math.max(blink, closedAmount), 0, 1));
+        if (morphs.blink) model.morph.setMorphWeight(morphs.blink, clamp(Math.max(blink, closedAmount, over?.weights.get(morphs.blink) ?? 0), 0, 1));
 
         // ---- 表情：慢慢过渡到回复里的情绪 ----
         for (const [name, w] of faceWeights) {
@@ -444,6 +459,14 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         if (morphs.smile) model.morph.setMorphWeight(morphs.smile, Math.max(pokeT >= 0 ? 0.7 : 0, faceWeights.get(morphs.smile) ?? 0));
         if (morphs.mouthA) model.morph.setMorphWeight(morphs.mouthA, mouthOpen);
         if (surprised && motion) model.morph.setMorphWeight(surprised, clamp(Math.max(0.35 * motion.held + 0.6 * motion.air, faceWeights.get(surprised) ?? 0), 0, 1));
+        // ---- a face on top (walking up to you): each morph at least as much as her own face has it ----
+        if (over) {
+            for (const [name, w] of over.weights) {
+                if (name === morphs.blink) continue;
+                const own = name === morphs.smile ? Math.max(pokeT >= 0 ? 0.7 : 0, faceWeights.get(name) ?? 0) : (faceWeights.get(name) ?? 0);
+                model.morph.setMorphWeight(name, clamp(Math.max(w, own), 0, 1));
+            }
+        }
     }
 
     // Once the sliders stop moving, re-initialise physics so hair / chest / skirt settle around the new pose

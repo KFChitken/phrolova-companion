@@ -28,10 +28,12 @@ export type Emotion = (typeof EMOTIONS)[number];
 
 /**
  * Actions Claude may tag a sentence with. 点头 / 摇头 / 歪头 / 别过脸 are done with head bones; the rest need VMD
- * motions (抬手指挥 is also made in code); 跳舞 is one of her dances
+ * motions (抬手指挥 is also made in code); 跳舞 is one of her dances; 走过来 / 走开 walk her about
  */
-export const ACTIONS = ["点头", "摇头", "歪头", "别过脸", "抬手指挥", "抱臂", "托腮", "行礼", "跳舞"] as const;
+export const ACTIONS = ["点头", "摇头", "歪头", "别过脸", "抬手指挥", "抱臂", "托腮", "行礼", "跳舞", "走过来", "走开"] as const;
 export type Action = (typeof ACTIONS)[number];
+/** Actions that walk her on the desktop: her rules list them only while she may walk about */
+export const WALK_ACTIONS: readonly Action[] = ["走过来", "走开"];
 
 /** Where a message came from: the pet's input bar, her home, a voice message on the Mac, or the phone */
 /** Where a message came from: the pet's input bar, her home, speaking at the Mac, typing on the phone, a video call */

@@ -3,7 +3,7 @@
 // and parts of her past that came to mind) go in a <context> block at the start of each user message, so the
 // cached prefix stays the same.
 import { type ActionSettings, OWN_COMPUTER_PER_DAY, type OwnMusic } from "../../shared/actions";
-import { ACTIONS, EMOTIONS } from "../../shared/chat";
+import { ACTIONS, EMOTIONS, WALK_ACTIONS } from "../../shared/chat";
 import { EMOTION_NOTES } from "../../shared/emotionFaces";
 import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode, type TemperMode } from "../../shared/life";
 import { formatTime } from "../../shared/offline";
@@ -17,7 +17,7 @@ export interface SystemBlock {
 
 export const RULES = `# 回复格式（程序要解析，必须遵守）
 - 用中文，只写她说出口的话。
-- 每一句话前面加一个标签〔情绪·动作〕。情绪从这 ${EMOTIONS.length} 个里选一个：${EMOTIONS.join("、")}。动作可以省略，要写就从这些里选一个：${ACTIONS.join("、")}。
+- 每一句话前面加一个标签〔情绪·动作〕。情绪从这 ${EMOTIONS.length} 个里选一个：${EMOTIONS.join("、")}。动作可以省略，要写就从这些里选一个：${ACTIONS.filter((a) => !WALK_ACTIONS.includes(a)).join("、")}。
   例：〔微笑·点头〕……嗯，我记住了。〔平静〕今晚别再熬夜了。
   几种不常见的情绪：${Object.entries(EMOTION_NOTES).map(([e, note]) => `${e}＝${note}`).join("；")}。多数时候用平常的就好。
   「托腮」是托着下巴想事情。「跳舞」是跳一支你的舞，只在对方让你跳、或你真的很开心想跳时用，一次回复最多一次。
@@ -110,6 +110,11 @@ export function lifeRules(s: LifeSettings): string {
         const level = BEDTIME_LEVELS.find((l) => l.id === s.bedtime.level)?.label.replace("（推荐）", "") ?? "";
         lines.push(
             `对方定的睡觉时间：工作日 ${s.bedtime.weekday.replace(/^0(\d)/, "$1")}，周末（周五、周六晚上）${s.bedtime.weekend.replace(/^0(\d)/, "$1")}，催睡是「${level}」档。到点前后程序会叫你开口催对方；你自己也可以在聊天里提。`
+        );
+    }
+    if (s.walk.enabled) {
+        lines.push(
+            "- 你在对方的桌面上会自己走动：偶尔闲逛，对方很久没理你时走到鼠标旁边看看，你的心情明显不好时走远些（照你写的心情）。说话时想靠近或想离远点，动作可以写「走过来」（走到对方鼠标旁边）或「走开」（走到屏幕另一头，几分钟后自己回来）。只在桌面上有用，偶尔用，别每句都写。"
         );
     }
     if (s.outings.perDay > 0) {

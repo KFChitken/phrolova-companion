@@ -28,7 +28,7 @@ import {
     TEMPERS,
     type TemperMode
 } from "../../shared/life";
-import { STROLL_PACES, type StrollPace, type WalkSettings } from "../../shared/walk";
+import { MOOD_AWAY, type MoodAway, SEEK_CHOICES, STROLL_PACES, type StrollPace, type WalkSettings } from "../../shared/walk";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -101,6 +101,10 @@ export function setupRights(): void {
 
     const stroll = $<HTMLSelectElement>("walk-stroll");
     for (const p of STROLL_PACES) stroll.append(new Option(p.label, p.id));
+    const seek = $<HTMLSelectElement>("walk-seek");
+    for (const c of SEEK_CHOICES) seek.append(new Option(c.label, String(c.min)));
+    const moodAway = $<HTMLSelectElement>("walk-mood");
+    for (const m of MOOD_AWAY) moodAway.append(new Option(m.label, m.id));
 
     const temper = $<HTMLSelectElement>("temper");
     for (const t of TEMPERS) temper.append(new Option(t.label, t.id));
@@ -169,11 +173,16 @@ export function setupRights(): void {
         stroll.value = w.stroll;
         $("walk-stroll-note").textContent = STROLL_PACES.find((p) => p.id === w.stroll)?.note ?? "";
         $<HTMLInputElement>("walk-aside").checked = w.stepAside;
+        seek.value = String(w.seekAfterMin);
+        moodAway.value = w.moodAway;
+        $("walk-mood-note").textContent = MOOD_AWAY.find((m) => m.id === w.moodAway)?.note ?? "";
     }
     const setWalk = (patch: Partial<WalkSettings>): void => void life.setSettings({ walk: patch }).then(render);
     $<HTMLInputElement>("walk-on").addEventListener("change", (e) => setWalk({ enabled: (e.target as HTMLInputElement).checked }));
     stroll.addEventListener("change", () => setWalk({ stroll: stroll.value as StrollPace }));
     $<HTMLInputElement>("walk-aside").addEventListener("change", (e) => setWalk({ stepAside: (e.target as HTMLInputElement).checked }));
+    seek.addEventListener("change", () => setWalk({ seekAfterMin: Number(seek.value) }));
+    moodAway.addEventListener("change", () => setWalk({ moodAway: moodAway.value as MoodAway }));
 
     // ---- 她能动手的 ----
     const own = $<HTMLSelectElement>("act-own");
