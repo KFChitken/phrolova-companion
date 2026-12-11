@@ -90,6 +90,8 @@ export type Happening =
     /** You come into her home or one of her rooms (no zone: her home) */
     | { kind: "arrive"; zone?: ArriveZone }
     | { kind: "leave"; zone?: RoomZone }
+    /** You carried her from the desktop to one of her doors and let go: she is in that room now (no zone: the room she walks round) */
+    | { kind: "carried"; zone?: RoomZone }
     | { kind: "unreachable" }
     | { kind: "focus"; event: FocusEvent }
     /** Back at the computer after being away (the computer untouched this long) */
@@ -192,6 +194,8 @@ export const FEEL_TABLE: Record<string, Weights> = {
     break_end: { 平静: 60, 调侃: 20, 不悦: 20 },
     arrive: { 平静: 50, 微笑: 40, 惊讶: 10 },
     leave: { 平静: 60, 哀伤: 25, 微笑: 15 },
+    /** (app) carried in through her door from the desktop */
+    carried: { 平静: 30, 调侃: 25, 惊讶: 20, 微笑: 15, 不悦: 10 },
     /** (app) she can't walk there */
     unreachable: { 平静: 100 },
     /** (app) in the shower, through the door */
@@ -581,6 +585,7 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
             return { cat: "mumble", zone: dayZone(hour) === "late" ? "night" : dayZone(hour), touch: false };
         case "arrive":
         case "leave":
+        case "carried":
             return { cat: what.kind, zone: what.zone ?? "any", touch: false };
         case "back":
             return { cat: "back", zone: backZone(what.awayMs), touch: false };
@@ -643,7 +648,8 @@ export const TOUCH_WORDS: Record<string, string> = {
     spin: "把你转得太快",
     outfit: "给你换衣服",
     hide: "把你藏起来",
-    bed_poke: "在你躺着时戳你"
+    bed_poke: "在你躺着时戳你",
+    carried: "把你拎回了家"
 };
 
 /** Short names for the day's tally (「今天：摸头 12 次、牵手 3 次」) */
@@ -666,7 +672,8 @@ const TALLY_WORDS: Record<string, string> = {
     spin: "把你转晕",
     outfit: "给你换衣服",
     hide: "把你藏起来",
-    bed_poke: "躺着时戳你"
+    bed_poke: "躺着时戳你",
+    carried: "拎你回家"
 };
 
 /** 「摸头 12 次、牵手 3 次、碰到不该碰的地方 1 次」, the most first; "" when nothing happened */
@@ -724,7 +731,7 @@ export const PRESET_GROUPS: { label: string; cats: string[] }[] = [
     { label: "藏起和叫回", cats: ["hide", "show"] },
     { label: "换衣服", cats: ["outfit"] },
     { label: "见面和你回来", cats: ["greet", "back"] },
-    { label: "她的家和房间", cats: ["arrive", "leave", "unreachable", "bed_poke", "woken", "sight"] },
+    { label: "她的家和房间", cats: ["arrive", "carried", "leave", "unreachable", "bed_poke", "woken", "sight"] },
     { label: "书房里一起专注", cats: ["focus_start", "focus_end", "focus_stop", "focus_done_open", "break_end"] },
     { label: "提醒和催睡", cats: ["sit", "bedtime", "snooze", "tonight_off"] },
     { label: "自己嘀咕", cats: ["mumble"] },

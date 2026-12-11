@@ -29,6 +29,7 @@ import type { StudyPrefs } from "../shared/study";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { ModelsWindowState } from "../shared/wardrobe";
 import type { CallHome } from "../shared/callHome";
+import type { DoorsView } from "../shared/doors";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { CalledEvent, WakeConfig, WakeResult } from "../shared/wake";
@@ -392,8 +393,9 @@ const home = {
     onPause: (cb: (info: { staying: boolean }) => void): void => {
         ipcRenderer.on("home:pause", (_e, info?: { staying?: boolean }) => cb({ staying: !!info?.staying }));
     },
-    onResume: (cb: () => void): void => {
-        ipcRenderer.on("home:resume", () => cb());
+    /** `carried`: you carried her in through its door from the desktop just now */
+    onResume: (cb: (info: { carried: boolean }) => void): void => {
+        ipcRenderer.on("home:resume", (_e, info?: { carried?: boolean }) => cb({ carried: !!info?.carried }));
     },
     /** Her clothes, render style or physics changed */
     onReloadModel: (cb: () => void): void => {
@@ -402,6 +404,13 @@ const home = {
 };
 
 /** What she does on her own on the desktop (pet window) */
+/** The doors to her rooms while you carry her (doors.html) */
+const doors = {
+    onView: (cb: (view: DoorsView) => void): void => {
+        ipcRenderer.on("doors:view", (_e, view: DoorsView) => cb(view));
+    }
+};
+
 const idle = {
     /** Her settings and every motion in her idle folder */
     get: (): Promise<IdleState> => ipcRenderer.invoke("idle:get"),
@@ -480,9 +489,15 @@ const api = {
     onLand: (cb: (speed: number, where: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" }) => void): void => {
         ipcRenderer.on("pet:land", (_e, speed: number, where?: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" }) => cb(speed, where ?? { on: "ground", cause: "settle" }));
     },
-    /** `quiet`: she went home, so she fades out without a goodbye line */
-    onHide: (cb: (opts: { quiet: boolean }) => void): void => {
-        ipcRenderer.on("pet:hide", (_e, opts?: { quiet?: boolean }) => cb({ quiet: !!opts?.quiet }));
+    /**
+     * `quiet`: she went home, so she fades out without a goodbye line. `door`: you carried her to one of her doors
+     * and let go: she goes in there (where in the window), getting smaller as she goes
+     */
+    onHide: (cb: (opts: { quiet: boolean; door: { x: number; y: number } | null }) => void): void => {
+        ipcRenderer.on("pet:hide", (_e, opts?: { quiet?: boolean; door?: { x?: unknown; y?: unknown } }) => {
+            const d = opts?.door;
+            cb({ quiet: !!opts?.quiet, door: d && typeof d.x === "number" && typeof d.y === "number" ? { x: d.x, y: d.y } : null });
+        });
     },
     /** She is shown again after `awayMs` hidden */
     onShow: (cb: (info: { awayMs: number }) => void): void => {
@@ -499,6 +514,7 @@ const api = {
     },
 
     idle,
+    doors,
     presets,
 
     // ---- her voice and her ears (pet, home, chat settings) ----

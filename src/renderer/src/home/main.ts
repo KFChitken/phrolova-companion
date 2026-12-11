@@ -515,12 +515,13 @@ async function boot(): Promise<void> {
         playMusic(false);
         api.chat.setContext(null);
     });
-    api.home.onResume(() => {
+    api.home.onResume(({ carried }) => {
         present = true;
         fade.classList.remove("on");
         walkIn();
         updateContext(true);
-        window.setTimeout(() => void presets.react({ kind: "arrive" }), 900);
+        // carried in through her door from the desktop: she says so, instead of welcoming you
+        window.setTimeout(() => void presets.react({ kind: carried ? "carried" : "arrive" }), 900);
     });
     api.home.onReloadModel(() => location.reload());
 
@@ -632,7 +633,7 @@ async function boot(): Promise<void> {
     window.setTimeout(() => loading.classList.add("done"), 250);
     const greeted = layout.points.length === 0;
     window.setTimeout(() => {
-        void presets.react({ kind: "arrive" });
+        void presets.react({ kind: state.carried ? "carried" : "arrive" });
         if (greeted) toast("点右上角「布置」告诉她哪里是沙发、钢琴和床。", 5000);
     }, 1100);
     if (stage.model && !stage.hasIdleMotion) stage.model.initializePhysics();

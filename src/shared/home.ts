@@ -18,6 +18,8 @@ export interface HomeSettings {
     currentRoom: string | null;
     /** Swiping to another desktop takes her along as the desktop pet; swiping back she walks in again */
     followOut: boolean;
+    /** Carrying her on the desktop shows the doors to her rooms at the top of the screen (「拎起来时出现回家的门」) */
+    doors: boolean;
     /** After a few minutes without input she goes to a piece of furniture on her own */
     autonomy: boolean;
     autonomyMinutes: number;
@@ -73,6 +75,7 @@ export const DEFAULT_HOME: HomeSettings = {
     rooms: [],
     currentRoom: null,
     followOut: true,
+    doors: true,
     autonomy: true,
     autonomyMinutes: 3,
     quality: "standard",
@@ -111,6 +114,7 @@ export function normalizeHome(raw: unknown): HomeSettings {
         rooms,
         currentRoom: current && rooms.some((x) => x.path === current) ? current : (rooms[0]?.path ?? null),
         followOut: r["followOut"] !== false,
+        doors: r["doors"] !== false,
         autonomy: r["autonomy"] !== false,
         autonomyMinutes: Math.round(num(r["autonomyMinutes"], DEFAULT_HOME.autonomyMinutes, 1, 60)),
         quality: r["quality"] === "high" ? "high" : "standard",

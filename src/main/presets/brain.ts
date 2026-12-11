@@ -505,6 +505,7 @@ function touchKind(what: Happening): string | null {
         case "outfit":
         case "hide":
         case "bed_poke":
+        case "carried":
             return what.kind;
         case "drag":
             return what.zone === "lift" || what.zone === "shake" || what.zone === "spin" ? what.zone : null;

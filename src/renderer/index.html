@@ -10,6 +10,9 @@
       canvas { width: 100%; height: 100%; display: block; outline: none; }
       body { transition: opacity .4s; }
       body.faded { opacity: 0; }
+      /* carried to one of her doors and let go: smaller and smaller into it (DOOR_ENTER_MS) */
+      body.going-in { opacity: 0; transform: scale(0.05); transition: transform .65s cubic-bezier(.55, 0, .85, .45), opacity .65s ease-in; }
+      body.no-anim { transition: none !important; }
       /* Chat-app style input bar; light or dark with the system appearance */
       :root {
         --glass: rgba(255, 255, 255, 0.9); --glass-line: rgba(16, 24, 40, 0.08); --ink: #1c1e22; --ink-dim: #8a9099;

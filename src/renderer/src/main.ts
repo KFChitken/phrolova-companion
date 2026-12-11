@@ -1,6 +1,7 @@
 import type { CompanionApi } from "../../preload/index";
 import type { Emotion } from "../../shared/chat";
 import { armPoseFor, chestFor, partChoiceFor } from "../../shared/config";
+import { DOOR_ENTER_MS } from "../../shared/doors";
 import type { MoodView } from "../../shared/life";
 import type { Happening } from "../../shared/presets";
 import { fileKind } from "../../shared/sense";
@@ -431,8 +432,18 @@ async function giveToHer(file: File): Promise<void> {
 
 /** Hide (fade out, then the main process hides the window) and come back */
 function setupHideShow(stage: Stage | null): void {
-    api.onHide(({ quiet }) => {
+    api.onHide(({ quiet, door }) => {
         currentIdle?.pause();
+        if (door) {
+            // carried to one of her doors and let go: she gets smaller and smaller into it (her line comes in the room)
+            document.body.style.transformOrigin = `${Math.round(door.x)}px ${Math.round(door.y)}px`;
+            document.body.classList.add("going-in");
+            window.setTimeout(() => {
+                api.hideReady();
+                stage?.engine.stopRenderLoop();
+            }, DOOR_ENTER_MS);
+            return;
+        }
         if (!quiet) react({ kind: "hide" });
         window.setTimeout(() => {
             document.body.classList.add("faded");
@@ -449,6 +460,14 @@ function setupHideShow(stage: Stage | null): void {
             stage.engine.runRenderLoop(() => stage.scene.render());
             // the physics clock jumped while hidden: start hair and clothes from her current pose
             stage.model?.initializePhysics();
+        }
+        if (document.body.classList.contains("going-in")) {
+            // back from her home: full size at once (it was faded out), then she fades in as always
+            document.body.classList.add("faded", "no-anim");
+            document.body.classList.remove("going-in");
+            void document.body.offsetWidth;
+            document.body.classList.remove("no-anim");
+            document.body.style.transformOrigin = "";
         }
         document.body.classList.remove("faded");
         window.setTimeout(() => react({ kind: "show", awayMs }), 300);

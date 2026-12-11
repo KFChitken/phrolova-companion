@@ -41,6 +41,9 @@
 //  15b. a study (scripts/smoke-study.mjs): a room rendered in Blender (a synthetic .study.json, picture, stand-ins
 //      and props): the camera of the picture, she sits at her desk, picks up her cup and puts it back, writes with a
 //      pen, 一起学习 starts and ends focus time, her light is the scene's lamp, her memory gets the visit and the focus
+//  15c. carrying her home through a door (scripts/smoke-doors.mjs): a real press and carry up the screen shows the
+//      doors to her rooms, let go over the bedroom's she goes in there and says so, out again she is where she was;
+//      let go elsewhere she drops; from another desktop, the study; switched off, no doors
 //  16. the workshop window (scripts/smoke-workshop.mjs): posing with real mouse drags, undo, a face slider, saving and
 //      opening poses and motions, keyframes, zoom without limit, a transparent screenshot, switching model; several
 //      people on the stage (moving, turning, line-ups, 看对方, copying poses, playing together); the pet and its
@@ -64,6 +67,7 @@ import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.m
 import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, washroomSmoke } from "./smoke-study.mjs";
+import { doorsSmoke } from "./smoke-doors.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
@@ -2924,6 +2928,7 @@ try {
     await washroomSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
     console.log("roof terrace");
     await deckSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work });
+    await doorsSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work });
 
     // ---------- the workshop ----------
     console.log("workshop");
