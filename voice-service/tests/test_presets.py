@@ -64,3 +64,15 @@ def test_rejects_bad_names_and_needs_a_folder_and_a_voice(tmp_path):
     assert nofolder.post("/presets/make", json={"stem": STEM, "text": "你好"}, headers=AUTH).status_code == 501
     loading = TestClient(create_app(FakeEngine(load_delay=60), TOKEN, presets_dir=tmp_path))
     assert loading.post("/presets/make", json={"stem": STEM, "text": "你好"}, headers=AUTH).status_code == 503
+
+
+def test_an_english_line_is_made_by_the_english_voice_only(tmp_path):
+    english = FakeEngine(seconds_per_char=0.05, language="en")
+    c = client(tmp_path, FakeStt("Don't touch my hair."), english)
+    r = c.post("/presets/make", json={"stem": STEM, "text": "Don't touch my hair.", "language": "en"}, headers=AUTH)
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] and r.json()["score"] == 1.0
+    assert c.post("/presets/make", json={"stem": STEM, "text": "别碰乐谱。", "language": "zh"}, headers=AUTH).status_code == 409
+    chinese = client(tmp_path)
+    assert chinese.post("/presets/make", json={"stem": STEM, "text": "Hello there.", "language": "en"}, headers=AUTH).status_code == 409
+    assert chinese.post("/presets/make", json={"stem": STEM, "text": "你好", "language": "fr"}, headers=AUTH).status_code == 422

@@ -712,6 +712,7 @@ function setupPresetSettings(): void {
         generate.value = s.settings.generate;
         const missing = s.clips - s.ready - s.failed;
         $("presets-count").textContent =
+            (s.language === "en" ? "英文：" : "") +
             `${s.lines} 句台词，${s.ready}/${s.clips} 段录音，${mb(s.bytes)}` +
             (missing > 0 ? `；还缺 ${missing} 段（先用她的实时语音说，语音没开就只出字）` : "") +
             (s.failed > 0 ? `；${s.failed} 段你标了没念好，等着重做` : "");

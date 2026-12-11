@@ -4,6 +4,7 @@
 // settings, and making the recordings that are missing or came out wrong while the Mac is plugged in and left alone
 // (the voice service says each line, listens to it, and keeps the best take). The deciding is in brain.ts.
 import { BrowserWindow, ipcMain, type MenuItemConstructorOptions, powerMonitor, shell } from "electron";
+import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -109,9 +110,12 @@ const ASK_MUSIC_QUIET_MS = 20 * 60_000;
 
 export function setupPresets(host: PresetsHost): PresetsFeature {
     const dir = join(host.voiceDir, "presets");
+    // her English lines' recordings: the voice service writes to presets-en while it speaks English
+    const dirEn = join(host.voiceDir, "presets-en");
     const settings = (): PresetSettings => host.getConfig().presets;
     const brain = new PresetBrain({
         dir,
+        dirEn,
         lines: PRESET_LINES,
         settings,
         mood: () => {
@@ -147,8 +151,6 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
 
     function blocked(): string | null {
         const mode = settings().generate;
-        // the voice service speaks English then: the Chinese lines must not be made with it
-        if (host.getConfig().voice.language !== "zh") return "她现在说英文（英文台词还没有）";
         if (manual === "paused") return "暂停了";
         if (manual !== "started") {
             if (mode === "manual") return "只在你按「开始」时做";
@@ -180,16 +182,19 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
         const abort = new AbortController();
         running = { stem: item.stem, text: item.text, abort };
         broadcast();
+        // made in the language she speaks now; the service refuses it if it is still the other language's (switching)
+        const language = brain.lang();
+        const folder = brain.dirFor(language);
         try {
             const res = await fetch(`${ep.url}/presets/make`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-Voice-Token": ep.token },
-                body: JSON.stringify({ stem: item.stem, text: item.text, emotion: item.emotion, attempts: 3, check: !host.voiceFake }),
+                body: JSON.stringify({ stem: item.stem, text: item.text, emotion: item.emotion, attempts: 3, check: !host.voiceFake, language }),
                 signal: abort.signal
             });
             if (!res.ok) throw new Error(`${res.status} ${await res.text().catch(() => "")}`.trim());
             const r = (await res.json()) as { ok: boolean; attempts: number; score: number; heard: string; seconds: number };
-            brain.noteMade(item.stem, r, presetFileSize(dir, item.stem) ?? 0);
+            brain.noteMade(item.stem, r, presetFileSize(folder, item.stem) ?? 0, folder);
             done++;
             console.log(`[预设语音] 做好「${item.text}」${r.ok ? "" : `（没念准，听成「${r.heard}」）`}`);
         } catch (err) {
@@ -380,7 +385,11 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
         broadcast();
         return status();
     });
-    ipcMain.on("presets:open-folder", () => void shell.openPath(dir));
+    ipcMain.on("presets:open-folder", () => {
+        const folder = brain.dirFor(brain.lang());
+        mkdirSync(folder, { recursive: true });
+        void shell.openPath(folder);
+    });
     ipcMain.handle("presets:bad", () => {
         const line = brain.markLastBad();
         if (line) {
