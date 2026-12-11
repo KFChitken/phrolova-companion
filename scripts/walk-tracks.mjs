@@ -34,7 +34,7 @@ const height = Math.max(...bones.map((b) => b.pos[1]));
 console.log(`her bones: ${bones.length}; legs ${legs.map((l) => `${l.side} ${l.leg.toFixed(2)} (hip y ${l.hip[1].toFixed(2)} z ${l.hip[2].toFixed(2)}, ankle y ${l.ankle[1].toFixed(2)} z ${l.ankle[2].toFixed(2)})`).join("; ")}`);
 for (const n of ["全ての親", "センター", "グルーブ", "腰", "下半身", "左足IK親", "左足ＩＫ", "左つま先ＩＫ", "左足首", "左つま先", "左足先EX"]) {
     const b = byName.get(n);
-    if (b) console.log(`  ${n}: parent ${parentName(b)}, at ${b.pos.map((v) => v.toFixed(3)).join(", ")}${b.ik ? `, IK target ${bones[b.ik.target]?.name} links ${b.ik.links.map((i) => bones[i]?.name).join("/")}` : ""}`);
+    if (b) console.log(`  ${n}: parent ${parentName(b)}, at ${b.pos.map((v) => v.toFixed(3)).join(", ")}${b.ik ? `, IK target ${bones[b.ik.target]?.name} links ${b.ik.links.map((i) => bones[i]?.name).join("/")}, ${b.ik.loops} times a frame, up to ${((b.ik.limit * 180) / Math.PI).toFixed(1)}° a time` : ""}`);
 }
 
 // ---- the motion ----
@@ -106,7 +106,7 @@ dropCentre(tracks, fit);
 const after = new Map(tracks.map((t) => [t.name, t]));
 for (const [side, l] of Object.entries(fit.legs)) after.set(`${side}足ＩＫ`, { name: `${side}足ＩＫ`, ...l.foot });
 console.log(`fitted: reach ${fit.before.toFixed(3)} → ${fit.after.toFixed(3)}, steps ×${fit.scale.toFixed(2)}, hips lower ${fit.drop.toFixed(2)}, sweep ${fit.sweep?.toFixed(1) ?? "?"}/s`);
-for (const [side, l] of Object.entries(fit.legs)) console.log(`  ${side}: middle z ${l.middle.toFixed(2)}, heel ${l.heel.toFixed(2)}, lifted out of the floor up to ${l.lifted.toFixed(2)}`);
+for (const [side, l] of Object.entries(fit.legs)) console.log(`  ${side}: middle z ${l.middle.toFixed(2)} → ${l.shift.toFixed(2)}, lifted out of the floor up to ${l.lifted.toFixed(2)}`);
 
 // ---- frame by frame ----
 const from = cycle?.from ?? Math.min(...["左足ＩＫ", "右足ＩＫ"].map((n) => keys.get(n)?.[0]?.f ?? 0));

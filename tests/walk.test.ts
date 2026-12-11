@@ -320,8 +320,10 @@ test("her steps fitted to her legs: in heels the back foot no longer asks for mo
     assert.ok(fit);
     assert.ok(fit.before > 1, `as made her foot is out of reach (${fit.before})`);
     assert.ok(fit.after <= STRIDE_REACH + 1e-6, `fitted it isn't (${fit.after})`);
-    assert.ok(Math.abs(fit.legs["左"]!.heel - (0.11 - 0.99)) < 1e-9, "the foot moves forward by how far her ankle stands behind her hip");
-    assert.ok(fit.scale < 1 && fit.scale >= 0.5, `shorter steps (${fit.scale})`);
+    // the sweep is the same in front and behind: its middle goes right under her hip (her ankle stands 0.88 behind it)
+    assert.ok(Math.abs(fit.legs["左"]!.shift - (0.11 - 0.99)) < 0.02, `centred under her hip (${fit.legs["左"]!.shift})`);
+    assert.ok(fit.scale < 1 && fit.scale >= 0.6, `shorter steps (${fit.scale})`);
+    assert.ok(fit.drop < 0.1 * 10.08, `her hips no lower than she needs (${fit.drop})`);
     assert.ok(fit.sweep !== null && Math.abs(fit.sweep - 6 / (0.6 * 36) * 30) < 1, `the foot sweeps back at the walk's pace (${fit.sweep})`);
     const foot = fit.legs["左"]!.foot;
     assert.equal(foot.frameNumbers.length, 37, "a key on every frame");
@@ -329,10 +331,21 @@ test("her steps fitted to her legs: in heels the back foot no longer asks for mo
     const zs = Array.from({ length: 37 }, (_, i) => foot.positions[i * 3 + 2]!);
     const span = (a: number[]) => Math.max(...a) - Math.min(...a);
     assert.ok(Math.abs(span(zs) - span(madeZ) * fit.scale) < 1e-5, "the sweep shortened about its middle");
-    assert.ok(Math.abs((Math.max(...zs) + Math.min(...zs)) / 2 - fit.legs["左"]!.heel - fit.legs["左"]!.middle - fit.scale * ((Math.max(...madeZ) + Math.min(...madeZ)) / 2 - fit.legs["左"]!.middle)) < 1e-5, "and moved forward");
+    assert.ok(Math.abs((Math.max(...zs) + Math.min(...zs)) / 2 - fit.legs["左"]!.shift - fit.scale * ((Math.max(...madeZ) + Math.min(...madeZ)) / 2 - fit.legs["左"]!.middle)) < 1e-5, "and moved forward");
     assert.equal(fit.legs["左"]!.lifted, 0, "a foot on the floor stays on it");
     dropCentre(tracks, fit);
     if (fit.drop > 0) assert.ok(Math.abs(tracks[2]!.positions[1]! - (-0.2 - fit.drop)) < 1e-6, "her hips lower by the drop");
+
+    // a walk that keeps her hips higher than her legs reach, even with a foot right under them: lower hips fit it, and
+    // its steps stay as they are; a walk with long steps and her hips where they stand: shorter steps, hips as they are
+    const high = make(0, 1);
+    high[2]!.positions = [0, 0.4, 0, 0, 0.4, 0];
+    const highFit = fitStride(high, legs, null)!;
+    assert.ok(highFit.scale > 0.95 && highFit.drop > 0.4, `hips lower, steps kept (${highFit.scale}, ${highFit.drop})`);
+    const long = make(0, 9);
+    long[2]!.positions = [0, -0.8, 0, 0, -0.8, 0];
+    const longFit = fitStride(long, legs, null)!;
+    assert.ok(longFit.scale < 0.95 && longFit.drop < 0.1, `steps shorter, hips kept (${longFit.scale}, ${longFit.drop})`);
 
     // a walk that puts the feet below the floor: lifted just onto it where they would go in, nowhere else
     const sunk = fitStride(make(-0.5, 2), legs, null);
