@@ -141,9 +141,11 @@ export interface LifeFeature {
     menuItems: () => MenuItemConstructorOptions[];
     /** Everything she tells you outside the bubble (the phone listens here too) */
     onNotice: (listener: (n: LifeNotice) => void) => () => void;
+    /** 「再给我 15 分钟」 at bedtime (from the phone): whether it worked, and how many are left tonight */
+    snooze: () => { ok: boolean; left: number };
     dispose: () => void;
     /** Tests (PHROLOVA_DEBUG): dim the screen as at bedtime; wait for an outing / an avatar pick */
-    test: { dim: (level: number) => void; settle: () => Promise<void> };
+    test: { dim: (level: number) => void; settle: () => Promise<void>; notice: (n: LifeNotice) => void };
 }
 
 const TICK_MS = 30_000;
@@ -783,6 +785,10 @@ export function setupLife(host: LifeHost): LifeFeature {
             statusListeners.add(l);
             return () => statusListeners.delete(l);
         },
+        snooze: () => {
+            const ok = engine.snooze(new Date());
+            return { ok, left: engine.status(new Date()).snoozesLeft };
+        },
         onNotice: (l) => {
             listeners.add(l);
             return () => listeners.delete(l);
@@ -822,6 +828,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         },
         test: {
             dim: (level) => applyDim(level),
+            notice: (n) => notify(n),
             settle: async () => {
                 await actions.settle();
                 await outings.current;

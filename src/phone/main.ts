@@ -6,6 +6,9 @@ import "./style.css";
 import type { ChatEvent, LogEntry } from "../shared/chat";
 import { cleanHeard, type EndBy, heardVoice, type HeardVoice, inSpokenLanguage, userEmotionFrom } from "../shared/listen";
 import { deviceNameFrom, type HistoryDayResponse, type HistoryResponse, type PairResponse, type PhoneStatus } from "../shared/phone";
+import type { LifeNotice } from "../shared/life";
+import { setupNotify } from "./notify";
+import { OfflineChat } from "./offline";
 import { fileKind, type GiveResult } from "../shared/sense";
 import { toSpeakText } from "../main/chat/text";
 import { Listener, type ListenOutcome, type ListenPhase } from "../renderer/src/voice/listen";
@@ -21,12 +24,16 @@ const clock = (iso: string): string => {
     const d = new Date(iso);
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
-const sourceNote = (source: string | undefined): string =>
-    source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : source === "call" ? " · 视频通话" : "";
+const sourceNote = (source: string | undefined, offline?: boolean): string =>
+    offline ? " · Mac 不在时" : source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : source === "call" ? " · 视频通话" : "";
 
 const READ_KEY = "phrolova.phone.readAloud";
 const AVATAR_KEY = "phrolova.phone.avatar";
 const CACHE_KEY = "phrolova.phone.cache";
+/** Her bag is fetched again this long after the Mac's last reply (so the phone has the conversation as it is) */
+const PACK_AFTER_REPLY_MS = 8000;
+/** …and at least this often while the Mac is there */
+const PACK_EVERY_MS = 60 * 60_000;
 /** No data (not even the keep-alive) for this long: the stream is dead, reconnect */
 const STALE_MS = 40_000;
 /** With "press again to send", someone may take a while to start */
@@ -129,6 +136,37 @@ interface Cache {
     entries: LogEntry[];
 }
 
+/** A card under her words for a link she shared: title and site; opens in Safari */
+function linkCard(link: { title: string; url: string; source: string }): HTMLElement {
+    const card = document.createElement("a");
+    card.className = "link-card";
+    card.target = "_blank";
+    card.rel = "noopener noreferrer";
+    let host = "";
+    try {
+        const u = new URL(link.url);
+        // only web pages: a card never opens anything else
+        if (u.protocol === "https:" || u.protocol === "http:") card.href = u.href;
+        host = u.hostname.replace(/^www\./, "");
+    } catch {
+        host = "";
+    }
+    const icon = document.createElement("span");
+    icon.className = "lc-icon";
+    icon.textContent = "↗";
+    const body = document.createElement("span");
+    body.className = "lc-body";
+    const title = document.createElement("span");
+    title.className = "lc-title";
+    title.textContent = link.title || host || link.url;
+    const source = document.createElement("span");
+    source.className = "lc-source";
+    source.textContent = [link.source, host].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
+    body.append(title, source);
+    card.append(icon, body);
+    return card;
+}
+
 function setupChat(): { start: () => void; stop: () => void } {
     const log = $("log");
     const input = $<HTMLInputElement>("text");
@@ -138,6 +176,15 @@ function setupChat(): { start: () => void; stop: () => void } {
     const readBtn = $<HTMLButtonElement>("read-aloud");
     const readToggle = $<HTMLInputElement>("read-toggle");
     const callBtn = $<HTMLButtonElement>("call-btn");
+    const notify = setupNotify((m, ms) => toast(m, ms));
+    /** Talking here while the Mac is away */
+    const offline = new OfflineChat();
+    /** Her reply being written on the phone (the Mac is away) */
+    let offlineBusy: AbortController | null = null;
+    /** The last try to reach the Mac failed (or the stream ended): the phone may talk to her on its own */
+    let macAway = false;
+    let packTimer: number | undefined;
+    let syncTimer: number | undefined;
 
     let status: PhoneStatus | null = null;
     let online = false;
@@ -159,12 +206,13 @@ function setupChat(): { start: () => void; stop: () => void } {
     let backoff = 1000;
     let lastDataAt = 0;
     let toastTimer: number | undefined;
+    let lastPackAt = 0;
     let speakingEl: HTMLElement | null = null;
     let cacheTimer: number | undefined;
     /** Today's conversation as the phone knows it, kept for when the Mac can't be reached */
     let todayEntries: LogEntry[] = [];
     /** Her replies being written, for that copy (whatever day is shown) */
-    const replies = new Map<number, { text: string; proactive: boolean }>();
+    const replies = new Map<number, { text: string; proactive: boolean; links?: NonNullable<LogEntry["links"]> }>();
 
     // ---- her voice ----
     const voice = new VoicePlayer();
@@ -269,19 +317,61 @@ function setupChat(): { start: () => void; stop: () => void } {
         return el;
     }
 
-    function addEvent(text: string): void {
+    function addEvent(text: string): HTMLElement {
         log.querySelector(".empty")?.remove();
         const el = document.createElement("div");
         el.className = "event";
         el.textContent = text;
         log.appendChild(el);
+        return el;
+    }
+
+    /**
+     * Something she tells you outside the chat. Her own words are in the chat already (the notice names their
+     * turn); what she couldn't say comes as the app's words. At bedtime: 「再给我 15 分钟」.
+     */
+    function showNotice(n: LifeNotice): void {
+        // a shared link is a card under her words; a bedtime she suggested is confirmed on the Mac
+        if (viewing || n.kind === "share" || n.action === "rights") return;
+        const snooze = n.action === "snooze" && !!status?.canSnooze;
+        if (n.turnId !== undefined && !snooze) return;
+        const follow = atBottom();
+        const el = addEvent("");
+        el.classList.add("notice");
+        if (n.turnId === undefined) {
+            const text = document.createElement("div");
+            text.className = "notice-text";
+            text.textContent = n.text;
+            const when = document.createElement("div");
+            when.className = "notice-time";
+            when.textContent = clock(new Date().toISOString());
+            el.append(text, when);
+        }
+        if (snooze) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn";
+            btn.textContent = "再给我 15 分钟";
+            btn.addEventListener("click", () => {
+                btn.disabled = true;
+                api<{ ok: boolean; left: number }>("/api/life/snooze", {})
+                    .then((r) => toast(r.ok ? `好，再给你 15 分钟${r.left > 0 ? `（今晚还能推迟 ${r.left} 次）` : ""}` : "今晚不能再推迟了", 3500))
+                    .catch(() => {
+                        btn.disabled = false;
+                        toast("连不上 Mac");
+                    });
+            });
+            el.appendChild(btn);
+        }
+        if (follow) scrollDown();
     }
 
     function renderEntry(e: LogEntry): void {
-        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source), e.picture);
+        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source, e.offline), e.picture);
         else if (e.role === "assistant") {
-            const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : ""].filter(Boolean);
+            const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : "", e.offline ? "Mac 不在时" : ""].filter(Boolean);
             const el = addMessage("her", e.text, notes.join(" · "));
+            for (const link of e.links ?? []) el.insertBefore(linkCard(link), el.querySelector(".meta"));
             const emotion = /〔([^·〕]+)/.exec(e.raw ?? "")?.[1];
             speakButton(el, () => ({ speak: toSpeakText(e.text), emotion }));
         } else addEvent(`${clock(e.t)} ${e.text}`);
@@ -328,6 +418,9 @@ function setupChat(): { start: () => void; stop: () => void } {
             const r = replies.get(e.turnId) ?? { text: "", proactive: false };
             r.text += e.display;
             replies.set(e.turnId, r);
+        } else if (e.type === "share") {
+            const r = replies.get(e.turnId);
+            if (r) (r.links ??= []).push({ title: e.title, url: e.url, source: e.source });
         } else if (e.type === "end") {
             const r = replies.get(e.turnId);
             replies.delete(e.turnId);
@@ -335,6 +428,7 @@ function setupChat(): { start: () => void; stop: () => void } {
                 const entry: LogEntry = { t, role: "assistant", text: r.text };
                 if (r.proactive) entry.proactive = true;
                 if (e.reason === "interrupted") entry.interrupted = true;
+                if (r.links?.length) entry.links = r.links;
                 saveCache([...todayEntries, entry]);
             }
             // then take the Mac's own record of it (cut where her voice stopped, and so on)
@@ -348,7 +442,7 @@ function setupChat(): { start: () => void; stop: () => void } {
         cacheTimer = window.setTimeout(() => {
             if (!online || !today) return;
             api<HistoryDayResponse>(`/api/history/${today}`)
-                .then((d) => saveCache(d.entries))
+                .then((d) => saveCache([...d.entries, ...offline.unsent()]))
                 .catch(() => undefined);
         }, 2500);
     }
@@ -377,8 +471,10 @@ function setupChat(): { start: () => void; stop: () => void } {
             if (viewing && viewing !== today) return;
             viewing = "";
             const d = await api<HistoryDayResponse>(`/api/history/${today}`);
-            renderDay(today, d.entries);
-            saveCache(d.entries);
+            // what was said on the phone while the Mac was away and isn't handed back yet
+            const entries = [...d.entries, ...offline.unsent()];
+            renderDay(today, entries);
+            saveCache(entries);
         } catch (err) {
             if (err instanceof ApiError && err.status === 401) return unpaired();
         } finally {
@@ -416,6 +512,7 @@ function setupChat(): { start: () => void; stop: () => void } {
         if (e.type === "start") activeTurn = e.turnId;
         if (e.type === "end" && e.turnId === activeTurn) activeTurn = null;
         if (e.type === "start" && e.source === "phone") phoneTurns.add(e.turnId);
+        if (e.type === "end") refreshPackSoon();
         renderPresence();
         updateSendButton();
         if (pending) return void pending.push(e);
@@ -459,6 +556,9 @@ function setupChat(): { start: () => void; stop: () => void } {
             turn.el.querySelector(".text")!.textContent += e.display;
             turn.speak += e.speak;
             turn.emotion ??= e.emotion;
+        } else if (e.type === "share") {
+            const turn = live.get(e.turnId);
+            if (turn) turn.el.insertBefore(linkCard({ title: e.title, url: e.url, source: e.source }), turn.el.querySelector(".meta"));
         } else if (e.type === "end") {
             const turn = live.get(e.turnId);
             if (turn?.el.classList.contains("typing")) turn.el.remove(); // she chose to say nothing
@@ -476,7 +576,13 @@ function setupChat(): { start: () => void; stop: () => void } {
         el.textContent = "";
         const dot = document.createElement("span");
         let text: string;
-        if (!online) {
+        if (!online && offlineBusy) {
+            dot.className = "dot on";
+            text = "正在输入…";
+        } else if (!online && macAway && offline.pack()) {
+            dot.className = offline.spentUp() ? "dot warn" : "dot on";
+            text = offline.spentUp() ? "Mac 不在 · 今天手机上的额度用完了" : "Mac 不在 · 她在手机上跟你打字";
+        } else if (!online) {
             dot.className = connecting ? "dot warn" : "dot";
             text = connecting ? "正在连 Mac……" : "她现在不在 · 连不上 Mac";
         } else if (!status?.hasKey) {
@@ -506,6 +612,12 @@ function setupChat(): { start: () => void; stop: () => void } {
             $("banner-text").textContent = `在看 ${viewing} 的聊天`;
             action.textContent = "回到今天";
             action.onclick = () => void showPastDay(today);
+        } else if (!online && macAway && offline.pack()) {
+            banner.hidden = false;
+            banner.classList.add("offline");
+            $("banner-text").textContent = "Mac 不在：她在手机上跟你打字（听不到语音、看不到图片）。Mac 回来后这段话会交回给它。";
+            action.textContent = "重连 Mac";
+            action.onclick = () => connect();
         } else if (!online && !connecting) {
             banner.hidden = false;
             banner.classList.add("offline");
@@ -526,6 +638,7 @@ function setupChat(): { start: () => void; stop: () => void } {
         mic.hidden = !(online && status?.stt);
         attBtn.hidden = !(online && status?.canGive);
         callBtn.hidden = !(online && status?.canCall);
+        notify.show(!!status?.canPush);
         $("cost").textContent = status ? `$${status.todayUsd.toFixed(2)}（每天上限 $${status.dailyBudgetUsd.toFixed(2)}，和 Mac 上共用）` : "—";
         $("device-name").textContent = status?.device || auth.device() || "这台手机";
         voice.setEndpoint(voiceEndpoint());
@@ -534,10 +647,10 @@ function setupChat(): { start: () => void; stop: () => void } {
     }
 
     function updateSendButton(): void {
-        const stopping = activeTurn !== null && !input.value.trim() && !listener.active && !attached;
+        const stopping = (activeTurn !== null || offlineBusy !== null) && !input.value.trim() && !listener.active && !attached;
         sendBtn.classList.toggle("stopping", stopping);
         sendBtn.title = stopping ? "让她停下" : "发送";
-        sendBtn.disabled = !online;
+        sendBtn.disabled = !online && !(macAway && offline.pack());
         input.disabled = false;
     }
 
@@ -551,6 +664,7 @@ function setupChat(): { start: () => void; stop: () => void } {
 
     // ---- sending ----
     async function send(text: string, meta?: { userEmotion?: string; voice?: HeardVoice }): Promise<void> {
+        if (!online && macAway && offline.pack()) return sendHere(text);
         if (!online) return toast("连不上 Mac，等她回来再发");
         voice.stop();
         if (viewing) {
@@ -564,6 +678,77 @@ function setupChat(): { start: () => void; stop: () => void } {
             if (!input.value) input.value = text;
             toast("没发出去，再试一次？");
         }
+    }
+
+    /** The Mac is away: she answers on the phone (typed only; the lines go back to the Mac when it is there again) */
+    async function sendHere(text: string): Promise<void> {
+        if (offlineBusy) {
+            if (!input.value) input.value = text;
+            return toast("她还在打字，等她说完");
+        }
+        if (offline.spentUp()) {
+            if (!input.value) input.value = text;
+            return toast("今天手机自己聊的额度用完了，等 Mac 回来", 4000);
+        }
+        voice.stop();
+        const before = todayEntries;
+        const t = new Date().toISOString();
+        addMessage("user", text, clock(t) + sourceNote("phone", true));
+        saveCache([...before, { t, role: "user", text, source: "phone", offline: true }]);
+        const el = addMessage("her", "…", clock(t) + " · Mac 不在时");
+        el.classList.add("typing");
+        scrollDown();
+        const ac = new AbortController();
+        offlineBusy = ac;
+        renderPresence();
+        updateSendButton();
+        const r = await offline.ask(
+            text,
+            before,
+            (shown) => {
+                if (!shown) return;
+                const follow = atBottom();
+                el.classList.remove("typing");
+                el.querySelector(".text")!.textContent = shown;
+                if (follow) scrollDown();
+            },
+            ac.signal
+        );
+        offlineBusy = null;
+        const done = new Date().toISOString();
+        if (!r.text) el.remove();
+        else {
+            el.classList.remove("typing");
+            el.querySelector(".text")!.textContent = r.text;
+            el.querySelector(".meta span")!.textContent = clock(done) + " · Mac 不在时" + (r.ok ? "" : " · 被打断");
+            saveCache([...todayEntries, { t: done, role: "assistant", text: r.text, source: "phone", offline: true, ...(r.ok ? {} : { interrupted: true }) }]);
+        }
+        if (!r.ok && r.why) addEvent(`${clock(done)} ${r.why}`);
+        scrollDown();
+        renderPresence();
+        renderBanner();
+        updateSendButton();
+        // the Mac came back meanwhile
+        if (online) void syncOffline();
+    }
+
+    /** Hands the lines said here back to the Mac, then shows the day as the Mac has it (tries again while it can't) */
+    async function syncOffline(): Promise<void> {
+        window.clearTimeout(syncTimer);
+        if (!online || !offline.said().length) return;
+        const done = await offline.handBack();
+        if (online) void loadToday();
+        if (done) void offline.refresh();
+        else if (online) syncTimer = window.setTimeout(() => void syncOffline(), 5000);
+    }
+
+    /** Her bag again soon (the Mac just said something), if the phone may keep one */
+    function refreshPackSoon(): void {
+        if (!status?.canOffline) return;
+        window.clearTimeout(packTimer);
+        packTimer = window.setTimeout(() => {
+            if (online && status?.canOffline) void offline.refresh();
+        }, PACK_AFTER_REPLY_MS);
     }
 
     // ---- a picture or a video for her: chosen with the button, it goes with the next message ----
@@ -730,7 +915,8 @@ function setupChat(): { start: () => void; stop: () => void } {
             return;
         }
         if (!text) {
-            if (activeTurn !== null) {
+            if (offlineBusy) offlineBusy.abort();
+            else if (activeTurn !== null) {
                 voice.stop();
                 void api("/api/interrupt", {}).catch(() => undefined);
             }
@@ -782,7 +968,8 @@ function setupChat(): { start: () => void; stop: () => void } {
             closed: (message) => {
                 if (message) toast(message, 4500);
             },
-            unpaired: () => unpaired()
+            unpaired: () => unpaired(),
+            rooms: () => status?.callRooms ?? []
         }
     );
     // for the smoke test (and a look into a bad call from Safari's inspector)
@@ -895,6 +1082,8 @@ function setupChat(): { start: () => void; stop: () => void } {
 
     // ---- the sheet: past days, read aloud, unpair ----
     $("more").addEventListener("click", () => {
+        // notifications may have been allowed in Settings since, or the Mac's side changed
+        notify.refresh();
         const list = $("days");
         list.textContent = "";
         if (!days.length) {
@@ -949,17 +1138,35 @@ function setupChat(): { start: () => void; stop: () => void } {
             onOpen: () => {
                 online = true;
                 connecting = false;
+                macAway = false;
                 backoff = 1000;
                 kick();
-                void loadToday();
+                // what was said here while the Mac was away goes back first, so the day shows it in its place
+                pending = pending ?? [];
+                void offline.handBack().then((done) => {
+                    void loadToday();
+                    if (!done) syncTimer = window.setTimeout(() => void syncOffline(), 5000);
+                    else if (status?.canOffline !== false) {
+                        lastPackAt = Date.now();
+                        void offline.refresh();
+                    }
+                });
+                notify.refresh();
             },
             onData: kick,
             onEvent: (e) => {
                 if (e.type === "status") {
                     status = e.status;
                     showAvatar(e.status.avatar);
+                    // the Mac says whether the phone may keep her bag (a fresh one each time it connects)
+                    if (!e.status.canOffline) offline.drop();
+                    else if (!offline.pack()) {
+                        lastPackAt = Date.now();
+                        void offline.refresh();
+                    }
                     renderStatus();
-                } else handle(e.event);
+                } else if (e.type === "notice") showNotice(e.notice);
+                else handle(e.event);
             }
         })
             .catch((err: unknown) => {
@@ -971,6 +1178,7 @@ function setupChat(): { start: () => void; stop: () => void } {
                 conn = null;
                 online = false;
                 connecting = false;
+                macAway = true;
                 activeTurn = null;
                 listener.cancel();
                 renderStatus();
@@ -999,6 +1207,18 @@ function setupChat(): { start: () => void; stop: () => void } {
         }
     };
     document.addEventListener("visibilitychange", wake);
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden && online && status?.canOffline && Date.now() - lastPackAt > 5 * 60_000) {
+            lastPackAt = Date.now();
+            void offline.refresh();
+        }
+    });
+    window.setInterval(() => {
+        if (online && status?.canOffline && Date.now() - lastPackAt > PACK_EVERY_MS) {
+            lastPackAt = Date.now();
+            void offline.refresh();
+        }
+    }, 5 * 60_000);
     window.addEventListener("online", wake);
     window.addEventListener("pageshow", wake);
 
