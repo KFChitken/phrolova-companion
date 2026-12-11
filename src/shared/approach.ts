@@ -301,8 +301,12 @@ export function cameraFor(o: { win: ScreenRect; pose: ApproachPose; pxPerUnit: n
 
 /** What a scene moves: morphs (0..1), her head and body (degrees) and where her eyes go */
 export interface FaceState {
+    /** にこり: on her model (and most MMD models) the brows, eased and curved up; the mouth is 口角上げ */
     smile: number;
+    /** 笑い目: the lower lids up a little */
     eyeSmile: number;
+    /** Eyes narrowed in a smile: part of 笑い (her eyes closed in a smile, ^^), which 笑い目 alone barely shows */
+    squint: number;
     mouthUpL: number;
     mouthUpR: number;
     mouthDownL: number;
@@ -341,6 +345,7 @@ export type FaceChannel = keyof FaceState;
 export const REST_FACE: FaceState = {
     smile: 0,
     eyeSmile: 0,
+    squint: 0,
     mouthUpL: 0,
     mouthUpR: 0,
     mouthDownL: 0,
@@ -371,8 +376,12 @@ export interface FaceKey extends Partial<FaceState> {
     at: number;
 }
 
-/** How she walks back */
-export type LeaveStyle = "near" | "happy" | "fast";
+/**
+ * Her walk there and back (a style of shared/walk.ts, so whichever file is in her 走路 folder under that name): the
+ * pleased visits in her happy walk (开心.vmd), with her hands behind her back; the cross ones in her quick one
+ * (快走.vmd). Breeze's choice (2026-12-11): 3 for happy, 5 for cross.
+ */
+export type ApproachWalk = "happy" | "fast";
 
 export interface ApproachScene {
     kind: ApproachKind;
@@ -387,7 +396,7 @@ export interface ApproachScene {
     headLag: number;
     /** She turns around quicker than usual (a huff) */
     quickTurn: boolean;
-    /** Walking back: cross ones always fast; the others happy when she is pleased */
+    /** "fast", the cross ones: she walks back quicker than she came (CROSS_PACE), and no happy face is lifted on (sceneFor) */
     leave: "fast" | "mood";
     /** The greeting's gesture: the hand at her chest, or the curtsy in the mornings */
     gesture?: "wave" | "curtsy";
@@ -396,15 +405,16 @@ export interface ApproachScene {
 export const SCENES: Record<ApproachKind, ApproachScene> = {
     cute: {
         kind: "cute",
-        walkFace: {},
+        // brows eased and a touch of a smile on the way (Breeze: smiling up to you, the brows soft too)
+        walkFace: { smile: 0.3, mouthUpL: 0.1, mouthUpR: 0.1 },
         keys: [
-            { at: 0, tilt: 0, smile: 0, mouthUpL: 0 },
+            { at: 0, tilt: 0, smile: 0.3, mouthUpL: 0.1 },
             { at: 0.7, tilt: 8, smile: 0.35, mouthUpL: 0.5, wink: 0, browDownL: 0 },
             { at: 0.82, wink: 1, browDownL: 0.3 },
             { at: 1.07, wink: 1, browDownL: 0.3 },
             { at: 1.27, wink: 0, browDownL: 0 },
             { at: 1.3, tilt: 8, smile: 0.35, eyeSmile: 0 },
-            { at: 1.3, mouthUpR: 0 },
+            { at: 1.3, mouthUpR: 0.1 },
             { at: 1.8, tilt: 4, smile: 0.6, eyeSmile: 0.3, mouthUpL: 0.65, mouthUpR: 0.5 }
         ],
         leaveAt: 2.7,
@@ -414,10 +424,10 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
     },
     greet: {
         kind: "greet",
-        walkFace: { smile: 0.25, mouthUpL: 0.15, mouthUpR: 0.15 },
+        walkFace: { smile: 0.35, mouthUpL: 0.15, mouthUpR: 0.15 },
         keys: [
             { at: 0, browUp: 0, hand: 0, nod: 0 },
-            { at: 0.5, browUp: 0.35, hand: 0, smile: 0.25, mouthUpL: 0.15, mouthUpR: 0.15 },
+            { at: 0.5, browUp: 0.35, hand: 0, smile: 0.35, mouthUpL: 0.15, mouthUpR: 0.15 },
             { at: 0.9, nod: 0, wave: 0 },
             { at: 1.0, hand: 1, smile: 0.6, eyeSmile: 0.3, wave: 1, mouthUpL: 0.45, mouthUpR: 0.45 },
             { at: 1.2, nod: 6 },
@@ -434,19 +444,21 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
     },
     smile: {
         kind: "smile",
-        walkFace: { wide: 0.12 },
+        // she comes up already gentle (brows eased, a little smile), looks at you, then smiles with her eyes narrowed
+        walkFace: { smile: 0.35, mouthUpL: 0.15, mouthUpR: 0.15 },
         keys: [
-            { at: 0, lean: 0, tilt: 0, wide: 0.12 },
+            { at: 0, lean: 0, tilt: 0 },
             { at: 0.6, lean: 8, tilt: 5, blink: 0 },
             { at: 0.7, blink: 1 },
             { at: 0.85, blink: 0 },
-            { at: 1.0, smile: 0, eyeSmile: 0, blush: 0, mouthUpL: 0, mouthUpR: 0, wide: 0.12 },
-            { at: 1.8, smile: 0.65, eyeSmile: 0.65, mouthUpL: 0.55, mouthUpR: 0.55, blush: 0.25, wide: 0, lean: 8, tilt: 5, nod: 0 },
+            { at: 1.0, smile: 0.35, eyeSmile: 0, squint: 0, blush: 0, mouthUpL: 0.15, mouthUpR: 0.15 },
+            { at: 1.8, smile: 0.65, eyeSmile: 0.65, squint: 0.45, mouthUpL: 0.55, mouthUpR: 0.55, blush: 0.25, lean: 8, tilt: 5, nod: 0 },
             { at: 2.4, lean: 0, tilt: 0 },
             { at: 2.7, nod: 5 },
             { at: 3.0, nod: 0 }
         ],
         leaveAt: 3.3,
+        holdBlink: [[1.0, 3.3]],
         headLag: 0.5,
         quickTurn: false,
         leave: "mood"
@@ -569,6 +581,7 @@ export function blinkHeld(scene: ApproachScene, t: number): boolean {
 export const FACE_MORPHS: Partial<Record<FaceChannel, string[]>> = {
     smile: ["にこり", "微笑", "smile"],
     eyeSmile: ["笑い目", "笑い", "笑眼", "なごみ", "eye_smile"],
+    squint: ["笑い", "なごみ", "笑眼"],
     mouthUpL: ["口角上げ左", "口角上げ"],
     mouthUpR: ["口角上げ右", "口角上げ"],
     mouthDownL: ["口角下げ左", "口角下げ", "嘴角下垂"],
@@ -599,6 +612,8 @@ export function resolveFaceMorphs(morphNames: readonly string[]): Map<FaceChanne
         const found = names.map((n) => byKey.get(nameKey(n))).find((n): n is string => !!n);
         if (found) out.set(ch, found);
     }
+    // a model whose only smiling eyes are 笑い (no 笑い目): the narrowing would add to them and shut her eyes
+    if (out.get("squint") === out.get("eyeSmile")) out.delete("squint");
     return out;
 }
 
@@ -616,10 +631,9 @@ export function faceMorphWeights(face: FaceState, morphs: ReadonlyMap<FaceChanne
     return out;
 }
 
-/** The way back: cross ones walk off quickly; otherwise her happy walk when she is pleased */
-export function leaveStyle(scene: ApproachScene, tone: MoodTone | null): LeaveStyle {
-    if (scene.leave === "fast") return "fast";
-    return tone === "warm" ? "happy" : "near";
+/** Her walk up to you and back for this visit (the same both ways) */
+export function approachWalk(kind: ApproachKind): ApproachWalk {
+    return handsBehind(kind) ? "happy" : "fast";
 }
 
 // ---------- when she comes by herself ----------

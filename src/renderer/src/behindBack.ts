@@ -1,5 +1,6 @@
-// Her hands held behind her back, made from her own skeleton (the same two-bone IK as the hello hand, conduct.ts): each
-// wrist at the small of her back, the elbows bent out and back, the backs of her hands against her and the palms out.
+// Her hands held behind her back, made from her own skeleton (the same two-bone IK as the hello hand, conduct.ts): the
+// arms let down nearly straight and the hands resting behind her bottom, the backs of her hands against her and the
+// palms out. (The first one had the wrists at the small of her back and the elbows out: Breeze found it stiff.)
 // For walking up to you and back (approach.ts), and for any walk that wants it: call behindBack once per arm, keep
 // the result, and blend it in on top of the walk with the pose layer (PoseContext.set on each bone, by one weight).
 // The twist bone between shoulder and elbow (腕捩) should be set straight too: the IK counts on it.
@@ -10,12 +11,14 @@ import type { HandRest } from "./hello";
 
 /**
  * Where her wrist goes, in shares of her arm's length from the shoulder: in toward the middle of her back, down to
- * her waist, and back behind her. The left hand a little further back, so it rests over the right.
+ * the top of her bottom (the elbow bends about 40°), and back behind her past her skirt. The left hand a little
+ * further back, so it rests over the right. On her model: wrists at y 12.2 (hips 11.8), 2.3 behind her middle.
  */
-export const BEHIND_AT = { inward: 0.14, down: 0.68, back: 0.1 };
+export const BEHIND_AT = { inward: 0.18, down: 0.88, back: 0.27 };
 const LEFT_OVER = 0.02;
-/** …the elbow out to the side and back */
+/** …the elbow back and a little out (about 8° from hanging straight on her), clear of the hair down her back */
 const POLE_OUT = 1;
+const POLE_DOWN = -0.2;
 const POLE_BACK = 0.6;
 const AWAY = new Vector3(0, 0, 1);
 const DEG = Math.PI / 180;
@@ -38,7 +41,7 @@ export function behindBack(arm: Arm, hand: HandRest | null): BehindBack {
     // arm.side: +1 her left (on +X), -1 her right; inward is toward the middle of her back
     const back = BEHIND_AT.back + (arm.side > 0 ? LEFT_OVER : 0);
     const target = arm.S.add(new Vector3(-arm.side * BEHIND_AT.inward * L, -BEHIND_AT.down * L, back * L));
-    const solved = reach(arm, target, new Vector3(arm.side * POLE_OUT, -0.3, POLE_BACK).normalize());
+    const solved = reach(arm, target, new Vector3(arm.side * POLE_OUT, POLE_DOWN, POLE_BACK).normalize());
     let twist = Quaternion.Identity();
     let wrist = Quaternion.Identity();
     if (hand) {

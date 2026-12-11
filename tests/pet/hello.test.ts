@@ -26,8 +26,7 @@ const HER: Record<string, P> = {
     左中指１: [6.652, 13.646, 0.673],
     左小指１: [6.539, 13.581, 1.007]
 };
-/** Her spine at the waist, and where her hips start */
-const WAIST_Y = 13.3;
+/** Where her legs start (足): the top of her bottom */
 const HIPS_Y = 11.8;
 const HEAD_X = 0.9;
 
@@ -115,13 +114,13 @@ describe("her hands behind her back", () => {
         return { arm, elbowAt, wristAt, palm: turned(palm0, hand).normalize(), fingers: turned(fingers0.subtract(palm0.scale(Vector3.Dot(fingers0, palm0))).normalize(), hand) };
     };
 
-    it("puts both wrists at the small of her back, behind her, near the middle", () => {
+    it("rests both hands behind her bottom (Breeze: not up at her waist), well behind her, near the middle", () => {
         for (const side of ["左", "右"] as const) {
             const p = pose(side);
-            expect(p.wristAt.z).toBeGreaterThan(p.arm.S.z + 0.4);
+            expect(p.wristAt.z).toBeGreaterThan(p.arm.S.z + 1.2);
             expect(p.wristAt.y).toBeGreaterThan(HIPS_Y);
-            expect(Math.abs(p.wristAt.y - WAIST_Y)).toBeLessThan(0.6);
-            expect(Math.abs(p.wristAt.x)).toBeLessThan(Math.abs(p.arm.S.x));
+            expect(p.wristAt.y).toBeLessThan(HIPS_Y + 0.8);
+            expect(Math.abs(p.wristAt.x)).toBeLessThan(0.5);
         }
     });
 
@@ -133,13 +132,18 @@ describe("her hands behind her back", () => {
         }
     });
 
-    it("bends the elbows out and back, the two sides mirrored, the left hand over the right", () => {
+    it("lets the arms down nearly straight, the elbows back and only a little out, mirrored, the left hand over the right", () => {
         const r = pose("右");
         const l = pose("左");
         for (const p of [r, l]) {
-            expect(p.elbowAt.z).toBeGreaterThan(p.wristAt.z);
+            const upper = p.elbowAt.subtract(p.arm.S).normalize();
+            const fore = p.wristAt.subtract(p.elbowAt).normalize();
+            const bend = (Math.acos(Vector3.Dot(upper, fore)) * 180) / Math.PI;
+            expect(bend).toBeGreaterThan(25);
+            expect(bend).toBeLessThan(60);
+            expect(p.elbowAt.z).toBeGreaterThan(p.arm.S.z + 0.8);
             expect(Math.abs(p.elbowAt.x)).toBeGreaterThan(Math.abs(p.arm.S.x));
-            expect(Math.abs(p.elbowAt.x) - Math.abs(p.arm.S.x)).toBeLessThan(1.6);
+            expect(Math.abs(p.elbowAt.x) - Math.abs(p.arm.S.x)).toBeLessThan(0.6);
         }
         expect(Math.abs(r.elbowAt.x + l.elbowAt.x)).toBeLessThan(0.05);
         expect(l.wristAt.z).toBeGreaterThan(r.wristAt.z);

@@ -16,7 +16,7 @@ import {
     faceMorphWeights,
     HAPPY_FACE,
     handsBehind,
-    leaveStyle,
+    approachWalk,
     normalizeApproach,
     planApproach,
     poseAt,
@@ -191,8 +191,8 @@ test("the quiet wink: her left eye closes with a smile for a quarter second, the
     assert.ok(faceAt(cute, 0.76).wink > 0 && faceAt(cute, 0.76).wink < 1);
     assert.equal(faceAt(cute, 0.9).tilt, 8);
     assert.ok(faceAt(cute, 0.9).smile > 0.25);
-    // walking up: plain face, eyes on you
-    assert.deepEqual(faceAt(cute, -1), { ...REST_FACE });
+    // walking up: brows eased and the corners of her mouth up a touch, eyes on you
+    assert.deepEqual(faceAt(cute, -1), { ...REST_FACE, smile: 0.3, mouthUpL: 0.1, mouthUpR: 0.1 });
 });
 
 test("each scene eases between keys and never jumps", () => {
@@ -245,12 +245,17 @@ test("face channels find the official model's morphs, any width of kana", () => 
     const m = resolveFaceMorphs(names);
     assert.equal(m.get("wink"), "ウィンク");
     assert.equal(m.get("eyeSmile"), "笑い目");
+    assert.equal(m.get("squint"), "笑い");
     assert.equal(m.get("halfEyes"), "じと目");
     assert.equal(m.get("browDownL"), "下左");
     assert.equal(m.get("blush"), "照れ");
     assert.equal(m.get("pout"), "ん");
     assert.equal(m.get("frown"), "∧");
     assert.equal(m.get("blink"), "まばたき");
+    // only 笑い for smiling eyes: that is eyeSmile, and the narrowing is left out so the two don't add up to shut eyes
+    const only = resolveFaceMorphs(["笑い", "にこり"]);
+    assert.equal(only.get("eyeSmile"), "笑い");
+    assert.equal(only.has("squint"), false);
     // half-width katakana folds to the same morph
     assert.equal(resolveFaceMorphs(["ｳｨﾝｸ"]).get("wink"), "ｳｨﾝｸ");
     // a model with a single 口角上げ: both sides share it and add up to at most 1
@@ -261,12 +266,9 @@ test("face channels find the official model's morphs, any width of kana", () => 
     assert.equal(faceMorphWeights(REST_FACE, m).get("ウィンク"), 0);
 });
 
-test("walking back: cross ones quickly, pleased ones with her happy walk", () => {
-    assert.equal(leaveStyle(SCENES.stare, "warm"), "fast");
-    assert.equal(leaveStyle(SCENES.sulk, null), "fast");
-    assert.equal(leaveStyle(SCENES.cute, "warm"), "happy");
-    assert.equal(leaveStyle(SCENES.smile, "calm"), "near");
-    assert.equal(leaveStyle(SCENES.greet, null), "near");
+test("her walk there and back: the pleased ones her happy walk (3), the cross ones her quick one (5)", () => {
+    for (const kind of ["cute", "greet", "smile"] as const) assert.equal(approachWalk(kind), "happy");
+    for (const kind of ["stare", "sulk"] as const) assert.equal(approachWalk(kind), "fast");
 });
 
 test("settings fill in what is missing", () => {
@@ -422,6 +424,22 @@ test("Breeze's notes on the second video: the sulk blushes, the smile narrows he
     assert.ok(faceAt(SCENES.smile, 2).eyeSmile >= 0.6);
     assert.ok(faceAt(SCENES.cute, 2).mouthUpL >= 0.6 && faceAt(SCENES.cute, 2).mouthUpR >= 0.5);
     assert.equal(faceAt(SCENES.stare, 2).nod, 4);
+});
+
+test("Breeze's notes on the third video: smiling up to you the brows are eased, and the smile's narrowed eyes show", () => {
+    // on the way: にこり (her brows, eased) and a little smile, not the wide eyes of before
+    for (const kind of ["cute", "greet", "smile"] as const) {
+        const walking = faceAt(SCENES[kind], -1);
+        assert.ok(walking.smile >= 0.3 && walking.mouthUpL > 0 && walking.mouthUpR > 0, kind);
+        assert.equal(walking.wide, 0, kind);
+    }
+    // the smile doesn't drop back to a plain face when she gets there: the brows stay eased until it widens
+    for (let t = 0; t <= SCENES.smile.leaveAt; t += 0.05) assert.ok(faceAt(SCENES.smile, t).smile >= 0.35 - 1e-9, `smile at ${t.toFixed(2)} s`);
+    // at its fullest her eyes narrow with 笑い (笑い目 alone barely moved the lids), and her own blinking waits
+    assert.ok(faceAt(SCENES.smile, 2).squint >= 0.4);
+    assert.ok(blinkHeld(SCENES.smile, 2));
+    // the walk back eases to the walking face: no narrowed eyes left on it
+    assert.equal(faceAt(SCENES.smile, SCENES.smile.leaveAt + 2).squint, 0);
 });
 
 test("the gentle visits walk with her hands behind her back; the cross ones don't", () => {

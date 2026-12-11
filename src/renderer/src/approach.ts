@@ -1,5 +1,6 @@
 // Her side of walking up to you (shared/approach.ts plans it, main/approach.ts grows her window): she turns to face
-// you, steps in place with her 「走近」 walk while the camera closes in around her eyes (her legs walk out past the
+// you, steps in place with her walk (开心 for the pleased visits, hands behind her back; 快走 for the cross ones, see
+// shared approachWalk) while the camera closes in around her eyes (her legs walk out past the
 // bottom of her window, the top of the Dock), shows you the face the visit is for, turns and walks back as the view
 // widens again, then turns back the way she faced. Her window holds the whole walk. The camera is set each frame from
 // the window she is really in, so she doesn't jump when it grows at the start or shrinks at the end.
@@ -21,7 +22,7 @@ import {
     type FaceChannel,
     faceMorphWeights,
     type FaceState,
-    leaveStyle,
+    approachWalk,
     planApproach,
     poseAt,
     REACH_OF,
@@ -229,7 +230,7 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
                 if (v.req.stay || v.plan.scale <= 1) {
                     v.arrived = now;
                     go(v, "there", now);
-                } else startWalking(v, "near", "in");
+                } else startWalking(v, approachWalk(v.req.kind), "in");
                 return;
             }
             case "in": {
@@ -260,7 +261,7 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             case "back": {
                 if (v.walkStarted) return;
                 if (Math.abs(Math.abs(degreesNow()) - 180) > 25 && now - v.since < TURN_MS) return;
-                startWalking(v, leaveStyle(v.scene, v.req.tone), "out");
+                startWalking(v, approachWalk(v.req.kind), "out");
                 return;
             }
             case "out": {
@@ -515,7 +516,8 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             }
             const now = performance.now();
             const f = faceNow(v, now);
-            const held = v.phase === "there" && blinkHeld(v.scene, (now - v.arrived) / 1000);
+            // …and while her eyes are narrowed in a smile (a blink on top of 笑い would push the lid through)
+            const held = (v.phase === "there" && blinkHeld(v.scene, (now - v.arrived) / 1000)) || f.squint > 0.05;
             return { weights: faceMorphWeights(f, morphs as ReadonlyMap<FaceChannel, string>), holdBlink: held };
         },
         poked(): void {

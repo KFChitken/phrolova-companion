@@ -1,7 +1,7 @@
 // Smoke test of her walking up to you (part of `npm run smoke`): a model with legs and a face, the synthetic walk as
-// 走路.vmd and 走近.vmd in her idle folder's 走路 folder.
+// 走路.vmd, 开心.vmd and 快走.vmd in her idle folder's 走路 folder.
 //   asked (「过来一点」): she turns to face you, her window grows once to hold the walk without her moving in it (her
-//   feet stay where they were on the screen), the view closes in around her eyes while her 走近 walk plays, she
+//   feet stay where they were on the screen), the view closes in around her eyes while her happy walk plays, she
 //   arrives as big as planned with her eyes on the eye line, shows the visit's face (卖萌: the wink), turns away,
 //   walks back, turns back the way she faced (not saved), and her window is exactly as it was
 //   盯着你: the closest one, the bottom of the window cuts her just under the chest
@@ -17,7 +17,8 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
     makeHomeMotions(motions);
     mkdirSync(join(idleDir, "走路"), { recursive: true });
     copyFileSync(join(motions, "走路.vmd"), join(idleDir, "走路", "走路.vmd"));
-    copyFileSync(join(motions, "走路.vmd"), join(idleDir, "走路", "走近.vmd"));
+    copyFileSync(join(motions, "走路.vmd"), join(idleDir, "走路", "开心.vmd"));
+    copyFileSync(join(motions, "走路.vmd"), join(idleDir, "走路", "快走.vmd"));
     const model = join(work, "approach-model", "走近.pmx");
     mkdirSync(join(work, "approach-model"), { recursive: true });
     makeTestModel(model, { legs: true, face: true, ikParents: true });
@@ -136,7 +137,7 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
         await waitFor(async () => near(await degrees(), 10, 0.5), 3000);
         await sleep(800);
         check(near(await degrees(), 10, 1) && readConfig().rotation === 10, `back home she faces the way she did, and that is what is saved (${(await degrees()).toFixed(1)}°, saved ${readConfig().rotation})`);
-        check(samples.some((s) => s.playing === "walk:near"), `her 走近 walk plays (${[...new Set(samples.map((s) => s.playing))].join(", ")})`);
+        check(samples.some((s) => s.playing === "walk:happy") && !samples.some((s) => s.playing === "walk:fast"), `a pleased visit: her happy walk there and back (${[...new Set(samples.map((s) => s.playing))].join(", ")})`);
         check(Math.max(...samples.map((s) => s.wink)) > 0.9 && samples.at(-1).wink === 0, `she winks, and the wink is let go after (${Math.max(...samples.map((s) => s.wink)).toFixed(2)})`);
         const behind = samples.filter((s) => s.hand).map((s) => s.hand.behind);
         const behindAfter = await p(`
@@ -166,7 +167,8 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
         check(near(there.eyeY, eyeLine, room * 0.03), `close up her eyes are on the eye line (${there.eyeY?.toFixed(0)}, line ${eyeLine.toFixed(0)})`);
         check(there.sy + there.h <= feet + 2, "and the window ends at the line her feet were on: her legs walk out of it");
         await stare;
-        await stopSampling();
+        const stareSamples = await stopSampling();
+        check(stareSamples.some((s) => s.playing === "walk:fast") && !stareSamples.some((s) => s.playing === "walk:happy"), `a cross one: her quick walk (${[...new Set(stareSamples.map((s) => s.playing))].join(", ")})`);
         st = await state();
         check(JSON.stringify(st.bounds) === JSON.stringify(before), "back home after the stare, her window as it was");
         await sleep(1500);
@@ -183,7 +185,7 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
         await h("h.show()");
         await waitFor(async () => !(await p("return p.approacher.active")), 3000);
         await sleep(1500);
-        check(!(await p("return p.approacher.active")) && (await p("return p.idle.debug.playing()")) !== "walk:near", "shown again, she is standing where she was");
+        check(!(await p("return p.approacher.active")) && !String(await p("return p.idle.debug.playing()")).startsWith("walk:"), "shown again, she is standing where she was");
 
         // ---- on a window's top: where she is ----
         const w = before.width;
