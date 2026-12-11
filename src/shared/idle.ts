@@ -4,6 +4,7 @@
 // .ts extensions: the Node test runner loads these files directly
 import type { Action } from "./chat.ts";
 import type { ModelExtent } from "./fit.ts";
+import type { WalkStyle } from "./walk.ts";
 
 /** When she follows the mouse with her eyes: when it comes near her (or you talk to her), always, or never */
 export type IdleLook = "near" | "always" | "never";
@@ -64,7 +65,8 @@ export function normalizeIdle(raw: unknown): IdleSettings {
 
 // ---------- her motions ----------
 
-export type IdleKind = "stand" | "gesture" | "big";
+/** `walk`: her walking step for the desktop (shared/walk.ts), never played on its own */
+export type IdleKind = "stand" | "gesture" | "big" | "walk";
 
 export interface IdleClip {
     /** Unique: "<kind>:<path in the folder>", "single:<path>" for the standing motion picked from the menu, or "builtin:conduct" */
@@ -98,7 +100,8 @@ export const IDLE_FOLDER_NAME = "待机动作";
 export const IDLE_FOLDERS: Record<IdleKind, string[]> = {
     stand: ["站着", "stand", "standing"],
     gesture: ["小动作", "gesture", "gestures"],
-    big: ["跳舞", "大段", "dance", "dances"]
+    big: ["跳舞", "大段", "dance", "dances"],
+    walk: ["走路", "walk", "walking"]
 };
 export const MUSIC_EXTENSIONS = [".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac"];
 
@@ -187,6 +190,10 @@ export interface IdleState {
     clips: IdleClip[];
     /** The folder the motions come from (shown in the menu) */
     folder: string;
+    /** Her walking motion for walking on the desktop (in 走路 there, else the home's 走路.vmd); null = a built-in step */
+    walk?: string | null;
+    /** Her other walks in 走路 (shared/walk.ts WalkStyle): quick, happy, coming up close; missing = the usual walk */
+    walks?: Partial<Record<WalkStyle, string>>;
 }
 
 // ---------- when she does what ----------
@@ -475,7 +482,7 @@ export interface PositionTrack {
 }
 
 /** Where a track puts a bone sideways at a frame (straight lines between keys) */
-function sideAt(t: PositionTrack, frame: number): [number, number] {
+export function sideAt(t: PositionTrack, frame: number): [number, number] {
     const f = t.frameNumbers;
     const n = f.length;
     if (!n) return [0, 0];

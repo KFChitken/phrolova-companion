@@ -54,6 +54,13 @@ describe("placeBubble", () => {
         expect(boxRect(p, wide).right).toBe(tiny.width);
     });
 
+    it("never places the window at -0 (Electron refuses it): she walks right up to the left edge", () => {
+        const p = placeBubble({ pet: { ...pet, x: TAIL.tipX - anchor.x - anchor.r - 0.3 }, anchor, area, box, side: "right" });
+        expect(p.side).toBe("right");
+        expect(Object.is(p.x, -0)).toBe(false);
+        expect(p.x).toBe(0);
+    });
+
     it("moves down near the top of the screen so the whole bubble is visible", () => {
         const high = { ...pet, y: 0 };
         const p = placeBubble({ pet: high, anchor, area, box, side: null });

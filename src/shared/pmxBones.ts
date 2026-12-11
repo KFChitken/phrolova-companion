@@ -9,7 +9,8 @@ export interface PmxBone {
     flags: number;
     /** Rotation inherited from another bone (付与), if any */
     inherit: { parent: number; ratio: number; rotation: boolean; translation: boolean } | null;
-    ik: { target: number; links: number[] } | null;
+    /** IK: its target, how many times a frame it solves and the most it turns a link each time (radians), its links */
+    ik: { target: number; loops: number; limit: number; links: number[] } | null;
 }
 
 export function readPmxBones(data: Uint8Array): PmxBone[] {
@@ -116,14 +117,15 @@ export function readPmxBones(data: Uint8Array): PmxBone[] {
         let ik: PmxBone["ik"] = null;
         if (flags & 0x0020) {
             const target = index(boneIndexSize);
-            pos += 8; // loop count, angle limit
+            const loops = i32();
+            const limit = f32();
             const links: number[] = [];
             const n = i32();
             for (let l = 0; l < n; l++) {
                 links.push(index(boneIndexSize));
                 if (data[pos++]) pos += 24;
             }
-            ik = { target, links };
+            ik = { target, loops, limit, links };
         }
         bones.push({ name, parent, pos: p, flags, inherit, ik });
     }
