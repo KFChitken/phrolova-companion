@@ -1,6 +1,7 @@
 // 让她“活着”：眨眼、呼吸、没有待机动作时放下手臂、视线跟随鼠标、被点击时的小反应。
 // 这些改动插在“动画求值之后、骨骼世界矩阵计算之前”，所以能叠加在 VMD 动作上。
 import { Quaternion, Vector3, Matrix } from "@babylonjs/core/Maths/math.vector";
+import { PmxObject } from "babylon-mmd/esm/Loader/Parser/pmxObject";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import type { Action, Emotion, HeadAnchor } from "../../shared/chat";
@@ -154,9 +155,12 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     const emotionMorphs = new Map<Emotion, { name: string; weight: number }[]>();
     const faceWeights = new Map<string, number>();
     const hasMorph = (name: string): boolean => stage.morphNames.includes(name);
+    // a blush made as a material morph fades in by weight (her fixed models); one that moves a little picture into
+    // place (her original) shows only at full weight
+    const marksFade = (stage.mesh?.metadata.morphs ?? []).some((m) => (m.name === "照れ" || m.name === "FaceRed") && m.type === PmxObject.Morph.Type.MaterialMorph);
     for (const [emotion, face] of Object.entries(EMOTION_FACES) as [Emotion, (typeof EMOTION_FACES)[Emotion]][]) {
         // blinking is driven separately; don't fight over it (a left / right pair stands in for a morph it lacks whole)
-        const found = [...weightsOf(face, hasMorph, (name) => name === morphs.blink)].map(([name, weight]) => ({ name, weight }));
+        const found = [...weightsOf(face, hasMorph, (name) => name === morphs.blink, marksFade)].map(([name, weight]) => ({ name, weight }));
         emotionMorphs.set(emotion, found);
         for (const f of found) faceWeights.set(f.name, 0);
     }

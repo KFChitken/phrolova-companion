@@ -3,11 +3,12 @@
 // each entry lists alternatives and a morph a model lacks is skipped. Many models (hers too) split the mouth corners
 // and brows into a left and a right morph: a name the model lacks whole is used as its 左 + 右 pair.
 // (The workshop's 表情 shortcuts are a separate list, in faces.ts.)
-// Blushes, tears, sweat and the marks over her head (照れ, 涙, 汗, #, ？, ……, 星目) are little pictures. On her
-// original model a morph moves them into place, so they show only at full weight (those are 1, and ？ …… 涙 星目 stay
-// hidden in her hair or under her skin); her fixed models (「_表情修正」) fade them in by weight instead, where 照れ is
-// a soft blush and 照れ2 a deeper one with lines. On her own model the brows sit under her fringe, so a face has to
-// show in her eyes and mouth too.
+// Of the drawn marks her model has (blush, tears, sweat, ？, ……, anger mark, star eyes), Breeze wants only the blush
+// and the tears for now (2026-12-11). On her original model a morph moves them into place, so they show only at full
+// weight (and 涙 stays under her skin); her fixed models (「_表情修正」) fade them in by weight instead, where 照れ is
+// a soft blush and 照れ2 a deeper one with pink lines; on her original 照れ / 照れ2 are red line drawings he doesn't
+// want, and FaceRed is the soft blush. On her own model the brows sit under her fringe, so a face has to show in her
+// eyes and mouth too.
 // .ts extensions: the Node test runner loads these files directly
 import type { Emotion } from "./chat.ts";
 import type { MoodView } from "./life.ts";
@@ -18,7 +19,7 @@ export interface FaceMorph {
     weight: number;
     /**
      * A drawn mark that has to show: on a model that slides its marks into place (her original one) it is used at
-     * full weight, the only weight at which it shows; a fixed model fades it in by `weight`
+     * full weight, the only weight at which it shows; a model that fades them in (a material morph) uses `weight`
      */
     mark?: boolean;
 }
@@ -35,7 +36,7 @@ const SMILE_EYES = ["笑い目", "笑眼", "eye_smile"];
 const LAUGH_EYES = ["笑い", "笑い目", "笑眼"];
 const CORNERS_UP = ["口角上げ", "嘴角上扬", "mouth_smile"];
 const CORNERS_DOWN = ["口角下げ", "嘴角下垂", "∧"];
-const BLUSH = ["照れ", "頬染め", "脸红", "blush"];
+const BLUSH = ["照れ", "頬染め", "FaceRed", "脸红", "blush"];
 const TROUBLED = ["困る", "为难", "悲しい", "伤心", "sad"];
 const ANGRY_BROWS = ["怒り", "生气", "angry"];
 const HALF_EYES = ["じと目", "ジト目", "半眼"];
@@ -100,8 +101,7 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
             { names: ["上", "眉上", "brow_up"], weight: 0.45 },
             { names: ["びっくり", "驚き"], weight: 0.25 },
             { names: CORNERS_UP, weight: 0.45 },
-            { names: SMILE_BROWS, weight: 0.25 },
-            { names: ["星目", "キラキラ", "星星眼"], weight: 1 }
+            { names: SMILE_BROWS, weight: 0.25 }
         ]
     },
     // a little smug: one mouth corner up, eyes half closed
@@ -123,9 +123,8 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
     },
     疑惑: {
         morphs: [
-            { names: ["？", "?", "疑问"], weight: 1 },
-            { names: ["上右"], weight: 0.45 },
-            { names: ["困る左"], weight: 0.3 },
+            { names: ["上右"], weight: 0.5 },
+            { names: ["困る左"], weight: 0.35 },
             { names: ["ん", "∧"], weight: 0.2 }
         ],
         glance: { yaw: 0.08, pitch: -0.04 }
@@ -139,19 +138,17 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
         ],
         glance: { yaw: 0.22, pitch: -0.14 }
     },
-    // a drop of sweat, a forced little smile
+    // troubled, a forced little smile, eyes aside
     尴尬: {
         morphs: [
-            { names: ["汗", "冷汗", "sweat"], weight: 1 },
             { names: TROUBLED, weight: 0.55 },
             { names: CORNERS_UP, weight: 0.2 }
         ],
         glance: { yaw: -0.18, pitch: 0.04 }
     },
-    // 「……」 over her head, flat eyes
+    // flat, half-closed eyes rolled aside
     无语: {
         morphs: [
-            { names: ["……", "…", "无语"], weight: 1 },
             { names: HALF_EYES, weight: 0.75 },
             { names: ["平行", "真面目"], weight: 0.4 },
             { names: ["ん", "∧"], weight: 0.25 }
@@ -177,14 +174,13 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
         ],
         glance: { yaw: 0.12, pitch: 0 }
     },
-    // really cross: the anger mark too
+    // really cross
     生气: {
         morphs: [
             { names: ANGRY_BROWS, weight: 0.85 },
             { names: ["キリッ"], weight: 0.4 },
             { names: ["瞳小"], weight: 0.25 },
-            { names: CORNERS_DOWN, weight: 0.45 },
-            { names: ["#", "怒", "anger"], weight: 1 }
+            { names: CORNERS_DOWN, weight: 0.45 }
         ]
     },
     哀伤: {
@@ -197,7 +193,7 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
     },
     落泪: {
         morphs: [
-            { names: ["涙", "泪", "眼泪", "tears"], weight: 1 },
+            { names: ["涙", "泪", "眼泪", "tears"], weight: 1, mark: true },
             { names: TROUBLED, weight: 0.75 },
             { names: SAD_EYES, weight: 0.45 },
             { names: CORNERS_DOWN, weight: 0.4 }
@@ -210,13 +206,13 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
 export const EMOTION_NOTES: Partial<Record<Emotion, string>> = {
     羞笑: "眯着眼、脸红地笑",
     脸红: "脸很红，眼睛看向别处",
-    期待: "盼着什么，眼里有光",
+    期待: "盼着什么",
     得意: "小得意，一边嘴角翘起",
-    疑惑: "头上一个问号",
-    尴尬: "冒汗、勉强笑一下",
-    无语: "头上「……」，半眯着眼",
+    疑惑: "没明白、有点疑问",
+    尴尬: "有点窘、勉强笑一下",
+    无语: "半眯着眼，懒得说",
     皱眉: "皱着眉",
-    生气: "真被惹恼了，带怒气符号",
+    生气: "真被惹恼了",
     落泪: "掉眼泪，真的难过或感动时才用"
 };
 
@@ -234,18 +230,23 @@ export function resolveMorph(names: readonly string[], has: (name: string) => bo
 }
 
 /**
- * Whether a model fades its drawn marks in by weight: her fixed models (「_表情修正」) do, and keep the old blush
- * lines as 照れ線; her original slides them into place from inside her head
+ * A face as morph name → weight on a model (the first entry for a morph wins). `fades`: the model fades its drawn
+ * marks in by weight (her fixed models, where 照れ is a material morph); her original slides them in from inside her
+ * head, so a mark there is used at full weight.
  */
-export const marksFade = (has: (name: string) => boolean): boolean => has("照れ線");
-
-/** A face as morph name → weight on a model (the first entry for a morph wins) */
-export function faceWeights(face: Face, has: (name: string) => boolean, skip: (name: string) => boolean = () => false): Map<string, number> {
+export function faceWeights(
+    face: Face,
+    has: (name: string) => boolean,
+    skip: (name: string) => boolean = () => false,
+    fades = false
+): Map<string, number> {
     const out = new Map<string, number>();
-    const fade = marksFade(has);
+    // her original model: 照れ / 照れ2 are red line drawings, FaceRed is the soft blush (the only one Breeze wants)
+    const lines = !fades && has("FaceRed");
+    const usable = lines ? (n: string) => n !== "照れ" && n !== "照れ2" && has(n) : has;
     for (const m of face.morphs) {
-        const weight = m.mark && !fade ? 1 : m.weight;
-        for (const name of resolveMorph(m.names, has)) if (!skip(name) && !out.has(name)) out.set(name, weight);
+        const weight = m.mark && !fades ? 1 : m.weight;
+        for (const name of resolveMorph(m.names, usable)) if (!skip(name) && !out.has(name)) out.set(name, weight);
     }
     return out;
 }

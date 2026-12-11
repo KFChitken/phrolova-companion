@@ -16,6 +16,7 @@ const HERS = new Set([
     "口角下げ右",
     "照れ",
     "照れ2",
+    "FaceRed",
     "困る",
     "困る左",
     "困る右",
@@ -64,7 +65,7 @@ test("a morph a model has only as 左 + 右 is used as the pair; names are tried
 });
 
 test("微笑 is the smile from her walking up to you (HAPPY_FACE)", () => {
-    const w = faceWeights(EMOTION_FACES.微笑, hers);
+    const w = faceWeights(EMOTION_FACES.微笑, hers, undefined, true);
     assert.deepEqual(Object.fromEntries(w), { にこり: 0.65, 笑い目: 0.35, 口角上げ左: 0.3, 口角上げ右: 0.3, 照れ: 0.25 });
 });
 
@@ -76,17 +77,17 @@ test("on her model every face but 平静 moves something, and the drawn marks ar
         assert.ok(w.size > 0, e);
         for (const v of w.values()) assert.ok(v > 0 && v <= 1, `${e}: ${v}`);
     }
+    // the blush and the tears are the only drawn marks Breeze wants for now; on her original model they are full
     const marks: [string, string][] = [
         ["落泪", "涙"],
-        ["尴尬", "汗"],
-        ["疑惑", "？"],
-        ["无语", "……"],
-        ["生气", "#"],
-        ["期待", "星目"],
-        ["羞笑", "照れ"],
-        ["脸红", "照れ2"]
+        ["羞笑", "FaceRed"],
+        ["害羞", "FaceRed"],
+        ["脸红", "FaceRed"]
     ];
     for (const [e, m] of marks) assert.equal(faceWeights(EMOTION_FACES[e as "落泪"], hers).get(m), 1, `${e} → ${m}`);
+    for (const e of EMOTIONS)
+        for (const fades of [false, true])
+            for (const m of ["？", "……", "汗", "#", "星目"]) assert.equal(faceWeights(EMOTION_FACES[e], hers, undefined, fades).has(m), false, `${e} has no ${m}`);
     // the corners: both sides together
     for (const e of ["微笑", "轻笑"] as const) {
         const w = faceWeights(EMOTION_FACES[e], hers);
@@ -98,23 +99,25 @@ test("on her model every face but 平静 moves something, and the drawn marks ar
     }
 });
 
-test("blushes: full on her original model (they only show so), softer on a fixed one that fades them in", () => {
-    const fixed = (n: string) => HERS.has(n) || n === "照れ線" || n === "照れ線2";
-    const original = (e: "羞笑" | "害羞" | "脸红") => faceWeights(EMOTION_FACES[e], hers).get("照れ");
-    const faded = (e: "羞笑" | "害羞" | "脸红") => faceWeights(EMOTION_FACES[e], fixed).get("照れ");
+test("blushes: her original's soft blush (FaceRed) at full, never its red lines; a fixed model's by how shy she is", () => {
     for (const e of ["羞笑", "害羞", "脸红"] as const) {
-        assert.equal(original(e), 1, e);
-        assert.ok(faded(e)! > 0.3 && faded(e)! < 1, `${e}: ${faded(e)}`);
+        const w = faceWeights(EMOTION_FACES[e], hers);
+        assert.equal(w.get("FaceRed"), 1, e);
+        assert.ok(!w.has("照れ") && !w.has("照れ2"), `${e}: no red line drawings`);
     }
-    assert.ok(faded("害羞")! < faded("羞笑")! && faded("羞笑")! < faded("脸红")!, "脸红 is the reddest");
-    assert.equal(faceWeights(EMOTION_FACES.脸红, fixed).get("照れ2"), 1, "and has the lines");
-    assert.equal(faceWeights(EMOTION_FACES.微笑, hers).get("照れ"), 0.25, "a smile's faint blush is not forced on");
+    const faded = (e: "羞笑" | "害羞" | "脸红") => faceWeights(EMOTION_FACES[e], hers, undefined, true).get("照れ")!;
+    for (const e of ["羞笑", "害羞", "脸红"] as const) assert.ok(faded(e) > 0.3 && faded(e) < 1, `${e}: ${faded(e)}`);
+    assert.ok(faded("害羞") < faded("羞笑") && faded("羞笑") < faded("脸红"), "the shyer, the redder");
+    assert.equal(faceWeights(EMOTION_FACES.脸红, hers, undefined, true).get("照れ2"), 1, "and the shyest has the pink lines");
+    assert.equal(faceWeights(EMOTION_FACES.微笑, hers).get("FaceRed"), 0.25, "a smile's faint blush is not forced on");
+    // another model without FaceRed keeps its own 照れ
+    assert.equal(faceWeights(EMOTION_FACES.害羞, (n) => n === "照れ").get("照れ"), 1);
 });
 
 test("a morph the blink drives is left to the blink", () => {
     const w = faceWeights(EMOTION_FACES.羞笑, hers, (n) => n === "笑い目");
     assert.equal(w.has("笑い目"), false);
-    assert.ok(w.has("照れ"));
+    assert.ok(w.has("FaceRed"));
 });
 
 test("a mood's tone comes from the face she set it with", () => {
