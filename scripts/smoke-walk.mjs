@@ -81,7 +81,9 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         const took = (Date.now() - t0) / 1000;
         await sleep(200);
         st = await state();
-        check(arrived === true && near(st.bounds.x, target, 1), `asked to walk, she gets there (x ${from} → ${st.bounds.x}, target ${target})`);
+        // her window may still keep room for her skirt (wider about her middle): where she is, is its standing-wide middle
+        const at = st.bounds.x + (st.bounds.width - w) / 2;
+        check(arrived === true && near(at, target, 1), `asked to walk, she gets there (x ${from} → ${at}, target ${target})`);
         check(near(st.bounds.y + st.footOffset, area.y + area.height, 2), "along the bottom of the screen, feet on it");
         const samples = await p("clearInterval(window.__walkSampler); return window.__walkSamples");
         const minYaw = Math.min(...samples.yaw);
@@ -218,12 +220,13 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await standStill();
         st = await state();
         check(back && near(st.bounds.x, start, 1), `the mouse gone a while: she goes back (x ${st.bounds.x})`);
+        const settled = st.bounds.x;
         await h("h.walk.set(a)", { stepAside: false });
         for (let i = 0; i < 30; i++) {
             await h("h.setFakeCursor(a)", { x: behind.x + (i % 5), y: behind.y + (i % 3) });
             await sleep(100);
         }
-        check(!(await walkState()).walking && (await state()).bounds.x === start, "with 「让开」 off she stays");
+        check(!(await walkState()).walking && (await state()).bounds.x === settled, "with 「让开」 off she stays");
         await h("h.walk.set(a)", { stepAside: true });
         await h("h.setFakeCursor(a)", { x: area.x + 5, y: area.y + 5 });
 
