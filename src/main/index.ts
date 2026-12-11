@@ -9,6 +9,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 import { broadcast } from "./broadcast";
 import { type ChatFeature, setupChat } from "./chat";
 import { callHomeFor, callRoomOptions, type HomeFeature, setupHome } from "./home";
+import { type DoorsFeature, setupDoors } from "./doors";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
 import { setupApproach, type ApproachFeature } from "./approach";
@@ -44,6 +45,7 @@ import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, planTrash, type TrashPlan } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
+import { DOOR_CLOSE_MS, DOOR_ENTER_MS, type Point } from "../shared/doors";
 import { normalizeIdle } from "../shared/idle";
 import { type LifeNotice, normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
@@ -537,7 +539,11 @@ let forcedClickThrough = false;
 /** Tests: a screen point used instead of the real cursor position */
 let fakeCursor: { x: number; y: number } | null = null;
 const cursorPoint = (): Electron.Point => fakeCursor ?? screen.getCursorScreenPoint();
-let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
+let dragOrigin: { cursor: Electron.Point; win: number[]; size: number[] } | null = null;
+/** Where her feet were before you carried her to one of her doors: her window goes back there once she is out of sight */
+let returnSpot: Point | null = null;
+/** When checkStuckDrag last looked (it runs every 33 ms while the main process keeps up) */
+let lastStuckCheck = 0;
 
 function createPetWindow(): void {
     // quitting: a new window now would keep the app from ever quitting (see quitting.ts)
@@ -1066,8 +1072,14 @@ async function settle(): Promise<void> {
 /** Let go of her: carried somewhere (or caught mid-air), she falls from there, keeping the speed of the throw */
 function finishDrag(moved: boolean, how: string): void {
     if (!dragging) return;
+    const origin = dragOrigin;
     dragOrigin = null;
     dragging = false;
+    // let go over one of the doors to her rooms: she goes in there instead of dropping
+    const went = doors?.letGo(moved ? cursorPoint() : null) ?? null;
+    // where her feet were: picked up in mid-step her window was wider than it will be when she comes out
+    const feet = origin ? { x: origin.win[0]! + origin.size[0]! / 2, y: origin.win[1]! + origin.size[1]! * metrics.footRatio } : null;
+    if (went) return goInThroughDoor(went.room.path, went.room.name, went.inside, feet, how);
     logDrop(`let go (${how}), ${moved ? "carried" : "only clicked"}${config.dropToSurface ? "" : "; 松手后落下 is off, so she stays there"}`);
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
@@ -1079,12 +1091,37 @@ function finishDrag(moved: boolean, how: string): void {
 }
 
 /**
+ * Carried to the door of one of her rooms and let go: she gets smaller as she goes in through it, the door closes
+ * behind her, and the home opens in that room. Her window goes back to where you picked her up, so she comes out of
+ * her home there. If the room can't be opened after all, she is back on the desktop at once.
+ */
+function goInThroughDoor(room: string, name: string, inside: Point, from: Point | null, how: string): void {
+    if (!pet || !home) return;
+    logDrop(`let go (${how}) over the door to ${name}: she goes home`);
+    const b = pet.getBounds();
+    returnSpot = from;
+    hidePet(true, { door: { x: inside.x - b.x, y: inside.y - b.y } });
+    setTimeout(() => {
+        void home?.enterByDoor(room).then((ok) => {
+            if (ok) return;
+            logDrop(`the room ${name} could not be opened: she stays on the desktop`);
+            showPet();
+        });
+    }, DOOR_ENTER_MS + DOOR_CLOSE_MS);
+}
+
+/**
  * Carried, but the cursor has moved away from where she hangs and the page has sent no move for a while: the page
  * is no longer getting the mouse, so the button was let go without it noticing (seen on a Mac). Let go of her.
  * While the button really is held, every move of the mouse reaches the page and moves her along with it.
  */
 function checkStuckDrag(cursor: Electron.Point, bounds: Electron.Rectangle): void {
-    if (!dragging || !dragOrigin || Date.now() - lastDragMoveAt < 300) return;
+    const now = Date.now();
+    // the main process was busy (a window opening, say): the page's moves may still be waiting in line, look again
+    const busy = now - lastStuckCheck > 150;
+    lastStuckCheck = now;
+    // while the doors' window opens her page can be slow to report the mouse (a new page starting up): wait longer
+    if (busy || !dragging || !dragOrigin || now - lastDragMoveAt < (doors?.opening() ? 1500 : 300)) return;
     const ex = dragOrigin.win[0]! + cursor.x - dragOrigin.cursor.x;
     const ey = dragOrigin.win[1]! + cursor.y - dragOrigin.cursor.y;
     if (Math.hypot(ex - bounds.x, ey - bounds.y) < 24) return;
@@ -1187,6 +1224,13 @@ const tuckByOpacity = process.platform === "darwin" || process.env["PHROLOVA_PET
 function tuckPetAway(): void {
     if (!pet || pet.isDestroyed()) return;
     tuckedAway = true;
+    // carried to a door at the top of the screen: back where you picked her up, for when she comes out again
+    if (returnSpot) {
+        const b = pet.getBounds();
+        movePet(Math.round(returnSpot.x - b.width / 2), Math.round(returnSpot.y - footOffset()));
+        perch = null;
+        returnSpot = null;
+    }
     pet.setIgnoreMouseEvents(true, { forward: true });
     if (tuckByOpacity) {
         pet.setOpacity(0);
@@ -1210,16 +1254,20 @@ function bringPetBack(): void {
 /** When she was hidden (for how long she was away, when she comes back) */
 let hiddenAt = 0;
 
-/** `how.away`: she walked off the screen herself (no goodbye either, but she is not at home) */
-function hidePet(quiet = false, how: { away?: boolean } = {}): void {
+/**
+ * `how.away`: she walked off the screen herself (no goodbye either, but she is not at home).
+ * `how.door`: she goes in through one of her doors (where in her window), getting smaller as she goes
+ */
+function hidePet(quiet = false, how: { away?: boolean; door?: Point } = {}): void {
     const away = !!how.away;
+    const door = how.door ?? null;
     if (!pet || hidden) return;
     hidden = true;
     hiddenAt = Date.now();
     stopFall();
     updateWatcher();
     pet.setIgnoreMouseEvents(true, { forward: true });
-    pet.webContents.send("pet:hide", { quiet: quiet || away, away });
+    pet.webContents.send("pet:hide", { quiet: quiet || away, away, door });
     // the pet says goodbye and fades out, then answers "pet:hidden-ready"; put it away anyway if it does not
     hideTimer = setTimeout(tuckPetAway, quiet || away ? 1000 : 2500);
 }
@@ -2025,8 +2073,9 @@ function registerIpc(): void {
         buttonUpSnapshots = 0;
         perch = null;
         dragSamples = [];
-        dragOrigin = { cursor: cursorPoint(), win: pet.getPosition() };
+        dragOrigin = { cursor: cursorPoint(), win: pet.getPosition(), size: pet.getSize() };
         logDrop(`picked up (window ${dragOrigin.win.join(",")}, cursor ${dragOrigin.cursor.x},${dragOrigin.cursor.y})`);
+        doors?.pickedUp(dragOrigin.cursor);
         updateWatcher();
     });
     ipcMain.on("drag:move", () => {
@@ -2036,6 +2085,9 @@ function registerIpc(): void {
         const x = dragOrigin.win[0]! + p.x - dragOrigin.cursor.x;
         const y = dragOrigin.win[1]! + p.y - dragOrigin.cursor.y;
         movePet(x, y);
+        doors?.carried(p);
+        // opening the doors' window can keep the main process busy for a moment: that is not the page going quiet
+        lastDragMoveAt = Date.now();
         const now = Date.now();
         dragSamples.push({ t: now, x, y });
         while (dragSamples.length > 2 && now - dragSamples[0]!.t > 150) dragSamples.shift();
@@ -2132,6 +2184,7 @@ function registerIpc(): void {
 
 let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
+let doors: DoorsFeature | null = null;
 let idle: IdleFeature | null = null;
 let walker: WalkFeature | null = null;
 /** Walking up to you (main/approach.ts) */
@@ -2239,6 +2292,13 @@ app.whenReady().then(() => {
         noteDoing: (d) => chat?.noteDoing(d),
         focusing: () => !!chat?.life.focusing(),
         sunsets: () => chat?.sunsets() ?? []
+    });
+    doors = setupDoors({
+        rooms: () => home?.doors() ?? [],
+        enabled: () => config.home.doors && !home?.isPresent(),
+        pet: () => pet,
+        preload: join(here, "../preload/index.cjs"),
+        loadPage
     });
     // studying in her study: she stays at her desk while you are away, and follows you out once it is over
     chat?.life.onStatus(() => home?.focusChanged());
@@ -2516,6 +2576,11 @@ function exposeForTests(): void {
                 saveConfig();
             }
         },
+        /** The doors to her rooms while you carry her: where they are, which one the cursor is over */
+        doors: {
+            state: () => doors?.state() ?? null,
+            rooms: () => home?.doors() ?? []
+        },
         phone: {
             open: () => phone?.open(),
             status: () => phone?.test.status(),
@@ -2594,6 +2659,7 @@ function releaseEverything(): void {
     if (released || !firstInstance) return; // handed over to the one already running: nothing was started
     released = true;
     home?.dispose();
+    doors?.dispose();
     idle?.dispose();
     walker?.dispose();
     approach?.dispose();

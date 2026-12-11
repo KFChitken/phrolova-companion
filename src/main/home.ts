@@ -13,6 +13,7 @@ import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFil
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { CALL_ROOM_KINDS, type CallHome, callHomeOf } from "../shared/callHome";
+import { type DoorPicture, doorPicture, type DoorRoom, doorRooms } from "../shared/doors";
 import { type CallRoomOption, HOME_BACKGROUND } from "../shared/call";
 import type { TogetherKind } from "../shared/chat";
 import type { AppConfig } from "../shared/config";
@@ -56,7 +57,7 @@ import {
     visitEndText,
     visitStartText
 } from "../shared/study";
-import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, type SkyPlace, type Weather } from "../shared/sky";
+import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, phaseAt, placeForZone, type SkyPlace, type Weather } from "../shared/sky";
 import {
     EVENING_BOTTOM,
     EVENING_TOP,
@@ -106,6 +107,8 @@ export interface HomeState {
     platform: NodeJS.Platform;
     /** The room came with a suggested layout (and the one in use is not it) */
     suggested: boolean;
+    /** You just carried her in through its door from the desktop (she says so instead of greeting you) */
+    carried: boolean;
 }
 
 /** What the study window (a room rendered ahead of time in Blender) gets when it starts */
@@ -133,6 +136,8 @@ export interface StudyState {
     fromRoom: { music: boolean; mine: boolean };
     /** Her songbook (songs in her voice, made on this computer): what she may sing in the shower */
     songs: string[];
+    /** You just carried her in through its door from the desktop (she says so instead of greeting you) */
+    carried: boolean;
 }
 
 export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "study-sound-folder" | "song-folder" | "vmd";
@@ -140,6 +145,13 @@ export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" |
 export interface HomeFeature {
     /** 回家: open the home (asks for a room first when there is none) */
     open: () => Promise<void>;
+    /** Her rooms as doors, for carrying her home from the desktop (shared/doors.ts) */
+    doors: () => DoorRoom[];
+    /**
+     * You carried her to the door of this room and let go: the home opens there (or, open already, you go back to it
+     * and to that room). false: the room can't be opened (she stays on the desktop).
+     */
+    enterByDoor: (room: string) => Promise<boolean>;
     /** 出门: she walks out of the door, then the home closes */
     leave: () => void;
     isOpen: () => boolean;
@@ -171,6 +183,8 @@ export interface HomeFeature {
 
 /** Seconds the home waits for her to walk out of the door before it closes anyway */
 const LEAVE_TIMEOUT_MS = 12_000;
+/** Carried in through a door: the room's page has this long to start (or the home to come back) and say so */
+const CARRIED_FRESH_MS = 15_000;
 
 /** Asks macOS whether a window is on the desktop (Space) being shown; prints 1 or 0 */
 const ON_SCREEN_SCRIPT = `
@@ -341,6 +355,15 @@ export function setupHome(host: HomeHost): HomeFeature {
     const roomFolders = new Set<string>();
     let layoutCache: RoomLayout | null = null;
     let quitting = false;
+    /** When you last carried her in through a door: the room's page (or its coming back) says so, once */
+    let carriedAt = 0;
+    /** Carried to another room's door while you were on another desktop: switch to it when you are back */
+    let switchOnReturn = false;
+    const takeCarried = (): boolean => {
+        const was = Date.now() - carriedAt < CARRIED_FRESH_MS;
+        carriedAt = 0;
+        return was;
+    };
     app.on("before-quit", () => {
         quitting = true;
     });
@@ -361,7 +384,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             .map((f) => join(home().musicFolder!, f));
         const suggested = room ? readSuggested(room.path) : null;
         const same = !!suggested && !!layout && JSON.stringify({ ...suggested, lighting: null }) === JSON.stringify({ ...layout, lighting: null });
-        return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same };
+        return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same, carried: takeCarried() };
     }
 
     function studyState(isMini: boolean): StudyState | null {
@@ -394,7 +417,8 @@ export function setupHome(host: HomeHost): HomeFeature {
             musicFolder,
             mineFolder,
             fromRoom,
-            songs
+            songs,
+            carried: !isMini && takeCarried()
         };
     }
 
@@ -560,6 +584,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             if (win === w) win = null;
             present = false;
             stayedToStudy = false;
+            switchOnReturn = false;
             closeMini();
             if (leaving) clearTimeout(leaving);
             leaving = null;
@@ -574,6 +599,43 @@ export function setupHome(host: HomeHost): HomeFeature {
         });
         if (process.env["PHROLOVA_DEBUG"]) w.webContents.on("console-message", (e) => console.log(`[home:${e.level}] ${e.message}`));
         host.loadPage(w, pageFor(), "");
+    }
+
+    /** A rendered room's glimpse through its door, in the lighting of now */
+    function pictureOf(room: RoomEntry): DoorPicture | null {
+        if (!isStudy(room)) return null;
+        const { scene } = readStudy(room.path);
+        if (!scene) return null;
+        const prefs = readStudyPrefs(room.path);
+        const now = new Date();
+        const outdoors = scene.variants.some((v) => !!v.phase);
+        const place = prefs.place ?? placeForZone(Intl.DateTimeFormat().resolvedOptions().timeZone, -now.getTimezoneOffset());
+        return doorPicture(scene, dirname(room.path), prefs.view, now.getHours(), outdoors ? { phase: phaseAt(now.getTime(), place).phase, rain: false } : null);
+    }
+
+    function doors(): DoorRoom[] {
+        return doorRooms(home().rooms, currentRoom()?.path ?? null, existsSync, pictureOf);
+    }
+
+    async function enterByDoor(path: string): Promise<boolean> {
+        if (!home().rooms.some((r) => r.path === path) || !existsSync(path)) return false;
+        carriedAt = Date.now();
+        if (win && !win.isDestroyed()) {
+            if (currentRoom()?.path !== path) {
+                home().currentRoom = path;
+                host.saveConfig();
+                // away on another desktop (she followed you out): the room changes as you come back in, so its page
+                // starts once, there, and says she was carried in; not a reload now and a "welcome back" after it
+                if (present) reloadPage();
+                else switchOnReturn = true;
+            }
+            focus();
+            return true;
+        }
+        home().currentRoom = path;
+        host.saveConfig();
+        await open();
+        return !!win && !win.isDestroyed();
     }
 
     /** Ask her to walk out of the door; the window closes when she has (or after a while anyway) */
@@ -644,7 +706,11 @@ export function setupHome(host: HomeHost): HomeFeature {
         miniDismissed = false;
         closeMini();
         host.hidePet();
-        win.webContents.send("home:resume");
+        if (switchOnReturn) {
+            // carried in through the door of another room while you were away: that room starts now
+            switchOnReturn = false;
+            reloadPage();
+        } else win.webContents.send("home:resume", { carried: takeCarried() });
         syncVisit();
     }
 
@@ -989,12 +1055,24 @@ export function setupHome(host: HomeHost): HomeFeature {
         return [
             isOpen && present
                 ? { label: "出门（回到桌面）", click: () => leave() }
-                : { label: isOpen ? "回家（她的家）" : "回家…", click: () => void open() }
+                : { label: isOpen ? "回家（她的家）" : "回家…", click: () => void open() },
+            {
+                label: "拎起来时出现回家的门",
+                type: "checkbox",
+                checked: home().doors,
+                enabled: home().rooms.length > 0,
+                click: (item) => {
+                    home().doors = item.checked;
+                    host.saveConfig();
+                }
+            }
         ];
     }
 
     return {
         open,
+        doors,
+        enterByDoor,
         leave,
         isOpen: () => !!win && !win.isDestroyed(),
         isPresent: () => !!win && !win.isDestroyed() && present,

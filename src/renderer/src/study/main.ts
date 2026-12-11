@@ -1003,9 +1003,13 @@ async function boot(): Promise<void> {
         startActivity("lie", 60 + Math.random() * 60);
         if (say) window.setTimeout(() => react({ kind: "woken" }), 1400);
     };
-    /** You come in: asleep she sleeps on; awake in bed, in the shower, or wherever she is in the room, a line for it */
-    const arrive = (): void => {
+    /**
+     * You come in: asleep she sleeps on; awake in bed, in the shower, or wherever she is in the room, a line for it.
+     * `carried`: you carried her in through the room's door from the desktop, and she says that instead
+     */
+    const arrive = (carried = false): void => {
         if (doing === "sleep") return;
+        if (carried) return react({ kind: "carried", zone: scene.kind });
         react({ kind: "arrive", zone: spot === "bed" ? "bed" : spot === "shower" ? "shower" : (eveningZone(true) ?? scene.kind) });
     };
     api.chat.onEvent((e) => {
@@ -1930,7 +1934,7 @@ async function boot(): Promise<void> {
             updateContext(true);
         } else api.chat.setContext(null);
     });
-    api.home.onResume(() => {
+    api.home.onResume(({ carried }) => {
         present = true;
         staying = false;
         leaving = false;
@@ -1941,7 +1945,7 @@ async function boot(): Promise<void> {
         updateContext(true);
         api.home.studyActivity(doing);
         reportSky();
-        window.setTimeout(arrive, 900);
+        window.setTimeout(() => arrive(carried), 900);
     });
     api.home.onReloadModel(() => location.reload());
 
@@ -2164,7 +2168,7 @@ async function boot(): Promise<void> {
     tickClock();
     updateContext(true);
     window.setTimeout(() => loading.classList.add("done"), 300);
-    window.setTimeout(arrive, 1200);
+    window.setTimeout(() => arrive(state.carried), 1200);
 
     if (api.debug) {
         (window as unknown as { __study: unknown }).__study = {
