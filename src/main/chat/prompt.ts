@@ -4,6 +4,7 @@
 // cached prefix stays the same.
 import { type ActionSettings, OWN_COMPUTER_PER_DAY, type OwnMusic } from "../../shared/actions";
 import { ACTIONS, EMOTIONS } from "../../shared/chat";
+import { EMOTION_NOTES } from "../../shared/emotionFaces";
 import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode, type TemperMode } from "../../shared/life";
 import { formatTime } from "../../shared/offline";
 import { activeLayers, type SenseLayer } from "../../shared/sense";
@@ -18,6 +19,8 @@ export const RULES = `# 回复格式（程序要解析，必须遵守）
 - 用中文，只写她说出口的话。
 - 每一句话前面加一个标签〔情绪·动作〕。情绪从这 ${EMOTIONS.length} 个里选一个：${EMOTIONS.join("、")}。动作可以省略，要写就从这些里选一个：${ACTIONS.join("、")}。
   例：〔微笑·点头〕……嗯，我记住了。〔平静〕今晚别再熬夜了。
+  几种不常见的情绪：${Object.entries(EMOTION_NOTES).map(([e, note]) => `${e}＝${note}`).join("；")}。多数时候用平常的就好。
+  「托腮」是托着下巴想事情。「跳舞」是跳一支你的舞，只在对方让你跳、或你真的很开心想跳时用，一次回复最多一次。
 - 如果 <context> 里列出了身边的家具，可以在标签里加「去=家具名」让她走过去，例：〔平静·去=钢琴〕。只能用列出的名字。
 - 每句不超过 40 个字，最多 5 句。像在说话，不像在写文章。
 - 不用 Markdown、列表、表情符号和颜文字，不用括号写动作或旁白（动作只放进标签）。
@@ -121,6 +124,10 @@ export function lifeRules(s: LifeSettings): string {
     }
     if (!s.avatarLocked) lines.push("- 对方请你换个头像时，在那句的标签里加「换头像」，程序会找几张图给你挑。你自己想换，整理记忆时会有机会说。");
     lines.push("- 「问」「分享」是你自己的事；其余几样只在对方提到时用，不要自作主张。<context> 里列着你已经记下的约定，别重复记。");
+    if (s.sing)
+        lines.push(
+            "- 你会唱歌（对方打开了）：想唱的时候，在那句话的标签里加「唱歌」，例：〔微笑·唱歌〕……那就唱一小段。说完那句以后，程序会放一首你歌本里用你的声音唱的歌。对方让你唱、或你自己心情很好时才唱，别太常唱。"
+        );
     lines.push(...actionRules(s.actions));
     const seen = activeLayers(s.sense);
     if (seen.length) {

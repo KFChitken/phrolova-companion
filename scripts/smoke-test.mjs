@@ -14,7 +14,7 @@
 //   9b. a model with wide wings and a tall crown: the window grows around them at the same scale (nothing at its
 //       edges is cut off), keeps her feet on the ground, still fits when she turns, remembers the size for next time,
 //       and shrinks back when the wings are hidden
-//  9c. what she does on her own: her standing loop, a gesture from the menu, a click stops it, 抱臂 / 抬手指挥 in a
+//  9c. what she does on her own: her standing loop, a gesture from the menu, a click stops it, 抱臂 / 抬手指挥 / 跳舞 in a
 //       reply, a dance that would walk out of the window kept in place with its song and room for her arms, conducting
 //       on her own only when you are away and it isn't quiet, not the moment the Mac wakes, looking at the mouse only
 //       when it comes near
@@ -513,6 +513,13 @@ try {
         check(raised.wristZ < -1 && raised.wristY > raised.shoulderY - 6, `her right hand comes up in front of her (wrist y ${raised.wristY.toFixed(1)}, z ${raised.wristZ.toFixed(1)})`);
         await idle("i.interrupt()");
         await waitPlaying((p) => p.startsWith("stand:"));
+        await sleep(3500);
+
+        // 「跳舞」 in a reply: one of her dances (here there is one), stopped like any other
+        await idle("p.behavior.doAction(a)", "跳舞");
+        check((await waitPlaying((p) => p.includes("走来走去"))) === "act:big:跳舞/走来走去.vmd", "「跳舞」 in a reply plays one of her dances");
+        await idle("i.interrupt()");
+        check((await waitPlaying((p) => p.startsWith("stand:"))).startsWith("stand:"), "and stops when interrupted");
         await sleep(3500);
 
         // a dance that walks far to the side: kept in place, with its song, the window makes room

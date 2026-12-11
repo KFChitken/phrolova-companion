@@ -4,6 +4,7 @@
 // How far a mood may go and how long it waits before fading follow 「她的脾气」 on the rights page.
 import type { Emotion } from "../../shared/chat";
 import type { LifeCommand, MoodView, TemperMode } from "../../shared/life";
+import { toneOfFace } from "../../shared/emotionFaces";
 
 export interface Mood {
     word: string;
@@ -59,10 +60,7 @@ export function strengthNow(m: Mood, now: number, temper: TemperMode): number {
 }
 
 export function toneOf(face: Emotion | null): MoodView["tone"] {
-    if (face === "不悦") return "cold";
-    if (face === "哀伤") return "low";
-    if (face === "微笑" || face === "轻笑" || face === "害羞") return "warm";
-    return "calm";
+    return toneOfFace(face);
 }
 
 export function moodView(m: Mood | null, now: number, temper: TemperMode): MoodView | null {

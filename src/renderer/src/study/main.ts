@@ -65,6 +65,7 @@ import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPha
 import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
+import { followMood } from "../moodFace";
 import { attachParts } from "../modelParts";
 import { applySnowbreakStyle } from "../renderStyle";
 import { createStage, loadModel, toLocalUrl } from "../stage";
@@ -885,8 +886,11 @@ async function boot(): Promise<void> {
         accessories: $("chat-accessories"),
         hint: $("chat-hint"),
         actor: () => actor,
+        restingFace: () => moodFace.resting(),
         source: "home"
     });
+    // between sentences her face follows the mood she is in
+    const moodFace = followMood(api, (e) => behavior.setEmotion(e), () => chatUi.talking());
     let lastInput = performance.now();
     const noteInput = (): void => {
         lastInput = performance.now();
@@ -913,7 +917,7 @@ async function boot(): Promise<void> {
         // in focus time her 「专心一点」 lines; otherwise her own lines for what she is doing
         activity: () => (clock.mode === "focus" ? null : doing),
         face: (e) => behavior.setEmotion(e),
-        rest: () => behavior.setEmotion("平静"),
+        rest: () => behavior.setEmotion(moodFace.resting()),
         action: (a) => actor.doAction(a),
         tilt: () => behavior.poke(),
         turnAway: () => actor.doAction("别过脸")

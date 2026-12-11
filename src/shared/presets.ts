@@ -551,9 +551,9 @@ export function notePlayed(memory: PlayMemory, line: PresetLine): void {
     memory.recent = [...memory.recent.filter((a) => a !== line.audio), line.audio].slice(-RECENT);
 }
 
-/** Her face for a feeling (teasing is a smile, a little flirting is shy) */
+/** Her face for a feeling (teasing is a smug little smile, a little flirting is shy) */
 export function faceOf(c: Choice): Emotion {
-    if (c === "调侃") return "微笑";
+    if (c === "调侃") return "得意";
     if (c === "暧昧") return "害羞";
     if (c === SILENT) return "平静";
     return c;

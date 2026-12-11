@@ -1,6 +1,7 @@
 import type { CompanionApi } from "../../preload/index";
 import type { Emotion } from "../../shared/chat";
 import { armPoseFor, chestFor, partChoiceFor } from "../../shared/config";
+import { restingFace as restingFaceOf } from "../../shared/emotionFaces";
 import type { MoodView } from "../../shared/life";
 import type { Happening } from "../../shared/presets";
 import { fileKind } from "../../shared/sense";
@@ -20,6 +21,7 @@ import { setupEars } from "./voice/ears";
 import { attachMouth } from "./voice/mouth";
 import { reportSpeaking, VoicePlayer } from "./voice/player";
 import { attachPresets } from "./voice/presets";
+import { attachSinging } from "./voice/sing";
 import { TouchBody, zoneAt } from "./touch";
 import { attachWalk, type Walker } from "./walk";
 
@@ -52,13 +54,8 @@ const chatUi = setupChatUi({
 // ---------- her mood: her face while she rests, and how she takes a poke ----------
 
 let mood: MoodView | null = null;
-/** A mood she clearly shows (strength 2 or more), by how it feels; null = she is just herself */
-const moodTone = (): MoodView["tone"] | null => (mood && mood.strength >= 2 && mood.tone !== "calm" ? mood.tone : null);
-const RESTING: Record<MoodView["tone"], Emotion> = { cold: "不悦", low: "哀伤", warm: "微笑", calm: "平静" };
-function restingFace(): Emotion {
-    const tone = moodTone();
-    return tone ? RESTING[tone] : "平静";
-}
+/** Her face while resting: a mood she clearly shows (strength 2 or more) shows in it (shared/emotionFaces.ts) */
+const restingFace = (): Emotion => restingFaceOf(mood);
 function setMood(next: MoodView | null): void {
     const before = restingFace();
     mood = next;
@@ -135,6 +132,8 @@ const presetVoice = attachPresets({
 const react = (what: Happening): void => void presetVoice.react(what);
 // lines the app chose itself (you are back, bedtime when she can't speak live, a word to herself…)
 api.presets.onPlay(({ what, reaction }) => void presetVoice.play(what, reaction));
+// 〔唱歌〕: one of her songs, after she has said her piece (on the desktop only for now)
+attachSinging({ api, voice, say, busy: () => voice.speaking || chatUi.talking(), here: () => !atHome });
 
 // While she is at home, the home window speaks her replies and listens; the pet steps aside
 let atHome = false;

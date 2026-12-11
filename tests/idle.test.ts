@@ -30,6 +30,7 @@ import {
     travelPath,
     rootWander,
     normalizeIdle,
+    onCue,
     PACE,
     type PositionTrack
 } from "../src/shared/idle.ts";
@@ -134,6 +135,43 @@ test("actions in her replies find their motion; conducting has a built-in one", 
     assert.equal(clipForAction("点头", clips), null, "head actions are done in code");
     const withConduct = idleClipsFrom(["跳舞/指挥 第九.vmd", "小动作/指挥.vmd"]);
     assert.equal(clipForAction("抬手指挥", withConduct)?.kind, "gesture", "a short one first");
+});
+
+test("托腮 and 跳舞 in her replies: her chin motion, and one of her dances (never conducting)", () => {
+    const more = idleClipsFrom([...files, "小动作/托腮.vmd", "跳舞/指挥 第九.vmd"], (r) => `/idle/${r}`);
+    assert.equal(clipForAction("托腮", more)?.name, "托腮");
+    assert.equal(clipForAction("托腮", clips), null, "none in her folder: nothing");
+    const dances = new Set<string>();
+    for (const r of [0, 0.3, 0.6, 0.99]) {
+        const c = clipForAction("跳舞", [...more, CONDUCT], () => r);
+        assert.ok(c && c.kind === "big" && c.path, `a dance file (${c?.id})`);
+        dances.add(c.name);
+    }
+    assert.ok(dances.size > 1, "picked at random");
+    assert.ok(!dances.has("指挥 第九"), "a conducting file in 跳舞 is not a dance either");
+    assert.equal(clipForAction("跳舞", idleClipsFrom(["小动作/看手.vmd"])), null, "no dances: nothing");
+    assert.equal(clipForAction("跳舞", [CONDUCT]), null, "conducting is not a dance");
+});
+
+test("抱臂 and 托腮 say something: never a random gesture or 「做个小动作」, only on cue", () => {
+    const more = idleClipsFrom([...files, "小动作/托腮.vmd"], (r) => `/idle/${r}`);
+    const chin = more.find((c) => c.name === "托腮")!;
+    assert.ok(onCue(chin));
+    assert.ok(onCue(byName("抱臂ループ")));
+    assert.ok(!onCue(byName("看手")));
+    assert.ok(!onCue(byName("华尔兹")), "only gestures");
+    const p = new IdlePlanner(more, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.1, 0.7, 0.4, 0.9, 0.2, 0.55));
+    for (const c of more) p.setSeconds(c.id, 3);
+    const played = run(p, 0, 3600);
+    assert.ok(played.length > 10);
+    assert.ok(!played.some((x) => onCue(x.clip)), played.map((x) => x.clip.name).join(" "));
+    for (let i = 0; i < 12; i++) {
+        const c = p.request("gesture", 4_000_000 + i * 10_000);
+        assert.ok(c?.type === "play" && !onCue(c.clip), `asked for a gesture: ${c?.type === "play" ? c.clip.name : c?.type}`);
+    }
+    // in a reply she does it
+    const asked = p.request(chin, 5_000_000);
+    assert.ok(asked?.type === "play" && asked.clip === chin);
 });
 
 const env = (now: number, o: Partial<IdleEnv> = {}): IdleEnv => ({ now, hour: 15, userIdleSec: 300, quiet: false, busy: false, ...o });

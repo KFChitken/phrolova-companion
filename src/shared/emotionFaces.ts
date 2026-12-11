@@ -1,0 +1,265 @@
+// Her face for each emotion in her replies: which facial morphs, how strongly, and where her eyes go meanwhile.
+// Morph names are the standard MMD ones (her official model has them all); other models name them differently, so
+// each entry lists alternatives and a morph a model lacks is skipped. Many models (hers too) split the mouth corners
+// and brows into a left and a right morph: a name the model lacks whole is used as its 左 + 右 pair.
+// (The workshop's 表情 shortcuts are a separate list, in faces.ts.)
+// Blushes, tears, sweat and the marks over her head (照れ, 涙, 汗, #, ？, ……, 星目) are little pictures a morph moves
+// into place: they show only at full weight, so those are 1. On her own model the brows sit under her fringe, so a
+// face has to show in her eyes and mouth too.
+// .ts extensions: the Node test runner loads these files directly
+import type { Emotion } from "./chat.ts";
+import type { MoodView } from "./life.ts";
+
+export interface FaceMorph {
+    /** Alternative names: the first the model has is used (or its 左 / 右 pair) */
+    names: string[];
+    weight: number;
+}
+
+export interface Face {
+    morphs: FaceMorph[];
+    /** Where her eyes go meanwhile (radians, on top of following you): yaw + = her right, pitch + = down */
+    glance?: { yaw: number; pitch: number };
+}
+
+// names used more than once
+const SMILE_BROWS = ["にこり", "微笑", "smile"];
+const SMILE_EYES = ["笑い目", "笑眼", "eye_smile"];
+const LAUGH_EYES = ["笑い", "笑い目", "笑眼"];
+const CORNERS_UP = ["口角上げ", "嘴角上扬", "mouth_smile"];
+const CORNERS_DOWN = ["口角下げ", "嘴角下垂", "∧"];
+const BLUSH = ["照れ", "頬染め", "脸红", "blush"];
+const TROUBLED = ["困る", "为难", "悲しい", "伤心", "sad"];
+const ANGRY_BROWS = ["怒り", "生气", "angry"];
+const HALF_EYES = ["じと目", "ジト目", "半眼"];
+const SAD_EYES = ["悲しい目", "なごみ", "和み"];
+
+/**
+ * 微笑 is the smile from her walking up to you (shared/approach.ts HAPPY_FACE in that branch): happy brows, eyes a
+ * little narrowed, both mouth corners up and a faint blush. Keep the two the same.
+ */
+export const EMOTION_FACES: Record<Emotion, Face> = {
+    平静: { morphs: [] },
+    微笑: {
+        morphs: [
+            { names: SMILE_BROWS, weight: 0.65 },
+            { names: SMILE_EYES, weight: 0.35 },
+            { names: CORNERS_UP, weight: 0.3 },
+            { names: BLUSH, weight: 0.25 }
+        ]
+    },
+    轻笑: {
+        morphs: [
+            { names: SMILE_BROWS, weight: 0.85 },
+            { names: LAUGH_EYES, weight: 0.55 },
+            { names: CORNERS_UP, weight: 0.5 },
+            { names: ["あ２", "ワ"], weight: 0.12 },
+            { names: BLUSH, weight: 0.2 }
+        ]
+    },
+    // eyes narrowed, blushing, mouth corners up
+    羞笑: {
+        morphs: [
+            { names: SMILE_EYES, weight: 0.9 },
+            { names: BLUSH, weight: 1 },
+            { names: CORNERS_UP, weight: 0.55 },
+            { names: SMILE_BROWS, weight: 0.45 },
+            { names: TROUBLED, weight: 0.15 }
+        ],
+        glance: { yaw: 0, pitch: 0.06 }
+    },
+    害羞: {
+        morphs: [
+            { names: BLUSH, weight: 1 },
+            { names: SMILE_BROWS, weight: 0.3 },
+            { names: TROUBLED, weight: 0.25 },
+            { names: CORNERS_UP, weight: 0.12 }
+        ],
+        glance: { yaw: 0, pitch: 0.08 }
+    },
+    // redder than shy, and she looks away
+    脸红: {
+        morphs: [
+            { names: BLUSH, weight: 1 },
+            { names: ["照れ2", "FaceRed"], weight: 1 },
+            { names: TROUBLED, weight: 0.45 },
+            { names: ["ん", "∧"], weight: 0.3 }
+        ],
+        glance: { yaw: -0.32, pitch: 0.1 }
+    },
+    // looking forward to something: brows up, eyes open, a small smile, a sparkle in her eyes
+    期待: {
+        morphs: [
+            { names: ["上", "眉上", "brow_up"], weight: 0.45 },
+            { names: ["びっくり", "驚き"], weight: 0.25 },
+            { names: CORNERS_UP, weight: 0.45 },
+            { names: SMILE_BROWS, weight: 0.25 },
+            { names: ["星目", "キラキラ", "星星眼"], weight: 1 }
+        ]
+    },
+    // a little smug: one mouth corner up, eyes half closed
+    得意: {
+        morphs: [
+            { names: ["口角上げ左", "にやり", "口角上げ"], weight: 0.6 },
+            { names: HALF_EYES, weight: 0.3 },
+            { names: SMILE_BROWS, weight: 0.35 },
+            { names: ["上左"], weight: 0.25 }
+        ]
+    },
+    // eyes wide, brows up, the mouth a little open
+    惊讶: {
+        morphs: [
+            { names: ["びっくり", "驚き", "惊讶", "瞳小"], weight: 0.6 },
+            { names: ["上", "眉上", "brow_up"], weight: 0.55 },
+            { names: ["あ２", "お２", "ワ"], weight: 0.25 }
+        ]
+    },
+    疑惑: {
+        morphs: [
+            { names: ["？", "?", "疑问"], weight: 1 },
+            { names: ["上右"], weight: 0.45 },
+            { names: ["困る左"], weight: 0.3 },
+            { names: ["ん", "∧"], weight: 0.2 }
+        ],
+        glance: { yaw: 0.08, pitch: -0.04 }
+    },
+    // eyes up and aside, lips pressed
+    思考: {
+        morphs: [
+            { names: ["真面目", "认真", "serious", "平行"], weight: 0.35 },
+            { names: TROUBLED, weight: 0.15 },
+            { names: ["ん", "∧"], weight: 0.25 }
+        ],
+        glance: { yaw: 0.22, pitch: -0.14 }
+    },
+    // a drop of sweat, a forced little smile
+    尴尬: {
+        morphs: [
+            { names: ["汗", "冷汗", "sweat"], weight: 1 },
+            { names: TROUBLED, weight: 0.55 },
+            { names: CORNERS_UP, weight: 0.2 }
+        ],
+        glance: { yaw: -0.18, pitch: 0.04 }
+    },
+    // 「……」 over her head, flat eyes
+    无语: {
+        morphs: [
+            { names: ["……", "…", "无语"], weight: 1 },
+            { names: HALF_EYES, weight: 0.75 },
+            { names: ["平行", "真面目"], weight: 0.4 },
+            { names: ["ん", "∧"], weight: 0.25 }
+        ],
+        // her brows hide under her fringe: the eyes rolling aside say it
+        glance: { yaw: 0.2, pitch: -0.05 }
+    },
+    皱眉: {
+        morphs: [
+            { names: ANGRY_BROWS, weight: 0.6 },
+            { names: ["キリッ", "真面目"], weight: 0.5 },
+            { names: HALF_EYES, weight: 0.35 },
+            { names: ["下", "眉下"], weight: 0.3 },
+            { names: TROUBLED, weight: 0.2 },
+            { names: ["∧", "ん"], weight: 0.35 }
+        ]
+    },
+    不悦: {
+        morphs: [
+            { names: HALF_EYES, weight: 0.6 },
+            { names: ANGRY_BROWS, weight: 0.35 },
+            { names: CORNERS_DOWN, weight: 0.5 }
+        ],
+        glance: { yaw: 0.12, pitch: 0 }
+    },
+    // really cross: the anger mark too
+    生气: {
+        morphs: [
+            { names: ANGRY_BROWS, weight: 0.85 },
+            { names: ["キリッ"], weight: 0.4 },
+            { names: ["瞳小"], weight: 0.25 },
+            { names: CORNERS_DOWN, weight: 0.45 },
+            { names: ["#", "怒", "anger"], weight: 1 }
+        ]
+    },
+    哀伤: {
+        morphs: [
+            { names: TROUBLED, weight: 0.7 },
+            { names: CORNERS_DOWN, weight: 0.4 },
+            { names: SAD_EYES, weight: 0.7 }
+        ],
+        glance: { yaw: 0, pitch: 0.12 }
+    },
+    落泪: {
+        morphs: [
+            { names: ["涙", "泪", "眼泪", "tears"], weight: 1 },
+            { names: TROUBLED, weight: 0.75 },
+            { names: SAD_EYES, weight: 0.45 },
+            { names: CORNERS_DOWN, weight: 0.4 }
+        ],
+        glance: { yaw: 0, pitch: 0.1 }
+    }
+};
+
+/** One line for each emotion (the prompt and the settings explain them with it) */
+export const EMOTION_NOTES: Partial<Record<Emotion, string>> = {
+    羞笑: "眯着眼、脸红地笑",
+    脸红: "脸很红，眼睛看向别处",
+    期待: "盼着什么，眼里有光",
+    得意: "小得意，一边嘴角翘起",
+    疑惑: "头上一个问号",
+    尴尬: "冒汗、勉强笑一下",
+    无语: "头上「……」，半眯着眼",
+    皱眉: "皱着眉",
+    生气: "真被惹恼了，带怒气符号",
+    落泪: "掉眼泪，真的难过或感动时才用"
+};
+
+/**
+ * The morphs a model has for one entry: the first name it has, whole or as a 左 + 右 pair (口角上げ → 口角上げ左 +
+ * 口角上げ右). Empty when it has none.
+ */
+export function resolveMorph(names: readonly string[], has: (name: string) => boolean): string[] {
+    for (const n of names) {
+        if (has(n)) return [n];
+        if (has(n + "左") && has(n + "右")) return [n + "左", n + "右"];
+        if (has("左" + n) && has("右" + n)) return ["左" + n, "右" + n];
+    }
+    return [];
+}
+
+/** A face as morph name → weight on a model (the first entry for a morph wins) */
+export function faceWeights(face: Face, has: (name: string) => boolean, skip: (name: string) => boolean = () => false): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const m of face.morphs) for (const name of resolveMorph(m.names, has)) if (!skip(name) && !out.has(name)) out.set(name, m.weight);
+    return out;
+}
+
+/** cold = put out / angry, low = down, warm = pleased (MoodView["tone"]) */
+const COLD: Emotion[] = ["不悦", "生气", "皱眉", "无语"];
+const LOW: Emotion[] = ["哀伤", "落泪"];
+const WARM: Emotion[] = ["微笑", "轻笑", "羞笑", "害羞", "脸红", "期待", "得意"];
+
+/** How a mood feels from the face she set it with */
+export function toneOfFace(face: Emotion | null): MoodView["tone"] {
+    if (face && COLD.includes(face)) return "cold";
+    if (face && LOW.includes(face)) return "low";
+    if (face && WARM.includes(face)) return "warm";
+    return "calm";
+}
+
+/** Faces she can keep while resting in a mood (a tear or a laugh is not held for minutes) */
+const RESTING_FACES: Record<MoodView["tone"], { faces: Emotion[]; otherwise: Emotion }> = {
+    cold: { faces: ["不悦", "皱眉", "无语", "生气"], otherwise: "不悦" },
+    low: { faces: ["哀伤"], otherwise: "哀伤" },
+    warm: { faces: ["微笑", "羞笑", "得意", "期待"], otherwise: "微笑" },
+    calm: { faces: [], otherwise: "平静" }
+};
+
+/**
+ * Her face while she rests (not talking): the mood she clearly shows (strength 2 or more), with the face she set it
+ * with when that one can be held, else the plain face of its kind; 平静 without a mood
+ */
+export function restingFace(mood: Pick<MoodView, "strength" | "tone" | "face"> | null): Emotion {
+    if (!mood || mood.strength < 2 || mood.tone === "calm") return "平静";
+    const r = RESTING_FACES[mood.tone];
+    return mood.face && r.faces.includes(mood.face) ? mood.face : r.otherwise;
+}
