@@ -8,7 +8,7 @@ import { attachBehavior, type Behavior } from "./behavior";
 import { setupChatUi } from "./chatUi";
 import { attachParts } from "./modelParts";
 import { shrinkPicture } from "./picture";
-import { attachFit, startFrame } from "./fit";
+import { attachFit, measureModel, startFrame } from "./fit";
 import { attachIdle, type IdleDirector } from "./idle";
 import { attachMotion, type Motion } from "./motion";
 import { applySnowbreakStyle } from "./renderStyle";
@@ -589,7 +589,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway , measure: () => measureModel(stage) };
 }
 
 void boot();
