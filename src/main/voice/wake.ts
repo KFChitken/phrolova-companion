@@ -39,6 +39,8 @@ export class WakeEars {
     private readonly speaking = new Set<number>();
     private readonly watched = new Set<number>();
     private sent: string | null = null;
+    /** For good (the app is quitting): its window never opens again */
+    private disposed = false;
     private readonly handlers: [string, (e: IpcMainEvent, ...args: never[]) => void][];
 
     constructor(private readonly deps: WakeEarsDeps) {
@@ -82,6 +84,7 @@ export class WakeEars {
 
     /** Settings, the voice service, the voiceprint or the microphone changed: open or close the window */
     sync(): void {
+        if (this.disposed) return;
         const want = this.deps.settings().ears && !this.blocker();
         if (want && !this.win) this.open();
         else if (!want && this.win) this.close();
@@ -96,6 +99,9 @@ export class WakeEars {
     }
 
     private open(): void {
+        // Quitting closes every window and waits until none is left: one opened now would keep the app from ever
+        // quitting (its window closed by the quit used to reopen itself right here, from "closed" → report → sync)
+        if (this.disposed) return;
         const win = new BrowserWindow({
             show: false,
             width: 200,
@@ -214,7 +220,10 @@ export class WakeEars {
         this.deps.changed();
     }
 
+    /** For good: closes the window, and nothing opens it again (called as soon as the app starts quitting) */
     dispose(): void {
+        if (this.disposed) return;
+        this.disposed = true;
         this.close();
         for (const [ch, h] of this.handlers) ipcMain.removeListener(ch, h as (e: IpcMainEvent, ...args: unknown[]) => void);
     }
