@@ -59,6 +59,8 @@ export interface Motion {
     metrics(): { footRatio: number; worldPerPx: number };
     /** The camera framing changed (stage.view, see stage.ts framePet): follow the window from the new one */
     reframe(): void;
+    /** Where she and the camera are carried to this frame (scene units; the window's movement, smoothed) */
+    follow(): Vector3;
 }
 
 export function attachMotion(stage: Stage, initialDegrees: number): Motion {
@@ -290,6 +292,7 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
             const topY = view.centerY + view.height / 2;
             return { footRatio: topY / view.height, worldPerPx };
         },
-        reframe: rescale
+        reframe: rescale,
+        follow: () => felt.clone()
     };
 }
