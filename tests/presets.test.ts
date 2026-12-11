@@ -19,6 +19,12 @@ import {
     RECENT,
     rowFor,
     SENSITIVE_WINDOW_MS,
+    backZone,
+    BUSY_ACTIVITIES,
+    dayZone,
+    isHerGame,
+    PRESET_GROUPS,
+    shippedLines,
     showZone,
     stageAllows,
     tallyText,
@@ -26,8 +32,11 @@ import {
 } from "../src/shared/presets.ts";
 import { type BodyNow, rayShell, rayToSegment, type ShellNow, touchZone, type V3 } from "../src/shared/touchZone.ts";
 
-const catalog = JSON.parse(readFileSync(new URL("../src/main/presets/lines-step1.json", import.meta.url), "utf8")) as { lines: PresetLine[] };
-const LINES = catalog.lines;
+const readBatch = (name: string): PresetLine[] => (JSON.parse(readFileSync(new URL(`../src/main/presets/${name}`, import.meta.url), "utf8")) as { lines: PresetLine[] }).lines;
+const STEP1 = readBatch("lines-step1.json");
+const STEP2 = readBatch("lines-step2.json");
+/** Every line, as the app ships them */
+const LINES = shippedLines([STEP1, STEP2]);
 
 /** A seeded random number generator, so a test sees the same draws every run */
 function seeded(seed: number): () => number {
@@ -43,7 +52,8 @@ const fresh = (): PlayMemory => ({ plays: {}, recent: [] });
 const poke = (zone: string): Need => ({ cat: "poke", zone, touch: true });
 
 test("the catalog: every line is complete, its mouth codes match its text, and no R18 slipped in", () => {
-    assert.ok(LINES.length >= 400);
+    assert.ok(STEP1.length >= 400 && STEP2.length >= 360);
+    assert.equal(LINES.length, STEP1.length + STEP2.length);
     const ids = new Set<string>();
     for (const l of LINES) {
         assert.ok(!ids.has(l.id), `duplicate id ${l.id}`);
@@ -59,6 +69,18 @@ test("the catalog: every line is complete, its mouth codes match its text, and n
     for (const cat of ["poke", "sensitive", "sensitive_again", "sensitive_third", "poke_repeat", "hold", "drag", "hide", "show", "outfit"]) {
         assert.ok(LINES.some((l) => l.cat === cat), cat);
     }
+    // the second batch: every category has a row of its own (or a row it shares by design), and the settings list it
+    const grouped = new Set(PRESET_GROUPS.flatMap((g) => g.cats));
+    for (const l of LINES) {
+        assert.ok(grouped.has(l.cat), `${l.cat} is in no group of the settings page`);
+        if (l.activity) assert.ok(l.activity in BUSY_ACTIVITIES && l.mood === "忙" && l.cat === "poke", l.id);
+        if (l.dark) assert.equal(l.cat, "sight", l.id);
+    }
+    for (const key of ["back", "sit", "bedtime.soon", "bedtime.now", "bedtime.late", "snooze", "tonight_off", "mumble", "music", "game", "bed_poke", "woken", "arrive.shower", "sight"]) {
+        assert.ok(FEEL_TABLE[key], key);
+    }
+    // no sensitive or flirting lines in the second batch
+    assert.ok(!STEP2.some((l) => l.feel === "暧昧" || l.zone === "sensitive"));
 });
 
 test("stages: stranger lines only while strangers, later ones from their stage on, teasing from the start when allowed", () => {
@@ -259,7 +281,10 @@ test("the day's tally in words, the most first", () => {
 
 test("settings: defaults and cleaning", () => {
     assert.deepEqual(normalizePresets(undefined), DEFAULT_PRESETS);
-    assert.deepEqual(normalizePresets({ enabled: false, generate: "idle", followUps: false }), { enabled: false, generate: "idle", followUps: false, followUpsPerDay: 3 });
+    assert.deepEqual(normalizePresets({ enabled: false, generate: "idle", followUps: false }), { enabled: false, generate: "idle", followUps: false, followUpsPerDay: 3, mumble: "some" });
+    assert.equal(normalizePresets({ mumble: "often" }).mumble, "often");
+    assert.equal(normalizePresets({ mumble: "off" }).mumble, "off");
+    assert.equal(normalizePresets({ mumble: "always" }).mumble, "some");
     assert.equal(normalizePresets({ generate: "always" }).generate, "ask");
     // words of her own a day: 1 to 20, whole numbers
     assert.equal(normalizePresets({ followUpsPerDay: 7 }).followUpsPerDay, 7);
@@ -267,6 +292,132 @@ test("settings: defaults and cleaning", () => {
     assert.equal(normalizePresets({ followUpsPerDay: 99 }).followUpsPerDay, 20);
     assert.equal(normalizePresets({ followUpsPerDay: 2.6 }).followUpsPerDay, 3);
     assert.equal(normalizePresets({ followUpsPerDay: "5" }).followUpsPerDay, 3);
+});
+
+const lines = (pool: readonly { line: PresetLine }[]): PresetLine[] => pool.map((c) => c.line);
+
+test("times of day, and how long you were away", () => {
+    assert.deepEqual([4, 5, 10, 11, 16, 17, 21, 22, 0, 1, 2].map(dayZone), ["late", "morning", "morning", "day", "day", "evening", "evening", "night", "night", "night", "late"]);
+    assert.equal(backZone(25 * 60_000), "short");
+    assert.equal(backZone(2 * 3600_000), "hours");
+    assert.equal(backZone(23 * 3600_000), "hours");
+    assert.equal(backZone(26 * 3600_000), "long");
+    assert.deepEqual(needFor({ kind: "greet" }, 8), { cat: "greet", zone: "morning", touch: false });
+    // her mumbling in the small hours is the night's
+    assert.equal(needFor({ kind: "mumble" }, 3).zone, "night");
+    assert.equal(needFor({ kind: "bedtime", step: "last" }).zone, "late");
+    assert.equal(needFor({ kind: "back", awayMs: 5 * 3600_000 }).zone, "hours");
+    assert.deepEqual(needFor({ kind: "sight", name: "灯塔", dark: true }), { cat: "sight", zone: "灯塔", dark: true, touch: false });
+    assert.equal(needFor({ kind: "arrive" }).zone, "any");
+    assert.equal(needFor({ kind: "leave", zone: "deck" }).zone, "deck");
+});
+
+test("lines by zone: a morning greeting only in the morning, a room's lines only in that room", () => {
+    const greet = (hour: number) => lines(candidates(LINES, needFor({ kind: "greet" }, hour), ctx(), "any"));
+    const morning = greet(8);
+    assert.ok(morning.length >= 10);
+    assert.ok(morning.every((l) => l.zone === "morning" || l.zone === "any"), "morning");
+    assert.ok(greet(23).every((l) => l.zone === "night" || l.zone === "any"), "night");
+    // the zone's own lines weigh more than ones for any time
+    const weighted = candidates(LINES, needFor({ kind: "greet" }, 8), ctx(), "any");
+    assert.ok(weighted.filter((c) => c.line.zone === "morning").every((c) => c.weight > weighted.find((x) => x.line.zone === "any")!.weight));
+
+    const room = (zone: "study" | "bedroom" | "deck" | "washroom" | "bed" | "shower") => lines(candidates(LINES, needFor({ kind: "arrive", zone }), ctx({ place: "study" }), "any"));
+    assert.ok(room("bedroom").length >= 5 && room("bedroom").every((l) => l.zone === "bedroom"));
+    assert.ok(room("shower").every((l) => l.zone === "shower"));
+    // the first batch's study lines (「灯给你留着呢」) are the study's own now, not the bedroom's
+    assert.ok(room("study").some((l) => l.text === "灯给你留着呢。"));
+    assert.ok(!room("deck").some((l) => l.text === "灯给你留着呢。"));
+    const leaveWash = lines(candidates(LINES, needFor({ kind: "leave", zone: "washroom" }), ctx({ place: "study" }), "any"));
+    assert.ok(leaveWash.length >= 2 && leaveWash.every((l) => l.zone === "washroom"));
+    // her home (no room): its own lines
+    const home = lines(candidates(LINES, needFor({ kind: "arrive" }), ctx({ place: "home" }), "any"));
+    assert.ok(home.length >= 7 && home.every((l) => l.place === "home" && l.zone === "any"));
+    // back after a while: by how long
+    for (const [ms, zone] of [[30 * 60_000, "short"], [5 * 3600_000, "hours"], [3 * 86_400_000, "long"]] as const) {
+        assert.ok(lines(candidates(LINES, needFor({ kind: "back", awayMs: ms }), ctx(), "any")).every((l) => l.zone === zone), zone);
+    }
+});
+
+test("bedtime by its step, with the doc's shares; put off or let be: 不悦 / 平静 / 哀伤", () => {
+    assert.equal(rowFor(needFor({ kind: "bedtime", step: "soon" }), ctx()).key, "bedtime.soon");
+    assert.equal(rowFor(needFor({ kind: "bedtime", step: "last" }), ctx()).key, "bedtime.late");
+    const late = lines(candidates(LINES, needFor({ kind: "bedtime", step: "late" }), ctx(), "any"));
+    assert.ok(late.length >= 10 && late.every((l) => l.zone === "late"));
+    const rand = seeded(7);
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+        const r = pick(LINES, needFor({ kind: "snooze" }), ctx(), fresh(), rand);
+        assert.ok(r && "line" in r);
+        seen.add(r.line.feel);
+    }
+    assert.deepEqual([...seen].sort(), ["不悦", "哀伤", "平静"].sort());
+});
+
+test("angry or down, a greeting is one of the mood's own; without such lines, the ordinary row leans", () => {
+    const angry = ctx({ mood: { tone: "cold", strength: 2 } });
+    const row = rowFor(needFor({ kind: "greet" }, 9), angry, FEEL_TABLE, false, LINES);
+    assert.equal(row.key, "mood.生气");
+    const rand = seeded(3);
+    for (let i = 0; i < 50; i++) {
+        const r = pick(LINES, needFor({ kind: "greet" }, 9), angry, fresh(), rand);
+        assert.ok(r);
+        if ("line" in r) assert.equal(r.line.mood, "生气");
+    }
+    // you are back and she is angry: no line of that mood for it, so the back row, never teasing
+    assert.equal(rowFor(needFor({ kind: "back", awayMs: 3600_000 }), angry, FEEL_TABLE, false, LINES).key, "back");
+    for (let i = 0; i < 50; i++) {
+        const r = pick(LINES, needFor({ kind: "back", awayMs: 3600_000 }), angry, fresh(), rand);
+        if (r && "line" in r) assert.notEqual(r.line.feel, "调侃");
+    }
+});
+
+test("busy in her room: her lines for what she is doing; in focus time the general ones", () => {
+    const busy = ctx({ place: "study", busy: true });
+    const reading: Need = { ...poke("face"), activity: "read" };
+    const row = rowFor(reading, busy);
+    assert.equal(row.key, "mood.忙");
+    const own = lines(candidates(LINES, reading, busy, row.lines));
+    assert.ok(own.length >= 4 && own.every((l) => l.activity === "read"), own.map((l) => l.text).join(" / "));
+    // brushing her teeth has lines; dozing does not: then the general busy lines (study's and her own)
+    const general = lines(candidates(LINES, { ...poke("any"), activity: "chin" }, busy, "忙"));
+    assert.ok(general.length >= 6 && general.every((l) => !l.activity && l.mood === "忙"));
+    // focus time (no activity sent): 「专心一点」 and the like, never a line about her book
+    const focus = lines(candidates(LINES, poke("any"), busy, "忙"));
+    assert.ok(focus.some((l) => l.text === "……专心一点。") && focus.every((l) => !l.activity));
+    // not busy: the ordinary touch lines, none of the busy ones
+    const calm = lines(candidates(LINES, { ...poke("head"), activity: "read" }, ctx({ place: "study" }), "any"));
+    assert.ok(calm.length > 20 && calm.every((l) => l.mood === "any"));
+});
+
+test("pointing out the town: day lines by day; after dark the night's own where there are some", () => {
+    const sight = (name: string, dark: boolean) => lines(candidates(LINES, needFor({ kind: "sight", name, dark }), ctx({ place: "study" }), "any"));
+    assert.ok(sight("灯塔", false).length >= 2 && sight("灯塔", false).every((l) => !l.dark && l.zone === "灯塔"));
+    assert.ok(sight("灯塔", true).length >= 2 && sight("灯塔", true).every((l) => l.dark));
+    // the church has no night lines: its day ones, after dark too
+    assert.ok(sight("教堂", true).length >= 2 && sight("教堂", true).every((l) => !l.dark));
+    // only on the terrace
+    assert.equal(lines(candidates(LINES, needFor({ kind: "sight", name: "灯塔", dark: false }), ctx(), "any")).length, 0);
+});
+
+test("lines the app starts are for the desktop; in bed, woken and in the shower, the room's", () => {
+    for (const kind of ["sit", "snooze", "tonight_off", "game", "mumble"] as const) {
+        assert.ok(lines(candidates(LINES, needFor({ kind }, 15), ctx(), "any")).length >= 8, kind);
+    }
+    for (const kind of ["bed_poke", "woken"] as const) {
+        assert.ok(lines(candidates(LINES, needFor({ kind }), ctx({ place: "study" }), "any")).length >= 6, kind);
+    }
+    // late at night her mumbling leans sad
+    assert.ok(rowFor(needFor({ kind: "mumble" }, 23), ctx()).weights["哀伤"]! > FEEL_TABLE["mumble"]!["哀伤"]!);
+    assert.equal(rowFor(needFor({ kind: "arrive", zone: "shower" }), ctx({ place: "study" })).key, "arrive.shower");
+});
+
+test("her own game, by name or bundle", () => {
+    assert.ok(isHerGame({ name: "Wuthering Waves", bundleId: null }));
+    assert.ok(isHerGame({ name: "鸣潮", bundleId: null }));
+    assert.ok(isHerGame({ name: "Client", bundleId: "com.kurogame.wutheringwaves.global" }));
+    assert.ok(!isHerGame({ name: "Safari", bundleId: "com.apple.Safari" }));
+    assert.ok(!isHerGame({}));
 });
 
 test("lip timing from a recording: characters spread over the parts with sound, punctuation silent", () => {

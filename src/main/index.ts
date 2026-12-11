@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+import { broadcast } from "./broadcast";
 import { type ChatFeature, setupChat } from "./chat";
 import { type HomeFeature, setupHome } from "./home";
 import { mediaType, parseRange } from "./range";
@@ -42,7 +43,7 @@ import { normalizeHome } from "../shared/home";
 import { normalizeIdle } from "../shared/idle";
 import { normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
-import { normalizePresets } from "../shared/presets";
+import { type Happening, normalizePresets } from "../shared/presets";
 import { type EnrolReply, type EnrolStep, normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
@@ -246,7 +247,7 @@ function sendVoiceStatus(): void {
     ears?.sync();
     // the pet, her home and the chat settings window all show it
     const status = voiceStatus();
-    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("voice:status", status);
+    broadcast("voice:status", status);
     phone?.voiceChanged();
 }
 
@@ -2021,7 +2022,9 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage,
         touches: () => presets?.contextLines() ?? [],
-        touchSummary: (upTo) => presets?.summarySince(upTo) ?? ""
+        touchSummary: (upTo) => presets?.summarySince(upTo) ?? "",
+        presetSay: (what) => presets?.say(what) ?? null,
+        presetBack: (awayMs) => presets?.back(awayMs) ?? null
     });
     presets = setupPresets({
         getConfig: () => config,
@@ -2039,6 +2042,9 @@ app.whenReady().then(() => {
         focusing: () => !!chat?.life.focusing(),
         talking: () => !!chat?.talking(),
         speakFirst: (cue) => chat?.speakFirst(cue) ?? null,
+        // on the desktop: not hidden (at home the pet is hidden too)
+        petWindow: () => (pet && !pet.isDestroyed() && !hidden ? pet : null),
+        lastChat: () => chat?.lastChat()?.getTime() ?? null,
         logEvent: (text) => chat?.logEvent(text),
         dayOf: (t) => chat?.dayOf(t) ?? new Date(t).toISOString().slice(0, 10)
     });
@@ -2204,7 +2210,11 @@ function exposeForTests(): void {
             reactions: () => presets?.test.reactions() ?? [],
             status: () => presets?.test.status() ?? null,
             /** Make the recordings of the lines in these categories (all when none are named) */
-            make: (cats?: string[]) => presets?.test.make(cats ? (l) => cats.includes(l.cat) : undefined)
+            make: (cats?: string[]) => presets?.test.make(cats ? (l) => cats.includes(l.cat) : undefined),
+            /** Something the app noticed: she says a line on the desktop (the text, or null) */
+            say: (what: Happening) => presets?.say(what) ?? null,
+            back: (awayMs: number) => presets?.back(awayMs) ?? null,
+            mumble: () => presets?.test.mumbleNow() ?? null
         },
         voiceStatus: () => voiceStatus(),
         /** As if the listening shortcut was pressed */

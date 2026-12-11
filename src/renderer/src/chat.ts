@@ -22,7 +22,7 @@ import {
 } from "../../shared/chat";
 import { fileKind } from "../../shared/sense";
 import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
-import type { PresetGenerate, PresetStatus } from "../../shared/presets";
+import type { MumbleOften, PresetGenerate, PresetStatus } from "../../shared/presets";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
 import { setupEyes } from "./eyes";
@@ -683,6 +683,7 @@ function setupPresetSettings(): void {
     const follow = $<HTMLInputElement>("presets-follow");
     const perDay = $<HTMLInputElement>("presets-per-day");
     const generate = $<HTMLSelectElement>("presets-generate");
+    const mumble = $<HTMLSelectElement>("presets-mumble");
     const start = $<HTMLButtonElement>("presets-start");
     let last: PresetStatus | null = null;
     const mb = (bytes: number): string => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(0, bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`);
@@ -694,6 +695,8 @@ function setupPresetSettings(): void {
         // (not while you are typing in it)
         if (document.activeElement !== perDay) perDay.value = String(s.settings.followUpsPerDay);
         perDay.disabled = !s.settings.enabled || !s.settings.followUps;
+        mumble.value = s.settings.mumble;
+        mumble.disabled = !s.settings.enabled;
         generate.value = s.settings.generate;
         const missing = s.clips - s.ready - s.failed;
         $("presets-count").textContent =
@@ -728,6 +731,7 @@ function setupPresetSettings(): void {
         else if (last) perDay.value = String(last.settings.followUpsPerDay);
     });
     generate.addEventListener("change", () => void presets.set({ generate: generate.value as PresetGenerate }).then(render));
+    mumble.addEventListener("change", () => void presets.set({ mumble: mumble.value as MumbleOften }).then(render));
     start.addEventListener("click", () => {
         const running = last?.making.state === "running" || (last?.making.state === "waiting" && last.making.why === "马上开始");
         void presets.make(running ? "pause" : "start").then(render);

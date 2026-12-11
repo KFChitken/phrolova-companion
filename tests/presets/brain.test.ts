@@ -218,6 +218,49 @@ describe("her pre-made lines: reacting", () => {
     });
 });
 
+describe("the second batch: by the clock, the room, what she is doing", () => {
+    it("greets you for the time of day on her clock", () => {
+        const w = world();
+        for (const [hour, zones] of [[8, ["morning", "any"]], [14, ["day", "any"]], [23, ["night", "any"]], [3, ["late", "any"]]] as const) {
+            for (let i = 0; i < 12; i++) {
+                w.clock.t = new Date(2026, 11, 11 + i, hour, 10).getTime();
+                const r = w.brain.react({ place: "pet", what: { kind: "greet" } });
+                if (r.kind !== "line") continue;
+                const line = PRESET_LINES.find((l) => l.id === r.id)!;
+                expect(zones, `${hour}:00 ${line.text}`).toContain(line.zone);
+            }
+        }
+    });
+
+    it("busy in her room: her own lines for what she is doing; a poke in bed counts in the day's tally", () => {
+        const w = world();
+        let spoke = 0;
+        for (let i = 0; i < 40; i++) {
+            w.clock.t += 60_000;
+            const r = w.brain.react({ place: "study", what: { kind: "poke", zone: "face" }, busy: true, activity: "brush" });
+            if (r.kind !== "line") continue;
+            spoke++;
+            expect(PRESET_LINES.find((l) => l.id === r.id)?.activity).toBe("brush");
+        }
+        expect(spoke).toBeGreaterThan(10);
+        w.clock.t += 60_000;
+        const bed = w.brain.react({ place: "study", what: { kind: "bed_poke" } });
+        expect(bed.kind).toBe("line");
+        expect(w.brain.today()["bed_poke"]).toBe(1);
+        expect(w.brain.contextLines().join("")).toContain("在你躺着时戳你");
+    });
+
+    it("coming into a room, or the shower, says that room's line", () => {
+        const w = world();
+        for (const zone of ["bedroom", "deck", "washroom", "shower", "bed"] as const) {
+            w.clock.t += 60_000;
+            const r = w.brain.react({ place: "study", what: { kind: "arrive", zone } });
+            expect(r.kind).toBe("line");
+            if (r.kind === "line") expect(PRESET_LINES.find((l) => l.id === r.id)?.zone).toBe(zone);
+        }
+    });
+});
+
 describe("her own say in how close you are", () => {
     it("reorganising memory: she names the stage (or leaves it), and sees the touches since last time", async () => {
         const dir = mkdtempSync(join(tmpdir(), "phrolova-stage-"));

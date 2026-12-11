@@ -23,6 +23,7 @@ import {
     studiedText,
     studyRecord
 } from "../../shared/life";
+import type { Happening } from "../../shared/presets";
 import type { ProactiveCue } from "../chat/prompt";
 import { BedtimePlanner, MAX_SNOOZES, type NightState, type NightSummary, nightPlan } from "./bedtime";
 import { BreakPlanner, type Focus, type FocusAction, focusedMs } from "./breaks";
@@ -33,6 +34,11 @@ import { ReminderBook } from "./reminders";
 export interface LifeOutputs {
     /** She speaks first: the turn's id, or null when she can't (mid-reply, no key, over budget, hidden) */
     speak: (cue: ProactiveCue, opts: { count: boolean }) => number | null;
+    /**
+     * One of her pre-made lines (free, and there without a key): what she said, or null when she couldn't (hidden, at
+     * home, mid-reply, the lines are off)
+     */
+    preset?: (what: Happening) => string | null;
     /** Something to tell you outside the bubble (the desktop shows notify / screen_off ones; the phone gets all) */
     notice: (n: LifeNotice) => void;
     /** How dark the screen should be, 0 = not dimmed */
@@ -220,8 +226,9 @@ export class LifeEngine {
                 screenOff: false
             });
         } else if (br.sit !== null) {
-            // her own nudge: if she can't say it now (busy, hidden), nothing else happens
-            this.deps.out.speak({ reason: "break", kind: "sit", minutes: br.sit }, { count: true });
+            // her own nudge: if she can't say it live, one of her pre-made lines; hidden, nothing else happens
+            const turn = this.deps.out.speak({ reason: "break", kind: "sit", minutes: br.sit }, { count: true });
+            if (turn === null && !i.busy) this.deps.out.preset?.({ kind: "sit" });
         }
         if (focusBefore !== this.breaks.state.focus) this.deps.out.changed();
         this.save();
@@ -269,11 +276,20 @@ export class LifeEngine {
         this.deps.out.changed();
     }
 
-    /** She speaks for one of her rights; if she can't, the notice goes out with the program's own words */
+    /**
+     * She speaks for one of her rights; if she can't, bedtime gets one of her pre-made lines (its notice then carries
+     * her words), and otherwise the notice goes out with the program's own words
+     */
     private say(cue: ProactiveCue, count: boolean, p: PendingTurn): boolean {
         const turn = this.deps.out.speak(cue, { count });
         if (turn !== null) {
             this.pending.set(turn, p);
+            return true;
+        }
+        const said = cue.reason === "bedtime" ? (this.deps.out.preset?.({ kind: "bedtime", step: cue.step }) ?? null) : null;
+        if (said) {
+            if (p.level !== "say") this.deps.out.notice({ kind: p.kind, text: said, level: p.level, action: p.kind === "bedtime" ? "snooze" : undefined });
+            if (p.screenOff) this.deps.out.screenOff();
             return true;
         }
         this.fallback(p);
@@ -435,6 +451,8 @@ export class LifeEngine {
             this.setDim(0);
             this.save();
             this.deps.out.changed();
+            // 「再给我 15 分钟」: she lets you, not quite happily
+            this.deps.out.preset?.({ kind: "snooze" });
         }
         return ok;
     }
@@ -442,10 +460,12 @@ export class LifeEngine {
     setSkipTonight(skip: boolean, now: Date): void {
         const s = this.settings.bedtime;
         if (!s.enabled) return;
+        const was = this.bedtime.skipped(now, s);
         this.bedtime.setSkip(now, s, skip);
         if (skip) this.setDim(0);
         this.save();
         this.deps.out.changed();
+        if (skip && !was) this.deps.out.preset?.({ kind: "tonight_off" });
     }
 
     /** For this many minutes (to the second), or counting up (`open`) */
