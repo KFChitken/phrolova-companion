@@ -19,6 +19,14 @@
 //   POST /api/call/start {codecs, background, size, distance}   a video call: the Mac starts drawing her
 //   GET  /api/call/stream             the call's picture and voice (binary, see shared/call.ts)
 //   POST /api/call/end | /api/call/keyframe | /api/call/background {id} | /api/call/framing {distance}
+//   GET  /api/push                    PushState: the Mac's key, and whether this phone gets notifications
+//   POST /api/push/subscribe {subscription, kinds?} | /api/push/unsubscribe | /api/push/kinds {kinds}   → PushState
+//   POST /api/presence {visible}      the page went to the background or came back (no notifications while it shows)
+//   POST /api/life/snooze             「再给我 15 分钟」 at bedtime → {ok, left}
+//   GET  /api/offline/pack            her bag, for talking on the phone while the Mac is away (OfflinePack, or
+//                                     {ok: false, why} when that is off or can't be now)
+//   POST /api/offline/handback {turns}  what was said while the Mac was away → {ok, taken}; 409 busy: she is
+//                                     replying right now, try again in a moment
 //   POST /api/unpair                  forgets this phone
 //   GET  /avatar.png                  her avatar (404 until she has picked one)        no token needed
 //   GET  /icons/icon-SIZE.png         the home-screen icon, made from her avatar       no token needed
@@ -33,10 +41,12 @@ import { extname, join, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-import { validDistance } from "../../shared/call";
+import { type CallRoomOption, validDistance } from "../../shared/call";
 import type { ChatEvent, LogEntry, SendMeta } from "../../shared/chat";
+import type { LifeNotice } from "../../shared/life";
+import { OFFLINE_MAX_TURNS, type OfflinePack, type OfflineRefusal, type OfflineTurn, validOfflineTurns } from "../../shared/offline";
 import { dayKey } from "../chat/memory";
-import { type PairRequest, type PhoneEvent, type PhoneStatus, pictureFor } from "../../shared/phone";
+import { type PairRequest, type PhoneEvent, type PhoneStatus, pictureFor, type PushState } from "../../shared/phone";
 import { fileKind, type GiveResult, PICTURE_MAX_BYTES, VIDEO_UPLOAD_MAX_BYTES } from "../../shared/sense";
 import type { CallBackend } from "./call";
 import type { Device, DeviceStore, Pairing } from "./devices";
@@ -64,6 +74,27 @@ export interface PhoneBackend {
         dir: () => string;
         give: (path: string, name: string) => Promise<GiveResult>;
     };
+    /** What she tells you outside the chat (bedtime, reminders, links); returns the unsubscribe */
+    onNotice?: (cb: (n: LifeNotice) => void) => () => void;
+    /** 「再给我 15 分钟」 at bedtime: whether it worked and how many are left tonight */
+    snooze?: () => { ok: boolean; left: number };
+}
+
+/** Talking on the phone while the Mac is away (see shared/offline.ts) */
+export interface OfflineBackend {
+    /** Switched on (a key chosen in the Mac's 「手机…」 window) */
+    on: () => boolean;
+    pack: () => OfflinePack | OfflineRefusal;
+    /** "busy": she is in the middle of a reply; otherwise how many lines were new */
+    handback: (phoneId: string, turns: OfflineTurn[]) => number | "busy";
+}
+
+/** Notifications on the phone (see push.ts) */
+export interface PushBackend {
+    state: (phoneId: string) => PushState;
+    subscribe: (phoneId: string, subscription: unknown, kinds: unknown, origin: string) => boolean;
+    setKinds: (phoneId: string, kinds: unknown) => boolean;
+    forget: (phoneId: string) => void;
 }
 
 export interface PhoneServerOptions {
@@ -76,6 +107,12 @@ export interface PhoneServerOptions {
     call?: CallBackend;
     /** A video call can start: the Mac has a model to draw */
     canCall?: () => boolean;
+    /** The rooms of her home a call can show behind her */
+    callRooms?: () => CallRoomOption[];
+    /** Notifications on the phone (none: the page hides that part of its settings) */
+    push?: PushBackend;
+    /** Talking on the phone while the Mac is away (none: the phone can't) */
+    offline?: OfflineBackend;
     /** A phone paired or unpaired, or its page opened or closed */
     onDevicesChanged?: () => void;
     log?: (message: string) => void;
@@ -101,7 +138,7 @@ const SECURITY_HEADERS: Record<string, string> = {
     "X-Frame-Options": "DENY",
     "Cross-Origin-Opener-Policy": "same-origin",
     "Content-Security-Policy":
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://api.anthropic.com; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 };
 
 const JSON_LIMIT = 64 * 1024;
@@ -138,6 +175,8 @@ export class PhoneServer {
     private pairAttempts: number[] = [];
     /** A video from the phone is coming in (one at a time) */
     private uploading = false;
+    /** Phones whose page said it went to the background (its event stream may stay open a while on iOS) */
+    private hidden = new Set<string>();
 
     constructor(private readonly o: PhoneServerOptions) {}
 
@@ -197,8 +236,14 @@ export class PhoneServer {
         return out;
     }
 
+    /** That phone has her page open and in front right now (no notification needed: it shows there) */
+    looking(id: string): boolean {
+        return this.onlineDevices().has(id) && !this.hidden.has(id);
+    }
+
     /** A phone was unpaired on the Mac: close its event stream */
     dropDevice(id: string): void {
+        this.o.push?.forget(id);
         for (const res of this.streams) {
             if ((res as ServerResponse & { device?: Device }).device?.id === id) res.end();
         }
@@ -216,7 +261,11 @@ export class PhoneServer {
             avatar: this.o.backend.avatarKey?.() ?? null,
             canCall: !!this.o.call && (this.o.canCall?.() ?? true),
             inCall: !!this.o.call?.active(),
-            canGive: !!this.o.backend.givePicture
+            canGive: !!this.o.backend.givePicture,
+            canPush: !!this.o.push,
+            canSnooze: !!this.o.backend.snooze,
+            callRooms: this.o.call ? (this.o.callRooms?.() ?? []) : [],
+            canOffline: !!this.o.offline?.on()
         };
     }
 
@@ -285,13 +334,60 @@ export class PhoneServer {
             return this.json(res, 200, { ok: true });
         }
         if (path === "/api/events" && method === "GET") return this.events(req, res, device);
+        if (path === "/api/presence" && method === "POST") {
+            const body = (await this.readJson(req)) as { visible?: unknown };
+            if (body.visible === false) this.hidden.add(device.id);
+            else this.hidden.delete(device.id);
+            return this.json(res, 200, { ok: true });
+        }
+        if (path === "/api/push" || path.startsWith("/api/push/")) return this.pushRoute(req, res, path, method, device);
+        if (path === "/api/life/snooze" && method === "POST") {
+            const snooze = this.o.backend.snooze;
+            if (!snooze) throw new HttpError(404, "not-found");
+            return this.json(res, 200, snooze());
+        }
+        if (path.startsWith("/api/offline/")) return this.offlineRoute(req, res, path, method, device);
         if (path === "/api/unpair" && method === "POST") {
+            this.o.push?.forget(device.id);
             this.o.devices.remove(device.id);
             this.o.onDevicesChanged?.();
             return this.json(res, 200, { ok: true });
         }
         if (path.startsWith("/api/voice/") && method === "POST") return this.voice(req, res, path.slice("/api/voice".length), url.search);
         throw new HttpError(404, "not-found");
+    }
+
+    private async offlineRoute(req: IncomingMessage, res: ServerResponse, path: string, method: string, device: Device): Promise<void> {
+        const offline = this.o.offline;
+        if (!offline) throw new HttpError(404, "not-found");
+        if (path === "/api/offline/pack" && method === "GET") return this.json(res, 200, offline.pack());
+        if (path === "/api/offline/handback" && method === "POST") {
+            // every line at its longest (her reply with its tags) and a little more
+            const body = (await this.readJson(req, OFFLINE_MAX_TURNS * 13_000)) as { turns?: unknown };
+            const turns = validOfflineTurns(body.turns, Date.now());
+            const taken = turns.length ? offline.handback(device.id, turns) : 0;
+            if (taken === "busy") throw new HttpError(409, "busy");
+            return this.json(res, 200, { ok: true, taken });
+        }
+        throw new HttpError(404, "not-found");
+    }
+
+    private async pushRoute(req: IncomingMessage, res: ServerResponse, path: string, method: string, device: Device): Promise<void> {
+        const push = this.o.push;
+        if (!push) throw new HttpError(404, "not-found");
+        if (path === "/api/push" && method === "GET") return this.json(res, 200, push.state(device.id));
+        if (method !== "POST") throw new HttpError(404, "not-found");
+        if (path === "/api/push/subscribe") {
+            const body = (await this.readJson(req)) as { subscription?: unknown; kinds?: unknown };
+            // who the Mac says it is to the push service: the page's own address
+            const origin = `https://${String(req.headers.host ?? "localhost").slice(0, 200)}`;
+            if (!push.subscribe(device.id, body.subscription, body.kinds, origin)) throw new HttpError(400, "bad-subscription");
+        } else if (path === "/api/push/unsubscribe") push.forget(device.id);
+        else if (path === "/api/push/kinds") {
+            const body = (await this.readJson(req)) as { kinds?: unknown };
+            if (!push.setKinds(device.id, body.kinds)) throw new HttpError(409, "not-subscribed");
+        } else throw new HttpError(404, "not-found");
+        return this.json(res, 200, push.state(device.id));
     }
 
     /** The phone that sent this request, from its token */
@@ -333,6 +429,8 @@ export class PhoneServer {
         (res as ServerResponse & { device?: Device }).device = device;
         res.flushHeaders();
         this.streams.add(res);
+        // a page opening its stream is in front
+        this.hidden.delete(device.id);
         this.o.onDevicesChanged?.();
         this.write(res, { type: "status", status: this.status(device) });
         const unsubscribe = this.o.backend.subscribe((event) => {
@@ -340,10 +438,12 @@ export class PhoneServer {
             // what she cost shows on the phone too
             if (event.type === "end") this.write(res, { type: "status", status: this.status(device) });
         });
+        const unNotice = this.o.backend.onNotice?.((notice) => this.write(res, { type: "notice", notice })) ?? (() => undefined);
         const heartbeat = setInterval(() => res.write(": ping\n\n"), HEARTBEAT_MS);
         const close = (): void => {
             clearInterval(heartbeat);
             unsubscribe();
+            unNotice();
             if (this.streams.delete(res)) this.o.onDevicesChanged?.();
         };
         req.on("close", close);

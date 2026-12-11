@@ -86,6 +86,13 @@
       .device .name { font-weight: 500; }
       .online { color: var(--ok); }
       .empty { color: var(--dim); }
+      .key-input { display: flex; gap: 8px; margin-top: 8px; }
+      .key-input input { flex: 1; min-width: 0; border: 1px solid var(--line); background: var(--surface-2); border-radius: 8px; padding: 6px 8px; font: 12px/1.4 var(--mono); }
+      .key-input input:focus { outline: none; border-color: var(--accent); }
+      #off-msg:empty { display: none; }
+      #off-msg.bad { color: var(--bad); }
+      #off-msg.ok { color: var(--ok); }
+      select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
     </style>
   </head>
   <body>
@@ -160,6 +167,36 @@
 
         <div class="section-title">已配对的手机</div>
         <div class="group" id="devices"></div>
+
+        <div class="section-title">MAC 不在时</div>
+        <div class="group" id="offline">
+          <div class="row">
+            <div class="label state"><span class="dot" id="off-dot"></span><div><span id="off-text"></span><span class="note" id="off-note"></span></div></div>
+            <button class="btn danger" id="off-stop" hidden>关掉</button>
+          </div>
+          <div class="row key-row">
+            <div class="label">
+              <span id="key-label">给手机一把单独的 Claude 钥匙</span>
+              <span class="note">推荐。在 Claude 控制台新建一个工作区、设好每月上限，在里面建一把钥匙粘贴到这里。手机丢了就在控制台删掉它，Mac 不受影响。</span>
+              <div class="key-input"><input type="password" id="off-key" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" /><button class="btn primary" id="off-save">保存</button></div>
+              <span class="note" id="off-msg"></span>
+            </div>
+          </div>
+          <div class="row" id="off-mac-row">
+            <div class="label">或者直接用 Mac 这把<span class="note">方便，但钥匙会存进手机：手机丢了能花整个账户的钱，删掉这把钥匙 Mac 也会停。</span></div>
+            <button class="btn" id="off-mac">用 Mac 这把</button>
+          </div>
+          <div class="row">
+            <div class="label">手机每天最多花<span class="note">只算 Mac 不在时手机自己聊的。到了就等 Mac 回来</span></div>
+            <select id="off-daily">
+              <option value="0.2">0.2 美元</option>
+              <option value="0.5">0.5 美元</option>
+              <option value="1">1 美元</option>
+              <option value="2">2 美元</option>
+            </select>
+          </div>
+        </div>
+        <div class="footnote">Mac 睡着、关机或者不在网上时，手机上的她用打字跟你聊：她记得你们的事，但听不到、看不到，也放不了歌；Mac 回来后这段话会交回给 Mac，记进日记。</div>
       </div>
 
       <div class="footnote" id="footnote">

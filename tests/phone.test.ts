@@ -12,9 +12,16 @@ test("phone settings: off by default, bad values fall back", () => {
         enabled: true,
         port: DEFAULT_PHONE.port, // below 1024 is not ours to take
         httpsPort: 8443,
-        keepAwake: false
+        keepAwake: false,
+        offlineKey: null,
+        offlineDailyUsd: 0.5
     });
     assert.equal(normalizePhone({ enabled: "yes" }).enabled, false);
+    // talking on the phone while the Mac is away: off until a key is chosen; only the offered caps
+    assert.equal(normalizePhone({ offlineKey: "mac", offlineDailyUsd: 2 }).offlineKey, "mac");
+    assert.equal(normalizePhone({ offlineKey: "mac", offlineDailyUsd: 2 }).offlineDailyUsd, 2);
+    assert.equal(normalizePhone({ offlineKey: "sk-ant-x", offlineDailyUsd: 100 }).offlineKey, null);
+    assert.equal(normalizePhone({ offlineKey: "own", offlineDailyUsd: 100 }).offlineDailyUsd, 0.5);
     assert.equal(normalizePhone({ port: 50000 }).port, 50000);
 });
 

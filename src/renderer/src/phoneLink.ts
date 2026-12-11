@@ -130,6 +130,8 @@ function render(s: PhoneLinkStatus): void {
     if (s.pairing) $("code").textContent = `${s.pairing.code.slice(0, 3)} ${s.pairing.code.slice(3)}`;
     tick();
 
+    renderOffline(s);
+
     // paired phones
     const list = $("devices");
     list.textContent = "";
@@ -159,6 +161,23 @@ function render(s: PhoneLinkStatus): void {
         row.append(label, btn);
         list.append(row);
     }
+}
+
+/** 「Mac 不在时」: which key the phone uses, or why it can't now */
+function renderOffline(s: PhoneLinkStatus): void {
+    const which = s.settings.offlineKey;
+    const blocked = s.offline.blocked;
+    setDot($("off-dot"), !which ? "" : blocked ? "warn" : "on");
+    $("off-text").textContent = !which ? "关着" : blocked ? "开着，但现在用不了" : which === "own" ? "开着 · 用手机单独的钥匙" : "开着 · 用 Mac 这把钥匙";
+    $("off-note").textContent = !which ? "Mac 不在时手机上就聊不了" : (blocked ?? "手机下次连上 Mac 时拿到，之后 Mac 不在也能打字聊");
+    $("off-stop").hidden = !which;
+    $("key-label").textContent = which === "own" ? "换一把钥匙" : which === "mac" ? "改成单独的钥匙（推荐）" : "给手机一把单独的 Claude 钥匙";
+    const backToOwn = which === "mac" && s.offline.ownKey;
+    $("off-mac-row").hidden = which === "mac" && !backToOwn;
+    $("off-mac").textContent = backToOwn ? "用回单独那把" : "用 Mac 这把";
+    $("off-mac").dataset["use"] = backToOwn ? "own" : "mac";
+    const daily = $<HTMLSelectElement>("off-daily");
+    if (document.activeElement !== daily) daily.value = String(s.settings.offlineDailyUsd);
 }
 
 /** The pairing code's countdown */
@@ -196,6 +215,39 @@ $("copy-url").addEventListener("click", () => {
     setTimeout(() => ($("copy-url").textContent = "复制地址"), 1500);
 });
 $("pair").addEventListener("click", () => void phone.startPairing().then(render));
+$("off-save").addEventListener("click", () => {
+    const input = $<HTMLInputElement>("off-key");
+    const msg = $("off-msg");
+    const save = $<HTMLButtonElement>("off-save");
+    if (!input.value.trim()) return void input.focus();
+    msg.className = "note";
+    msg.textContent = "正在检查这把钥匙……";
+    save.disabled = true;
+    void phone
+        .offlineKey(input.value)
+        .then((r) => {
+            msg.className = "note " + (r.ok ? "ok" : "bad");
+            msg.textContent = r.message;
+            if (r.ok) input.value = "";
+            render(r.status);
+        })
+        .finally(() => (save.disabled = false));
+});
+$("off-key").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("off-save").click();
+});
+$("off-mac").addEventListener("click", (e) => {
+    const use = (e.currentTarget as HTMLElement).dataset["use"] === "own" ? "own" : "mac";
+    $("off-msg").textContent = "";
+    void phone.offlineUse(use).then(render);
+});
+$("off-stop").addEventListener("click", () => {
+    $("off-msg").textContent = "";
+    void phone.offlineUse(null).then(render);
+});
+$<HTMLSelectElement>("off-daily").addEventListener("change", (e) => {
+    void phone.offlineDaily(Number((e.target as HTMLSelectElement).value)).then(render);
+});
 $("pair-cancel").addEventListener("click", () => void phone.stopPairing().then(render));
 
 phone.onStatus(render);
