@@ -9,7 +9,7 @@ import { AUDIO_EXTS } from "../shared/workshop.ts";
 import { besideFile, kindFolder, libraryEntry, libraryFile, readSidecar } from "./workshopFiles.ts";
 
 /** What each kind of file a combo points at may be */
-export const LINK_EXTS: Record<LinkRole, readonly string[]> = { dance: [".vmd"], face: [".vmd"], camera: [".vmd"], music: AUDIO_EXTS };
+export const LINK_EXTS: Record<LinkRole, readonly string[]> = { dance: [".vmd"], face: [".vmd"], camera: [".vmd"], music: AUDIO_EXTS, set: [".vmd"] };
 
 /** The folder beside a combo that holds its people's own files (null: a name that could reach outside 组合) */
 export function comboFolder(root: string, name: string): string | null {

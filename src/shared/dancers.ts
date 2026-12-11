@@ -3,6 +3,8 @@
 // The workshop guesses from those; when the names say nothing it goes by name order (and the user swaps by hand).
 // Plain strings, no Babylon, so the tests can check it.
 
+import type { SetKind } from "./sets.ts";
+
 export interface FolderPart {
     /** File name without the extension */
     name: string;
@@ -10,6 +12,10 @@ export interface FolderPart {
     file: string;
     /** In a folder that is one dance: the dancer it goes to (1 = the first) */
     person?: number;
+    /** A stage's or a prop's motion: which of the two it was said to be */
+    kind?: SetKind;
+    /** A stage's or a prop's motion: the model of 场景道具 it goes on (copied in by 「导入 MMD 项目」) */
+    model?: string;
 }
 
 /** The files of one folder of 姿势 / 动作 that could go to several people at once */
@@ -22,7 +28,7 @@ export interface FolderParts {
     set: boolean;
     /** The folder is one dance (see shared/bundle.ts): who dances which file is said by `person` */
     bundle?: boolean;
-    /** Stages' and props' motions (kept; not put on the stage yet) */
+    /** Stages' and props' motions: they play on the stage or prop they move (from 场景道具) */
     sets?: FolderPart[];
 }
 

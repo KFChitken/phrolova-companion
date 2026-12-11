@@ -20,6 +20,8 @@ import { MAX_CAST } from "../shared/cast.ts";
 import { type FolderPart, type FolderParts, guessParts, matchFaces } from "../shared/dancers.ts";
 import { IDLE_FOLDER_NAME } from "../shared/idle.ts";
 import { decodeSjis } from "../shared/sjis.ts";
+import { modelBoneNames, modelBounds } from "../shared/modelRefs.ts";
+import { BODY_BONES, matchSetMotions, SET_EXTS, type SetKind } from "../shared/sets.ts";
 import { AUDIO_EXTS, LIBRARY_DEPTH, LIBRARY_LIST_EXT, type LibraryKind, safeFileName, THUMB_EXT } from "../shared/workshop.ts";
 import {
     adjustmentOnly,
@@ -34,6 +36,7 @@ import {
     namedCompanions,
     vmdCounts
 } from "./workshopFiles.ts";
+import { copySetIn, guessSetKind, setBones, setEntry } from "./workshopSets.ts";
 
 const SKIP_FOLDERS = new Set(["__MACOSX"]);
 
@@ -99,8 +102,6 @@ export function boneScan(file: string): BoneScan | null {
     }
 }
 
-/** Bones every dancing model has: a motion with none of them moves a stage or a prop */
-const BODY_BONES = ["センター", "グルーブ", "上半身", "下半身", "左足ＩＫ", "右足ＩＫ", "首", "頭", "左腕", "右腕", "全ての親"];
 const STAGE_WORDS = /stage|舞台|ステージ|场景|場景|背景|light|照明/i;
 const PROP_WORDS = /prop|道具|小物|アクセ|mic|マイク|话筒|麦克|扇|fan|剣|sword/i;
 
@@ -310,7 +311,13 @@ export function bundleParts(root: string, kind: "pose" | "motion", rel: string):
             return part(f.name, person);
         });
     }
-    return { bodies, faces, set: s.cameras.length > 0 || s.music.length > 0, bundle: true, sets: s.sets.map((n) => part(n)) };
+    const roles = manifest?.roles ?? {};
+    const sets = s.sets.map((n): FolderPart => {
+        const role = roles[n]?.kind;
+        const model = manifest?.models?.[n];
+        return { ...part(n), ...(role === "scene" || role === "prop" ? { kind: role } : {}), ...(model ? { model } : {}) };
+    });
+    return { bodies, faces, set: s.cameras.length > 0 || s.music.length > 0, bundle: true, sets };
 }
 
 /**
@@ -369,6 +376,34 @@ export function markFolder(root: string, kind: LibraryKind, rel: string, as: "bu
 const PROJECT_MAX_FILES = 300;
 const PROJECT_DEPTH = 3;
 
+/** Models an MMD project can bring for its stage and props (glTF is not MMD's) */
+const PROJECT_MODEL_EXTS = [".pmx", ".pmd", ".x"];
+const PROJECT_MODEL_MAX = 400 * 1024 * 1024;
+
+/** A model of a picked folder: a stage or a prop (by its name and size), or null for a dancer's own model */
+function setModelKind(file: string, size: number): SetKind | null {
+    if (size <= 0 || size > PROJECT_MODEL_MAX) return null;
+    const ext = extname(file).toLowerCase();
+    let data: Uint8Array;
+    try {
+        data = new Uint8Array(readFileSync(file));
+    } catch {
+        return null;
+    }
+    // not really a model (a broken download): left out like the files it does not know
+    const magic = Buffer.from(data.subarray(0, 4)).toString("latin1");
+    if ((ext === ".pmx" && magic !== "PMX ") || (ext === ".pmd" && !magic.startsWith("Pmd")) || (ext === ".x" && magic !== "xof ")) return null;
+    try {
+        if (ext !== ".x") {
+            const bones = new Set(modelBoneNames(ext, data));
+            if (BODY_BONES.filter((b) => bones.has(b)).length >= 4) return null;
+        }
+        return guessSetKind(file, modelBounds(ext, data));
+    } catch {
+        return null;
+    }
+}
+
 /** The files of a picked folder (and the folders in it), with what each seems to be and a first guess of its role */
 export function scanProject(dir: string): { files: ProjectFile[]; left: Record<string, number> } {
     const found: ProjectFile[] = [];
@@ -392,6 +427,22 @@ export function scanProject(dir: string): { files: ProjectFile[]; left: Record<s
             }
             if (!e.isFile()) continue;
             const ext = extname(e.name).toLowerCase();
+            if (PROJECT_MODEL_EXTS.includes(ext)) {
+                // a stage's or prop's model comes too (into 场景道具); a dancer's own model is left where it is
+                let size = 0;
+                try {
+                    size = statSync(full).size;
+                } catch {
+                    continue;
+                }
+                const kind = setModelKind(full, size);
+                if (!kind) {
+                    left[ext] = (left[ext] ?? 0) + 1;
+                    continue;
+                }
+                found.push({ rel, name: e.name.slice(0, e.name.length - ext.length), ext, size, what: "model", frames: 0, guess: { kind } });
+                continue;
+            }
             const what = fileWhat(full);
             if (!what) {
                 const k = ext || "（无扩展名）";
@@ -473,7 +524,11 @@ function freeName(dir: string, stem: string, ext: string, taken: Set<string>): s
  * 「导入 MMD 项目」: the files given a role are copied (never moved) into a new folder of 动作 (`into` it), with a hidden
  * file saying what each one is. Resolves to the new folder (from 动作).
  */
-export function importProject(root: string, src: string, opts: { name: string; into: string; roles: Record<string, BundleRole> }): { folder: string; copied: number } {
+export async function importProject(
+    root: string,
+    src: string,
+    opts: { name: string; into: string; roles: Record<string, BundleRole> }
+): Promise<{ folder: string; copied: number; models: number; failed: string[] }> {
     const parent = libraryFolder(root, "motion", opts.into) ?? resolve(kindFolder(root, "motion"));
     mkdirSync(parent, { recursive: true });
     const name = freeName(parent, safeFileName(opts.name) || "MMD 项目", "", new Set());
@@ -483,19 +538,47 @@ export function importProject(root: string, src: string, opts: { name: string; i
     const roles: Record<string, BundleRole> = {};
     let copied = 0;
     const base = resolve(src);
+    const models: { rel: string; kind: SetKind; bones: Set<string> }[] = [];
+    const failed: string[] = [];
     for (const [rel, role] of Object.entries(opts.roles)) {
         if (role.kind === "skip") continue;
         const from = resolve(base, rel);
         if (!from.startsWith(base + sep) || !existsSync(from)) continue;
         const ext = extname(from);
+        if (SET_EXTS.includes(ext.toLowerCase())) {
+            // a stage's or prop's model goes into 场景道具 (with its textures), not into the dance's folder
+            if (role.kind !== "scene" && role.kind !== "prop") continue;
+            const added = await copySetIn(root, from, role.kind, { keepOut: base });
+            if ("error" in added) {
+                failed.push(added.error);
+                continue;
+            }
+            const file = setEntry(root, added.rel);
+            models.push({ rel: added.rel, kind: added.kind, bones: new Set(file ? setBones(file) : []) });
+            if (!added.existed) copied++;
+            continue;
+        }
         const target = freeName(dest, safeFileName(basename(from, ext)) || "文件", ext.toLowerCase(), taken);
         copyFileSync(from, join(dest, target));
         roles[target] = role;
         copied++;
     }
-    writeManifest(dest, { as: "bundle", roles, source: basename(base) });
+    // each stage / prop motion goes with the model it moves (opening the dance puts that model on the stage)
+    const motions = Object.entries(roles).filter(([n, r]) => (r.kind === "scene" || r.kind === "prop") && extname(n).toLowerCase() === ".vmd");
+    const links: Record<string, string> = {};
+    if (motions.length && models.length) {
+        const match = matchSetMotions(
+            motions.map(([n, r]) => ({ kind: r.kind as SetKind, bones: stageMotionBones(join(dest, n)) })),
+            models
+        );
+        motions.forEach(([n], i) => {
+            const m = models[match[i]!];
+            if (m) links[n] = m.rel;
+        });
+    }
+    writeManifest(dest, { as: "bundle", roles, source: basename(base), ...(Object.keys(links).length ? { models: links } : {}) });
     const top = resolve(kindFolder(root, "motion"));
-    return { folder: relative(top, dest).split(sep).join("/"), copied };
+    return { folder: relative(top, dest).split(sep).join("/"), copied, models: models.length, failed };
 }
 
 // ---------- the library's own folders ----------
@@ -549,4 +632,9 @@ function maxDepth(dir: string, limit = 10): number {
         // unreadable: count it flat
     }
     return deepest;
+}
+
+/** The bones a stage or prop motion moves (to find the model it was made for) */
+export function stageMotionBones(file: string): string[] {
+    return [...(boneScan(file)?.names ?? [])].filter((n) => !!n);
 }

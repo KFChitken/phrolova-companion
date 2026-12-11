@@ -92,6 +92,15 @@ describe("her temper and her rights", () => {
         expect(off).toContain("专注=50");
     });
 
+    it("names the rarer faces, 托腮 and 跳舞, and 唱歌 only when she may sing", () => {
+        expect(RULES).toContain("期待＝");
+        expect(RULES).toContain("落泪＝");
+        expect(RULES).toContain("托腮");
+        expect(RULES).toContain("「跳舞」");
+        expect(lifeRules(DEFAULT_LIFE)).not.toContain("唱歌");
+        expect(lifeRules({ ...DEFAULT_LIFE, sing: true })).toContain("〔微笑·唱歌〕");
+    });
+
     it("counts her teasing and adds her life in the context", () => {
         const ctx = buildContext({ ...base, userChars: 3, recentReplySentences: [1], teased: { count: 2, of: 10 }, life: ["对方正在专注做事。"] });
         expect(ctx).toContain("你最近 10 次回复里吐槽了对方 2 次。");

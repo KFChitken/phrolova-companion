@@ -2,7 +2,7 @@
 // Nothing here touches the pet: the workshop keeps its settings in userData/workshop.json and its files in
 // ~/Documents/弗洛洛工坊/ (姿势 / 动作 / 预设 / 截图).
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } from "electron";
-import { existsSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { basename, delimiter, dirname, extname, join, relative, resolve, sep } from "node:path";
 
 import { isChestMode, isChestStrength, type ChestMode, type ChestStrength } from "../shared/chest";
@@ -52,7 +52,12 @@ import {
 } from "./workshopFiles";
 import type { RecoverSummary } from "./workshopRecover";
 import { bundleCompanions, bundleOf, bundleParts, couldBeBundle, importProject, makeFolder, markFolder, moveInto, scanProject } from "./workshopBundle";
+import { copySetIn, findSetsFor, modelsIn, moveSetKind, setEntry, setFolderOf, setPicture, setThumbFile, type SetAdded } from "./workshopSets";
+import { SET_EXTS, type SetKind } from "../shared/sets";
 import type { AttachReply } from "../shared/workshop";
+
+/** 「导入 MMD 项目」 done: the new folder of 动作, files copied, stage / prop models in 场景道具, models not copied */
+export type ImportDone = { folder: string; copied: number; models: number; failed: string[] };
 
 export interface WorkshopDeps {
     getConfig: () => AppConfig;
@@ -77,6 +82,8 @@ export interface Workshop {
     /** Tests: the window, if open */
     window: () => BrowserWindow | null;
     libraryDir: () => string;
+    /** 场景道具: the window loads these models itself, so the local file protocol must let it read them */
+    setRoot: () => string;
 }
 
 interface WindowBox {
@@ -187,8 +194,8 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         for (const kind of LIBRARY_KINDS) {
             const folder = kindFolder(libraryDir(), kind);
             try {
-                // poses and motions may sit in folders inside (unzipped downloads)
-                watchers.push(watch(folder, { recursive: kind === "pose" || kind === "motion" }, changed));
+                // poses, motions and stages may sit in folders inside (unzipped downloads)
+                watchers.push(watch(folder, { recursive: kind === "pose" || kind === "motion" || kind === "set" }, changed));
             } catch {
                 try {
                     watchers.push(watch(folder, changed));
@@ -266,6 +273,15 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
 
     /** A small picture of a library file as a data: URL (a screenshot itself, or the picture beside a pose / motion) */
     function thumbOf(kind: LibraryKind, rel: string): string | null {
+        if (kind === "set") {
+            const file = setEntry(libraryDir(), rel);
+            if (!file || !existsSync(file)) return null;
+            const own = setThumbFile(libraryDir(), rel);
+            const pic = existsSync(own) ? own : setPicture(file);
+            if (!pic) return null;
+            const img = nativeImage.createFromPath(pic);
+            return img.isEmpty() ? null : img.resize({ width: 160, quality: "good" }).toDataURL();
+        }
         // a folder that is one dance may stand for itself with a picture in it (「封面.jpg」)
         const image = (kind === "pose" || kind === "motion") && [".png", ".jpg", ".jpeg"].includes(extname(rel).toLowerCase());
         const file = image ? libraryEntry(libraryDir(), kind, rel.slice(0, rel.length - extname(rel).length) + ".vmd") : libraryEntry(libraryDir(), kind, rel);
@@ -486,7 +502,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         if (!scan.files.length) return { error: "这个文件夹里没有 .vmd / .vpd / 音乐文件" };
         return { token, name: basename(dir), files: scan.files, left: scan.left };
     });
-    ipcMain.handle("workshop:import-project", (_e, raw: unknown): { folder: string; copied: number } | { error: string } => {
+    ipcMain.handle("workshop:import-project", async (_e, raw: unknown): Promise<ImportDone | { error: string }> => {
         const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
         const dir = typeof r["token"] === "string" ? projects.get(r["token"]) : undefined;
         if (!dir || !existsSync(dir)) return { error: "那个文件夹找不到了" };
@@ -500,7 +516,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         if (!Object.values(roles).some((x) => x.kind === "body")) return { error: "至少要有一个角色动作" };
         try {
             ensureLibrary(libraryDir());
-            return importProject(libraryDir(), dir, { name: typeof r["name"] === "string" ? r["name"] : basename(dir), into: typeof r["into"] === "string" ? r["into"] : "", roles });
+            return await importProject(libraryDir(), dir, { name: typeof r["name"] === "string" ? r["name"] : basename(dir), into: typeof r["into"] === "string" ? r["into"] : "", roles });
         } catch (e) {
             return { error: e instanceof Error ? e.message : String(e) };
         }
@@ -522,8 +538,9 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
                 return null;
             }
         }
-        // screenshots are shown in Finder; combos open with workshop:read-combo
-        if (kind === "shot" || kind === "combo") return null;
+        // screenshots are shown in Finder; combos open with workshop:read-combo; stages and props are loaded by the
+        // window itself (from their place in 场景道具)
+        if (kind === "shot" || kind === "combo" || kind === "set") return null;
         const top = resolve(kindFolder(libraryDir(), kind));
         const bundled = kind === "motion" && extname(file).toLowerCase() === ".vmd" ? bundleCompanions(libraryDir(), rel) : null;
         return readFile(file, basename(file, extname(file)), dirname(file) !== top, top, bundled);
@@ -533,6 +550,20 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
      * Never replaces a picture that is there.
      */
     ipcMain.handle("workshop:thumb", (_e, kind: unknown, rel: unknown, png: unknown): boolean => {
+        // a stage or prop: kept in 场景道具's hidden .thumbs folder (a picture beside the model could be one of its
+        // textures); replaced when taken again
+        if (kind === "set" && typeof rel === "string" && png instanceof Uint8Array && png.length <= 4_000_000) {
+            const file = setEntry(libraryDir(), rel);
+            if (!file || !existsSync(file)) return false;
+            try {
+                const out = setThumbFile(libraryDir(), rel);
+                mkdirSync(dirname(out), { recursive: true });
+                writeFileSync(out, png);
+                return true;
+            } catch {
+                return false;
+            }
+        }
         if ((kind !== "pose" && kind !== "motion") || typeof rel !== "string" || !(png instanceof Uint8Array) || png.length > 4_000_000) return false;
         const file = libraryEntry(libraryDir(), kind, rel);
         if (!file || !existsSync(file)) return false;
@@ -554,7 +585,7 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
             data: unknown,
             opts: { sidecar?: unknown; thumb?: unknown; overwrite?: boolean } = {}
         ): { name: string } | { error: string } => {
-            if (!isLibraryKind(kind) || !(data instanceof Uint8Array)) return { error: "bad request" };
+            if (!isLibraryKind(kind) || kind === "set" || !(data instanceof Uint8Array)) return { error: "bad request" };
             const root = libraryDir();
             try {
                 ensureLibrary(root);
@@ -623,7 +654,13 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         // a model the combo was saved with that is not in the wardrobe (taken out since, or kept by the workshop
         // alone back then) comes back into it, as if added
         const modelsChanged = deps.addModels(people.map((p) => p.model)).length > 0;
-        const combo = mapLinks({ ...found.combo, people, selected: Math.min(found.combo.selected, people.length - 1) }, (link, role) => {
+        // what someone held whose model is gone goes down on the floor; the others follow their people
+        const place = found.combo.people.map((p) => people.indexOf(p));
+        const sets = found.combo.sets?.map((x) => {
+            const at = x.member.hold ? (place[x.member.hold.actor] ?? -1) : -1;
+            return { ...x, member: { ...x.member, hold: x.member.hold && at >= 0 ? { ...x.member.hold, actor: at } : null } };
+        });
+        const combo = mapLinks({ ...found.combo, people, selected: Math.min(found.combo.selected, people.length - 1), ...(sets ? { sets } : {}) }, (link, role) => {
             const file = fileOfSpot(root, link.at, LINK_EXTS[role]);
             if (!file) {
                 missing.push(`「${link.name}」`);
@@ -728,8 +765,15 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
             message: `把「${name}」移到废纸篓？`,
             detail: "可以在废纸篓里找回。"
         };
+        // a stage or prop goes with its folder (its textures), when the folder is that model's alone
+        const folderOf = kind === "set" ? setFolderOf(libraryDir(), rel) : null;
+        if (folderOf) ask.detail = `连同它的文件夹「${basename(folderOf)}」（贴图）一起。可以在废纸篓里找回。`;
         const answer = await (win ? dialog.showMessageBox(win, ask) : dialog.showMessageBox(ask));
         if (answer.response !== 0) return false;
+        if (folderOf) {
+            await shell.trashItem(folderOf);
+            return true;
+        }
         // the file and the workshop's own .json / .png beside it; never deleted for good
         const extra = kind === "pose" || kind === "motion" ? [...([".json", ".png", ".jpg", ".jpeg"] as const).map((ext) => besideFile(file, ext)), ...copiedBeside(file)] : [];
         // a combo: its picture and the folder of its people's own files
@@ -740,8 +784,70 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         return true;
     });
 
+    // ---------- 场景道具 ----------
+
+    /** Copies models into 场景道具 (into 场景 / 道具 when said), one after another; what each became */
+    async function addSets(paths: string[], kind: SetKind | null): Promise<{ added: SetAdded[]; failed: string[] }> {
+        ensureLibrary(libraryDir());
+        const added: SetAdded[] = [];
+        const failed: string[] = [];
+        for (const p of paths.slice(0, 40)) {
+            const r = await copySetIn(libraryDir(), p, kind ?? undefined);
+            if ("error" in r) failed.push(r.error);
+            else added.push(r);
+        }
+        return { added, failed };
+    }
+    const setKindArg = (v: unknown): SetKind | null => (v === "scene" || v === "prop" ? v : null);
+    /** 「＋ 添加场景/道具…」: models picked anywhere, copied in with their textures */
+    ipcMain.handle("workshop:set-add", async (_e, kind: unknown): Promise<{ added: SetAdded[]; failed: string[] } | null> => {
+        const r = await openDialog({
+            title: "选舞台、房间或道具的模型（会连贴图一起复制进工坊）",
+            buttonLabel: "添加",
+            properties: ["openFile", "multiSelections"],
+            filters: [{ name: "模型", extensions: SET_EXTS.map((e) => e.slice(1)) }]
+        });
+        if (r.canceled || !r.filePaths.length) return null;
+        return addSets(r.filePaths, setKindArg(kind));
+    });
+    /** Models dropped on the 场景道具 page (paths of files the user dragged in from Finder) */
+    ipcMain.handle("workshop:set-add-paths", async (_e, paths: unknown, kind: unknown): Promise<{ added: SetAdded[]; failed: string[] }> => {
+        const list = Array.isArray(paths) ? paths.filter((p): p is string => typeof p === "string" && !!p && existsSync(p)) : [];
+        // a dropped folder: the models in it (not looking far: a whole drive dropped in should not stall)
+        const files: string[] = [];
+        for (const p of list) {
+            try {
+                if (statSync(p).isDirectory()) files.push(...modelsIn(p, 3));
+                else files.push(p);
+            } catch {
+                // vanished
+            }
+        }
+        if (!files.length) return { added: [], failed: ["拖进来的不是模型文件（能放 .pmx .pmd .x .glb .gltf）"] };
+        return addSets(files, setKindArg(kind));
+    });
+    /**
+     * The stage / prop motions of a dance (files of 动作, as listed): the bones each moves, and the model of 场景道具
+     * it was made for, when there is one
+     */
+    ipcMain.handle("workshop:set-kind", (_e, rel: unknown, kind: unknown): { rel: string } | { error: string } => {
+        const k = setKindArg(kind);
+        if (typeof rel !== "string" || !k) return { error: "不认识" };
+        return moveSetKind(libraryDir(), rel, k);
+    });
+    ipcMain.handle("workshop:set-find", (_e, raw: unknown): (string | null)[] => {
+        if (!Array.isArray(raw)) return [];
+        const motions = raw.slice(0, 16).map((m) => {
+            const r = (m && typeof m === "object" ? m : {}) as Record<string, unknown>;
+            const bones = Array.isArray(r["bones"]) ? r["bones"].filter((b): b is string => typeof b === "string" && b.length <= 64).slice(0, 2000) : [];
+            return { bones, kind: setKindArg(r["kind"]) };
+        });
+        return findSetsFor(libraryDir(), motions);
+    });
+
     return {
         open,
+        setRoot: () => resolve(kindFolder(libraryDir(), "set")),
         onStage: () => settings.cast.map((m) => m.path),
         modelsChanged: () => win?.webContents.send("workshop:models", models()),
         window: () => win,
