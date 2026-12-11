@@ -27,7 +27,7 @@ from typing import Callable, Iterator, Protocol
 import numpy as np
 
 from .assets import DEFAULT_EMOTION, Installed
-from .visemes import subtitle_viseme, text_visemes
+from .visemes import load_english_dict, subtitle_viseme, text_visemes
 
 log = logging.getLogger(__name__)
 
@@ -35,15 +35,19 @@ SAMPLE_RATE = 32000
 MAX_TEXT = 500
 CUT_MINLEN = 10  # gsv-tts-lite's own default: clauses are merged until this long
 WARM_UP_TEXT = "你好，我在这里。"
+# What she says to herself while loading, per language: a line, and a sound for each emotion's clip
+WARM_UP = {"zh": (WARM_UP_TEXT, "嗯。"), "en": ("Hello, I'm here.", "Mm.")}
 
 # Characters that carry sound: anything but punctuation, symbols and spaces.
 _SPEAKABLE = re.compile(r"[\w㐀-䶿一-鿿]", re.UNICODE)
+_HAN = re.compile(r"[㐀-䶿一-鿿]")
 # Units of speech for the length check: each CJK character, each Latin word or number.
 _SYLLABLE = re.compile(r"[぀-ヿ㐀-䶿一-鿿]|[A-Za-z0-9]+")
 
 # Sentence ends. Inside one segment the model tends to stop at the first of them
-# ("下雪了？这么早？" came out as "下雪了"), so each sentence gets its own segment.
-_SENTENCE = re.compile(r"(?:[。！？!?…]|\.{2,})+[”’」』）)】\]\"']*")
+# ("下雪了？这么早？" came out as "下雪了"), so each Chinese sentence gets its own segment.
+# A full stop ends a sentence only when a space follows it ("v1.2" does not).
+_SENTENCE = re.compile(r"(?:[。！？!?…]|\.{2,}|\.(?=\s))+[”’」』）)】\]\"']*")
 
 # The model sometimes ends a segment early: "我在这里等你。" comes out as a short "呵".
 # A segment that arrives whole in its first clip (under a second of audio) can be judged
@@ -80,6 +84,14 @@ class Engine(Protocol):
     def stream(
         self, text: str, emotion: str | None = None, speed: float = 1.0, cancel: threading.Event | None = None
     ) -> Iterator[Chunk]: ...
+
+
+def text_language(voice: str, text: str) -> str:
+    """The language to read text in: the voice's own, except Chinese words in an English line
+    ("auto" lets gsv-tts-lite read those parts as Chinese instead of dropping them)."""
+    if voice == "en" and _HAN.search(text):
+        return "auto"
+    return voice
 
 
 def clean_text(text: str) -> str:
@@ -208,7 +220,7 @@ class SubtitleMerger:
         index = min(max(start_idx, 0), max(n - 1, 0))
         end_index = min(max(end_idx, index + 1), n) if n else 0
         unit = str(sub.get("text", ""))
-        vis = subtitle_viseme(unit, index, self.text, self.sentence)
+        vis = subtitle_viseme(unit, index, self.text, self.sentence, end_index)
         end = sub.get("end_s")
         return {
             "index": index,
@@ -258,6 +270,8 @@ class GsvEngine:
                  prepare: Callable[[Installed], Installed] | None = None):
         self.models_dir = models_dir
         self.installed = installed
+        # "zh" or "en": the language of the model, its clips and the text she is given
+        self.language = installed.language
         self.prepare = prepare
         self.device = device
         self.bert = bert
@@ -269,7 +283,8 @@ class GsvEngine:
         self._lock = threading.Lock()
 
     def info(self) -> dict:
-        return {"engine": "gsv", "device": self.device, "bert": self.bert, "loadSeconds": self.load_seconds}
+        return {"engine": "gsv", "language": self.language, "device": self.device, "bert": self.bert,
+                "loadSeconds": self.load_seconds}
 
     def start_loading(self) -> threading.Thread:
         t = threading.Thread(target=self._load, name="voice-load", daemon=True)
@@ -298,19 +313,31 @@ class GsvEngine:
             # zh/en/ja/ko pass its filter. With text_language="zh" every part that is not
             # English is read as Chinese anyway, so let every part through.
             LangSegment.Langfilters = ["*"]
-            self._cut = lambda text: [c for s in split_sentences(text) for c in cut_text(s, CUT_MINLEN)]
+            if self.language == "en":
+                # English: gsv-tts-lite's own cutter, which joins short sentences ("Oh. You're home
+                # early.") into one segment. Said alone, one- and two-word sentences often came out
+                # garbled (trial on the Mac, 2026-12-11); a segment that stops early is made again.
+                self._cut = lambda text: cut_text(text, CUT_MINLEN)
+                known = load_english_dict([self.models_dir / "g2p" / "en" / name
+                                           for name in ("engdict-hot.rep", "cmudict.rep", "cmudict-fast.rep")])
+                log.info("English mouth shapes: %d words known", known)
+            else:
+                self._cut = lambda text: [c for s in split_sentences(text) for c in cut_text(s, CUT_MINLEN)]
             self.device = self._resolve_device()
-            log.info("loading voice on %s (BERT %s)", self.device, "on" if self.bert else "off")
-            tts = TTS(models_dir=str(self.models_dir), device=self.device, use_bert=self.bert)
+            # BERT only helps Chinese text (English gets zeros), so it is not loaded for English
+            bert = self.bert and self.language == "zh"
+            log.info("loading %s voice on %s (BERT %s)", self.language, self.device, "on" if bert else "off")
+            tts = TTS(models_dir=str(self.models_dir), device=self.device, use_bert=bert)
             tts.load_gpt_model(str(self.installed.gpt))
             tts.load_sovits_model(str(self.installed.sovits))
             self._tts = tts
-            for _ in self._synth(WARM_UP_TEXT, None, 1.0, None):
+            line, hum = WARM_UP.get(self.language, WARM_UP["zh"])
+            for _ in self._synth(line, None, 1.0, None):
                 pass
             # each emotion's clip is analysed on first use; do it now rather than in the middle of a reply
             for emotion in self.installed.refs:
                 if emotion != DEFAULT_EMOTION:
-                    for _ in self._synth("嗯。", emotion, 1.0, None):
+                    for _ in self._synth(hum, emotion, 1.0, None):
                         pass
             self.load_seconds = round(time.perf_counter() - t0, 1)
             self.state = "ready"
@@ -343,7 +370,7 @@ class GsvEngine:
         for emotion in changed:
             try:
                 with self._lock:  # one at a time, between whatever she is saying
-                    for _ in self._synth("嗯。", emotion, 1.0, None):
+                    for _ in self._synth(WARM_UP.get(self.language, WARM_UP["zh"])[1], emotion, 1.0, None):
                         pass
             except Exception:
                 log.exception("new reference clip for %s did not warm up", emotion)
@@ -357,8 +384,8 @@ class GsvEngine:
             prompt_audio_path=str(ref),
             prompt_audio_text=ref_text,
             text=text,
-            text_language="zh",
-            prompt_language="zh",
+            text_language=text_language(self.language, text),
+            prompt_language=self.language,
             return_subtitles=True,
             is_cut_text=False,  # stream() hands it one segment at a time
             speed=speed,
@@ -432,7 +459,8 @@ class FakeEngine:
     """Tones instead of a voice: same stream shape as GsvEngine, no models needed."""
 
     def __init__(self, seconds_per_char: float = 0.15, chars_per_chunk: int = 6, chunk_delay: float = 0.0,
-                 load_delay: float = 0.0):
+                 load_delay: float = 0.0, language: str = "zh"):
+        self.language = language
         self.seconds_per_char = seconds_per_char
         self.chars_per_chunk = chars_per_chunk
         self.chunk_delay = chunk_delay
@@ -442,7 +470,8 @@ class FakeEngine:
         self.calls: list[dict] = []
 
     def info(self) -> dict:
-        return {"engine": "fake", "device": "none", "bert": False, "loadSeconds": self.load_delay}
+        return {"engine": "fake", "device": "none", "bert": False, "language": self.language,
+                "loadSeconds": self.load_delay}
 
     def start_loading(self) -> threading.Thread:
         def load():

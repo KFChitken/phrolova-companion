@@ -114,6 +114,7 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
         teasing: () => (host.getConfig().life.teasing === "open" ? "open" : "gradual"),
         mild: () => host.getConfig().life.temper === "mild",
         voiceOn: () => host.getConfig().voice.enabled,
+        language: () => host.getConfig().voice.language,
         meeting: host.meeting,
         dayOf: host.dayOf,
         onOffended: host.offended,
@@ -135,6 +136,8 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
 
     function blocked(): string | null {
         const mode = settings().generate;
+        // the voice service speaks English then: the Chinese lines must not be made with it
+        if (host.getConfig().voice.language !== "zh") return "她现在说英文（英文台词还没有）";
         if (manual === "paused") return "暂停了";
         if (manual !== "started") {
             if (mode === "manual") return "只在你按「开始」时做";

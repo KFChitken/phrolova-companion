@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { SttState, VoiceSettings, VoiceState, VoiceStatus } from "../../shared/voice";
-import { findUv, serveArgs, serviceEnv, setupArgs } from "./command";
+import { findUv, installedFile, serveArgs, serviceEnv, setupArgs } from "./command";
 
 export interface VoiceServiceOptions {
     projectDir: string;
@@ -185,16 +185,31 @@ export class VoiceService extends EventEmitter {
         }
     }
 
-    /** Settings changed (volume only, or on/off, device, BERT, the emotion model): restart only when the service changed */
+    /**
+     * Settings changed (volume only, or on/off, device, BERT, the emotion model, her language): restart only when the
+     * service changed. The first time English is picked its voice is downloaded first (about 330 MB)
+     */
     applySettings(prev: VoiceSettings): void {
         const next = this.opts.settings();
         if (!next.enabled) return this.stop("off");
-        if (!prev.enabled || prev.device !== next.device || prev.bert !== next.bert || prev.emotionModel !== next.emotionModel) return void this.restart();
+        if (prev.language !== next.language && !this.isInstalled()) {
+            if (this.setupProc) this.setupProc.kill("SIGTERM"); // the other language's download: it carries on next time
+            return void this.whenSetupGone(() => this.setup());
+        }
+        if (!prev.enabled || prev.device !== next.device || prev.bert !== next.bert || prev.emotionModel !== next.emotionModel || prev.language !== next.language)
+            return void this.restart();
         this.emit("status", this.status());
     }
 
+    /** Downloaded for the language she speaks now (installed.json, installed-en.json …) */
     isInstalled(): boolean {
-        return this.opts.fake || existsSync(join(this.opts.voiceDir, "installed.json"));
+        return this.opts.fake || existsSync(join(this.opts.voiceDir, installedFile(this.opts.settings().language)));
+    }
+
+    private whenSetupGone(then: () => void): void {
+        const p = this.setupProc;
+        if (!p) return then();
+        p.once("exit", () => setTimeout(then, 0));
     }
 
     private uv(): string | null {

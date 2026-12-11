@@ -5,9 +5,23 @@ import type { EarsStatus } from "./wake";
 /** Where the voice model runs: the Mac's GPU (Metal) or its CPU */
 export type VoiceDevice = "cpu" | "mps";
 
+/**
+ * The language she speaks in, each with its own voice: "zh" = Chinese (张琦's voice), "en" = English (Rae Lim's,
+ * the English dub). English: her replies, her pre-made lines and what she says first are in English; the app,
+ * her memory and her diary stay Chinese. Both voices are Richopera's community models
+ */
+export type VoiceLanguage = "zh" | "en";
+
+export const VOICE_LANGUAGES: { value: VoiceLanguage; label: string }[] = [
+    { value: "zh", label: "中文（张琦）" },
+    { value: "en", label: "English（Rae Lim）" }
+];
+
 export interface VoiceSettings {
     /** Her voice on/off. Off: lines show as text bubbles only and the voice service is not started */
     enabled: boolean;
+    /** 「她说的语言」: the voice she speaks with and the language of what she says */
+    language: VoiceLanguage;
     /** Playback volume, 0..1 */
     volume: number;
     device: VoiceDevice;
@@ -65,6 +79,7 @@ export const LISTEN_PAUSES = [1, 1.5, 2, 3];
  */
 export const DEFAULT_VOICE: VoiceSettings = {
     enabled: true,
+    language: "zh",
     volume: 0.7,
     device: "cpu",
     bert: true,
@@ -90,6 +105,7 @@ export function normalizeVoice(raw: unknown): VoiceSettings {
     const pause = typeof r.listenPause === "number" && Number.isFinite(r.listenPause) ? r.listenPause : null;
     return {
         enabled: typeof r.enabled === "boolean" ? r.enabled : DEFAULT_VOICE.enabled,
+        language: r.language === "en" || r.language === "zh" ? r.language : DEFAULT_VOICE.language,
         volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : DEFAULT_VOICE.volume,
         device: r.device === "mps" || r.device === "cpu" ? r.device : DEFAULT_VOICE.device,
         bert: typeof r.bert === "boolean" ? r.bert : DEFAULT_VOICE.bert,
