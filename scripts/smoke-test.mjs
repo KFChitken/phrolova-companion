@@ -65,6 +65,7 @@ import { fileURLToPath } from "node:url";
 import { makeTestModel } from "./make-test-model.mjs";
 import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
+import { askedSince, isFold, withoutFolds } from "./smoke-requests.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
 import { walkSmoke } from "./smoke-walk.mjs";
@@ -1366,8 +1367,7 @@ try {
     const requestsBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("在吗");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= requestsBefore; i++) await sleep(100);
-    const lastReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    const lastReq = (await askedSince(mainHooks, requestsBefore)).at(-1);
     const sys0 = lastReq.system[0].text;
     const lastUser = lastReq.messages.at(-1).content;
     check(sys0.includes("# 你的脾气") && sys0.includes("今晚不催") && sys0.includes("工作日 23:45") && sys0.includes("「严格」档"), "her rules include her temper and the rights that are on");
@@ -1389,8 +1389,7 @@ try {
     const moodBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("还生气吗");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= moodBefore; i++) await sleep(100);
-    const moodUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
+    const moodUser = (await askedSince(mainHooks, moodBefore)).at(-1).messages.at(-1).content;
     check(moodUser.includes("你现在的心情：懒得理他（挺明显，2/3），因为又熬到三点"), `the next message tells her the mood she is in (${moodUser.slice(0, 300).replace(/\n/g, " / ")})`);
     await rights.locator("#temper").selectOption("mild");
     await sleep(400);
@@ -1422,8 +1421,7 @@ try {
     const handsBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("再帮我开一下微信");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= handsBefore; i++) await sleep(100);
-    const handsUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
+    const handsUser = (await askedSince(mainHooks, handsBefore)).at(-1).messages.at(-1).content;
     check(handsUser.includes("你刚才动手的结果：放了《晴天》"), `the next message tells her how it went (${handsUser.slice(0, 300).replace(/\n/g, " / ")})`);
     await history.waitForFunction(() => document.getElementById("log")?.innerText.includes("我去开"), null, { timeout: 10_000 });
     await rights.waitForFunction(() => document.getElementById("act-log")?.textContent?.includes("微信"), null, { timeout: 5000 }).catch(() => undefined);
@@ -1471,8 +1469,7 @@ try {
     await mainHooks(`h.chat.script(["〔微笑·想动手=在备忘录里记一下买牛奶〕要我帮你记上吗？"])`);
     await history.locator("#text").fill("明天要买牛奶");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= pcBefore; i++) await sleep(100);
-    check((await mainHooks("return h.chat.requests()")).at(-1).system[0].text.includes("「动手=要做的事」"), "switched on, her rules tell her about 动手 and 想动手");
+    check((await askedSince(mainHooks, pcBefore)).at(-1).system[0].text.includes("「动手=要做的事」"), "switched on, her rules tell her about 动手 and 想动手");
     let consentCard = null;
     for (let i = 0; i < 100 && !consentCard; i++) {
         consentCard = run.app.windows().find((p) => p.url().includes("consent.html")) ?? null;
@@ -1510,8 +1507,7 @@ try {
         const pcNext = (await mainHooks("return h.chat.requests()")).length;
         await history.locator("#text").fill("好了吗");
         await history.locator("#text").press("Enter");
-        for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= pcNext; i++) await sleep(100);
-        const pcUser = (await mainHooks("return h.chat.requests()")).at(-1).messages.at(-1).content;
+        const pcUser = (await askedSince(mainHooks, pcNext)).at(-1).messages.at(-1).content;
         check(pcUser.includes("记好了，在备忘录最上面"), `the next message tells her what came of it (${pcUser.slice(0, 300).replace(/\n/g, " / ")})`);
     }
     // 借电脑: something she wants for herself, asked on the same card and said to be hers; 不要 is no
@@ -1520,7 +1516,7 @@ try {
         await mainHooks(`h.chat.script(["〔期待·借电脑=去 B 站看看最近有没有人画我〕……能借我一下电脑吗？"])`);
         await history.locator("#text").fill("在干嘛");
         await history.locator("#text").press("Enter");
-        for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= ownBefore; i++) await sleep(100);
+        await askedSince(mainHooks, ownBefore);
         await consentCard.waitForSelector("#ask:not([hidden])", { timeout: 5000 }).catch(() => undefined);
         const ownTitle = await consentCard.locator("#ask-title").innerText().catch(() => "");
         const ownTask = await consentCard.locator("#ask-task").innerText().catch(() => "");
@@ -1615,7 +1611,7 @@ try {
     await history.waitForSelector(".link-card", { timeout: 10_000 });
     const card = await history.locator(".link-card").last().innerText();
     check(card.includes("一把 1714 年的斯特拉迪瓦里要拍卖") && card.includes("Example News") && card.includes("example.com"), `her words get a link card (${card.replace(/\n/g, " ")})`);
-    const shareReq = (await mainHooks("return h.chat.requests()"))[reqBeforeShare];
+    const shareReq = (await askedSince(mainHooks, reqBeforeShare))[0];
     check(shareReq?.system[1].text.includes("<seen_online>") && shareReq.system[1].text.includes("琴还在"), "her memory holds what she saw this week");
     // the log line is written when her reply ends
     const chatLogDir = join(userData, "弗洛洛的记忆", "聊天记录");
@@ -1719,8 +1715,7 @@ try {
     let reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("你听这首");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
-    let seeReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    let seeReq = (await askedSince(mainHooks, reqBefore)).at(-1);
     let seeUser = seeReq.messages.at(-1).content;
     check(
         seeUser.includes("<sense>") && seeUser.includes("正在用：CapCut") && seeUser.includes("Spotify：在放《Lacrimosa》") && seeUser.includes("https://www.bilibili.com/video/BV1abc") && !seeUser.includes("spm_id_from"),
@@ -1744,8 +1739,7 @@ try {
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("现在呢");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
-    seeReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    seeReq = (await askedSince(mainHooks, reqBefore)).at(-1);
     seeUser = seeReq.messages.at(-1).content;
     check(seeUser.includes("暂时关掉了你的「眼睛」") && !seeUser.includes("Lacrimosa》，"), "paused: the message says she can't see, and nothing else");
     await eyes.locator("#eyes-pause").click();
@@ -1778,8 +1772,7 @@ try {
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("你听到了吗");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
-    seeReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    seeReq = (await askedSince(mainHooks, reqBefore)).at(-1);
     seeUser = seeReq.messages.at(-1).content;
     check(seeUser.includes("视频的声音里最近两分钟在说") && seeUser.includes("转场是不是太快了"), `the message to Claude carries what the video said (${seeUser.slice(0, 260).replace(/\n/g, " / ")})`);
     check(seeReq.messages.every((m) => !m.image), "no picture goes with an ordinary message");
@@ -1789,8 +1782,7 @@ try {
     await mainHooks(`h.chat.script(["〔思考〕……这个转场，确实急了一点。"])`);
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await eyes.locator("#look-now").click();
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
-    const lookReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    const lookReq = (await askedSince(mainHooks, reqBefore)).at(-1);
     const lookMsg = lookReq.messages.at(-1);
     check(
         lookMsg.image?.mediaType === "image/jpeg" && lookMsg.image.data.length > 200 && lookMsg.content.includes("让她看一眼") && lookMsg.content.includes("CapCut 的窗口"),
@@ -1806,16 +1798,14 @@ try {
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("你看这个");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
-    const thisReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    const thisReq = (await askedSince(mainHooks, reqBefore)).at(-1);
     const thisMsg = thisReq.messages.at(-1);
     check(thisMsg.image?.mediaType === "image/jpeg" && thisMsg.content.includes("附上了 TA 屏幕上CapCut 的窗口的截图") && thisReq.messages.filter((m) => m.image).length === 1, "saying「你看这个」sends a picture with that message, and only with it");
     await sleep(800);
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await history.locator("#text").fill("好了");
     await history.locator("#text").press("Enter");
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length <= reqBefore; i++) await sleep(100);
-    const afterReq = (await mainHooks("return h.chat.requests()")).at(-1);
+    const afterReq = (await askedSince(mainHooks, reqBefore)).at(-1);
     check(afterReq.messages.every((m) => !m.image) && afterReq.messages.some((m) => String(m.content).includes("你看这个")), "the picture is dropped after one answer (the words stay)");
     const logLines = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("\n");
     check(logLines.includes("让她看了一眼：CapCut 的窗口（截图没有保存）") && logLines.includes("给她看了一眼：CapCut 的窗口（截图没有保存）") && !logLines.includes("base64") && !/"data":"\/9j/.test(logLines), "the chat log notes the looks, without the pictures");
@@ -1827,7 +1817,9 @@ try {
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     const noLook = await eyes.evaluate(() => window.companion.sense.look());
     await sleep(300);
-    check(noLook === null && (await mainHooks("return h.chat.requests()")).length === reqBefore, "she doesn't look during a meeting");
+    const afterMeeting = await mainHooks("return h.chat.requests()");
+    check(noLook === null && withoutFolds(afterMeeting.slice(reqBefore)).length === 0, "she doesn't look during a meeting");
+    if (afterMeeting.length > reqBefore) console.log(extraRequests(afterMeeting, reqBefore));
     const meetingStatus = await eyes.evaluate((st) => window.companion.sense.testSet(st), meetingMac);
     check(meetingStatus?.layers.hear.state === "hidden", `she stops listening during a meeting (${meetingStatus?.layers.hear.note ?? meetingStatus?.layers.hear.state})`);
 
@@ -1882,8 +1874,7 @@ try {
     await eyes.evaluate(() => window.companion.sense.testWatchNow());
     await eyes.evaluate(() => window.companion.sense.testHear("这里要不要慢一点"));
     await eyes.evaluate(() => window.companion.sense.testWatchNow({ close: true }));
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length < reqBefore + 2; i++) await sleep(100);
-    let watchReqs = (await mainHooks("return h.chat.requests()")).slice(reqBefore);
+    let watchReqs = await askedSince(mainHooks, reqBefore, { count: 2 });
     const noteReq = watchReqs.find((r) => r.model === NOTE_MODEL);
     const noteParts = noteReq?.messages?.[0]?.content ?? [];
     check(
@@ -1914,7 +1905,7 @@ try {
     for (let i = 0; i < 100 && (await mainHooks("return h.chat.decisions()")).length <= decBefore; i++) await sleep(100);
     await sleep(600);
     const decision = (await mainHooks("return h.chat.decisions()")).at(-1);
-    watchReqs = (await mainHooks("return h.chat.requests()")).slice(reqBefore);
+    watchReqs = withoutFolds((await mainHooks("return h.chat.requests()")).slice(reqBefore));
     check(
         decision?.model === "claude-haiku-5-5" && JSON.stringify(decision.messages).includes("又切回了第一个镜头") && watchReqs.every((r) => r.model === NOTE_MODEL),
         `陪你看: Haiku reads the notes first, and its "no" costs no chat call (${decision?.model}, ${watchReqs.filter((r) => r.model !== NOTE_MODEL).length} chat calls)`
@@ -1981,8 +1972,7 @@ try {
         await sleep(100);
     }
     check(fileView?.state === "done", `she watches it to the end (${JSON.stringify(fileView)})`);
-    for (let i = 0; i < 100 && (await mainHooks("return h.chat.requests()")).length < reqBefore + 2; i++) await sleep(100);
-    const fileReqs = (await mainHooks("return h.chat.requests()")).slice(reqBefore);
+    const fileReqs = await askedSince(mainHooks, reqBefore, { count: 2 });
     const fileNote = JSON.stringify(fileReqs.find((r) => r.model === NOTE_MODEL)?.messages ?? []);
     check(fileNote.includes('"type":"image"') && fileNote.includes("视频文件「雨天 短片.webm」"), "the hidden page's pictures reach the notes");
     check(fileNote.includes("这一段听到的话"), `and its sound is heard (${fileNote.includes("这一段没听到说话") ? "nothing heard" : "?"})`);
@@ -2029,9 +2019,7 @@ try {
         );
     // her replies only: not the notes, and not folding the talk into memory (it can come in between when old messages
     // drop out of the history, e.g. after the reply to the picture on the pet is cut short by the next message)
-    const memoryModel = readConfig().chat?.memoryModel;
-    const chatTurns = async (after) =>
-        (await mainHooks("return h.chat.requests()")).slice(after).filter((r) => r.model !== NOTE_MODEL && r.model !== memoryModel);
+    const chatTurns = async (after) => withoutFolds((await mainHooks("return h.chat.requests()")).slice(after)).filter((r) => r.model !== NOTE_MODEL);
     await mainHooks(`h.chat.script(["〔轻笑〕……这只猫，在发呆。", "〔思考〕窗外？嗯，要下雨了。"])`);
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await dropFile(run.pet, "window", "发呆的猫.png", pngB64, "image/png");
@@ -2148,6 +2136,10 @@ try {
     for (const layer of ["app", "spotify", "browser", "hear", "look"]) await eyes.locator(`label:has(#layer-${layer})`).click();
     await sleep(300);
     check(!["app", "spotify", "browser", "hear", "look"].some((l) => readConfig().life?.sense?.[l]), "every layer can be turned off again");
+    // the memory folds the checks above leave out are told apart by their instructions (they are the memory model's only calls)
+    const memoryModel = readConfig().chat?.memoryModel;
+    const byMemoryModel = (await mainHooks("return h.chat.requests()")).filter((r) => r.model === memoryModel);
+    check(byMemoryModel.every(isFold), `memory folds are told apart from her other requests (${byMemoryModel.length} so far, by ${memoryModel})`);
 
     if (shots) {
         const fullHeight = await rights.evaluate(() => document.body.scrollHeight);
@@ -2352,7 +2344,7 @@ try {
     check(/"role":"assistant"/.test(heardLog.split("今天下雪了")[1] ?? ""), "her answer to it is in the chat log");
     check(!!heardLine && heardLine.includes("弗洛洛，今天下雪了"), "her name, heard as 福罗罗, is spelt right");
     // how it sounded reaches her (the fake recognizer hears it as happy), and she starts learning how he usually sounds
-    const heardReq = (await voiceHooks("return h.chat.requests()")).find((r) => JSON.stringify(r.messages.at(-1)?.content ?? "").includes("今天下雪了"));
+    const heardReq = withoutFolds(await voiceHooks("return h.chat.requests()")).find((r) => JSON.stringify(r.messages.at(-1)?.content ?? "").includes("今天下雪了"));
     const heardCtx = JSON.stringify(heardReq?.messages.at(-1)?.content ?? "");
     check(heardCtx.includes("对方是开口说的，听起来：语气开心"), `she is told how the spoken sentence sounded (${heardCtx.match(/对方是开口说的[^。]*/)?.[0] ?? "nothing"})`);
     vs = await voiceHooks("return h.voiceStatus()");
@@ -2559,7 +2551,7 @@ try {
         }
         return { seen: [...seen], mouthMax, spoke };
     });
-    const enReq = (await voiceHooks("return h.chat.requests()")).slice(enBefore).at(-1);
+    const enReq = (await askedSince(voiceHooks, enBefore)).at(-1);
     check(!!enReq?.system[0].text.includes("用英文说话") && !enReq.system[0].text.includes("- 用中文，只写她说出口的话。"), "in English her rules ask her to speak English");
     check(
         enReply.spoke && enReply.seen.includes("Welcome back.") && enReply.seen.includes("You took your time, didn't you?") && enReply.mouthMax > 0.1,

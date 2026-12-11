@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 
 import { makeTestStudy } from "./make-test-study.mjs";
+import { isFold, withoutFolds } from "./smoke-requests.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -241,11 +242,12 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     const logText = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
     check(/"text":"我出门了","source":"phone"|"source":"phone"[^\n]*"text":"我出门了"/.test(logText), "the chat log has it, from the phone");
     check(logText.includes("手机上收到了。路上小心。"), "and her answer, logged without waiting for the Mac's voice");
-    // the request that carried the phone's message (not just the last one: something else may have asked since)
+    // the request that carried the phone's message: not just the last one (something else may have asked since), and not
+    // a memory fold after it (which holds the whole talk, 「我出门了」 too)
     const phoneReqs = await hooks("return h.chat.requests()");
-    const askedReq = phoneReqs.findLast((r) => String(r.messages.at(-1)?.content ?? "").includes("我出门了"));
+    const askedReq = withoutFolds(phoneReqs).findLast((r) => String(r.messages.at(-1)?.content ?? "").includes("我出门了"));
     check(JSON.stringify(askedReq ?? null).includes("用手机发给你的"), "she is told the message came from the phone");
-    if (!askedReq || phoneReqs.at(-1) !== askedReq) console.log(phoneReqs.slice(-3).map((r) => `        [last requests] ${r.model}: ${JSON.stringify(String(r.messages?.at(-1)?.content ?? "").slice(0, 160))}`).join("\n"));
+    if (!askedReq || phoneReqs.at(-1) !== askedReq) console.log(phoneReqs.slice(-3).map((r) => `        [last requests] ${isFold(r) ? "(memory fold) " : ""}${r.model}: ${JSON.stringify(String(r.messages?.at(-1)?.content ?? "").slice(0, 160))}`).join("\n"));
 
     // ---- typing at the Mac shows up on the phone ----
     await hooks("h.chat.script(a)", ["〔平静〕嗯，看到了。"]);
@@ -441,7 +443,7 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     check(await phone.evaluate(() => [...document.querySelectorAll(".msg.user .pic img")].some((i) => i.naturalWidth > 0)), "she answers on the phone, and the picture shows in your message");
     await shot(phone, "picture");
     // (the turn with the picture in it: a memory fold may come after it, with only the picture's name)
-    const allReqs = await hooks("return h.chat.requests()");
+    const allReqs = withoutFolds(await hooks("return h.chat.requests()"));
     const picTurn = allReqs
         .map((r) => r.messages.at(-1))
         .filter((m) => m?.image && String(m.content).includes("「海边.png」"))
@@ -645,7 +647,7 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     check(true, `she answers with her voice and captions on the phone (${cs.audio} pieces of sound, captions ${JSON.stringify(cs.captions)})`);
     await phone.waitForFunction(() => document.getElementById("cap-her").textContent.length > 0, null, { timeout: 15_000 });
     await shot(phone, "call");
-    const callAsked = JSON.stringify((await hooks("return h.chat.requests()")).at(-1));
+    const callAsked = JSON.stringify(withoutFolds(await hooks("return h.chat.requests()")).at(-1));
     check(callAsked.includes("视频通话"), "she is told she is on a video call");
     // 近 / 中 / 远: the camera on the Mac moves back
     const cameraZ = () =>
