@@ -752,12 +752,12 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     const tomorrow = new Date(Date.now() + 24 * 3600_000);
     const day = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
     const answer = `〔平静·提醒=${day} 15:00 交作业〕嗯，我在。〔温柔〕明天下午三点提醒你交作业。`;
-    const asked = [];
+    const claudeAsked = [];
     await context.route("https://api.anthropic.com/**", async (route) => {
         const req = route.request();
         const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
         if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-        asked.push({ url: req.url(), headers: req.headers(), body: req.postDataJSON() });
+        claudeAsked.push({ url: req.url(), headers: req.headers(), body: req.postDataJSON() });
         await route.fulfill({ status: 200, headers: { ...cors, "content-type": "text/event-stream" }, body: claudeStream(bag.model, answer) });
     });
 
@@ -772,7 +772,7 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     await phone.locator("#send-btn").click();
     const shownReply = "嗯，我在。明天下午三点提醒你交作业。";
     await phone.waitForFunction((t) => [...document.querySelectorAll(".msg.her .text")].some((el) => el.textContent === t), shownReply, { timeout: 20_000 });
-    const req = asked.at(-1);
+    const req = claudeAsked.at(-1);
     const last = req?.body.messages.at(-1);
     const lastText = typeof last?.content === "string" ? last.content : "";
     check(
