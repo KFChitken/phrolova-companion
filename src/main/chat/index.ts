@@ -84,6 +84,8 @@ export interface ChatHost {
     presetSay?: (what: Happening) => string | null;
     /** Back at the computer and she didn't speak live: a pre-made line, maybe */
     presetBack?: (awayMs: number) => string | null;
+    /** You are with her on her terrace as the sun goes down (golden hour or the blue hour after it) */
+    atSunset?: () => boolean;
 }
 
 /** Told to her in every message typed on the phone while the Mac is away */
@@ -143,6 +145,8 @@ export interface ChatFeature {
     lastHeardAt: () => number;
     /** How close she thinks you are (null: she hasn't said yet) */
     stage: () => string | null;
+    /** When the sunsets you watched together from her terrace went down (ms, oldest first), from the chat log */
+    sunsets: () => number[];
     /** Her day (from 4 AM) for a moment */
     dayOf: (t: number) => string;
     /**
@@ -269,6 +273,9 @@ export function setupChat(host: ChatHost): ChatFeature {
         }
     };
 
+    /** The sunsets you watched together (sunsets() below), once read */
+    let sunsetTimes: number[] | null = null;
+
     const core = new ChatCore({
         memory,
         ledger,
@@ -293,6 +300,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         mood: () => life?.moodText() ?? null,
         touches: () => host.touches?.() ?? [],
         touchSummary: () => host.touchSummary?.(memory.consolidatedUpTo()) ?? "",
+        sunsets: () => ({ evening: host.atSunset?.() ?? false, times: sunsets() }),
         onImageCost: (usd) => life?.addVisionCost(usd),
         log: (m) => console.log(m)
     });
@@ -304,10 +312,28 @@ export function setupChat(host: ChatHost): ChatFeature {
      */
     function logEvent(text: string, together?: TogetherKind, _ended = false): void {
         try {
-            memory.appendLog({ t: new Date().toISOString(), role: "event", text, ...(together ? { together } : {}) });
+            const t = new Date();
+            memory.appendLog({ t: t.toISOString(), role: "event", text, ...(together ? { together } : {}) });
+            if (together === "sunset") sunsetTimes?.push(t.getTime());
         } catch (err) {
             console.warn(`[记忆] 写聊天记录失败：${(err as Error).message}`);
         }
+    }
+
+    /** When the sunsets you watched together from her terrace went down: read from the chat log once, then kept up */
+    function sunsets(): number[] {
+        if (!sunsetTimes) {
+            const times: number[] = [];
+            try {
+                for (const day of memory.listLogDays()) {
+                    for (const e of memory.readLog(day)) if (e.role === "event" && e.together === "sunset") times.push(Date.parse(e.t));
+                }
+            } catch (err) {
+                console.warn(`[记忆] 读一起看过的日落失败：${(err as Error).message}`);
+            }
+            sunsetTimes = times.filter(Number.isFinite).sort((a, b) => a - b);
+        }
+        return [...sunsetTimes];
     }
 
     life = setupLife({
@@ -653,6 +679,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         lastHeardAt: () => core.lastHeard(),
         lastChat: () => core.lastChat(),
         stage: () => memory.stage(),
+        sunsets,
         dayOf: (t) => dayKey(new Date(t)),
         hearing: { status: () => hearing.status("mac"), forget: () => hearing.forget() },
         busy: () => core.busy(),

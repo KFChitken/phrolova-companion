@@ -33,8 +33,19 @@ export type FocusEvent = "focus_start" | "focus_end" | "focus_stop" | "focus_don
 export type DayZone = "morning" | "day" | "evening" | "night" | "late";
 /** The kinds of room she has (shared/study.ts RoomKind) */
 export type RoomZone = "study" | "bedroom" | "deck" | "washroom";
-/** Coming into one of her rooms: the room, or her in bed (awake) or in the shower */
-export type ArriveZone = RoomZone | "bed" | "shower";
+/**
+ * Her terrace as the sun goes down: golden hour (it is about to set) and, coming in, the blue hour after it set
+ * (you came too late to see it). With no lines of their own, the terrace's own (shared/presets.ts zoneFallback)
+ */
+export type EveningZone = "deck_golden" | "deck_late";
+/** Coming into one of her rooms: the room, or her in bed (awake) or in the shower; her terrace at sunset */
+export type ArriveZone = RoomZone | "bed" | "shower" | EveningZone;
+export type LeaveZone = RoomZone | "deck_golden";
+/**
+ * The sun just went into the sea with you there: the first sunset you watched together, another one, or (you have
+ * not been there long enough for it to count yet) a plain word about it
+ */
+export type SunsetZone = "first" | "again" | "plain";
 /** Back at the computer after 20 minutes to 2 hours, a few hours, a day and more */
 export type BackZone = "short" | "hours" | "long";
 export type BedtimeStepZone = "soon" | "now" | "late";
@@ -90,7 +101,7 @@ export type Happening =
     | { kind: "greet" }
     /** You come into her home or one of her rooms (no zone: her home) */
     | { kind: "arrive"; zone?: ArriveZone }
-    | { kind: "leave"; zone?: RoomZone }
+    | { kind: "leave"; zone?: LeaveZone }
     /** You carried her from the desktop to one of her doors and let go: she is in that room now (no zone: the room she walks round) */
     | { kind: "carried"; zone?: RoomZone }
     | { kind: "unreachable" }
@@ -113,7 +124,9 @@ export type Happening =
     | { kind: "bed_poke" }
     | { kind: "woken" }
     /** On the terrace, pointing something out across the bay (灯塔, 钟楼, 教堂, 港口, 灯桩) */
-    | { kind: "sight"; name: string; dark: boolean };
+    | { kind: "sight"; name: string; dark: boolean }
+    /** On the terrace, the sun just went into the sea with you there */
+    | { kind: "sunset"; zone: SunsetZone };
 
 export interface ReactRequest {
     place: PresetPlace;
@@ -214,7 +227,8 @@ export const FEEL_TABLE: Record<string, Weights> = {
     game: { 调侃: 40, 轻笑: 20, 思考: 20, 平静: 20 },
     bed_poke: { 平静: 40, 不悦: 30, 轻笑: 15, 微笑: 15 },
     woken: { 平静: 70, 不悦: 15, 微笑: 15 },
-    sight: { 平静: 70, 微笑: 30 }
+    sight: { 平静: 70, 微笑: 30 },
+    sunset: { 平静: 50, 微笑: 35, 害羞: 15 }
 };
 
 /** 部位微调: a pat on the head and holding hands are more often shy or smiling; a poke on the cheek more often not welcome */
@@ -328,6 +342,15 @@ export interface Need {
     dark?: boolean;
     /** Poking, holding, staring: her mood rows apply in full */
     touch: boolean;
+    /** No line for this zone: the lines of this one instead */
+    fallback?: string;
+}
+
+/** The zone whose lines stand in for one with none (her terrace at sunset: the terrace's own; a sunset: a plain word) */
+export function zoneFallback(cat: string, zone: string): string | undefined {
+    if ((cat === "arrive" || cat === "leave") && zone.startsWith("deck_")) return "deck";
+    if (cat === "sunset" && zone !== "plain") return "plain";
+    return undefined;
 }
 
 const stageRank = (s: RelStage): number => REL_STAGES.indexOf(s);
@@ -497,6 +520,10 @@ export function pick(
 ): { line: PresetLine; row: string } | { silent: Emotion; row: string } | null {
     const row = rowFor(need, ctx, table, warned, all);
     const pool = candidates(all, need, ctx, row.lines);
+    if (!pool.length && need.fallback) {
+        const { fallback, ...rest } = need;
+        return pick(all, { ...rest, zone: fallback }, ctx, memory, rand, table, warned);
+    }
     const byFeel = new Map<Choice, { line: PresetLine; weight: number }[]>();
     for (const c of pool) {
         const list = byFeel.get(c.line.feel) ?? [];
@@ -556,9 +583,9 @@ export function notePlayed(memory: PlayMemory, line: PresetLine): void {
     memory.recent = [...memory.recent.filter((a) => a !== line.audio), line.audio].slice(-RECENT);
 }
 
-/** Her face for a feeling (teasing is a smile, a little flirting is shy) */
+/** Her face for a feeling (teasing is a smug little smile, a little flirting is shy) */
 export function faceOf(c: Choice): Emotion {
-    if (c === "调侃") return "微笑";
+    if (c === "调侃") return "得意";
     if (c === "暧昧") return "害羞";
     if (c === SILENT) return "平静";
     return c;
@@ -585,9 +612,17 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
         case "mumble":
             return { cat: "mumble", zone: dayZone(hour) === "late" ? "night" : dayZone(hour), touch: false };
         case "arrive":
-        case "leave":
+        case "leave": {
+            const zone = what.zone ?? "any";
+            const fallback = zoneFallback(what.kind, zone);
+            return { cat: what.kind, zone, touch: false, ...(fallback ? { fallback } : {}) };
+        }
         case "carried":
-            return { cat: what.kind, zone: what.zone ?? "any", touch: false };
+            return { cat: "carried", zone: what.zone ?? "any", touch: false };
+        case "sunset": {
+            const fallback = zoneFallback("sunset", what.zone);
+            return { cat: "sunset", zone: what.zone, touch: false, ...(fallback ? { fallback } : {}) };
+        }
         case "back":
             return { cat: "back", zone: backZone(what.awayMs), touch: false };
         case "bedtime":
@@ -732,7 +767,7 @@ export const PRESET_GROUPS: { label: string; cats: string[] }[] = [
     { label: "藏起和叫回", cats: ["hide", "show"] },
     { label: "换衣服", cats: ["outfit"] },
     { label: "见面和你回来", cats: ["greet", "back"] },
-    { label: "她的家和房间", cats: ["arrive", "carried", "leave", "unreachable", "bed_poke", "woken", "sight"] },
+    { label: "她的家和房间", cats: ["arrive", "carried", "leave", "unreachable", "bed_poke", "woken", "sight", "sunset"] },
     { label: "书房里一起专注", cats: ["focus_start", "focus_end", "focus_stop", "focus_done_open", "break_end"] },
     { label: "提醒和催睡", cats: ["sit", "bedtime", "snooze", "tonight_off"] },
     { label: "自己嘀咕", cats: ["mumble"] },

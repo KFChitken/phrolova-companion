@@ -65,6 +65,7 @@ import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPha
 import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
+import { followMood } from "../moodFace";
 import { attachParts } from "../modelParts";
 import { applySnowbreakStyle } from "../renderStyle";
 import { createStage, loadModel, toLocalUrl } from "../stage";
@@ -74,7 +75,8 @@ import { attachMouth } from "../voice/mouth";
 import { reportSpeaking, VoicePlayer } from "../voice/player";
 import { attachPresets } from "../voice/presets";
 import { TouchBody, zoneAt } from "../touch";
-import { BUSY_ACTIVITIES, type Happening, type HeldItem } from "../../../shared/presets";
+import { BUSY_ACTIVITIES, type EveningZone, type Happening, type HeldItem } from "../../../shared/presets";
+import { EVENING_BOTTOM, EVENING_TOP, SUNSET_ELEVATION } from "../../../shared/sunset";
 import { loadObject } from "../home/room";
 import { createBedPoser } from "./bed";
 import { createDeckFx } from "./deck";
@@ -885,8 +887,11 @@ async function boot(): Promise<void> {
         accessories: $("chat-accessories"),
         hint: $("chat-hint"),
         actor: () => actor,
+        restingFace: () => moodFace.resting(),
         source: "home"
     });
+    // between sentences her face follows the mood she is in
+    const moodFace = followMood(api, (e) => behavior.setEmotion(e), () => chatUi.talking());
     let lastInput = performance.now();
     const noteInput = (): void => {
         lastInput = performance.now();
@@ -913,10 +918,39 @@ async function boot(): Promise<void> {
         // in focus time her 「专心一点」 lines; otherwise her own lines for what she is doing
         activity: () => (clock.mode === "focus" ? null : doing),
         face: (e) => behavior.setEmotion(e),
-        rest: () => behavior.setEmotion("平静"),
+        rest: () => behavior.setEmotion(moodFace.resting()),
         action: (a) => actor.doAction(a),
         tilt: () => behavior.poke(),
         turnAway: () => actor.doAction("别过脸")
+    });
+    // ---------- the sun going down (her terrace) ----------
+    // The page tells the main process the sky it shows; there it is matched with you looking at it, and the moment the
+    // sun goes into the sea with you there comes back here for her to say a word (shared/sunset.ts)
+    /**
+     * Her terrace as the sun goes down, coming in or leaving: golden hour (it is about to set), or coming in in the
+     * blue hour after it set (too late to see it). Not in the rain: there is no sun to see
+     */
+    function eveningZone(coming: boolean): EveningZone | null {
+        if (!deck || !outdoors) return null;
+        const sky = skyNow();
+        const sun = sunNow();
+        if (sky?.rain || sun.rising || sun.elevation > EVENING_TOP) return null;
+        if (sun.elevation >= SUNSET_ELEVATION) return "deck_golden";
+        return coming && sun.elevation >= EVENING_BOTTOM ? "deck_late" : null;
+    }
+    const reportSky = (): void => {
+        if (!outdoors || mini) return;
+        const sun = sunNow();
+        api.home.skyNow({ elevation: sun.elevation, rising: sun.rising, rain: !!skyNow()?.rain });
+    };
+    if (outdoors && !mini) {
+        reportSky();
+        window.setInterval(reportSky, 15_000);
+    }
+    api.home.onSunset(({ zone }) => {
+        // talking with her just then: she says nothing over it (the chat knows where she is)
+        if (chatUi.talking()) return;
+        react({ kind: "sunset", zone });
     });
     function react(what: Happening): void {
         if (!present || mini) return;
@@ -936,7 +970,7 @@ async function boot(): Promise<void> {
     const arrive = (carried = false): void => {
         if (doing === "sleep") return;
         if (carried) return react({ kind: "carried", zone: scene.kind });
-        react({ kind: "arrive", zone: spot === "bed" ? "bed" : spot === "shower" ? "shower" : scene.kind });
+        react({ kind: "arrive", zone: spot === "bed" ? "bed" : spot === "shower" ? "shower" : (eveningZone(true) ?? scene.kind) });
     };
     api.chat.onEvent((e) => {
         if (e.type === "start") voice.stop();
@@ -1816,7 +1850,7 @@ async function boot(): Promise<void> {
         leaving = true;
         toggleSettings(false);
         toggleMixer(false);
-        react({ kind: "leave", zone: scene.kind });
+        react({ kind: "leave", zone: eveningZone(false) === "deck_golden" ? "deck_golden" : scene.kind });
         sound.setParts({ room: false, her: false }, 1400);
         water?.setOn(false);
         window.setTimeout(() => {
@@ -1863,6 +1897,7 @@ async function boot(): Promise<void> {
         backdrop.setPlaying(true);
         updateContext(true);
         api.home.studyActivity(doing);
+        reportSky();
         window.setTimeout(() => arrive(carried), 900);
     });
     api.home.onReloadModel(() => location.reload());
@@ -2100,8 +2135,11 @@ async function boot(): Promise<void> {
                 townAt = -Infinity;
                 updateVariant(0);
                 updateContext();
+                reportSky();
             },
             chatCut: () => chatCut?.id ?? null,
+            /** Tests: her reply is still being said (her pre-made lines wait for it) */
+            talking: () => chatUi.talking(),
             pointCut: () => pointCut?.id ?? null,
             /** Tests and pictures: hold one of the room's lightings (null: the hour's) */
             holdVariant: (id: string | null) => {

@@ -102,6 +102,20 @@ describe("parseSentence", () => {
         expect(p.action).toBe("点头");
         expect(p.display).toBe("好。");
     });
+
+    it("reads the newer faces and actions: 期待, 羞笑, 落泪…, 托腮, 跳舞", () => {
+        expect(parseSentence("〔期待〕真的？", null)).toMatchObject({ emotion: "期待", action: null, display: "真的？" });
+        expect(parseSentence("〔羞笑·别过脸〕才没有。", null)).toMatchObject({ emotion: "羞笑", action: "别过脸" });
+        expect(parseSentence("〔落泪〕……谢谢。", null).emotion).toBe("落泪");
+        expect(parseSentence("〔思考·托腮〕让我想想。", null)).toMatchObject({ emotion: "思考", action: "托腮" });
+        expect(parseSentence("〔轻笑·跳舞〕那就跳一支。", null)).toMatchObject({ emotion: "轻笑", action: "跳舞", commands: [] });
+    });
+
+    it("〔唱歌〕 asks to sing once, however often it is written", () => {
+        const p = parseSentence("〔微笑·唱歌〕给你唱一段。", null);
+        expect(p).toMatchObject({ emotion: "微笑", display: "给你唱一段。", commands: [{ kind: "sing" }] });
+        expect(parseSentence("〔唱歌·唱歌〕嗯。", null).commands).toEqual([{ kind: "sing" }]);
+    });
 });
 
 describe("toSpeakText / cutAt", () => {

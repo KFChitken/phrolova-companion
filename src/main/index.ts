@@ -427,6 +427,8 @@ function allowedRoots(): string[] {
         ...paths.map((p) => resolve(dirname(p))),
         ...(home?.roots() ?? []),
         ...(idle?.roots() ?? []),
+        // the workshop's stages and props (场景道具), copied in with their textures
+        ...(workshop ? [workshop.setRoot()] : []),
         ...(watching ? [resolve(watching)] : [])
     ];
 }
@@ -2187,7 +2189,8 @@ app.whenReady().then(() => {
             const said = presets?.back(awayMs) ?? null;
             if (said !== null) walker?.aboutToSpeak(false);
             return said;
-        }
+        },
+        atSunset: () => home?.atSunset() ?? false
     });
     presets = setupPresets({
         getConfig: () => config,
@@ -2223,7 +2226,8 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage,
         logEvent: (text, together, ended) => chat?.logEvent(text, together, ended),
-        focusing: () => !!chat?.life.focusing()
+        focusing: () => !!chat?.life.focusing(),
+        sunsets: () => chat?.sunsets() ?? []
     });
     doors = setupDoors({
         rooms: () => home?.doors() ?? [],
@@ -2449,7 +2453,9 @@ function exposeForTests(): void {
             script: (replies: string[]) => chat?.test.script(replies),
             requests: () => chat?.test.requests() ?? [],
             decide: (verdicts: { speak: boolean; why: string }[]) => chat?.test.decide(verdicts),
-            decisions: () => chat?.test.decisions() ?? []
+            decisions: () => chat?.test.decisions() ?? [],
+            /** The sunsets you watched together from her terrace (times, from the chat log) */
+            sunsets: () => chat?.sunsets() ?? []
         },
         life: {
             /** Dim the screen as at bedtime (0 = off): the dimmer windows and the snooze bar */
@@ -2463,6 +2469,8 @@ function exposeForTests(): void {
             away: () => home?.test.away(),
             back: () => home?.test.back(),
             state: () => home?.test.state(),
+            /** You are with her on her terrace as the sun goes down */
+            atSunset: () => home?.atSunset() ?? false,
             layoutPath: (room: string) => home?.test.layoutPath(room),
             addRoom: (path: string) => {
                 if (!config.home.rooms.some((r) => r.path === path)) config.home.rooms.push({ name: basename(path).replace(/\.[^.]+$/, ""), path });

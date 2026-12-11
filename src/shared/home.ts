@@ -294,7 +294,7 @@ export function postureOf(kind: PointKind): Posture {
 }
 
 /** Actions from her replies that need her to stand */
-export const STANDING_ACTIONS = ["抬手指挥", "抱臂", "行礼"] as const;
+export const STANDING_ACTIONS = ["抬手指挥", "抱臂", "托腮", "行礼", "跳舞"] as const;
 
 export function actionAllowed(action: string, posture: Posture): boolean {
     return posture === "stand" || !(STANDING_ACTIONS as readonly string[]).includes(action);

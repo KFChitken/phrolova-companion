@@ -15,6 +15,7 @@ import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation
 import type { CompanionApi } from "../../../preload/index";
 import { type FolderPart, type FolderParts, guessParts, matchFaces, MAX_PARTS, type PartGuess, SCHEME_LABEL } from "../../../shared/dancers";
 import type { BundleInfo } from "../../../shared/bundle";
+import { movesNoBody, setKindOf, type SetKind } from "../../../shared/sets";
 import { clonePose, type PoseData } from "../../../shared/pose";
 import { retargetPose } from "../../../shared/poseMap";
 import type { TimelineData } from "../../../shared/timeline";
@@ -38,6 +39,7 @@ import { animationPose, faceOnly, motionContent, motionFile, poseFile, readMotio
 import type { MediaOwner, StageMedia } from "./media";
 import type { Rig } from "./rig";
 import type { WorkshopScene } from "./scene";
+import type { SetPieces } from "./sets";
 import { askName, chooseDancers, importSheet } from "./sheets";
 import type { TimelineUi } from "./timelineUi";
 import { el, toast } from "./ui";
@@ -80,6 +82,8 @@ export interface LibraryDeps {
     combos: Combos;
     /** The wardrobe (who can come on for a dance with more people than the stage has) */
     models: () => { path: string; name: string; missing?: boolean }[];
+    /** Stages and props on the stage (场景道具) */
+    sets: SetPieces;
 }
 
 const SAVE_LABEL: Record<LibraryKind, { placeholder: string; button: string; empty: string }> = {
@@ -87,11 +91,18 @@ const SAVE_LABEL: Record<LibraryKind, { placeholder: string; button: string; emp
     motion: { placeholder: "动作名字", button: "存动作", empty: "还没有存过动作。在底部时间轴打几个关键帧，再在下面点「存动作」。" },
     combo: { placeholder: "组合名字", button: "存组合", empty: "还没有存过组合。把台上的人摆好（谁站哪、什么姿势、跳什么），在下面起个名字点「存组合」，以后点一下就全回来。" },
     preset: { placeholder: "预设名字", button: "存灯光+渲染", empty: "还没有自己的预设。调好灯光和渲染后在下面存一个。" },
-    shot: { placeholder: "", button: "截图", empty: "还没有截图。" }
+    shot: { placeholder: "", button: "截图", empty: "还没有截图。" },
+    set: {
+        placeholder: "",
+        button: "添加模型…",
+        empty: "还没有场景和道具。点「添加模型…」或右上「＋」选舞台、房间、道具的模型（.pmx .pmd .x .glb），也可以从访达直接拖进来：会连贴图一起复制进来，原来的文件不动。在「场景」里的是舞台，「道具」里的是拿在手上或摆在地上的东西。"
+    }
 };
-const ICON: Record<LibraryKind, string> = { pose: "🧍", motion: "🎞", combo: "👥", preset: "💡", shot: "🖼" };
+const ICON: Record<LibraryKind, string> = { pose: "🧍", motion: "🎞", combo: "👥", preset: "💡", shot: "🖼", set: "🏛" };
 /** Tabs whose files may sit in folders (browsed one folder at a time) */
-const HAS_FOLDERS: Record<LibraryKind, boolean> = { pose: true, motion: true, combo: false, preset: false, shot: false };
+const HAS_FOLDERS: Record<LibraryKind, boolean> = { pose: true, motion: true, combo: false, preset: false, shot: false, set: true };
+/** Tabs whose files can be dragged into another folder here (a model of 场景道具 needs its textures: in Finder) */
+const CAN_MOVE: Record<LibraryKind, boolean> = { pose: true, motion: true, combo: false, preset: false, shot: false, set: false };
 /** The find box shows once a folder holds this many things */
 const FILTER_FROM = 24;
 /** Pictures kept in memory (each is a small data: URL) */
@@ -119,7 +130,7 @@ export class Library {
     items: LibraryItem[] = [];
     folders: LibraryFolder[] = [];
     /** The folder each tab is in ("" = its top), kept across restarts */
-    folder: Record<LibraryKind, string> = { pose: "", motion: "", combo: "", preset: "", shot: "" };
+    folder: Record<LibraryKind, string> = { pose: "", motion: "", combo: "", preset: "", shot: "", set: "" };
     private list = document.getElementById("lib-items")!;
     private pathBar = document.getElementById("lib-path")!;
     private filterBox = document.getElementById("lib-filter") as HTMLInputElement;
@@ -142,7 +153,7 @@ export class Library {
     private viewBtn = document.getElementById("lib-view") as HTMLButtonElement;
     private addBtn = document.getElementById("lib-add") as HTMLButtonElement;
     /** 大图 or 列表, per tab (kept across restarts) */
-    private view: Record<LibraryKind, "grid" | "list"> = { pose: "grid", motion: "list", combo: "grid", preset: "list", shot: "grid" };
+    private view: Record<LibraryKind, "grid" | "list"> = { pose: "grid", motion: "list", combo: "grid", preset: "list", shot: "grid", set: "grid" };
     /** What is being dragged to a folder */
     private dragging: { rel: string; folder: boolean; name: string } | null = null;
     /** What 「找回镜头、表情和音乐」 found last (shown above the 动作 list until closed) */
@@ -179,7 +190,7 @@ export class Library {
         });
         try {
             const saved = JSON.parse(localStorage.getItem(FOLDER_KEY) ?? "{}") as Record<string, unknown>;
-            for (const k of ["pose", "motion"] as const) if (typeof saved[k] === "string") this.folder[k] = saved[k];
+            for (const k of ["pose", "motion", "set"] as const) if (typeof saved[k] === "string") this.folder[k] = saved[k];
         } catch {
             // nothing kept yet
         }
@@ -189,6 +200,24 @@ export class Library {
         } catch {
             // nothing kept yet
         }
+        // 场景道具: models (or their folders) dragged in from Finder are copied in
+        this.list.addEventListener("dragover", (e) => {
+            if (this.kind !== "set" || this.dragging || !e.dataTransfer?.types.includes("Files")) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            this.list.classList.add("drop-in");
+        });
+        this.list.addEventListener("dragleave", () => this.list.classList.remove("drop-in"));
+        this.list.addEventListener("drop", (e) => {
+            this.list.classList.remove("drop-in");
+            if (this.kind !== "set" || this.dragging) return;
+            const paths = Array.from(e.dataTransfer?.files ?? [])
+                .map((f) => this.deps.api.pathOf(f))
+                .filter((p) => p);
+            if (!paths.length) return;
+            e.preventDefault();
+            void this.addSets(this.setFolderKind(), paths);
+        });
         deps.api.onLibraryChanged(() => this.refreshSoon());
         window.addEventListener("focus", () => this.refreshSoon());
         window.addEventListener("pointerdown", (e) => {
@@ -202,7 +231,7 @@ export class Library {
         for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>("#lib-tabs button"))) b.classList.toggle("on", b.dataset["kind"] === kind);
         const label = SAVE_LABEL[kind];
         this.nameBox.placeholder = label.placeholder;
-        this.nameBox.hidden = kind === "shot";
+        this.nameBox.hidden = kind === "shot" || kind === "set";
         this.report.hidden = kind !== "motion" || !this.reportOpen;
         this.disarm();
         this.filterBox.value = "";
@@ -227,7 +256,7 @@ export class Library {
 
     private rememberFolder(): void {
         try {
-            localStorage.setItem(FOLDER_KEY, JSON.stringify({ pose: this.folder.pose, motion: this.folder.motion }));
+            localStorage.setItem(FOLDER_KEY, JSON.stringify({ pose: this.folder.pose, motion: this.folder.motion, set: this.folder.set }));
         } catch {
             // storage full or off: start at the top next time
         }
@@ -484,7 +513,7 @@ export class Library {
     // ---------- moving things into folders by dragging ----------
 
     private dragSource(node: HTMLElement, rel: string, folder: boolean, name: string): void {
-        if (!HAS_FOLDERS[this.kind]) return;
+        if (!CAN_MOVE[this.kind]) return;
         node.draggable = true;
         node.addEventListener("dragstart", (e) => {
             this.dragging = { rel, folder, name };
@@ -498,7 +527,7 @@ export class Library {
     }
 
     private dropTarget(node: HTMLElement, to: string): void {
-        if (!HAS_FOLDERS[this.kind]) return;
+        if (!CAN_MOVE[this.kind]) return;
         const ok = (): boolean => !!this.dragging && this.dragging.rel !== to;
         node.addEventListener("dragover", (e) => {
             if (!ok()) return;
@@ -533,7 +562,11 @@ export class Library {
     private addMenu(): void {
         const kind = this.kind;
         const entries: [string, () => void][] = [];
-        if (HAS_FOLDERS[kind]) entries.push(["📁 新建文件夹…", () => void this.newFolder()]);
+        if (kind === "set") {
+            entries.push(["🏛 添加舞台、房间（场景）…", () => void this.addSets("scene")]);
+            entries.push(["📦 添加道具…", () => void this.addSets("prop")]);
+        }
+        if (CAN_MOVE[kind]) entries.push(["📁 新建文件夹…", () => void this.newFolder()]);
         if (kind === "pose" || kind === "motion") entries.push(["📂 打开 .vpd / .vmd…", () => void this.importFile()]);
         if (kind === "motion") {
             entries.push(["📦 导入 MMD 项目文件夹…", () => void this.importProject()]);
@@ -577,8 +610,58 @@ export class Library {
         }
         if (this.kind !== "motion") this.show("motion");
         await this.goTo(into);
-        const sets = Object.values(pick.roles).filter((x) => x.kind === "scene" || x.kind === "prop").length;
-        toast(`导入好了「${r.folder.split("/").pop()}」：复制了 ${r.copied} 个文件，原来的没动。点它就能打开${sets ? `；场景/道具 ${sets} 个先存着` : ""}`, 6000);
+        const models = r.models ? `；舞台/道具模型 ${r.models} 个放进了「场景道具」，打开时一起摆上台` : "";
+        const failed = r.failed.length ? `；${r.failed.join("；")}` : "";
+        toast(`导入好了「${r.folder.split("/").pop()}」：复制了 ${r.copied} 个文件，原来的没动。点它就能打开${models}${failed}`, failed ? 9000 : 6000);
+    }
+
+    // ---------- 场景道具 ----------
+
+    /** What the 场景道具 folder shown says a model added here is (场景 / 道具), or null at the top */
+    private setFolderKind(): SetKind | null {
+        const top = this.folder.set.split("/")[0] ?? "";
+        return top === "场景" ? "scene" : top === "道具" ? "prop" : null;
+    }
+
+    /**
+     * 「添加模型…」 (or models dropped from Finder): copied into 场景道具 with their textures, the originals untouched.
+     * One model added goes on the stage too.
+     */
+    async addSets(kind: SetKind | null, paths?: string[]): Promise<void> {
+        if (this.busy) return;
+        this.busy = true;
+        let r: Awaited<ReturnType<WorkshopApi["addSets"]>> = null;
+        try {
+            if (paths) toast(`正在复制 ${paths.length > 1 ? `${paths.length} 个` : ""}模型和它的贴图…`, 2500);
+            r = paths ? await this.deps.api.addSetPaths(paths, kind) : await this.deps.api.addSets(kind);
+        } finally {
+            this.busy = false;
+        }
+        if (!r) return;
+        if (this.kind === "set") void this.refresh();
+        const msg: string[] = [];
+        const fresh = r.added.filter((a) => !a.existed);
+        if (fresh.length) msg.push(`复制进来了 ${nameList(fresh.map((a) => `「${a.rel.split("/").slice(-2, -1)[0] ?? a.rel}」`))}`);
+        if (r.added.length > fresh.length) msg.push(`${r.added.length - fresh.length} 个之前已经复制过`);
+        const missing = r.added.flatMap((a) => a.missing);
+        if (missing.length) msg.push(`有 ${missing.length} 张贴图没找到（${nameList(missing, 3)}），模型那几处会没有颜色`);
+        if (r.failed.length) msg.push(r.failed.join("；"));
+        if (!r.added.length && !r.failed.length) msg.push("没有找到模型文件（.pmx .pmd .x .glb .gltf）");
+        toast(msg.join("；"), missing.length || r.failed.length ? 8000 : 4200);
+        const one = r.added.length === 1 ? r.added[0]! : null;
+        if (one) await this.deps.sets.add(one.rel, { kind: one.kind });
+    }
+
+    /** 「改成场景 / 改成道具」: its folder moves between 场景 and 道具 (and so does it, on the stage) */
+    private async setKind(item: LibraryItem, kind: SetKind): Promise<void> {
+        const r = await this.deps.api.setKind(item.file, kind);
+        if ("error" in r) {
+            toast(`没改成：${r.error}`, 5000);
+            return;
+        }
+        this.deps.sets.moved(item.file, r.rel, kind);
+        toast(`「${item.name}」挪进了「${kind === "scene" ? "场景" : "道具"}」：以后摆上台就当${kind === "scene" ? "舞台（藏起地板，对齐脚下）" : "道具（小的拿在手上）"}`, 5000);
+        void this.refresh();
     }
 
     // ---------- folders' right-click menus ----------
@@ -639,7 +722,6 @@ export class Library {
             toast("先打开一个模型");
             return;
         }
-        const sets = parts.sets?.length ? `场景/道具 ${parts.sets.length} 个先存着，台上显示下一步做` : "";
         if (parts.bodies.length === 1 && !choose) {
             const body = parts.bodies[0]!;
             const r = await this.deps.api.read(kind, body.file);
@@ -650,7 +732,9 @@ export class Library {
             const opened = await this.openFile(r as FileData, true);
             if (opened !== true) return;
             if (!f.bundle?.thumb) this.thumbLater({ kind, name: body.name, file: body.file, folder: f.path, thumb: null, hasThumb: false, mtime: 0 });
-            toast([this.note || `打开了「${f.name}」`, sets].filter((x) => x).join("；"), sets ? 7000 : 5000);
+            const note = this.note;
+            const sets = await this.openStageMotions(parts, cast.selected);
+            toast([note || `打开了「${f.name}」`, sets].filter((x) => x).join("；"), sets ? 7000 : 5000);
             return;
         }
         // who dances which: the selected person first when there is one file, else everyone in stage order
@@ -670,7 +754,14 @@ export class Library {
             model: cast.selected?.member.path ?? null
         });
         if (!choice) return;
-        await this.giveParts(kind, f.name, parts, choice, sets);
+        await this.giveParts(kind, f.name, parts, choice);
+    }
+
+    /** A dance's stage and prop motions: on the stages and props they move (they stop when her dance does) */
+    private async openStageMotions(parts: FolderParts, a: Actor | null): Promise<string> {
+        if (!parts.sets?.length) return "";
+        const owner = a?.fileMotion ? { actor: a.id, motion: motionKey(a.fileMotion) } : null;
+        return this.deps.sets.openMotions(parts.sets, owner);
     }
 
     /** Each chosen file to its person (adding people first), her face files on top; everyone lines up as the files say */
@@ -678,8 +769,7 @@ export class Library {
         kind: "pose" | "motion",
         title: string,
         parts: FolderParts,
-        choice: ({ actor: number } | { add: string } | null)[],
-        extra: string
+        choice: ({ actor: number } | { add: string } | null)[]
     ): Promise<void> {
         const cast = this.deps.cast;
         const back = cast.selected;
@@ -723,6 +813,7 @@ export class Library {
         if (first) msg.push(first);
         if (spread) msg.push("动作里写好了各自的站位，大家站回了台子中间");
         if (failed.length) msg.push(`${nameList(failed.map((x) => `「${x}」`))} 没放成`);
+        const extra = await this.openStageMotions(parts, pairs[0]?.a ?? null);
         if (extra) msg.push(extra);
         toast(msg.join("；"), 7000);
     }
@@ -733,7 +824,10 @@ export class Library {
             "div",
             {
                 cls: "lib-item",
-                title: `${item.file}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / ${item.kind === "motion" ? "配镜头、表情、音乐 / 找回 / " : ""}移到废纸篓`,
+                title:
+                    item.kind === "set"
+                        ? `${item.file}\n点一下摆上台\n右键：改成${setKindOf(item.file) === "scene" ? "道具" : "场景"} / 在访达中显示 / 移到废纸篓`
+                        : `${item.file}\n${new Date(item.mtime).toLocaleString()}\n右键：在访达中显示 / ${item.kind === "motion" ? "配镜头、表情、音乐 / 找回 / " : ""}移到废纸篓`,
                 data: { name: item.name, file: item.file }
             },
             thumb,
@@ -818,7 +912,12 @@ export class Library {
 
     private openMenu(item: LibraryItem, x: number, y: number): void {
         const entries: [string, () => void][] = [];
-        if (item.kind !== "shot") entries.push(["打开", () => void this.open(item)]);
+        if (item.kind === "set") {
+            entries.push(["摆上台", () => void this.open(item)]);
+            const k = setKindOf(item.file);
+            const other: SetKind = k === "scene" ? "prop" : "scene";
+            entries.push([other === "scene" ? "改成场景（舞台、房间）" : "改成道具", () => void this.setKind(item, other)]);
+        } else if (item.kind !== "shot") entries.push(["打开", () => void this.open(item)]);
         entries.push(["在访达中显示", () => this.deps.api.reveal(item.kind, item.file)]);
         if (item.kind === "motion") {
             entries.push(["配镜头、表情、音乐…", () => void this.attach({ rel: item.file, name: item.name })]);
@@ -972,6 +1071,10 @@ export class Library {
             this.deps.api.reveal("shot", item.file);
             return;
         }
+        if (item.kind === "set") {
+            await this.deps.sets.add(item.file);
+            return;
+        }
         if (item.kind === "combo") {
             if (this.busy) return;
             this.busy = true;
@@ -1107,6 +1210,13 @@ export class Library {
                 this.say(`「${f.name}」只有表情：叠在「${body.name}」上一起播${this.missingNote([], this.lacking(animation).morphs)}`, 4200, quiet);
                 return true;
             }
+            // a stage's or a prop's motion (its lights, a microphone): on the one it moves, not on her
+            if (movesNoBody([...animation.boneTracks, ...animation.movableBoneTracks].map((t) => t.name))) {
+                const said = await this.deps.sets.placeMotions([{ name: f.name, animation, kind: null, model: null, ref: f.ref ?? null }], null);
+                this.deps.showTimeline();
+                this.say(said ? `「${f.name}」是舞台或道具的动作：${said}` : `「${f.name}」是舞台或道具的动作`, 6000, quiet);
+                return true;
+            }
             const set = await this.openSet(f, animation);
             const played = set.faces.length ? withFaces(f.name, animation, set.faces.map((x) => x.animation)) : animation;
             this.deps.showTimeline();
@@ -1221,6 +1331,7 @@ export class Library {
             else failed.push(`音乐「${music.name}」`);
         }
         const gone = before ? media.release(before) : [];
+        if (before) this.deps.sets.release(before);
         const dropped = gone.length ? `；上一个动作带的${gone.map((k) => (k === "camera" ? "镜头" : "音乐")).join("和")}一起去掉了` : "";
         // what is on the stage from before and did not come with this one (opened on its own, or someone else's dance's)
         const kept: string[] = [];
@@ -1352,6 +1463,10 @@ export class Library {
             await this.deps.screenshot();
             return;
         }
+        if (kind === "set") {
+            await this.addSets(this.setFolderKind());
+            return;
+        }
         const rig = this.deps.rig();
         if (!rig && kind !== "preset") {
             toast("先打开一个模型");
@@ -1382,7 +1497,7 @@ export class Library {
         let skipped: string[] = [];
         let note = "";
         if (kind === "combo") {
-            const r = await this.deps.combos.save(typed, !!confirmed, await this.thumbnail());
+            const r = await this.deps.combos.save(typed, !!confirmed, () => this.thumbnail());
             if ("note" in r) note = r.note;
             result = r;
         } else if (kind === "preset") {
@@ -1424,7 +1539,7 @@ export class Library {
     }
 }
 
-const SAVE_LABEL_SHORT: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", combo: "组合", preset: "预设", shot: "截图" };
+const SAVE_LABEL_SHORT: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", combo: "组合", preset: "预设", shot: "截图", set: "场景道具" };
 
 /** Marks on a motion: what opens with it */
 function itemMarks(x: NonNullable<LibraryItem["extras"]>): string[] {

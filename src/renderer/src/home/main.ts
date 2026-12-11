@@ -28,6 +28,7 @@ import {
 import type { Goal } from "../../../shared/homeActivity";
 import type { VoiceStatus } from "../../../shared/voice";
 import { setupChatUi } from "../chatUi";
+import { followMood } from "../moodFace";
 import { attachParts } from "../modelParts";
 import { applySnowbreakStyle } from "../renderStyle";
 import { createStage, loadModel, type Stage } from "../stage";
@@ -371,8 +372,11 @@ async function boot(): Promise<void> {
         accessories: $("chat-accessories"),
         hint: $("chat-hint"),
         actor: () => actor,
+        restingFace: () => moodFace.resting(),
         source: "home"
     });
+    // between sentences her face follows the mood she is in
+    const moodFace = followMood(api, (e) => her.behavior.setEmotion(e), () => chatUi.talking());
     $<HTMLInputElement>("chat-text").addEventListener("focus", noteInput);
     $<HTMLInputElement>("chat-text").addEventListener("keydown", noteInput);
 
@@ -386,7 +390,7 @@ async function boot(): Promise<void> {
         sayPart: (text, hold) => chatUi.sayPart(text, hold),
         talking: () => chatUi.talking(),
         face: (e) => her.behavior.setEmotion(e),
-        rest: () => her.behavior.setEmotion("平静"),
+        rest: () => her.behavior.setEmotion(moodFace.resting()),
         action: (a) => actor.doAction(a),
         tilt: () => her.behavior.poke(),
         // she turns her face away (she stays where she is in her home)
