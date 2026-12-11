@@ -36,6 +36,14 @@ const NOTE_MS = 30 * 60_000;
 const MAX_LOG = 60;
 /** A phone video call counts as going on this long after its last message */
 const CALL_MS = 2 * 60_000;
+/** How long after she puts music on she still minds you pausing or skipping it */
+const HER_SONG_MS = 30 * 60_000;
+/** A song that changes with more than this left to play (by where it should be by now) was skipped */
+const SKIP_LEFT_SEC = 20;
+/** Her own pause / next / previous: what Spotify shows this soon after is her doing, not yours */
+const OWN_OP_MS = 20_000;
+/** After she asked whether you want music (a pre-made line), the song she puts on is hers this long */
+const ASKED_MS = 15 * 60_000;
 /** Music waits at most this long for her to finish speaking */
 const VOICE_WAIT_MS = 60_000;
 
@@ -90,6 +98,8 @@ export interface KeeperDeps {
     recentBrowser?: () => string | null;
     /** Level 3: tasks with the mouse and keyboard (absent or null: not offered) */
     computer?: () => ComputerDesk | null;
+    /** You paused or skipped a song she chose (seen through 「她能看到的」's Spotify layer): she may say a word */
+    onHerSong?: (event: "paused" | "skipped") => void;
     /** A line in the chat log, so her diary knows the music she put on */
     logEvent?: (text: string) => void;
     log?: (m: string) => void;
@@ -128,6 +138,14 @@ export class ActionKeeper {
     /** What came of her actions, for her next message */
     private notes: { at: number; text: string }[] = [];
     private lastCallAt = -Infinity;
+    /** The music she chose, watched for a while: what Spotify showed last, and when */
+    private herSong: { until: number; id: string | null; title: string; playing: boolean; pos: number; dur: number; at: number } | null = null;
+    /** When she last paused or skipped herself */
+    private ownOpAt = -Infinity;
+    /** When she last asked whether you want music */
+    private askedAt = -Infinity;
+    /** You paused or skipped her song: told with her next message */
+    private heard: { at: number; text: string }[] = [];
     /** You said something new: music still waiting goes on now */
     private userSpoke = 0;
     /** The browser tabs whose videos she paused, so 「继续」 starts those again */
@@ -331,13 +349,16 @@ export class ActionKeeper {
     private async run(c: ActionCommand, t: TurnInfo): Promise<void> {
         this.rollDay();
         const own = t.proactive;
+        // the music is her choice: her own idea, or what she puts on after asking you
+        const her = own || this.now().getTime() - this.askedAt < ASKED_MS;
         const s = this.settings;
         switch (c.kind) {
             case "play":
-                return this.play(c.what, own);
+                return this.play(c.what, own, her);
             case "playlist":
-                return this.playlist(c.mood, own);
+                return this.playlist(c.mood, own, her);
             case "player": {
+                if (c.op === "pause" || c.op === "next" || c.op === "previous") this.ownOpAt = this.now().getTime();
                 if (c.op === "resume" && own && (await this.playingNow())) return this.result(PLAYER_WORDS[c.op], { ok: false, why: "对方已经在听歌了" }, true);
                 const done = await this.deps.hands.spotifyOp(c.op);
                 if (done.ok && c.op === "resume" && own) this.countOwn();
@@ -348,7 +369,7 @@ export class ActionKeeper {
             case "volume":
                 return c.target === "spotify" ? this.spotifyVolume(c.value, c.relative, s.maxVolume) : this.systemVolume(c.value, c.relative, s.maxSystemVolume);
             case "open":
-                if (spotifyUri(c.what)) return this.play(c.what, own);
+                if (spotifyUri(c.what)) return this.play(c.what, own, her);
                 return isUrl(c.what) ? this.openLink(c.what) : this.openApp(c.what);
             case "dnd": {
                 const name = c.on ? s.dndOn : s.dndOff;
@@ -517,7 +538,7 @@ export class ActionKeeper {
         this.save();
     }
 
-    private async play(what: string, own: boolean): Promise<void> {
+    private async play(what: string, own: boolean, her = own): Promise<void> {
         if (own && (await this.playingNow())) return this.result(`放「${what}」`, { ok: false, why: "对方已经在听歌了" }, true);
         const link = spotifyUri(what);
         let target: { uri: string; title: string; artist: string } | null = link ? { uri: link, title: "", artist: "" } : null;
@@ -558,13 +579,14 @@ export class ActionKeeper {
             }
             if (!now.playing) note = "Spotify 好像没开始放（免费账号有时不能点歌）";
         }
+        if (her) this.watchHerSong("error" in now ? null : now.track ? { id: now.track.id, title: now.track.title, playing: now.playing } : null);
         if (target.uri.startsWith("spotify:track:") && title) this.deps.library.noteByHer(target.uri, title, artist);
         const what2 = title ? `放了${songName(title, artist)}` : target.uri.startsWith("spotify:playlist:") ? "放了一个歌单" : target.uri.startsWith("spotify:album:") ? "放了一张专辑" : "放了歌";
         this.deps.logEvent?.(`你${own ? "自己" : "给对方"}${what2}${own ? "给对方听" : ""}。`);
         return this.result(what2, note ? { ok: true, note } : { ok: true }, true);
     }
 
-    private async playlist(mood: string, own: boolean): Promise<void> {
+    private async playlist(mood: string, own: boolean, her = own): Promise<void> {
         const lists = this.settings.playlists;
         if (!lists.length) return this.result(`放「${mood}」的歌单`, { ok: false, why: "对方还没在「她的权利」里加歌单" }, true);
         const m = norm(mood);
@@ -575,6 +597,7 @@ export class ActionKeeper {
         const pick = near[Math.floor(Math.random() * near.length)]!;
         const done = await this.deps.hands.spotifyPlay(pick.uri);
         if (done.ok && own) this.countOwn();
+        if (done.ok && her) this.watchHerSong(null);
         if (done.ok) this.deps.logEvent?.(`你${own ? "自己" : "给对方"}放了对方「${pick.mood}」的歌单。`);
         return this.result(`放了对方「${pick.mood}」的歌单`, done, true);
     }
@@ -663,6 +686,64 @@ export class ActionKeeper {
         this.deps.changed();
     }
 
+    // ---------- the music she chose ----------
+
+    /** She put on music of her choosing: watch it for a while (`track`: what came on, when known) */
+    private watchHerSong(track: { id: string; title: string; playing: boolean } | null): void {
+        const now = this.now().getTime();
+        this.herSong = { until: now + HER_SONG_MS, id: track?.id ?? null, title: track?.title ?? "", playing: track?.playing ?? false, pos: 0, dur: 0, at: now };
+    }
+
+    /** Spotify as 「她能看到的」 reads it, while her song is watched: did you pause it, or skip it? */
+    private mindHerSong(t: SeenTrack | null): void {
+        const w = this.herSong;
+        if (!w) return;
+        const now = this.now().getTime();
+        if (now > w.until) {
+            this.herSong = null;
+            return;
+        }
+        if (!t) return;
+        const seen = (): void => void Object.assign(w, { id: t.id, title: t.title, playing: t.playing, pos: t.positionSec, dur: t.durationSec, at: now });
+        if (now - this.ownOpAt < OWN_OP_MS) {
+            // her own doing (you asked her to pause or skip): a pause ends the watch
+            if (!t.playing) this.herSong = null;
+            else seen();
+            return;
+        }
+        if (w.id !== null && w.dur > 0 && w.playing) {
+            // where the last song should be by now, had nobody touched it
+            const by = w.pos + (now - w.at) / 1000;
+            if (t.id === w.id && !t.playing && t.positionSec < t.durationSec - 5) return this.heardHim("paused", w.title || t.title, t.positionSec);
+            if (t.id !== w.id && w.dur - by > SKIP_LEFT_SEC) return this.heardHim("skipped", w.title, by);
+        }
+        seen();
+    }
+
+    private heardHim(event: "paused" | "skipped", title: string, sec: number): void {
+        this.herSong = null;
+        const song = title ? `《${title}》` : "歌";
+        this.heard.push({ at: this.now().getTime(), text: `对方把你放的${song}${event === "paused" ? "暂停了" : "切掉了"}（才放到 ${mmss(sec)}）` });
+        if (this.heard.length > 4) this.heard.shift();
+        this.deps.log?.(`[放歌] 对方${event === "paused" ? "暂停" : "切掉"}了她放的${song}`);
+        this.deps.onHerSong?.(event);
+    }
+
+    /** Whether she may offer to put music on now (as a pre-made line): you let her play music after asking, nothing is
+     *  playing, no meeting or call, and she hasn't put any on by herself today */
+    async canAskMusic(): Promise<boolean> {
+        this.rollDay();
+        const s = this.settings;
+        if (!this.deps.supported || !s.music || s.ownMusic !== "ask" || this.ownPlays > 0) return false;
+        if (this.deps.meeting() || this.now().getTime() - this.lastCallAt < CALL_MS) return false;
+        return !(await this.playingNow());
+    }
+
+    /** She asked whether you want music: what she puts on next, if you say yes, is her choice */
+    askedMusic(): void {
+        this.askedAt = this.now().getTime();
+    }
+
     // ---------- what she knows ----------
 
     /** Lines for her next message: what came of her actions, and your songs when you talk about music */
@@ -672,6 +753,9 @@ export class ActionKeeper {
         const fresh = this.notes.filter((n) => now - n.at < NOTE_MS).map((n) => n.text);
         this.notes = [];
         if (fresh.length) lines.push(`你刚才动手的结果：${fresh.join("；")}。`);
+        const heard = this.heard.filter((n) => now - n.at < NOTE_MS).map((n) => n.text);
+        this.heard = [];
+        if (heard.length) lines.push(`你放的歌：${heard.join("；")}。`);
         const s = this.settings;
         if (s.computer && s.computerOwn && this.deps.computer?.()) {
             this.rollDay();
@@ -692,6 +776,7 @@ export class ActionKeeper {
 
     /** Spotify, as 「她能看到的」 reads it: songs played long enough go into 「我们听过的歌」 */
     observe(track: SeenTrack | null): void {
+        this.mindHerSong(track);
         if (!this.settings.library) return;
         if (this.deps.library.observe(track)) this.deps.changed();
     }

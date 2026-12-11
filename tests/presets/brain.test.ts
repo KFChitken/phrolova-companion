@@ -250,6 +250,29 @@ describe("the second batch: by the clock, the room, what she is doing", () => {
         expect(w.brain.contextLines().join("")).toContain("在你躺着时戳你");
     });
 
+    it("what the app had her say on her own is told to the chat once, with why (her music question: play if you say yes)", () => {
+        const w = world();
+        w.clock.t += 60_000;
+        const r = w.brain.react({ place: "pet", what: { kind: "music", event: "ask" } });
+        expect(r.kind).toBe("line");
+        if (r.kind !== "line") return;
+        expect(PRESET_LINES.find((l) => l.id === r.id)?.zone).toBe("ask");
+        w.brain.noteSaid({ kind: "music", event: "ask" }, r.text);
+        w.clock.t += 2 * 60_000;
+        const told = w.brain.contextLines().join("\n");
+        expect(told).toContain(`「${r.text}」（2 分钟前，你在问对方要不要听歌：对方答应了就放一首你挑的`);
+        expect(w.brain.contextLines().join("\n")).not.toContain(r.text);
+        // touches aren't told twice this way, and old ones are left out
+        w.brain.noteSaid({ kind: "poke", zone: "head" }, "别碰。");
+        w.brain.noteSaid({ kind: "music", event: "skipped" }, "那就换下一首吧。");
+        w.clock.t += 31 * 60_000;
+        expect(w.brain.contextLines().join("\n")).not.toContain("自己说了");
+        for (const event of ["paused", "skipped"] as const) {
+            const m = w.brain.react({ place: "pet", what: { kind: "music", event } });
+            if (m.kind === "line") expect(PRESET_LINES.find((l) => l.id === m.id)?.zone).toBe(event);
+        }
+    });
+
     it("coming into a room, or the shower, says that room's line", () => {
         const w = world();
         for (const zone of ["bedroom", "deck", "washroom", "shower", "bed"] as const) {

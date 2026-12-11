@@ -297,6 +297,7 @@ function setup(over: Partial<ActionSettings> = {}, opts: { meeting?: boolean; su
     const meeting = { on: !!opts.meeting };
     const library = new MusicLibrary(join(dir, "听过的歌.json"), () => clock.now);
     const events: string[] = [];
+    const heard: string[] = [];
     const keeper = new ActionKeeper({
         settings: () => settings,
         sense: () => sense,
@@ -311,6 +312,7 @@ function setup(over: Partial<ActionSettings> = {}, opts: { meeting?: boolean; su
         mark: (k) => marks.push(k),
         changed: () => undefined,
         logEvent: (text) => events.push(text),
+        onHerSong: (e) => heard.push(e),
         recentBrowser: () => opts.recent ?? null,
         now: () => clock.now,
         pollMs: 5,
@@ -326,7 +328,7 @@ function setup(over: Partial<ActionSettings> = {}, opts: { meeting?: boolean; su
         if (!o.keepBusy) await keeper.settle();
         return id;
     }
-    return { keeper, state, notices, marks, busy, meeting, settings, clock, library, reply, dir, events };
+    return { keeper, state, notices, marks, busy, meeting, settings, clock, library, reply, dir, events, heard };
 }
 
 describe("what she does when you ask", () => {
@@ -620,6 +622,94 @@ describe("what she does on her own", () => {
         await t.reply(["〔平静·打开=https://example.com〕", "〔平静·电脑音量=10〕", "〔平静·勿扰〕"], { proactive: true });
         expect(t.state.calls).toEqual([]);
         expect(t.keeper.contextLines(null)[0]).toContain("你自己开口时不做这些");
+    });
+});
+
+describe("the music she chose: you pause or skip it", () => {
+    const SONG = "spotify:track:aaaaaaaa1111";
+    /** Spotify as 「她能看到的」 reads it, `after` seconds on */
+    const seen = (t: ReturnType<typeof setup>, after: number, track: { id?: string; pos: number; playing?: boolean; dur?: number }) => {
+        t.clock.now = new Date(t.clock.now.getTime() + after * 1000);
+        t.keeper.observe({ id: track.id ?? SONG, title: track.id ? "别的歌" : "她的歌", artist: "", playing: track.playing ?? true, positionSec: track.pos, durationSec: track.dur ?? 200 });
+    };
+
+    it("a song she put on by herself, paused partway: she minds it once, and knows", async () => {
+        const t = setup({ ownMusic: "play" });
+        await t.reply([`〔微笑·放歌=${SONG}〕`], { proactive: true });
+        seen(t, 2, { pos: 2 });
+        seen(t, 10, { pos: 12 });
+        expect(t.heard).toEqual([]);
+        seen(t, 10, { pos: 20, playing: false });
+        expect(t.heard).toEqual(["paused"]);
+        expect(t.keeper.contextLines(null).join("\n")).toContain("你放的歌：对方把你放的《她的歌》暂停了（才放到 0:20）");
+        // once: playing it again and pausing again is nothing new
+        seen(t, 10, { pos: 20 });
+        seen(t, 10, { pos: 30, playing: false });
+        expect(t.heard).toEqual(["paused"]);
+    });
+
+    it("skipped with a while to go, but not a song that simply ended, nor her own 「下一首」", async () => {
+        const skip = setup({ ownMusic: "play" });
+        await skip.reply([`〔微笑·放歌=${SONG}〕`], { proactive: true });
+        seen(skip, 2, { pos: 2 });
+        seen(skip, 10, { id: "spotify:track:other0000001", pos: 1 });
+        expect(skip.heard).toEqual(["skipped"]);
+        expect(skip.keeper.contextLines(null).join("\n")).toContain("切掉了");
+
+        const ended = setup({ ownMusic: "play" });
+        await ended.reply([`〔微笑·放歌=${SONG}〕`], { proactive: true });
+        seen(ended, 2, { pos: 185 });
+        // read again a minute later (you were away from the keys): it would have ended by then
+        seen(ended, 60, { id: "spotify:track:other0000001", pos: 40 });
+        expect(ended.heard).toEqual([]);
+
+        const hers = setup({ ownMusic: "play" });
+        await hers.reply([`〔微笑·放歌=${SONG}〕`], { proactive: true });
+        seen(hers, 2, { pos: 2 });
+        await hers.reply(["〔平静·下一首〕好。"]);
+        seen(hers, 5, { id: "spotify:track:other0000001", pos: 1 });
+        seen(hers, 10, { id: "spotify:track:other0000001", pos: 11 });
+        expect(hers.heard).toEqual([]);
+        // the next one is still hers: you skip that one
+        seen(hers, 30, { id: "spotify:track:third0000001", pos: 1 });
+        expect(hers.heard).toEqual(["skipped"]);
+    });
+
+    it("a song you asked for isn't hers, unless she asked first; and she minds it only for half an hour", async () => {
+        const yours = setup();
+        await yours.reply([`〔微笑·放歌=${SONG}〕`]);
+        seen(yours, 2, { pos: 2 });
+        seen(yours, 10, { pos: 12, playing: false });
+        expect(yours.heard).toEqual([]);
+
+        const asked = setup();
+        asked.keeper.askedMusic();
+        asked.clock.now = new Date(asked.clock.now.getTime() + 60_000);
+        await asked.reply([`〔微笑·放歌=${SONG}〕`]);
+        seen(asked, 2, { pos: 2 });
+        seen(asked, 10, { pos: 12, playing: false });
+        expect(asked.heard).toEqual(["paused"]);
+
+        const late = setup({ ownMusic: "play" });
+        await late.reply([`〔微笑·放歌=${SONG}〕`], { proactive: true });
+        seen(late, 2, { pos: 2 });
+        seen(late, 31 * 60, { pos: 20, playing: false });
+        expect(late.heard).toEqual([]);
+    });
+
+    it("she offers music only when she may play it after asking, nothing plays, and there's no meeting", async () => {
+        const t = setup();
+        expect(await t.keeper.canAskMusic()).toBe(true);
+        t.state.spotify = { running: true, playing: true, volume: 50, track: { id: SONG, title: "x", artist: "" } };
+        expect(await t.keeper.canAskMusic()).toBe(false);
+        t.state.spotify.playing = false;
+        t.meeting.on = true;
+        expect(await t.keeper.canAskMusic()).toBe(false);
+        t.meeting.on = false;
+        expect(await setup({ ownMusic: "play" }).keeper.canAskMusic()).toBe(false);
+        expect(await setup({ ownMusic: "off" }).keeper.canAskMusic()).toBe(false);
+        expect(await setup({ music: false }).keeper.canAskMusic()).toBe(false);
+        expect(await setup({}, { supported: false }).keeper.canAskMusic()).toBe(false);
     });
 });
 
