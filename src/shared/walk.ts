@@ -56,7 +56,7 @@ export function walkPace(clipSpeed: number | null): { unitsPerSec: number; rate:
 }
 
 /** A stride cycle is this long at least / at most (frames, 30 a second) */
-const CYCLE_FRAMES = { min: 12, max: 100 };
+const CYCLE_FRAMES = { min: 12, max: 180 };
 
 /**
  * A walking motion that walks off across the floor (most MMD walks do; a looping one from Mixamo stays in place):
