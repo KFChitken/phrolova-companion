@@ -161,6 +161,9 @@ test("her own walk plays as made: the pet's stride fitting leaves her steps and 
         const j = frames.indexOf(f);
         for (let a = 0; a < 3; a++) assert.ok(Math.abs(foot.positions[i * 3 + a]! - before[j * 3 + a]!) < 1e-4, `frame ${f} axis ${a}`);
     }
+    // the study asks for smaller steps on purpose (its stroll): her own walk gets them there too
+    const small = fitStride(tracks, herLegs, cycle, { cap: 0.8, kneesKeyed: true });
+    assert.ok(small && small.scale <= 0.8 + 1e-9 && small.after <= small.before + 1e-9, `steps at most 0.8 (${small?.scale})`);
 });
 
 test("her own walk keys her legs: hip, knee and ankle turned to put her foot where its IK wants it, knees straight on the floor", () => {

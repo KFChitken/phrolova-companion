@@ -8,7 +8,6 @@ import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Quaternion } from "@babylonjs/core/Maths/math.vector";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
-import { MmdMovableBoneAnimationTrack } from "babylon-mmd/esm/Loader/Animation/mmdAnimationTrack";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import type { Action } from "../../shared/chat";
@@ -40,12 +39,13 @@ import {
     travelPath,
     WANDER_LIMIT
 } from "../../shared/idle";
-import { dropCentre, fitStride, type LegRest, type StrideFit, walkCycle, walkPace, type WalkStyle } from "../../shared/walk";
+import { fitStride, walkCycle, walkPace, type WalkStyle } from "../../shared/walk";
 import { armRotations } from "./armPose";
 import { makeConducting } from "./conduct";
 import { walkSpeed } from "./home/clipInfo";
 import { loadVmd, Mixer } from "./home/mixer";
 import { toLocalUrl, type Stage } from "./stage";
+import { legRests, withStride } from "./walkFit";
 
 export interface IdleDirectorOptions {
     armPose: ArmPose;
@@ -135,38 +135,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     // ---- her skeleton by name, for the bones that must follow her centre when a dance is kept in place ----
     const skeleton = bones.map((b) => ({ name: b.name, parent: b.parentBone?.name ?? null }));
     /** Her legs at rest, for fitting a walk's steps to them (shared/walk.ts fitStride) */
-    const legs: LegRest[] = (["左", "右"] as const).flatMap((side) => {
-        const hip = find(side + "足");
-        const knee = find(side + "ひざ");
-        const ankle = find(side + "足首");
-        const toeBone = find(side + "つま先");
-        if (!hip || !knee || !ankle) return [];
-        const [h, k, a] = [restY(hip), restY(knee), restY(ankle)];
-        const t = toeBone ? restY(toeBone) : null;
-        return [{ side, hip: [h.x, h.y, h.z], ankle: [a.x, a.y, a.z], ...(t ? { toe: [t.x, t.y, t.z] as [number, number, number] } : {}), leg: Vector3.Distance(h, k) + Vector3.Distance(k, a) }];
-    });
-    /** A walk with its feet as fitted to her legs (a key on every frame) and her hips as low as the fit says */
-    const withStride = (animation: MmdAnimation, fit: StrideFit): MmdAnimation => {
-        dropCentre(animation.movableBoneTracks, fit);
-        const tracks = animation.movableBoneTracks.map((t) => {
-            const side = /^([左右])足ＩＫ$/.exec(t.name)?.[1];
-            const foot = side ? fit.legs[side]?.foot : undefined;
-            if (!foot) return t;
-            const n = foot.frameNumbers.length;
-            const out = new MmdMovableBoneAnimationTrack(t.name, n);
-            out.frameNumbers.set(foot.frameNumbers);
-            out.positions.set(foot.positions);
-            out.rotations.set(foot.rotations);
-            out.physicsToggles.set(foot.physicsToggles);
-            // straight lines between the keys (one a frame)
-            for (let i = 0; i < n; i++) {
-                for (let axis = 0; axis < 3; axis++) out.positionInterpolations.set([20, 107, 20, 107], i * 12 + axis * 4);
-                out.rotationInterpolations.set([20, 107, 20, 107], i * 4);
-            }
-            return out;
-        });
-        return new MmdAnimation(animation.name, animation.boneTracks, tracks, animation.morphTracks, animation.propertyTrack, animation.cameraTrack);
-    };
+    const legs = legRests(bones);
 
     /** The travel taken out of each dance kept in place (per frame, her own space): her steps on the stage */
     const travels = new Map<string, Float32Array>();

@@ -276,6 +276,111 @@ export function makeTestStudy(dir) {
     return path;
 }
 
+export const TEST_STUDY_UP = {
+    // where she gets up, beside her chair on her right (she sits facing +X); the window in the wall at +Y; the
+    // gramophone on a cabinet against the wall at -X
+    up: [0.05, -0.6, 0],
+    window: [-0.4, 1.6, 1.3],
+    sill: [-0.4, 1.12, 0],
+    sillTop: [-0.4, 1.52, 0.85],
+    gramophone: [-1.25, 0.2, 0],
+    toneArm: [-1.68, 0.26, 1.33],
+    crank: [-1.66, 0.02, 1.22],
+    record: [-1.72, 0.2, 1.3],
+    // the cabinet's top at its front edge, beside the gramophone (her other hand rests there)
+    cabinetEdge: [-1.52, -0.1, 1.17],
+    // round her chair on the way to the window, and to the gramophone
+    toSill: [[-0.45, -0.45, 0]],
+    toGramophone: [[-0.7, -0.5, 0]],
+    // where she plays her violin (behind her chair, facing -Y), and where it stands upright (tail down, strings
+    // toward -Y) with its bow
+    violin: [0.2, -1.4, 0],
+    violinRest: [0.6, -1.9, 0.55]
+};
+
+/** A violin standing upright, strings toward -Y (boxes in pieces along it, so its shape can be read along it), and its bow */
+function testViolin([x, y, z]) {
+    const L = 0.59;
+    const boxes = [];
+    for (let k = 0; k < 4; k++) boxes.push([[x - 0.1, y - 0.02, z + 0.09 * k], [x + 0.1, y + 0.02, z + 0.09 * (k + 1)]]);
+    for (let k = 0; k < 6; k++) boxes.push([[x - 0.015, y - 0.012, z + 0.36 + 0.04 * k], [x + 0.015, y + 0.012, z + 0.36 + 0.04 * (k + 1)]]);
+    for (let k = 0; k < 6; k++) boxes.push([[x - 0.022, y - 0.018, z + 0.25 + 0.045 * k], [x + 0.022, y - 0.012, z + 0.25 + 0.045 * (k + 1)]]);
+    boxes.push([[x - 0.012, y - 0.012, z + L - 0.01], [x + 0.012, y + 0.012, z + L]]);
+    // the bow beside it, upright, frog up and out toward -X
+    const bx = x + 0.15;
+    const bow = [];
+    for (let k = 0; k < 8; k++) bow.push([[bx - 0.004, y - 0.004, 0.04 + 0.094 * k], [bx + 0.004, y + 0.004, 0.04 + 0.094 * (k + 1)]]);
+    bow.push([[bx - 0.02, y - 0.005, 0.7], [bx - 0.004, y + 0.005, 0.75]]);
+    return [
+        { name: "小提琴", boxes, color: [0.55, 0.25, 0.1, 1] },
+        { name: "琴弓", boxes: bow, color: [0.25, 0.1, 0.05, 1] }
+    ];
+}
+
+/**
+ * The test study with places to get up and walk to (into the same folder): where she gets up beside her chair, in
+ * front of the window (its sill), at the gramophone (its tone arm, crank and record), the turns on her way to them,
+ * and a second, wider camera from the doorway. Returns the .study.json path.
+ */
+export function makeTestStudyUp(dir) {
+    const study = JSON.parse(readFileSync(makeTestStudy(dir), "utf8"));
+    const U = TEST_STUDY_UP;
+    // turned about Z: she faces the empty's -Y, so 180° faces +Y (the window) and -90° faces -X (the gramophone)
+    const toY = [-1, 0, 0, 0, -1, 0, 0, 0, 1];
+    const toMinusX = [0, 1, 0, -1, 0, 0, 0, 0, 1];
+    Object.assign(study.anchors, {
+        起身: { matrix: trs(U.up) },
+        窗: { matrix: trs(U.window) },
+        窗前: { matrix: trs(U.sill, toY) },
+        窗台: { matrix: trs(U.sillTop) },
+        唱片机: { matrix: trs(U.gramophone, toMinusX) },
+        唱臂: { matrix: trs(U.toneArm) },
+        摇柄: { matrix: trs(U.crank) },
+        唱片: { matrix: trs(U.record) },
+        柜沿: { matrix: trs(U.cabinetEdge) },
+        小提琴: { matrix: trs(U.violin) },
+        琴托: { matrix: trs(U.violinRest) }
+    });
+    // her things: the desk's, and her violin with its bow
+    const { cup, book } = TEST_STUDY;
+    writeFileSync(
+        join(dir, "props.glb"),
+        glb([
+            { name: "杯子", boxes: [[[cup[0] - 0.04, cup[1] - 0.04, cup[2]], [cup[0] + 0.04, cup[1] + 0.04, cup[2] + 0.09]]], color: [0.9, 0.9, 0.88, 1] },
+            { name: "书", boxes: [[[book[0] - 0.15, book[1] - 0.1, book[2]], [book[0] + 0.15, book[1] + 0.1, book[2] + 0.03]]], color: [0.4, 0.1, 0.1, 1] },
+            ...testViolin(U.violinRest)
+        ])
+    );
+    U.toSill.forEach((p, i) => (study.anchors[`路·窗前·${i + 1}`] = { matrix: trs(p) }));
+    U.toGramophone.forEach((p, i) => (study.anchors[`路·唱片机·${i + 1}`] = { matrix: trs(p) }));
+    writeFileSync(
+        join(dir, "plates", "门口-夜里.png"),
+        png(320, 180, (x, y) => [Math.round(30 + 50 * (y / 180)), 35, Math.round(40 + 40 * (x / 320))])
+    );
+    study.views.push({
+        id: "门口",
+        name: "门口",
+        camera: { matrix: lookAt([2.6, -2.6, 1.7], [-0.6, 0.3, 0.7]), lens: 18, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
+        width: 320,
+        height: 180,
+        plates: [{ variant: "夜里", file: "plates/门口-夜里.png" }]
+    });
+    writeFileSync(
+        join(dir, "proxies.glb"),
+        glb([
+            { name: "OCC_desk_top", boxes: [[[0.3, -0.6, 0.73], [0.9, 0.6, 0.75]]] },
+            { name: "OCC_chair_seat", boxes: [[[-0.2, -0.2, 0.42], [0.2, 0.2, 0.46]]] },
+            { name: "window_wall", boxes: [[[-1.2, 1.52, 0], [0.4, 1.62, 0.85]]] },
+            { name: "commode", boxes: [[[-2.0, -0.1, 0], [-1.55, 0.5, 1.18]]] },
+            { name: "floor", boxes: [[[-3, -3, -0.02], [3, 3, 0]]] }
+        ])
+    );
+    study.name = "测试书房（走动）";
+    const path = join(dir, "测试书房走动.study.json");
+    writeFileSync(path, JSON.stringify(study, null, 1));
+    return path;
+}
+
 export const TEST_BEDROOM = {
     // the bed beside the desk, its head against the wall at +Y; she lies with her hips here, feet toward -Y
     bed: [-1.2, 0.2, 0.55],

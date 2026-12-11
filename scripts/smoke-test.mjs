@@ -79,7 +79,7 @@ import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
 import { walkSmoke } from "./smoke-walk.mjs";
 import { approachSmoke } from "./smoke-approach.mjs";
-import { bedroomSmoke, deckSmoke, studySmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
+import { bedroomSmoke, deckSmoke, studySmoke, studyUpSmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
 import { roomWearSmoke } from "./smoke-wear.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
@@ -3021,6 +3021,8 @@ try {
     // ---------- a study: a room rendered in Blender, her drawn live at her desk ----------
     console.log("study");
     await studySmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, shots, userData });
+    console.log("study: getting up and walking over");
+    await studyUpSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work });
     console.log("what she wears in each room");
     await roomWearSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
     console.log("bedroom");

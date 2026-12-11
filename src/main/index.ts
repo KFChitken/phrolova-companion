@@ -2298,6 +2298,7 @@ app.whenReady().then(() => {
         logEvent: (text, together, ended) => chat?.logEvent(text, together, ended),
         noteDoing: (d) => chat?.noteDoing(d),
         focusing: () => !!chat?.life.focusing(),
+        walkFile: () => idle?.walk() ?? null,
         sunsets: () => chat?.sunsets() ?? []
     });
     doors = setupDoors({

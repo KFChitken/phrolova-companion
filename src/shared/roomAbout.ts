@@ -62,7 +62,7 @@ export const ROOM_ABOUT: Record<RoomKind, RoomAbout> = {
             },
             { short: "扶手椅和茶几", more: "书架前一把绿色扶手椅，旁边高脚茶几上摆着茶具", from: ["扶手椅", "茶几", "茶具"], keys: ["扶手椅", "茶几", "茶具"] },
             { short: "小提琴架", more: "书架旁边立着一只小提琴架", from: ["琴架"], keys: ["琴架", "小提琴"] },
-            { more: "琴架上放着你的小提琴", from: ["小提琴", "violin"], keys: ["小提琴"], listedOnly: true },
+            { more: "琴架上放着你的小提琴和琴弓", from: ["小提琴", "violin", "琴弓"], keys: ["小提琴", "琴弓"], listedOnly: true },
             {
                 more: "前墙角落一座落地钟，旁边一只哥特式矮柜，上面挂着一幅画；门开着，外面是点着灯的走廊",
                 from: ["落地钟", "矮柜", "画_门边", "门"],

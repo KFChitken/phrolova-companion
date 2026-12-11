@@ -553,7 +553,10 @@ GLASS_Y = BACK_Y + T - 0.10
 R("reveal_l", (0.02, T, WIN_Z1 - WIN_Z0), (WIN_X0 + 0.01, BACK_Y + T / 2, (WIN_Z0 + WIN_Z1) / 2), M["wall"])
 R("reveal_r", (0.02, T, WIN_Z1 - WIN_Z0), (WIN_X1 - 0.01, BACK_Y + T / 2, (WIN_Z0 + WIN_Z1) / 2), M["wall"])
 R("reveal_t", (WW, T, 0.02), (WX, BACK_Y + T / 2, WIN_Z1 - 0.01), M["wall"])
-R("sill", (WW + 0.16, T + 0.08, 0.05), (WX, BACK_Y + T / 2 - 0.04, WIN_Z0 - 0.02), M["walnut_dark"], bevel=0.01)
+# the sill on top of the panelling's rail (the panelling runs on under the window, so that is where the eye takes the
+# sill to be, and where her hands go: about her hips in her heels), deep into the recess to the glass
+SILL_Z = WAINSCOT + 0.035
+R("sill", (WW + 0.16, T + 0.08, 0.05), (WX, BACK_Y + T / 2 - 0.04, SILL_Z - 0.025), M["walnut_dark"], bevel=0.01)
 fw = 0.075
 TRANSOM = WIN_Z1 - 0.50
 for nm, size, loc in [
@@ -866,9 +869,33 @@ if book_t:
         fill_shelf(book_t, mats, z + 0.0125, BC_Y0 + 0.035, BC_Y1 - (0.26 if i == 3 else 0.04), RIGHT_X - BC_D + 0.025)
 model("brass_vase_04", "铜瓶", (BC_X - 0.06, BC_Y1 - 0.12, SHELVES[3] + 0.0125), yaw=20, coll_=furn)
 # a reading chair and a tall side table with tea, between her and the commode
-model("GreenChair_01", "扶手椅", (1.55, 0.30, 0), yaw=-37, coll_=furn)
+# (far enough from the tea table that she can pass between them to the gramophone)
+model("GreenChair_01", "扶手椅", (1.70, 0.02, 0), yaw=-37, coll_=furn)
 model("side_table_tall_01", "茶几", (1.02, 0.80, 0), yaw=10, coll_=furn)
-model("tea_set_01", "茶具", (1.02, 0.80, 0.762), yaw=30, coll_=furn)
+# the tea set as it comes is laid out for a bigger table (its plates hung in the air off this one): only the teapot
+# and a cup on its saucer, a little smaller, set down on the table top
+TEA_AT, TEA_TOP = Vector((1.02, 0.80)), 0.762
+tea = model("tea_set_01", "茶具", (TEA_AT.x, TEA_AT.y, TEA_TOP), yaw=30, coll_=furn, only=["teapot_01", "cup_small_01", "saucer_circular_04"])
+
+def set_down(root, part, at, turn=0.0, k=1.0, z=TEA_TOP, also=()):
+    """Puts one piece of a set (and what goes with it: a lid) down with the middle of its foot at `at` on the table,
+    turned by `turn` degrees and shrunk by k about that middle"""
+    pieces = [o for o in meshes_of(root) if o.name.endswith(part) or any(o.name.endswith(a) for a in also)]
+    main = [o for o in pieces if o.name.endswith(part)]
+    if not main:
+        return
+    lo, hi = world_bounds(main)
+    pivot = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
+    M = Matrix.Translation(pivot) @ Matrix.Rotation(math.radians(turn), 4, "Z") @ Matrix.Scale(k, 4) @ Matrix.Translation(-pivot)
+    M = Matrix.Translation(Vector((TEA_AT.x + at[0], TEA_AT.y + at[1], z)) - pivot) @ M
+    for o in pieces:
+        o.matrix_world = M @ o.matrix_world
+    bpy.context.view_layer.update()
+
+if tea:
+    set_down(tea, "teapot_01", (-0.08, -0.025), k=0.82, also=["teapot_01_lid"])
+    set_down(tea, "saucer_circular_04", (0.105, 0.065), k=0.82)
+    set_down(tea, "cup_small_01", (0.105, 0.065), turn=-30, k=0.82, z=TEA_TOP + 0.012)
 # on the commode: candelabra, mantel clock
 TOP = 1.21
 model("brass_candleholders", "烛台", (1.28, BACK_Y - 0.28, TOP), yaw=0, coll_=furn, only=["candleholder_02"])
@@ -1020,16 +1047,22 @@ def make_violin_stand(at, yaw_deg):
     for sx in (-1, 1):
         parts.append(box("vs_arm", (0.02, 0.05, 0.06), (sx * 0.12, -0.01, 0.56), M["walnut_dark"], bevel=0.004))
         parts.append(box("vs_pad", (0.022, 0.052, 0.02), (sx * 0.12, -0.01, 0.595), pad, bevel=0.006))
-    # the neck rest, up behind: a stem leaning back, a padded fork
-    parts.append(rod("vs_stem", Vector((0, 0.01, 0.53)), Vector((0, 0.09, 0.86)), 0.007, M["walnut_dark"]))
+    # the neck rest, up behind: a stem leaning back, a padded fork where the violin's neck lies (it leans back
+    # VIOLIN_LEAN, its tail on the bar)
+    parts.append(rod("vs_stem", Vector((0, 0.01, 0.53)), Vector((0, 0.128, 0.895)), 0.007, M["walnut_dark"]))
     for sx in (-1, 1):
-        parts.append(rod("vs_fork", Vector((0, 0.09, 0.86)), Vector((sx * 0.025, 0.085, 0.9)), 0.006, M["walnut_dark"]))
+        parts.append(rod("vs_fork", Vector((0, 0.128, 0.895)), Vector((sx * 0.022, 0.124, 0.93)), 0.006, M["walnut_dark"]))
+    # the bow's hook, out to the side: the bow hangs there upright, its tip by the feet
+    parts.append(rod("vs_hook", Vector((0, 0, 0.62)), Vector((0.145, 0.02, 0.62)), 0.005, M["walnut_dark"]))
+    parts.append(rod("vs_hook_end", Vector((0.145, 0.02, 0.62)), Vector((0.152, 0.02, 0.64)), 0.004, M["walnut_dark"]))
     root = group("琴架", parts, furn)
     root.location = at
     root.rotation_euler = (0, 0, math.radians(yaw_deg))
     return root
 
-violin_stand = make_violin_stand(Vector((2.06, 0.86, 0)), -60)
+# by the window, its violin facing into the room: she takes it from there and plays by the window
+VIOLIN_AT, VIOLIN_YAW = Vector((0.42, 1.25, 0)), -30
+violin_stand = make_violin_stand(VIOLIN_AT, VIOLIN_YAW)
 
 # the front wall, seen behind her from the window end of her desk: a tall clock in the corner, a gothic cabinet with
 # a picture over it, the door open to the passage
@@ -1038,8 +1071,8 @@ snap(model("GothicCabinet_01", "矮柜", (0.42, FRONT_Y + 0.3, 0), yaw=180, coll
 snap(model("fancy_picture_frame_01", "画_门边", (0.42, FRONT_Y + 0.03, 1.78), yaw=180, coll_=furn, floor=False), "y-", FRONT_Y)
 model("marble_bust_01", "半身像", (BC_X - 0.02, (BC_Y0 + BC_Y1) / 2, BC_H + 0.07), yaw=-70, scale=0.75, coll_=furn)
 # on the sill: a small plant and a candle
-model("potted_plant_04", "多肉", (WX + 0.55, BACK_Y + 0.10, WIN_Z0 + 0.005), yaw=0, coll_=furn)
-model("wooden_candlestick", "窗台蜡烛", (WX - 0.55, BACK_Y + 0.08, WIN_Z0 + 0.005), yaw=0, coll_=furn)
+model("potted_plant_04", "多肉", (WX + 0.55, BACK_Y + 0.10, SILL_Z), yaw=0, coll_=furn)
+model("wooden_candlestick", "窗台蜡烛", (WX - 0.55, BACK_Y + 0.08, SILL_Z), yaw=0, coll_=furn)
 # pictures above her desk
 snap(model("fancy_picture_frame_01", "画_风景", (LEFT_X + 0.03, 0.45, 1.62), yaw=90, coll_=furn, floor=False), "x-", LEFT_X)
 snap(model("ornate_mirror_01", "镜子", (LEFT_X + 0.02, -0.30, 1.55), yaw=90, scale=0.8, coll_=furn, floor=False), "x-", LEFT_X)
@@ -1299,6 +1332,47 @@ P("floor", (W, D, 0.02), ((LEFT_X + RIGHT_X) / 2, (FRONT_Y + BACK_Y) / 2, -0.01)
 P("rug", (2.0, 2.6, 0.012), (-0.25, 0.10, 0.006))
 P("wall_left", (0.05, D, CEIL), (LEFT_X - 0.025, (FRONT_Y + BACK_Y) / 2, CEIL / 2))
 
+def mesh_proxy(name, roots, ratio):
+    """A stand-in made from pieces of furniture's own meshes, joined and made coarse (decimated to `ratio`)"""
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    bm = bmesh.new()
+    for root in roots:
+        for o in ([root] if root.type == "MESH" else []) + meshes_of(root):
+            ev = o.evaluated_get(dg)
+            me = ev.to_mesh()
+            me.transform(o.matrix_world)
+            bm.from_mesh(me)
+            ev.to_mesh_clear()
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new(name, me)
+    proxy.objects.link(ob)
+    if ratio < 1:
+        mod = ob.modifiers.new("coarse", "DECIMATE")
+        mod.ratio = ratio
+        bpy.context.view_layer.update()
+        baked = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+        ob.modifiers.remove(mod)
+        ob.data = baked
+    ob.data.materials.clear()
+    return ob
+
+# what she walks among when she gets up: the armchair, the tea table, the commode and gramophone, her violin's stand,
+# the bookcase (they hide her where they stand in front of her, and take her shadow)
+by_name = lambda n: bpy.data.objects.get(n)
+for pname, names, ratio in (
+    ("armchair", ["扶手椅"], 0.06),
+    ("tea_table", ["茶几"], 0.15),
+    ("commode", ["柜子", "留声机"], 0.05),
+    ("violin_stand", ["琴架"], 0.5),
+):
+    roots = [by_name(n) for n in names if by_name(n)]
+    if roots:
+        mesh_proxy(pname, roots, ratio)
+P("bookcase", (BC_D, BC_Y1 - BC_Y0, BC_H), (BC_X, (BC_Y0 + BC_Y1) / 2, BC_H / 2))
+
 # her spots: her seat (facing the desk, -X), the middle of her notebook, the window
 marks = coll("标记")
 def empty(name, loc, yaw=0.0):
@@ -1314,6 +1388,163 @@ SEAT_Z = 0.46
 empty("座位", (HER.x, HER.y, SEAT_Z), -90)
 empty("书桌", (nb.x, nb.y, DESK_Z))
 empty("窗", (WX, BACK_Y + T / 2, (WIN_Z0 + WIN_Z1) / 2))
+
+# where she goes when she gets up from her desk (she faces each one's -Y): beside her chair, where she gets up and sits
+# down again; at the window looking out; at the gramophone (its tone arm and crank, which she reaches for); by her
+# violin's stand, where she plays (琴托: the stand's cradle, where the violin rests). "路·<place>·<n>" are the turns of her way
+# there from where she gets up, in order (none: straight there).
+empty("起身", (HER.x + 0.10, HER.y + 0.48, 0), 180)
+empty("窗前", (WX, BACK_Y - 0.45, 0), 180)
+# the middle of the sill's front edge, on its top
+empty("窗台", (WX, BACK_Y - 0.08, SILL_Z))
+gram = gramophone.matrix_world
+empty("唱片机", (gram.translation.x - 0.07, BACK_Y - 0.84, 0), 180)
+empty("唱臂", gram @ Vector((0.06, -0.075, 0.16)))
+empty("唱片", gram @ Vector((-0.02, -0.02, 0.141)))
+empty("摇柄", gram @ Vector((0.22, -0.065, 0.075)))
+# the commode's top at its front edge, on her left of the gramophone: her other hand rests there while she leans in
+c_lo, c_hi = world_bounds(meshes_of(commode))
+empty("柜沿", (gram.translation.x - 0.26, c_lo.y + 0.03, TOP))
+empty("路·唱片机·1", (0.40, 0.32, 0))
+empty("路·唱片机·2", (1.30, 0.40, 0))
+stand_m = violin_stand.matrix_world
+empty("琴托", stand_m @ Vector((0, -0.01, 0.58)), VIOLIN_YAW)
+# a little way out from the stand into the room (clear of her chair, as seen from her desk), facing the door
+empty("小提琴", (VIOLIN_AT.x + 0.08, VIOLIN_AT.y - 0.36, 0), 25)
+
+# ---------------------------------------------------------------- her violin and its bow, on the stand
+# The violin is a downloaded model (glTF/GLB) in <assets>/violin or beside the assets folder (书房素材/violin), e.g.
+# "Violin" by Voldepreuss, https://sketchfab.com/3d-models/violin-0162dea1b1044cd281c57af5e5fc2046 (CC BY 4.0: say
+# so wherever the room is shared). Without one, no violin (she does not play). The bow is made here. Both are her
+# things (道具): drawn live by the app, which takes them off the stand when she plays.
+VIOLIN_LEN, VIOLIN_LEAN = 0.59, math.radians(17)
+
+def find_violin():
+    for d in (os.path.join(ASSETS, "violin"), os.path.join(os.path.dirname(ASSETS), "violin"), os.path.join(os.path.dirname(ASSETS), "小提琴")):
+        for pat in ("*.glb", "*.gltf"):
+            hits = sorted(glob.glob(os.path.join(d, pat)))
+            if hits:
+                return hits[0]
+    return None
+
+def import_violin(path):
+    """The model as one mesh in world space, laid in the stand's cradle: its tail on the bar, leaning back into the
+    fork, the strings toward the room. Which way is which comes from its shape: the longest side is its length, the
+    wider end the body, and the bridge stands out on the strings side."""
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=path)
+    new = [o for o in bpy.data.objects if o not in before]
+    meshes = [o for o in new if o.type == "MESH"]
+    if not meshes:
+        return None
+    bpy.context.view_layer.update()
+    for o in meshes:
+        mw = o.matrix_world.copy()
+        o.parent = None
+        o.matrix_world = mw
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in meshes:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    if len(meshes) > 1:
+        bpy.ops.object.join()
+    ob = bpy.context.view_layer.objects.active
+    if ob.data.users > 1:
+        ob.data = ob.data.copy()
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    for o in new:
+        if o is not ob and o.name in bpy.data.objects:
+            bpy.data.objects.remove(o, do_unlink=True)
+    ob.name = "小提琴"
+    move_to(ob, props)
+    co = [v.co.copy() for v in ob.data.vertices]
+    mn = Vector((min(c[i] for c in co) for i in range(3)))
+    mx = Vector((max(c[i] for c in co) for i in range(3)))
+    size = mx - mn
+    ax = max(range(3), key=lambda i: size[i])
+    dep = min(range(3), key=lambda i: size[i])
+    wid = 3 - ax - dep
+    L = size[ax]
+    t = [(c[ax] - mn[ax]) / L for c in co]
+    spread = lambda pts: (max(pts) - min(pts)) if pts else 0.0
+    low_wide = spread([c[wid] for c, k in zip(co, t) if k < 0.25]) > spread([c[wid] for c, k in zip(co, t) if k > 0.75])
+    along = Vector([1.0 if i == ax else 0.0 for i in range(3)]) * (1 if low_wide else -1)
+    # the strings side: along the neck (two thirds of the way up) the fingerboard lies flat and wide on it, the
+    # neck's back is round and narrow
+    neck = [c for c, k in zip(co, t) if abs((k if low_wide else 1 - k) - 0.70) < 0.05]
+    lo, hi = min(c[dep] for c in neck), max(c[dep] for c in neck)
+    near = lambda edge: spread([c[wid] for c in neck if abs(c[dep] - edge) < 0.2 * (hi - lo)])
+    front = Vector([1.0 if i == dep else 0.0 for i in range(3)]) * (1 if near(hi) > near(lo) else -1)
+    # the middle of the body's depth, at its lower bout
+    bout = [c[dep] for c, k in zip(co, t) if abs((k if low_wide else 1 - k) - 0.15) < 0.05]
+    mid = (min(bout) + max(bout)) / 2
+    tail = Vector(((mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2))
+    tail[ax] = mn[ax] if low_wide else mx[ax]
+    tail[dep] = mid
+    def basis(x, y):
+        z = x.cross(y).normalized()
+        return Matrix((x, y, z)).transposed().to_4x4()
+    # in the stand's space: up and back along its length, the strings forward (-Y) and a little up
+    to_along = Vector((0, math.sin(VIOLIN_LEAN), math.cos(VIOLIN_LEAN)))
+    to_front = Vector((0, -math.cos(VIOLIN_LEAN), math.sin(VIOLIN_LEAN)))
+    turn = basis(to_along, to_front) @ basis(along, front).inverted()
+    k = VIOLIN_LEN / L
+    place = violin_stand.matrix_world @ Matrix.Translation((0, -0.01, 0.548)) @ turn @ Matrix.Scale(k, 4) @ Matrix.Translation(-tail)
+    ob.data.transform(place)
+    ob.data.update()
+    ob.matrix_world = Matrix.Identity(4)
+    print(f"[书房] 小提琴：{os.path.basename(path)}，{len(ob.data.polygons)} 面，原长 {L:.3f} → {VIOLIN_LEN} m")
+    return ob
+
+def make_bow(name, L=0.745):
+    """A violin bow, frog end at the origin, along +Z to its tip, the hair on the -Y side: a pernambuco stick bent a
+    little toward the hair, an ebony frog with a silver button, a pale ribbon of hair"""
+    wood = principled("bow_stick", (0.20, 0.07, 0.03), 0.35, coat=0.5)
+    ebony = principled("bow_frog", (0.02, 0.018, 0.016), 0.3, coat=0.4)
+    silver = principled("bow_silver", (0.8, 0.8, 0.78), 0.25, metal=1.0)
+    hair = principled("bow_hair", (0.86, 0.83, 0.74), 0.7, sheen=0.3)
+    parts = []
+    n = 14
+    pts = []
+    for i in range(n + 1):
+        z = 0.012 + (L - 0.012) * i / n
+        pts.append(Vector((0, -0.006 * math.sin(math.pi * i / n), z)))
+    for i in range(n):
+        r = 0.0043 - 0.0015 * (i + 0.5) / n
+        parts.append(rod(f"{name}_stick", pts[i], pts[i + 1], r, wood, verts=10))
+    parts.append(cyl(f"{name}_button", 0.0042, 0.02, (0, 0, 0.01), silver, verts=16))
+    parts.append(box(f"{name}_frog", (0.011, 0.017, 0.048), (0, -0.0105, 0.045), ebony, bevel=0.002))
+    parts.append(box(f"{name}_head", (0.008, 0.013, 0.022), (0, -0.006, L - 0.008), wood, bevel=0.002))
+    a, b = Vector((0, -0.0185, 0.07)), Vector((0, -0.0115, L - 0.02))
+    rib = box(f"{name}_hair", (0.010, 0.0012, (b - a).length), (a + b) / 2, hair)
+    rib.rotation_mode = "QUATERNION"
+    rib.rotation_quaternion = Vector((0, 0, 1)).rotation_difference((b - a).normalized())
+    parts.append(rib)
+    for ob in parts:
+        move_to(ob, props)
+    ob = join(parts, name)
+    # its own space the bow's (frog at the origin), whatever the first part's was
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    return ob
+
+violin_file = find_violin()
+violin = import_violin(violin_file) if violin_file else None
+if violin:
+    bow = make_bow("琴弓")
+    # hanging on the stand's hook, frog up, tip down by the feet, the hair toward the post
+    bpy.context.view_layer.update()
+    bow.matrix_world = violin_stand.matrix_world @ Matrix.Translation((0.152, 0.02, 0.785)) @ Matrix.Rotation(math.pi, 4, "X") @ Matrix.Rotation(-math.pi / 2, 4, "Z")
+    # its credit (a license.txt beside the model, as Sketchfab gives it), kept beside the room it is part of
+    lic = os.path.join(os.path.dirname(violin_file), "license.txt")
+    credit = ""
+    if os.path.exists(lic):
+        credit = next((l.strip() for l in open(lic, encoding="utf-8", errors="replace") if l.startswith("This work is based on")), "")
+    with open(os.path.join(OUT, "来源.txt"), "w", encoding="utf-8") as f:
+        f.write("书房的家具、墙地面和天空：Poly Haven（CC0，https://polyhaven.com/license）\n")
+        f.write("小提琴：" + (credit or os.path.basename(violin_file) + "（见同一文件夹里的说明）") + "\n")
+        f.write("琴弓：这个脚本自己做的\n")
+else:
+    print("[书房] 没找到小提琴模型（书房素材/violin 里的 .glb/.gltf）：她不拉琴")
 
 # ---------------------------------------------------------------- glass the light comes through
 # Shadow rays and the bounced light from the room pass the panes as if they were open (no caustics to wait for);

@@ -41,6 +41,7 @@ import {
     plateUv,
     probeOf,
     roomSoundLevels,
+    routeOf,
     spotOf,
     stepClock,
     studyPlaceText,
@@ -49,6 +50,7 @@ import {
     verticalFov,
     viewFor,
     type DeskActivity,
+    isUpActivity,
     type RoomActivity,
     type M4,
     type StudyLight,
@@ -938,6 +940,57 @@ test("a study's rainy lightings: shown when it rains in their hours; the night s
     assert.equal(normalizeStudyPrefs({}).rain, "auto");
     assert.equal(normalizeStudyPrefs({ rain: "on" }).rain, "on");
     assert.equal(normalizeStudyPrefs({ rain: "maybe" }).rain, "auto");
+});
+
+test("up from her desk in the study: the window and the gramophone on a break and now and then, never in a focus", () => {
+    let seed = 11;
+    const rand = (): number => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const count = (mode: "free" | "focus" | "break", hour = 15, kind: "study" | "bedroom" = "study", n = 600): Record<string, number> => {
+        const out: Record<string, number> = {};
+        const recent: RoomActivity[] = [];
+        for (let i = 0; i < n; i++) {
+            const a = pickActivity<RoomActivity>(hour, mode, recent, () => true, rand, kind);
+            out[a] = (out[a] ?? 0) + 1;
+            recent.push(a);
+            if (recent.length > 6) recent.shift();
+        }
+        return out;
+    };
+    const up = (c: Record<string, number>): number => Object.entries(c).filter(([a]) => isUpActivity(a as RoomActivity)).reduce((n, [, k]) => n + k, 0);
+    // a focus: never up; a break: up about every other time; otherwise now and then
+    assert.equal(up(count("focus")), 0);
+    const onBreak = count("break");
+    assert.ok(up(onBreak) > 250, JSON.stringify(onBreak));
+    const free = count("free");
+    assert.ok(up(free) > 0 && up(free) < 300, JSON.stringify(free));
+    // no violin late at night; never up from the bedroom's dressing table
+    assert.equal(count("break", 1)["violin"] ?? 0, 0);
+    assert.equal(up(count("break", 15, "bedroom")), 0);
+    // where she goes for each, said the study's way
+    assert.equal(spotOf("lookout"), "sill");
+    assert.equal(spotOf("record"), "gramophone");
+    assert.equal(activityInfo("record", "study").label, "换唱片");
+    assert.ok(studyPlaceText("书房", "lookout", "free").includes("窗"));
+});
+
+test("her way to a spot: the marked turns on it, in order, in the app's space", () => {
+    const scene = {
+        anchors: {
+            "路·唱片机·2": { matrix: T(1.3, 0.4, 0) },
+            "路·唱片机·1": { matrix: T(0.4, 0.32, 0) },
+            "路·唱片机·10": { matrix: T(1.5, 0.6, 0) },
+            "路·唱片机·x": { matrix: T(9, 9, 0) },
+            "路·窗前·1": { matrix: T(0, 1, 0) },
+            唱片机: { matrix: T(1.6, 0.76, 0) }
+        }
+    };
+    const way = routeOf(scene, "唱片机");
+    assert.equal(way.length, 3);
+    // Blender (x, y, z) → app (-x, z, -y) × 12.5
+    nearV(way[0]!, [-0.4 * 12.5, 0, -0.32 * 12.5]);
+    nearV(way[1]!, [-1.3 * 12.5, 0, -0.4 * 12.5]);
+    nearV(way[2]!, [-1.5 * 12.5, 0, -0.6 * 12.5]);
+    assert.deepEqual(routeOf(scene, "小提琴"), []);
 });
 
 test("a room says how her shadow falls on its stand-ins: on every face unless it asks for the nearest one only", () => {
