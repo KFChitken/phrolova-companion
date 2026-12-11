@@ -669,6 +669,9 @@ function applyFit(): void {
         fitRetry = setTimeout(applyFit, 400);
         return;
     }
+    // asked for once (room for her skirt coming or going), whether or not the size changes
+    const keepMiddle = fitKeepsMiddle || walkRoom;
+    fitKeepsMiddle = false;
     const b = pet.getBounds();
     const workArea = screen.getDisplayMatching(b).workArea;
     const fit = fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], workArea);
@@ -686,8 +689,6 @@ function applyFit(): void {
     // a window grown around wide wings near the edge of the screen moves in, so the screen does not cut them off;
     // room for a dance doesn't move her (an arm may go past the edge for a moment)
     let x = Math.round(footX - fit.width / 2);
-    const keepMiddle = fitKeepsMiddle || walkRoom;
-    fitKeepsMiddle = false;
     if (fit.width <= workArea.width && !idle?.extent() && !keepMiddle) x = Math.min(Math.max(x, workArea.x), workArea.x + workArea.width - fit.width);
     // `|| 0`: never -0 (setBounds refuses it)
     pet.setBounds({ x: x || 0, y: Math.round(footY - fit.height * footRatioOf(petFrame)) || 0, width: fit.width, height: fit.height });

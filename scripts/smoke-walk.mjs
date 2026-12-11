@@ -44,7 +44,8 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         }
         return !!(await test());
     };
-    const standStill = () => waitFor(async () => !(await walkState()).walking && !(await p("return p.walker.turning")), 6000);
+    // standing, turned back, and her window has given back the room for her skirt (its x is hers again)
+    const standStill = () => waitFor(async () => !(await walkState()).walking && !(await p("return p.walker.turning || p.walker.roomOn")), 15_000);
     try {
         // she has landed at the bottom of the screen and nothing else is going on
         await waitFor(async () => (await h("return h.walk.perch()")) === "ground", 10_000);
@@ -294,7 +295,7 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await moodSays("〔不悦·心情=懒得理他，1，测试〕……哦。");
         played = await walksPlayed();
         check(played.length === 1 && played[0] === "walk:fast", `put out, she walks quickly (${played.join(", ")})`);
-        await moodSays("〔开心·心情=有点得意，1，测试〕嘿嘿。");
+        await moodSays("〔微笑·心情=有点得意，1，测试〕嘿嘿。");
         played = await walksPlayed();
         check(played.length === 1 && played[0] === "walk:happy", `pleased, she walks happily (${played.join(", ")})`);
         await moodSays("〔平静·心情=平常〕好吧。");
