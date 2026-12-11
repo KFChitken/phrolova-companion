@@ -3,6 +3,7 @@
 // Each person's own pose and keyframes are saved beside it as ordinary MMD files (组合/<name>/1 弗洛洛 姿势.vpd...),
 // which MMD opens too; dances, cameras and music are not copied: the combo points at them where they are.
 
+import { MAX_SETS, normalizeSetMember, type SetMember } from "./sets.ts";
 import { normalizePlacement, type Placement } from "./cast.ts";
 import { emptyTweak, GAZES, type Gaze, normalizeTweak, type SavedTweak, type WorkshopState } from "./workshop.ts";
 
@@ -50,6 +51,12 @@ export interface ComboStage {
     offset: number;
 }
 
+/** A stage or prop of 场景道具 on the stage: where it was (or who held it), and the motion it played */
+export interface ComboSet {
+    member: SetMember;
+    motion: ComboLink | null;
+}
+
 export interface ComboFile {
     app: "phrolova-workshop";
     version: 1;
@@ -58,6 +65,8 @@ export interface ComboFile {
     /** Who was being edited */
     selected: number;
     stage: ComboStage;
+    /** Stages and props (left out when there were none, as in combos saved before they could be put on the stage) */
+    sets?: ComboSet[];
 }
 
 /** Up to this many people (the stage's own limit is lower; a file from a later version may hold more) */
@@ -120,6 +129,11 @@ export function normalizeCombo(raw: unknown): ComboFile | null {
     const camera = cam.own === true && str(cam.name, 200) ? { name: cam.name as string, own: true as const } : normalizeLink(s.camera);
     const offset = Number(s.offset);
     const selected = Number(r.selected);
+    const sets: ComboSet[] = [];
+    for (const x of Array.isArray(r.sets) ? r.sets.slice(0, MAX_SETS) : []) {
+        const member = normalizeSetMember(obj(x).member);
+        if (member) sets.push({ member, motion: normalizeLink(obj(x).motion) });
+    }
     return {
         app: "phrolova-workshop",
         version: 1,
@@ -132,11 +146,12 @@ export function normalizeCombo(raw: unknown): ComboFile | null {
             music: normalizeLink(s.music),
             musicOn: s.musicOn !== false,
             offset: Number.isFinite(offset) ? Math.round(Math.max(-30 * 600, Math.min(30 * 600, offset))) : 0
-        }
+        },
+        ...(sets.length ? { sets } : {})
     };
 }
 
-export type LinkRole = "dance" | "face" | "camera" | "music";
+export type LinkRole = "dance" | "face" | "camera" | "music" | "set";
 
 /**
  * The combo with each file it points at moved (refs to spots when saving, spots to refs when opening); a file that
@@ -155,7 +170,8 @@ export function mapLinks(c: ComboFile, move: (link: ComboLink, role: LinkRole) =
             ...c.stage,
             camera: cam && "at" in cam ? map(cam, "camera") : cam ? { ...cam } : null,
             music: map(c.stage.music, "music")
-        }
+        },
+        ...(c.sets ? { sets: c.sets.map((x) => ({ member: x.member, motion: map(x.motion, "set") })) } : {})
     };
 }
 

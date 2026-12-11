@@ -58,7 +58,7 @@ export interface IdleDirectorOptions {
 export interface IdleDirector {
     /** How much she follows the mouse now (0..1) */
     lookWeight(): number;
-    /** 抬手指挥 / 抱臂 / 行礼 from a reply */
+    /** 抬手指挥 / 抱臂 / 托腮 / 行礼 / 跳舞 from a reply */
     bodyAction(a: Action): void;
     /** You clicked her or picked her up: she stops what she was doing */
     interrupt(): void;
@@ -534,7 +534,8 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         bodyAction(a: Action): void {
             const clip = clipForAction(a, [...planner.all]);
             if (!clip) return;
-            const cmd = planner.request(clip, Date.now(), { asked: false });
+            // 跳舞 in a reply is a dance you asked for in the chat: the whole piece, with its music when that is how you set it
+            const cmd = planner.request(clip, Date.now(), { asked: a === "跳舞" });
             if (cmd) void run(cmd);
         },
         interrupt(): void {

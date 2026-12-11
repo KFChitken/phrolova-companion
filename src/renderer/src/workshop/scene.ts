@@ -160,6 +160,10 @@ export class WorkshopScene {
     /** Arms kept out of the body (render settings → 手臂不穿进身体) */
     bodyContactOn = true;
     private rendering = true;
+    /** 场景道具 on the stage: scenes take the shadows (all of them, when the floor shows shadows), props also cast */
+    private readonly setMeshes = new Set<AbstractMesh>();
+    /** A scene shows: its floor is the floor, the workshop's own floor and grid go */
+    private stageFloor = true;
 
     private constructor(readonly canvas: HTMLCanvasElement) {
         this.engine = new Engine(canvas, false, {
@@ -471,13 +475,42 @@ export class WorkshopScene {
         // so the background shows the colour that was picked (it used to come out much lighter)
         const lin = bg.toLinearSpace();
         this.scene.clearColor = transparent ? new Color4(0, 0, 0, 0) : new Color4(lin.r, lin.g, lin.b, 1);
-        this.ground.setEnabled(l.floor && !transparent);
-        this.grid.setEnabled(l.floor);
+        this.syncFloor();
         // the floor: a touch lighter than the background, so the shadow shows on it
         const lum = 0.299 * bg.r + 0.587 * bg.g + 0.114 * bg.b;
         (this.ground.material as StandardMaterial).diffuseColor = Color3.Lerp(bg, lum < 0.5 ? Color3.White() : Color3.Black(), 0.08);
         (this.ground.material as StandardMaterial).emissiveColor = bg.scale(0.6);
         this.grid.color = lum < 0.5 ? Color3.White() : Color3.Black();
+    }
+
+    /** The workshop's floor and grid: as 灯光 says, gone while a scene of 场景道具 stands there */
+    private syncFloor(): void {
+        const l = this.lightSettings;
+        const floor = (l?.floor ?? true) && this.stageFloor;
+        this.ground.setEnabled(floor && l?.background !== "transparent");
+        this.grid.setEnabled(floor);
+    }
+
+    setStageFloor(show: boolean): void {
+        this.stageFloor = show;
+        this.syncFloor();
+    }
+
+    /** A scene or prop went on the stage: it takes shadows like the floor, a prop (`cast`) throws one too */
+    addSetMeshes(meshes: readonly AbstractMesh[], cast: boolean): void {
+        for (const m of meshes) {
+            this.setMeshes.add(m);
+            if (cast) this.shadows.addShadowCaster(m, false);
+            if (m.material) useFacingNormalsForAo(m.material);
+            m.receiveShadows = !!this.lightSettings?.shadow;
+        }
+    }
+
+    removeSetMeshes(meshes: readonly AbstractMesh[]): void {
+        for (const m of meshes) {
+            this.setMeshes.delete(m);
+            this.shadows.removeShadowCaster(m, false);
+        }
     }
 
     /**
@@ -504,6 +537,7 @@ export class WorkshopScene {
         }
         this.shadows.bias = self ? 0.006 : 0.002;
         this.shadows.normalBias = self ? 0.05 : 0.02;
+        for (const m of this.setMeshes) m.receiveShadows = floor;
         // only the parts the model's author lets receive them (faces and eyes usually do not)
         for (const cur of this.models) {
             const flags = new Map<unknown, number>(cur.materials.map((m) => [m.material, m.flag]));
@@ -694,9 +728,10 @@ export class WorkshopScene {
 
     /**
      * A PNG of the 3D view at `scale` × the window's size (post effects included, the overlay not). With a transparent
-     * background the PNG is see-through.
+     * background the PNG is see-through. `drawn` runs as soon as the picture is drawn, before the PNG is made (which
+     * takes a while): a scene set up for the picture can be put back there, so nothing else sees it set up meanwhile.
      */
-    async screenshot(scale: number, maxSide = 0): Promise<Blob> {
+    async screenshot(scale: number, maxSide = 0, drawn?: () => void): Promise<Blob> {
         const engine = this.engine;
         const before = engine.getHardwareScalingLevel();
         this.rendering = false;
@@ -706,9 +741,12 @@ export class WorkshopScene {
             engine.setHardwareScalingLevel(level);
             this.scene.render();
             this.scene.render(); // the first frame after a resize can still be the old size in post effects
-            return await new Promise<Blob>((resolve, reject) => {
+            const png = new Promise<Blob>((resolve, reject) => {
                 this.canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("截图失败"))), "image/png");
             });
+            // nothing is drawn again until the PNG is made (the loop is held above), so this leaves the picture as it is
+            drawn?.();
+            return await png;
         } finally {
             engine.setHardwareScalingLevel(before);
             this.rendering = document.visibilityState === "visible";

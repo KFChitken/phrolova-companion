@@ -36,6 +36,10 @@ export interface TimelineDeps {
     attach: () => void;
     /** A motion from a file came on someone or went (`same`: the same one again, with a face file put on top) */
     motionChanged: (a: Actor, same: boolean) => void;
+    /** The stages and props of 场景道具 playing motions: their lengths (they go by the same playhead) */
+    stageLengths?: () => number[];
+    /** A dance came off someone: the stage and prop motions that came with it stop too */
+    released?: (owner: { actor: number; motion: string }) => void;
 }
 
 /** An opened motion's name, with the face files played on top of it */
@@ -132,9 +136,22 @@ export class TimelineUi {
         return [m.camera?.frames ?? 0, m.musicEnd()];
     }
 
+    /** Stage and prop motions playing (場景道具) */
+    private stageLengths(): number[] {
+        return this.deps.stageLengths?.() ?? [];
+    }
+
+    /**
+     * Where a stage's or prop's motion (`d` frames long) is at runtime time `t`: with the camera or music, at the
+     * whole's frame (waiting at its end); else looping at its own length, as a dance on her own does
+     */
+    stageFrame(t: number, d: number): number {
+        return this.song() ? Math.min(this.wrap(t), d) : t % d;
+    }
+
     /** The longest part on the stage, in frames */
     private total(): number {
-        return Math.max(0, ...this.deps.actors().map((a) => this.lengthOf(a)), ...this.mediaLengths());
+        return Math.max(0, ...this.deps.actors().map((a) => this.lengthOf(a)), ...this.mediaLengths(), ...this.stageLengths());
     }
 
     /** Frames shown across the track */
@@ -476,7 +493,7 @@ export class TimelineUi {
             if (a.fileMotion) attached = true;
             else if (a.member.timeline.keys.length) this.deps.showPose(a, poseAt(a.member.timeline, this.frame));
         }
-        if (attached) void this.deps.scene.runtime.seekAnimation(this.frame, true);
+        if (attached || this.stageLengths().length) void this.deps.scene.runtime.seekAnimation(this.frame, true);
         this.render();
     }
 
@@ -541,7 +558,7 @@ export class TimelineUi {
 
     async play(): Promise<void> {
         const runtime = this.deps.scene.runtime;
-        let any = this.song();
+        let any = this.song() || this.stageLengths().length > 0;
         for (const a of this.deps.actors()) {
             if (!a.rig) continue;
             if (a.fileMotion) {
@@ -586,10 +603,10 @@ export class TimelineUi {
         return this.deps.actors().filter((a) => a.handle && a.rig);
     }
     private length(): number {
-        return Math.max(0, ...this.attached().map((a) => a.duration), ...this.mediaLengths());
+        return Math.max(0, ...this.attached().map((a) => a.duration), ...this.mediaLengths(), ...this.stageLengths());
     }
     private loops(): boolean {
-        return this.song() || this.attached().some((a) => a.loop);
+        return this.song() || this.attached().some((a) => a.loop) || this.stageLengths().length > 0;
     }
 
     private currentFrame(): number {
@@ -644,14 +661,18 @@ export class TimelineUi {
         if (!gone) return;
         this.detach(a);
         a.fileMotion = null;
-        if (!keepMedia) this.deps.media.release({ actor: a.id, motion: motionKey(gone) });
+        if (!keepMedia) {
+            const owner = { actor: a.id, motion: motionKey(gone) };
+            this.deps.media.release(owner);
+            this.deps.released?.(owner);
+        }
         if (tell) this.deps.motionChanged(a, false);
     }
 
     /** Work the frame out again where the playhead is (paused: something on top of a motion changed) */
     refresh(): void {
         if (this.playingNow) return;
-        if (this.deps.actors().some((a) => a.fileMotion && a.handle)) void this.deps.scene.runtime.seekAnimation(this.frame, true);
+        if (this.deps.actors().some((a) => a.fileMotion && a.handle) || this.stageLengths().length) void this.deps.scene.runtime.seekAnimation(this.frame, true);
     }
 
     /** 「取出这一帧」: the pose the selected one shows now goes to the editor */

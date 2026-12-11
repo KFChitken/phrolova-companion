@@ -6,6 +6,7 @@
 // made by 「导入 MMD 项目」. Plain data and checks only, so the tests and both processes use it.
 
 import { MAX_CAST } from "./cast.ts";
+import { setFileName } from "./sets.ts";
 
 /** The hidden file in a folder that says what it is */
 export const MANIFEST_NAME = ".workshop.json";
@@ -30,6 +31,8 @@ export interface BundleManifest {
     roles?: Record<string, BundleRole>;
     /** The folder it was imported from (its name only) */
     source?: string;
+    /** A stage's or prop's motion (its name in the folder) → the model of 场景道具 it goes on (copied in by the import) */
+    models?: Record<string, string>;
 }
 
 const ROLE_KINDS: readonly RoleKind[] = ["body", "face", "camera", "music", "scene", "prop", "note", "skip"];
@@ -62,6 +65,14 @@ export function normalizeManifest(raw: unknown): BundleManifest | null {
         out.roles = roles;
     }
     if (typeof r["source"] === "string") out.source = r["source"].slice(0, 255);
+    if (r["models"] && typeof r["models"] === "object") {
+        const models: Record<string, string> = {};
+        for (const [name, model] of Object.entries(r["models"] as Record<string, unknown>).slice(0, 100)) {
+            const file = setFileName(model);
+            if (file && name && name.length <= 255 && !/[\\/]/.test(name)) models[name] = file;
+        }
+        out.models = models;
+    }
     return out;
 }
 
@@ -72,7 +83,7 @@ export interface BundleInfo {
     faces: number;
     camera: boolean;
     music: boolean;
-    /** Stages' and props' motions (kept; not put on the stage yet) */
+    /** Stages' and props' motions (they play on the stage or prop they move) */
     sets: number;
     /** A file whose picture stands for the folder (from the kind's folder), or null */
     thumb: string | null;
@@ -103,8 +114,8 @@ export interface ProjectFile {
     name: string;
     ext: string;
     size: number;
-    /** What it seems to be: a motion (bones), only expressions, a camera, a sound, a text… */
-    what: "body" | "face" | "camera" | "adjust" | "stage" | "pose" | "audio" | "note";
+    /** What it seems to be: a motion (bones), only expressions, a camera, a sound, a text, a stage's or prop's model… */
+    what: "body" | "face" | "camera" | "adjust" | "stage" | "pose" | "audio" | "note" | "model";
     /** Last frame (motions) */
     frames: number;
     guess: BundleRole;
@@ -115,7 +126,7 @@ export interface ProjectScan {
     token: string;
     name: string;
     files: ProjectFile[];
-    /** Files that are not taken (models, pictures, MMD's own project file…), by extension */
+    /** Files that are not taken (the dancers' own models, pictures, MMD's own project file…), by extension */
     left: Record<string, number>;
 }
 

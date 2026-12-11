@@ -13,6 +13,7 @@ import { type ChatEvent, type ChatSettings, type ChatSource, claudeAllowed, note
 import type { AppConfig } from "../../shared/config";
 import { type LifeCommand, type LifeNotice, type LifeSettings, type LifeStatus, type MoodView, normalizeLife, type ProfileView, type SeenLink } from "../../shared/life";
 import { type Happening, isHerGame } from "../../shared/presets";
+import { audioName, pickAudio, songbook } from "../../shared/home";
 import type { GiveInput, GiveResult } from "../../shared/sense";
 import type { MemoryStore } from "../chat/memory";
 import type { ProactiveCue } from "../chat/prompt";
@@ -28,6 +29,7 @@ import { ActionKeeper, isActionCommand } from "../actions/keeper";
 import { fakeMouse, macMouse } from "../actions/mouse";
 import { fakeScreen, macScreen } from "../actions/screen";
 import { MusicLibrary } from "../actions/library";
+import { listAudio } from "../home";
 import { AVATAR_DIR, AvatarKeeper } from "./avatar";
 import { LifeEngine } from "./engine";
 import { electronFetcher, electronImages, fakeFetcher } from "./images";
@@ -726,6 +728,21 @@ export function setupLife(host: LifeHost): LifeFeature {
         return { calls: m.calls, shots: fakeDesk.screen.shots, consent: consent.state(), running: desk?.running() ?? null, hotkey: hotkeyOn };
     });
 
+    // 〔唱歌〕: one of the songs in her songbook, sung by the pet after the reply (only with 「她会唱歌」 on)
+    let lastSong: string | null = null;
+    function sing(): void {
+        if (!settings().sing) return;
+        const songs = songbook(pickAudio(listAudio(host.getConfig().home.songFolder)));
+        if (!songs.length) return;
+        const choice = songs.length > 1 ? songs.filter((s) => s !== lastSong) : songs;
+        const file = choice[Math.floor(Math.random() * choice.length)]!;
+        lastSong = file;
+        const pet = host.getPet();
+        if (!pet || pet.isDestroyed()) return;
+        pet.webContents.send("life:sing", { file, name: audioName(file) });
+        host.logEvent(`唱了一段《${audioName(file)}》给对方听。`);
+    }
+
     return {
         context: (cue, viaPhone = false, talk = null) => {
             const now = new Date();
@@ -748,10 +765,11 @@ export function setupLife(host: LifeHost): LifeFeature {
         phoneVideo: sense.phoneVideo,
         onCommands: (commands, turnId = null) => {
             if (commands.some((c) => c.kind === "new_avatar") && avatar.request()) void avatar.pick("asked");
+            if (commands.some((c) => c.kind === "sing")) sing();
             for (const c of commands) if (c.kind === "look_up") lookUp(c.topic);
             actions.onCommands(commands, turnId);
             const added = engine.onCommands(
-                commands.filter((c) => c.kind !== "new_avatar" && c.kind !== "look_up" && !isActionCommand(c)),
+                commands.filter((c) => c.kind !== "new_avatar" && c.kind !== "look_up" && c.kind !== "sing" && !isActionCommand(c)),
                 new Date()
             );
             for (const r of added) void actions.syncReminder(r);
