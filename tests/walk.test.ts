@@ -15,7 +15,7 @@ import {
     otherSide,
     STROLL_EVERY,
     StrollClock,
-    applyStride,
+    dropCentre,
     fitStride,
     STRIDE_REACH,
     walkCycle,
@@ -289,11 +289,12 @@ test("her walks: each by its file's name in 走路, the usual one when one is mi
 });
 
 test("her steps fitted to her legs: in heels the back foot no longer asks for more leg than she has", () => {
-    // her legs (as measured on her model): ankle behind and below the hip joint, nearly straight standing
+    // her legs (as measured on her model): ankle behind and below the hip joint, nearly straight standing; toe in front
     const legs = (["左", "右"] as const).map((side) => ({
         side,
         hip: [side === "左" ? 0.96 : -0.96, 11.8, 0.11] as [number, number, number],
         ankle: [side === "左" ? 1.19 : -1.19, 1.77, 0.99] as [number, number, number],
+        toe: [side === "左" ? 1.19 : -1.19, 0.104, -0.842] as [number, number, number],
         leg: 10.08
     }));
     // a walk made for a flat-footed model: each foot sweeps 6 back on the floor, then swings forward lifted
@@ -322,17 +323,47 @@ test("her steps fitted to her legs: in heels the back foot no longer asks for mo
     assert.ok(Math.abs(fit.legs["左"]!.heel - (0.11 - 0.99)) < 1e-9, "the foot moves forward by how far her ankle stands behind her hip");
     assert.ok(fit.scale < 1 && fit.scale >= 0.5, `shorter steps (${fit.scale})`);
     assert.ok(fit.sweep !== null && Math.abs(fit.sweep - 6 / (0.6 * 36) * 30) < 1, `the foot sweeps back at the walk's pace (${fit.sweep})`);
-    const zsOf = () => Array.from({ length: 37 }, (_, i) => tracks[0]!.positions[i * 3 + 2]!);
-    const madeZ = zsOf();
-    applyStride(tracks, fit);
-    const zs = zsOf();
+    const foot = fit.legs["左"]!.foot;
+    assert.equal(foot.frameNumbers.length, 37, "a key on every frame");
+    const madeZ = Array.from({ length: 37 }, (_, i) => tracks[0]!.positions[i * 3 + 2]!);
+    const zs = Array.from({ length: 37 }, (_, i) => foot.positions[i * 3 + 2]!);
     const span = (a: number[]) => Math.max(...a) - Math.min(...a);
-    assert.ok(Math.abs(span(zs) - span(madeZ) * fit.scale) < 1e-6, "the sweep shortened about its middle");
-    assert.ok(Math.abs((Math.max(...zs) + Math.min(...zs)) / 2 - fit.legs["左"]!.heel - fit.legs["左"]!.middle - fit.scale * ((Math.max(...madeZ) + Math.min(...madeZ)) / 2 - fit.legs["左"]!.middle)) < 1e-6, "and moved forward");
+    assert.ok(Math.abs(span(zs) - span(madeZ) * fit.scale) < 1e-5, "the sweep shortened about its middle");
+    assert.ok(Math.abs((Math.max(...zs) + Math.min(...zs)) / 2 - fit.legs["左"]!.heel - fit.legs["左"]!.middle - fit.scale * ((Math.max(...madeZ) + Math.min(...madeZ)) / 2 - fit.legs["左"]!.middle)) < 1e-5, "and moved forward");
+    assert.equal(fit.legs["左"]!.lifted, 0, "a foot on the floor stays on it");
+    dropCentre(tracks, fit);
     if (fit.drop > 0) assert.ok(Math.abs(tracks[2]!.positions[1]! - (-0.2 - fit.drop)) < 1e-6, "her hips lower by the drop");
-    // a walk that puts the feet below the floor: raised to it
+
+    // a walk that puts the feet below the floor: lifted just onto it where they would go in, nowhere else
     const sunk = fitStride(make(-0.5, 2), legs, null);
-    assert.ok(sunk && Math.abs(sunk.legs["左"]!.raise - 0.5) < 1e-9 && sunk.scale === 1 && sunk.drop === 0, JSON.stringify(sunk));
+    assert.ok(sunk && Math.abs(sunk.legs["左"]!.lifted - 0.5) < 1e-6, JSON.stringify({ ...sunk, legs: null }));
+    const sunkY = (i: number) => sunk.legs["左"]!.foot.positions[i * 3 + 1]!;
+    assert.ok(Math.abs(sunkY(5)) < 1e-6, `on the floor, not in it (${sunkY(5)})`);
+    assert.ok(Math.abs(sunkY(29) - (-0.5 + Math.sin(((29 / 36 - 0.6) / 0.4) * Math.PI) * 1.5)) < 1e-5, `a foot in the air is left as it is (${sunkY(29)})`);
+
+    // pushing off, the foot turned toes down (its IK turned 35°): lifted till her toe is on the floor, not before
+    const turn = -35 * (Math.PI / 180);
+    const q = [Math.sin(turn / 2), 0, 0, Math.cos(turn / 2)];
+    const pushing = make();
+    const rotations: number[] = [];
+    for (let f = 0; f <= 36; f++) rotations.push(...(f >= 18 && f <= 21 ? q : [0, 0, 0, 1]));
+    Object.assign(pushing[0]!, { rotations });
+    const pushed = fitStride(pushing, legs, null)!;
+    const toe = [0, 0.104 - 1.77, -0.842 - 0.99];
+    const toeY = toe[1]! * Math.cos(turn) - toe[2]! * Math.sin(turn);
+    const expected = toe[1]! - toeY;
+    assert.ok(Math.abs(pushed.legs["左"]!.lifted - expected) < 1e-4, `lifted ${pushed.legs["左"]!.lifted}, toe needs ${expected}`);
+    assert.ok(Math.abs(pushed.legs["左"]!.foot.positions[19 * 3 + 1]! - expected) < 1e-4, "on that frame");
+    assert.ok(Math.abs(pushed.legs["左"]!.foot.rotations[19 * 4]! - q[0]!) < 1e-6, "and keeps its turn");
+    assert.ok(Math.abs(pushed.legs["左"]!.foot.positions[10 * 3 + 1]!) < 1e-6, "flat on the floor it isn't lifted");
+
+    // the walk's curves count (a slow start between two keys), not straight lines
+    // (curves are on the later key: x, then y with a slow start, then z; x1 x2 y1 y2 each)
+    const eased = [{ name: "左足ＩＫ", frameNumbers: [0, 10], positions: [0, 1, 0, 0, 2, 0], positionInterpolations: [...new Array(12).fill(64), 20, 107, 20, 107, 76, 127, 0, 51, 20, 107, 20, 107] }];
+    const easedFit = fitStride(eased, legs.slice(0, 1), null)!;
+    const mid = easedFit.legs["左"]!.foot.positions[5 * 3 + 1]!;
+    assert.ok(mid > 1.08 && mid < 1.15, `halfway in time, a slow start is only a little way up (${mid})`);
+
     // only the frames that play count
     const part = fitStride(make(), legs, { from: 0, to: 10 });
     assert.ok(part && part.before < fit.before + 1e-9);
