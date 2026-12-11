@@ -26,6 +26,8 @@
 //   motions put them at their sides); 存组合 writes the combo, each one's pose beside it, and points at the dance in
 //   动作; opening it after the stage changed brings everyone and everything back, and keeps the stage before as
 //   「换组合之前」, which goes back
+//   natural blushing: a model with no blush gets 照れ / 照れ2, 照れ halfway shows the painted blush half strong; 「刷新脸红」
+//   lists every wardrobe model and what it got, and a model can be turned off there (kept in the config) and on again
 //   a dance that walks her 60 units away: she is still drawn there (her bounding box goes with her), and her physics
 //   starts again when it jumps her back; 「来一次 动作」 opens with 「来一次 镜头」 beside it (named alike); 「镜头/表情/音乐…」
 //   puts a face file and a song picked by hand on the dance and copies them next to it (someone's motion is refused);
@@ -649,6 +651,7 @@ export async function workshopSmoke(t) {
     await bundleSmoke(t, ws, { click, sleep });
     await aoSmoke(t, ws, { click, sleep });
     await sharedModelsSmoke(t, ws, { click, sleep });
+    await blushSmoke(t, ws, { click, clickAt, sleep });
     return ws;
 }
 
@@ -1347,7 +1350,8 @@ async function pairSmoke(t, ws, { click, sleep }) {
     await sleep(2000);
     const far = await ws.evaluate(() => {
         const w = window.__workshop;
-        const mine = [w.rig.loaded.mesh, ...w.rig.loaded.mesh.getChildMeshes(false)].filter((m) => m.getTotalVertices() > 0);
+        // (a blush or tears overlay is hidden until her expression shows it)
+        const mine = [w.rig.loaded.mesh, ...w.rig.loaded.mesh.getChildMeshes(false)].filter((m) => m.getTotalVertices() > 0 && m.isVisible);
         const active = w.scene.scene.getActiveMeshes();
         const drawn = new Set();
         for (let i = 0; i < active.length; i++) drawn.add(active.data[i]);
@@ -1840,12 +1844,11 @@ export async function bundleSmoke(t, ws, { click, sleep }) {
         w.cast.setPlace(w.cast.actors[0], { x: 0, z: 0, yaw: 0 }, true);
     });
     await sleep(1500);
-
-    // ---- natural blushing: a model with no blush gets one that 照れ fades in; 「刷新脸红」 lists every model ----
-    await blushSmoke({ ws, check, sleep, click, clickAt, modelPath, readConfig: t.readConfig, shots });
 }
 
-async function blushSmoke({ ws, check, sleep, click, clickAt, modelPath, readConfig, shots }) {
+/** Natural blushing: a model with no blush gets one that 照れ fades in; 「刷新脸红」 lists every model */
+async function blushSmoke(t, ws, { click, clickAt, sleep }) {
+    const { check, modelPath, readConfig, shots } = t;
     const blushNow = () =>
         ws.evaluate(() => {
             const r = window.__workshop.rig;
