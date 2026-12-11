@@ -4,8 +4,9 @@
 //
 // Files, all under userData/voice/presets (never in the repository: the voice model's licence forbids sharing it):
 //   <audio>.flac        one recording per distinct (emotion, text), 32 kHz mono, lossless
-//   manifest-*.json     what a batch made on the Mac said about each recording (ok, score, what was heard)
-//   made.json           what this app made since, and the ones you said came out wrong
+//                       (the English lines' recordings are in voice/presets-en, made with her English voice)
+//   manifest-*.json     what a batch made on the Mac said about each recording (ok, score, what was heard; in either folder)
+//   made.json           what this app made since, and the ones you said came out wrong (both languages)
 //   plays.json          lines said lately and how often, touches per day, follow-ups today
 //   feelings.json       optional: shares for rows of the table, to tune without a new version
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -83,6 +84,8 @@ interface Touched {
 
 export interface BrainDeps {
     dir: string;
+    /** Where the English lines' recordings are (voice/presets-en); without it they have none */
+    dirEn?: string;
     lines: PresetLine[];
     settings: () => PresetSettings;
     mood: () => MoodNow | null;
@@ -93,7 +96,7 @@ export interface BrainDeps {
     mild: () => boolean;
     /** Her voice is on (off: the bubble only) */
     voiceOn: () => boolean;
-    /** The language she speaks (「她说的语言」): only lines in it are said; none yet in English, so she just reacts */
+    /** The language she speaks (「她说的语言」): only lines in it are said, made and counted */
     language?: () => string;
     /** A meeting app is in front: text only */
     meeting: () => boolean;
@@ -114,7 +117,9 @@ export class PresetBrain {
     private saved: Saved = { plays: {}, recent: [], days: {} };
     private records: Record<string, ClipRecord> = {};
     private made: Record<string, ClipRecord> = {};
+    /** Recordings on disk: stem → size, and the folder each is in */
     private files = new Map<string, number>();
+    private where = new Map<string, string>();
     private table: Record<string, Weights> = FEEL_TABLE;
     private recentTouches: Touched[] = [];
     /** Lines the app had her say on her own (not touches), told to the chat once */
@@ -136,28 +141,48 @@ export class PresetBrain {
         return this.deps.dir;
     }
 
+    /** The language she speaks now */
+    lang(): "zh" | "en" {
+        return this.deps.language?.() === "en" ? "en" : "zh";
+    }
+
+    /** Where the recordings of the lines in a language go */
+    dirFor(lang: "zh" | "en"): string {
+        return lang === "en" && this.deps.dirEn ? this.deps.dirEn : this.deps.dir;
+    }
+
+    /** The lines in the language she speaks now */
+    private linesNow(): PresetLine[] {
+        const lang = this.lang();
+        return this.deps.lines.filter((l) => (l.lang ?? "zh") === lang);
+    }
+
     // ---------- files ----------
 
     /** Reads what is on disk: recordings, what the batches said about them, what was said lately */
     load(): void {
         const dir = this.deps.dir;
         this.files.clear();
+        this.where.clear();
         this.records = {};
-        try {
-            for (const name of readdirSync(dir)) {
-                const m = name.match(/^([0-9a-f]{12})\.flac$/);
-                if (m) {
-                    try {
-                        this.files.set(m[1]!, statSync(join(dir, name)).size);
-                    } catch {
-                        // gone meanwhile
+        for (const folder of [dir, ...(this.deps.dirEn ? [this.deps.dirEn] : [])]) {
+            try {
+                for (const name of readdirSync(folder)) {
+                    const m = name.match(/^([0-9a-f]{12})\.flac$/);
+                    if (m) {
+                        try {
+                            this.files.set(m[1]!, statSync(join(folder, name)).size);
+                            this.where.set(m[1]!, folder);
+                        } catch {
+                            // gone meanwhile
+                        }
+                    } else if (/^manifest-.*\.json$/.test(name)) {
+                        Object.assign(this.records, readManifest(readJson(join(folder, name))));
                     }
-                } else if (/^manifest-.*\.json$/.test(name)) {
-                    Object.assign(this.records, readManifest(readJson(join(dir, name))));
                 }
+            } catch {
+                // no folder yet: nothing made
             }
-        } catch {
-            // no folder yet: nothing made
         }
         const made = readJson(join(dir, "made.json"));
         this.made = made && typeof made === "object" ? (made as Record<string, ClipRecord>) : {};
@@ -198,11 +223,11 @@ export class PresetBrain {
     }
 
     audioPath(stem: string): string | null {
-        return STEM.test(stem) && this.playable(stem) ? join(this.deps.dir, `${stem}.flac`) : null;
+        return STEM.test(stem) && this.playable(stem) ? join(this.where.get(stem) ?? this.deps.dir, `${stem}.flac`) : null;
     }
 
-    /** A recording was just made (or made again) */
-    noteMade(stem: string, r: { ok: boolean; attempts: number; score?: number; heard?: string; seconds?: number }, size: number): void {
+    /** A recording was just made (or made again), in `folder` (the folder for the language she speaks now) */
+    noteMade(stem: string, r: { ok: boolean; attempts: number; score?: number; heard?: string; seconds?: number }, size: number, folder = this.dirFor(this.lang())): void {
         const before = this.record(stem);
         this.made[stem] = {
             ok: r.ok,
@@ -214,6 +239,7 @@ export class PresetBrain {
             at: new Date(this.now()).toISOString()
         };
         this.files.set(stem, size);
+        this.where.set(stem, folder);
         this.writeMade();
     }
 
@@ -238,13 +264,14 @@ export class PresetBrain {
 
     /**
      * Recordings still to make, in order: missing ones first (in the order the lines were written), then ones you said
-     * came out wrong and that haven't been made again here too often. Each once, with its text and voice.
+     * came out wrong and that haven't been made again here too often. Each once, with its text and voice. Only the
+     * lines in the language she speaks now: her voice service speaks that one.
      */
     toMake(): { stem: string; text: string; emotion: string }[] {
         const seen = new Set<string>();
         const missing: { stem: string; text: string; emotion: string }[] = [];
         const wrong: { stem: string; text: string; emotion: string }[] = [];
-        for (const l of this.deps.lines) {
+        for (const l of this.linesNow()) {
             if (seen.has(l.audio)) continue;
             seen.add(l.audio);
             const item = { stem: l.audio, text: l.text, emotion: l.emotion };
@@ -322,8 +349,7 @@ export class PresetBrain {
 
         const settings = this.deps.settings();
         // a line whose recording you said came out wrong is not said at all until it is made again
-        const lang = this.deps.language?.() ?? "zh";
-        const pool = this.deps.lines.filter((l) => (l.lang ?? "zh") === lang && !this.record(l.audio)?.bad);
+        const pool = this.linesNow().filter((l) => !this.record(l.audio)?.bad);
         const result = pick(pool, need!, ctx, this.saved, this.rand, this.table, warned || this.tracker.warned(now));
         const rowKey = rowFor(need!, ctx, this.table, warned, pool).key;
         if (!result || !speak || !settings.enabled || "silent" in result) {
@@ -464,7 +490,8 @@ export class PresetBrain {
     // ---------- the settings window ----------
 
     status(making: PresetStatus["making"], settings: PresetSettings): PresetStatus {
-        const stems = new Set(this.deps.lines.map((l) => l.audio));
+        const all = this.linesNow();
+        const stems = new Set(all.map((l) => l.audio));
         let ready = 0;
         let failed = 0;
         let bytes = 0;
@@ -474,13 +501,13 @@ export class PresetBrain {
             bytes += this.files.get(s) ?? 0;
         }
         const groups = PRESET_GROUPS.map((g) => {
-            const lines = this.deps.lines.filter((l) => g.cats.includes(l.cat));
+            const lines = all.filter((l) => g.cats.includes(l.cat));
             return { label: g.label, lines: lines.length, ready: lines.filter((l) => this.playable(l.audio)).length };
         });
         const stage = this.deps.stage();
         return {
             settings,
-            lines: this.deps.lines.length,
+            lines: all.length,
             clips: stems.size,
             ready,
             failed,
@@ -488,7 +515,8 @@ export class PresetBrain {
             groups,
             stage: isRelStage(stage) ? stage : null,
             making,
-            folder: this.deps.dir
+            folder: this.dirFor(this.lang()),
+            language: this.lang()
         };
     }
 }

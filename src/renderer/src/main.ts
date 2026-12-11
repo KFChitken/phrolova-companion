@@ -110,14 +110,23 @@ function turnAway(ms: number): void {
     if (!m || turnedAway) return;
     turnedAway = true;
     const before = (-m.yaw * 180) / Math.PI;
-    // her skirt swings out as she turns: room for it
-    walker?.roomFor(3000);
-    m.rotateTo(before + 160);
-    window.setTimeout(() => {
-        walker?.roomFor(3000);
-        m.rotateTo(before);
-        window.setTimeout(() => (turnedAway = false), 1500);
-    }, ms);
+    // a step or two away from the mouse first (when she may walk about), then her back to you; back again after.
+    // Her skirt swings out as she turns: room for it
+    void api.walk
+        .stepAway()
+        .catch(() => false)
+        .then((stepped) => {
+            walker?.roomFor(3000);
+            m.rotateTo(before + 160);
+            window.setTimeout(() => {
+                walker?.roomFor(3000);
+                m.rotateTo(before);
+                window.setTimeout(() => {
+                    turnedAway = false;
+                    if (stepped) api.walk.stepBack();
+                }, 1500);
+            }, ms);
+        });
 }
 
 const presetVoice = attachPresets({
@@ -133,14 +142,19 @@ const presetVoice = attachPresets({
     tilt: () => currentBehavior?.poke(),
     turnAway
 });
-const react = (what: Happening): void => void presetVoice.react(what);
+const react = (what: Happening): void => {
+    // touched or carried: she has been noticed (she doesn't come looking for you for a while)
+    if (what.kind === "poke" || what.kind === "press" || what.kind === "stare" || (what.kind === "drag" && what.zone !== "window_gone")) api.walk.attended();
+    void presetVoice.react(what);
+};
 // lines the app chose itself (you are back, bedtime when she can't speak live, a word to herself…)
 api.presets.onPlay(({ what, reaction }) => void presetVoice.play(what, reaction));
 
 // While she is at home, the home window speaks her replies and listens; the pet steps aside
 let atHome = false;
-api.onHide(({ quiet }) => {
-    if (quiet) atHome = true;
+api.onHide(({ quiet, away }) => {
+    // walked off the screen by herself: not at home, she just isn't here
+    if (quiet && !away) atHome = true;
 });
 api.onShow(() => {
     atHome = false;
@@ -549,8 +563,11 @@ async function boot(): Promise<void> {
         armPose: armPoseFor(config, config.currentModel),
         motion,
         lookWeight: idle ? () => idle.lookWeight() : undefined,
-        bodyAction: (a) => idle?.bodyAction(a),
-        poseLayer: (ctx) => walker?.poseLayer(ctx)
+        // 〔走过来〕〔走开〕 in a reply walk her on the desktop; the rest are motions of her whole body
+        bodyAction: (a) => (a === "走过来" || a === "走开" ? api.walk.ask(a) : idle?.bodyAction(a)),
+        poseLayer: (ctx) => walker?.poseLayer(ctx),
+        // walking in a happy mood, she smiles
+        faceLayer: () => walker?.face() ?? null
     });
     currentBehavior = behavior;
     let armNow = armPoseFor(config, config.currentModel);
@@ -560,8 +577,14 @@ async function boot(): Promise<void> {
         armPose: () => armNow,
         held: moving,
         busy: () => chatUi.talking() || chatUi.input.isOpen() || atHome || turnedAway || (idle?.acting ?? false),
-        inputOpen: () => chatUi.input.isOpen(),
+        // typing to her stops a walk; the bar opened by her name (listening for what you say) doesn't
+        inputOpen: () => chatUi.input.isOpen() && !document.getElementById("chat-input")?.classList.contains("listening"),
         reach: () => measureModel(stage)?.radius ?? null
+    });
+    // she came over to find you: a tilt of her head and a little 「……」 (nothing said aloud, nothing spent)
+    api.walk.onPeek(() => {
+        behavior.doAction("歪头");
+        if (!chatUi.talking() && !chatUi.input.isOpen()) say("……");
     });
     if (restingFace() !== "平静") behavior.setEmotion(restingFace());
     const mouth = attachMouth(stage, behavior, voice);
@@ -612,7 +635,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway , measure: () => measureModel(stage) };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway, turnAway, measure: () => measureModel(stage) };
 }
 
 void boot();

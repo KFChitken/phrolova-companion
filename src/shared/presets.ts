@@ -72,7 +72,8 @@ export interface PresetLine {
     activity?: string;
     /** Pointing things out on the terrace: only after dark */
     dark?: boolean;
-    /** The language it is in (「她说的语言」); zh when not given */
+    /** The language it is in (「她说的语言」); zh when not given. English lines have ids "en.…" and their recordings
+     *  in voice/presets-en */
     lang?: "zh" | "en";
 }
 
@@ -789,25 +790,45 @@ export interface PresetStatus {
         current: string | null;
     };
     folder: string;
+    /** The language she speaks now: the counts and the folder are for its lines */
+    language: "zh" | "en";
 }
 
 // ---------- lips and the bubble for a recording ----------
 
 const VISEMES: Record<string, Viseme> = { a: "a", i: "i", u: "u", e: "e", o: "o", n: "n" };
 
+/** An English line (no Chinese characters, some Latin letters): her lips move once per word */
+export function isEnglishText(text: string): boolean {
+    return !/[\u3400-\u9fff\uf900-\ufaff]/.test(text) && /[A-Za-z]/.test(text);
+}
+
+/** About how many syllables a written English word has (its groups of vowel letters), at least one */
+function syllables(word: string): number {
+    const w = word.toLowerCase().replace(/[^a-z]/g, "").replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").replace(/^y/, "");
+    return Math.max(1, w.match(/[aeiouy]{1,2}/g)?.length ?? 1);
+}
+
 /**
  * Timing for each character of a recorded line, from the recording itself: the characters are spread evenly over
  * the parts of it that have sound (pauses at commas and 「……」 stay closed), each with the mouth shape it was written
- * with. Good enough for a short line, and it needs no voice model running.
+ * with. An English line is timed by word instead, a word's share going by its syllables. Good enough for a short
+ * line, and it needs no voice model running.
  */
 export function presetUnits(text: string, mouth: string, samples: Float32Array, sampleRate: number): SpokenUnit[] {
     const chars = Array.from(text);
     const codes = Array.from(mouth);
     const sayable = (i: number): boolean => (codes.length === chars.length ? codes[i] !== "-" : /[\p{L}\p{N}]/u.test(chars[i]!));
-    const idx: number[] = [];
+    // what is said, in order: one character each (Chinese), or one word each (English: runs of sayable characters)
+    const pieces: { from: number; to: number; weight: number }[] = [];
+    const english = isEnglishText(text);
     chars.forEach((_c, i) => {
-        if (sayable(i)) idx.push(i);
+        if (!sayable(i)) return;
+        const last = pieces[pieces.length - 1];
+        if (english && last && last.to === i) last.to = i + 1;
+        else pieces.push({ from: i, to: i + 1, weight: 1 });
     });
+    if (english) for (const p of pieces) p.weight = syllables(chars.slice(p.from, p.to).join(""));
     const frame = Math.max(1, Math.round(sampleRate * 0.02));
     const n = Math.floor(samples.length / frame);
     const rms = new Float32Array(n);
@@ -848,19 +869,23 @@ export function presetUnits(text: string, mouth: string, samples: Float32Array, 
         offsets.push(o);
         o += c.length;
     }
+    offsets.push(o);
     const units: SpokenUnit[] = [];
-    const step = idx.length ? total / idx.length : 0;
-    idx.forEach((ci, k) => {
-        const code = codes.length === chars.length ? codes[ci]! : "a";
-        const start = at(k * step);
-        let end = at((k + 1) * step);
-        // a character never spans a pause: it ends where its sounding part ends
+    const weights = pieces.reduce((a, p) => a + p.weight, 0);
+    const step = weights ? total / weights : 0;
+    let done = 0;
+    pieces.forEach((p, k) => {
+        const code = codes.length === chars.length ? codes[p.from]! : "a";
+        const start = at(done * step);
+        done += p.weight;
+        let end = at(done * step);
+        // a character (or word) never spans a pause: it ends where its sounding part ends
         for (const [s, e] of voiced) if (start >= s && start < e) end = Math.min(end, e);
         units.push({
             seq: k,
-            index: offsets[ci]!,
-            endIndex: offsets[ci]! + chars[ci]!.length,
-            text: chars[ci]!,
+            index: offsets[p.from]!,
+            endIndex: offsets[p.to]!,
+            text: chars.slice(p.from, p.to).join(""),
             start,
             end: Math.max(end, start + 0.01),
             viseme: VISEMES[code.toLowerCase()] ?? null,

@@ -3,16 +3,23 @@ import { test } from "node:test";
 
 import { DEFAULT_LIFE, normalizeLife } from "../src/shared/life.ts";
 import {
+    ACTIVE_IDLE_SEC,
     ASIDE_COOLDOWN_MS,
     ASIDE_DWELL_MS,
     AsideWatch,
     asideFrom,
+    AttentionClock,
+    awayFrom,
     besideCursor,
     DEFAULT_WALK,
     laneOn,
+    moodWalk,
     nextSpeed,
     normalizeWalk,
+    offEdge,
     otherSide,
+    SEEK_EVERY_MS,
+    stepAwayFrom,
     STROLL_EVERY,
     StrollClock,
     dropCentre,
@@ -30,8 +37,17 @@ import {
 
 test("walk settings: defaults, bad values dropped, kept in her life settings", () => {
     assert.deepEqual(normalizeWalk(undefined), DEFAULT_WALK);
-    assert.deepEqual(normalizeWalk({ enabled: false, stroll: "often", stepAside: false }), { enabled: false, stroll: "often", stepAside: false });
-    assert.deepEqual(normalizeWalk({ stroll: "always", enabled: "no" }), { ...DEFAULT_WALK, enabled: true });
+    assert.deepEqual(normalizeWalk({ enabled: false, stroll: "often", stepAside: false, seekAfterMin: 45, moodAway: "far" }), {
+        enabled: false,
+        stroll: "often",
+        stepAside: false,
+        seekAfterMin: 45,
+        moodAway: "far"
+    });
+    assert.deepEqual(normalizeWalk({ stroll: "always", enabled: "no", seekAfterMin: 30, moodAway: "home" }), { ...DEFAULT_WALK, enabled: true });
+    assert.equal(normalizeWalk({ seekAfterMin: 0 }).seekAfterMin, 0);
+    assert.equal(DEFAULT_WALK.seekAfterMin, 90);
+    assert.equal(DEFAULT_WALK.moodAway, "off");
     assert.deepEqual(DEFAULT_LIFE.walk, DEFAULT_WALK);
     assert.equal(normalizeLife({}).walk.stroll, "sometimes");
     assert.equal(normalizeLife({ walk: { stroll: "off" } }).walk.stroll, "off");
@@ -265,6 +281,84 @@ test("a walk that walks off (MMD): one steady stride from its middle, looped in 
     // a walk in place (it doesn't travel) and a motion without feet are not cut
     assert.equal(walkCycle(make(false)), null);
     assert.equal(walkCycle([{ name: "センター", frameNumbers: [0, 30], positions: [0, 0, 0, 0, 0, -10] }]), null);
+});
+
+test("coming to find you: only time at the computer counts, reset when you talk or touch her, at most every 2 hours", () => {
+    const c = new AttentionClock();
+    const s = DEFAULT_WALK;
+    let now = 1_000_000;
+    // a second at a time while you use the computer
+    const use = (min: number, idleSec = 3): void => {
+        for (let i = 0; i < min * 60; i++) {
+            now += 1000;
+            c.tick(now, idleSec);
+        }
+    };
+    use(89);
+    assert.equal(c.due(s, now), false);
+    // away from the computer: doesn't count
+    use(30, ACTIVE_IDLE_SEC + 5);
+    assert.equal(c.due(s, now), false);
+    use(2);
+    assert.equal(c.due(s, now), true);
+    // a jump of the clock (asleep) doesn't count either
+    c.attended();
+    now += 3 * 3600_000;
+    c.tick(now, 0);
+    assert.ok(c.activeMin < 0.01);
+    // she went: not again for 2 hours, however long you go on
+    use(95);
+    c.sought(now);
+    use(95);
+    assert.equal(c.due(s, now), false);
+    // 95 + 30 minutes since she went: past the 2 hours
+    use(30);
+    assert.ok(125 * 60_000 >= SEEK_EVERY_MS);
+    assert.equal(c.due(s, now), true);
+    // talking to her starts the count again; 45 minutes and 不来找 as set
+    c.attended();
+    use(46);
+    assert.equal(c.due(s, now), false);
+    assert.equal(c.due({ ...s, seekAfterMin: 45 }, now), true);
+    assert.equal(c.due({ ...s, seekAfterMin: 0 }, now), false);
+    assert.equal(c.due({ ...s, enabled: false, seekAfterMin: 45 }, now), false);
+});
+
+test("her mood: only a put-out mood she set (strength 2+) walks her; 3 may take her off the screen as allowed", () => {
+    const cold = (strength: number): { tone: string; strength: number } => ({ tone: "cold", strength });
+    assert.equal(moodWalk(null, DEFAULT_WALK), "none");
+    assert.equal(moodWalk(cold(1), DEFAULT_WALK), "none");
+    assert.equal(moodWalk({ tone: "low", strength: 3 }, DEFAULT_WALK), "none");
+    assert.equal(moodWalk({ tone: "warm", strength: 3 }, DEFAULT_WALK), "none");
+    assert.equal(moodWalk(cold(2), DEFAULT_WALK), "far");
+    assert.equal(moodWalk(cold(3), DEFAULT_WALK), "off");
+    assert.equal(moodWalk(cold(3), { ...DEFAULT_WALK, moodAway: "far" }), "far");
+    assert.equal(moodWalk(cold(3), { ...DEFAULT_WALK, moodAway: "none" }), "none");
+    assert.equal(moodWalk(cold(3), { ...DEFAULT_WALK, enabled: false }), "none");
+});
+
+test("away from you: the far end of the lane, or off the screen's edge away from the mouse", () => {
+    const lane = { min: 100, max: 1500 };
+    assert.equal(awayFrom(1400, lane, 200), 100);
+    assert.equal(awayFrom(200, lane, 200), 1500);
+    const screen = { x: 0, width: 1800 };
+    const left = offEdge(1500, screen, 200);
+    assert.deepEqual(left, { x: -99, dir: -1 });
+    const right = offEdge(300, screen, 200);
+    assert.deepEqual(right, { x: 1699, dir: 1 });
+    // a second screen to the right: its own edges
+    assert.deepEqual(offEdge(1900, { x: 1800, width: 1000 }, 200), { x: 2699, dir: 1 });
+});
+
+test("poked until she turns away: a step and a half away from the mouse, the other way when there's no room", () => {
+    const lane = { min: 0, max: 1000 };
+    // mouse to her right: she steps left
+    assert.equal(stepAwayFrom(560, 500, 100, lane), 350);
+    // mouse to her left: right
+    assert.equal(stepAwayFrom(400, 500, 100, lane), 650);
+    // against the left end with the mouse to her right: no room that way, so the other way
+    assert.equal(stepAwayFrom(60, 0, 100, lane), 150);
+    assert.equal(stepAwayFrom(100, 10, 100, lane), 160);
 });
 
 test("her walks: each by its file's name in 走路, the usual one when one is missing; quick when put out or hurried, happy when pleased", () => {

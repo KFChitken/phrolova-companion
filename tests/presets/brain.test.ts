@@ -98,7 +98,7 @@ describe("her pre-made lines: the library", () => {
     });
 
     it("makes the missing recordings first, each once even when lines share one", () => {
-        const missing = new Set(PRESET_LINES.filter((l) => l.cat === "outfit").map((l) => l.audio));
+        const missing = new Set(PRESET_LINES.filter((l) => l.cat === "outfit" && l.lang !== "en").map((l) => l.audio));
         const w = world(PRESET_LINES, (s) => !missing.has(s));
         const todo = w.brain.toMake();
         expect(new Set(todo.map((t) => t.stem))).toEqual(missing);
