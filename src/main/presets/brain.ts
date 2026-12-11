@@ -115,6 +115,8 @@ export class PresetBrain {
     private files = new Map<string, number>();
     private table: Record<string, Weights> = FEEL_TABLE;
     private recentTouches: Touched[] = [];
+    /** Lines the app had her say on her own (not touches), told to the chat once */
+    private recentSaid: { at: number; text: string; why: string }[] = [];
     private saveTimer: ReturnType<typeof setTimeout> | null = null;
     /** The last line she said, for 「刚才那句没念好」 */
     private last: { id: string; at: number } | null = null;
@@ -393,6 +395,14 @@ export class PresetBrain {
         if (this.recentTouches.length > 20) this.recentTouches.shift();
     }
 
+    /** A line the app had her say on her own (see PresetsFeature.say): the chat hears of it with her next message */
+    noteSaid(what: Happening, text: string): void {
+        const why = saidWhy(what);
+        if (!why) return;
+        this.recentSaid.push({ at: this.now(), text, why });
+        if (this.recentSaid.length > 5) this.recentSaid.shift();
+    }
+
     // ---------- telling her ----------
 
     /**
@@ -421,6 +431,9 @@ export class PresetBrain {
             }
             lines.push(`对方刚才用鼠标碰了你：${parts.slice(-RECENT_TOUCHES).join("；")}。`);
         }
+        const said = this.recentSaid.filter((r) => now - r.at < 30 * 60_000).slice(-3);
+        this.recentSaid = [];
+        if (said.length) lines.push(`你刚才没等对方开口，自己说了：${said.map((r) => `「${r.text}」（${agoText(now - r.at)}，${r.why}）`).join("；")}。`);
         const tally = tallyText(this.saved.days[this.deps.dayOf(now)] ?? {});
         if (tally) lines.push(`今天对方用鼠标：${tally}。`);
         return lines;
@@ -500,6 +513,36 @@ function touchKind(what: Happening): string | null {
 function topFeel(w: Weights): Exclude<keyof Weights, typeof SILENT> {
     const top = (Object.entries(w) as [string, number][]).filter(([c, n]) => c !== SILENT && n > 0).sort((a, b) => b[1] - a[1])[0]?.[0];
     return (top ?? "平静") as Exclude<keyof Weights, typeof SILENT>;
+}
+
+/** What a line the app started was about, for the chat (null: nothing to tell) */
+function saidWhy(what: Happening): string | null {
+    switch (what.kind) {
+        case "greet":
+            return "跟对方打招呼";
+        case "back":
+            return "对方离开电脑一阵又回来了";
+        case "sit":
+            return "提醒对方别坐太久";
+        case "bedtime":
+            return "催对方睡觉";
+        case "snooze":
+            return "对方说再晚一点睡";
+        case "tonight_off":
+            return "对方说今晚别催";
+        case "mumble":
+            return "自言自语";
+        case "game":
+            return "对方打开了鸣潮";
+        case "music":
+            return what.event === "ask"
+                ? "你在问对方要不要听歌：对方答应了就放一首你挑的，没答应就别放"
+                : what.event === "paused"
+                  ? "对方把你放的歌暂停了"
+                  : "对方把你放的歌切掉了";
+        default:
+            return null;
+    }
 }
 
 function agoText(ms: number): string {

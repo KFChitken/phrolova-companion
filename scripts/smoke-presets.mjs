@@ -9,6 +9,8 @@
 //   the chat knows: the next message's context says where she was touched, what she said, and today's count
 //   lines the app starts itself (sitting too long, you are back, a word to herself, your game) are said in the pet's
 //   window: the bubble shows them; back after 35 minutes is a short absence's line, after 15 nothing; the game once
+//   music: nothing playing, she asks whether you'd like some; your yes carries her question, she puts on her pick; you
+//   skip it early (Spotify through her eyes): she minds it, and her next message knows
 //   the settings window has the 「预设语音」 part: counts, the switches, how many words of her own a day and how often
 //   she mumbles (saved); how close she thinks you are is not shown
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -237,6 +239,65 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     const gameAgain = await hooks("return h.presets.say(a)", { kind: "game" });
     check(typeof game === "string" && LINES.some((l) => l.cat === "game" && l.text === game) && gameAgain === null, `you open her game: a word about it, once (${game}; again: ${gameAgain})`);
     await quiet();
+
+    // ---- music: she asks whether you'd like some, you say yes, she puts on her pick, you skip it ----
+    await run.pet.evaluate(() => window.companion.life.setSettings({ actions: { music: true, ownMusic: "ask" } }));
+    await run.pet.evaluate(() => window.companion.life.testHands({ spotify: { running: true, playing: false, volume: 50, track: null } }));
+    await sleep(500);
+    m0 = await mark();
+    const ask = await hooks("return h.presets.askMusic()");
+    const askR = (await since(m0)).at(-1);
+    check(
+        typeof ask === "string" && askR?.what.what.kind === "music" && LINES.some((l) => l.cat === "music" && l.zone === "ask" && l.text === ask),
+        `nothing playing, she may play music after asking: she asks whether you'd like some (${ask})`
+    );
+    check(!!ask && (await bubbleSays(ask)), "…in her bubble");
+    await quiet();
+    const askedAt = (await hooks("return h.chat.requests()")).length;
+    await hooks(`h.chat.script(["〔微笑·放歌=spotify:track:herpick00001〕这首。"])`);
+    await run.pet.evaluate(() => window.companion.chat.send("好啊", "pet"));
+    let herPick = null;
+    for (let i = 0; i < 60 && !herPick?.calls?.includes("play spotify:track:herpick00001"); i++) {
+        await sleep(250);
+        herPick = await run.pet.evaluate(() => window.companion.life.testHands());
+    }
+    const yes = (await hooks("return h.chat.requests()")).slice(askedAt).map((r) => JSON.stringify(r.messages?.at(-1)?.content ?? "")).join("\n");
+    check(!!ask && yes.includes(ask) && yes.includes("你在问对方要不要听歌"), "your yes comes with what she asked, so she knows to play something");
+    check(!!herPick?.calls?.includes("play spotify:track:herpick00001"), "she puts on her pick");
+    await quiet();
+    // Spotify as her eyes see it (its layer on): her song plays, then you skip to another with most of it left
+    await run.pet.evaluate(() => window.companion.sense.setSettings({ app: true, spotify: true }));
+    const spotifyAt = (id, pos, front) => ({
+        front: { name: front, bundleId: `com.example.${front}`, pid: front.length },
+        running: ["com.spotify.client"],
+        spotify: { ok: true, value: { title: id.endsWith("1") ? "她挑的歌" : "别的歌", artist: "", album: "", durationSec: 200, positionSec: pos, playing: true, id } }
+    });
+    m0 = await mark();
+    await run.pet.evaluate((st) => window.companion.sense.testSet(st), spotifyAt("spotify:track:herpick00001", 5, "Notes"));
+    await sleep(1500);
+    await run.pet.evaluate((st) => window.companion.sense.testSet(st), spotifyAt("spotify:track:another00002", 1, "Finder"));
+    let skipped = null;
+    for (let i = 0; i < 20 && !skipped; i++) {
+        skipped = (await since(m0)).find((r) => r.what.what.kind === "music") ?? null;
+        if (!skipped) await sleep(250);
+    }
+    const skipLine = skipped?.reaction.kind === "line" ? skipped.reaction.text : null;
+    check(
+        skipped?.what.what.event === "skipped" && (skipped.reaction.kind !== "line" || LINES.some((l) => l.cat === "music" && l.zone === "skipped" && l.text === skipLine)),
+        `you skip her pick early on: she minds it (${skipped?.what.what.event} ${skipLine ?? skipped?.reaction.kind})`
+    );
+    await quiet();
+    const toldAt = (await hooks("return h.chat.requests()")).length;
+    await run.pet.evaluate(() => window.companion.chat.send("嗯", "pet"));
+    let told = [];
+    for (let i = 0; i < 40 && told.length <= toldAt; i++) {
+        await sleep(250);
+        told = await hooks("return h.chat.requests()");
+    }
+    check(JSON.stringify(told.at(-1)?.messages?.at(-1)?.content ?? "").includes("对方把你放的《她挑的歌》切掉了"), "…and her next message knows you skipped it");
+    await quiet();
+    await run.pet.evaluate(() => window.companion.sense.setSettings({ app: false, spotify: false }));
+    await run.pet.evaluate(() => window.companion.sense.testSet({ spotify: { ok: true, value: null }, running: [] }));
 
     // ---- the settings window ----
     // (found among the app's windows: a new window's address can still be blank when it is first announced, and
