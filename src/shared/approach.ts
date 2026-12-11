@@ -305,7 +305,7 @@ export interface FaceState {
     smile: number;
     /** 笑い目: the lower lids up a little */
     eyeSmile: number;
-    /** Eyes narrowed in a smile: part of 笑い (her eyes closed in a smile, ^^), which 笑い目 alone barely shows */
+    /** Eyes closed in a smile: 笑い (^^), all of it for the smile's fullest (笑い目 alone barely shows) */
     squint: number;
     mouthUpL: number;
     mouthUpR: number;
@@ -450,7 +450,8 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
     },
     smile: {
         kind: "smile",
-        // she comes up already smiling gently, looks at you, then smiles with her eyes narrowed
+        // she comes up already smiling gently, looks at you, then smiles with her eyes shut in a smile (^^: Breeze,
+        // 「完全眯起来」, no eye showing)
         walkFace: { ...WALK_SMILE },
         keys: [
             { at: 0, lean: 0, tilt: 3 },
@@ -458,7 +459,7 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
             { at: 0.7, blink: 1 },
             { at: 0.85, blink: 0 },
             { at: 1.0, smile: 0.55, eyeSmile: 0, squint: 0, blush: 0, mouthUpL: 0.4, mouthUpR: 0.4 },
-            { at: 1.8, smile: 0.65, eyeSmile: 0.65, squint: 0.45, mouthUpL: 0.55, mouthUpR: 0.55, blush: 0.25, lean: 8, tilt: 5, nod: 0 },
+            { at: 1.8, smile: 0.65, eyeSmile: 0, squint: 1, mouthUpL: 0.55, mouthUpR: 0.55, blush: 0.25, lean: 8, tilt: 5, nod: 0 },
             { at: 2.4, lean: 0, tilt: 0 },
             { at: 2.7, nod: 5 },
             { at: 3.0, nod: 0 }

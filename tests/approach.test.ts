@@ -433,7 +433,7 @@ test("pleased, she smiles her happy face all the way there and back, and the vis
 
 test("Breeze's notes on the second video: the sulk blushes, the smile narrows her eyes, the stare is the first one again", () => {
     assert.ok(faceAt(SCENES.sulk, 2).blush >= 0.6);
-    assert.ok(faceAt(SCENES.smile, 2).eyeSmile >= 0.6);
+    assert.ok(faceAt(SCENES.smile, 2).squint >= 0.95);
     assert.ok(faceAt(SCENES.cute, 2).mouthUpL >= 0.6 && faceAt(SCENES.cute, 2).mouthUpR >= 0.5);
     assert.equal(faceAt(SCENES.stare, 2).nod, 4);
 });
@@ -451,8 +451,10 @@ test("Breeze's notes on the third video: smiling up to you the brows are eased, 
     }
     // getting there, the smile doesn't drop to a plain face before it grows
     for (let t = 0; t <= SCENES.smile.leaveAt; t += 0.05) assert.ok(faceAt(SCENES.smile, t).smile >= 0.55 - 1e-9 && faceAt(SCENES.smile, t).mouthUpL >= 0.4 - 1e-9, `smile at ${t.toFixed(2)} s`);
-    // at its fullest her eyes narrow with 笑い (笑い目 alone barely moved the lids), and her own blinking waits
-    assert.ok(faceAt(SCENES.smile, 2).squint >= 0.4);
+    // at its fullest her eyes shut in a smile with all of 笑い (Breeze: no eye showing), not on top of 笑い目 (the
+    // lids would cross), and her own blinking waits
+    assert.equal(faceAt(SCENES.smile, 2).squint, 1);
+    assert.equal(faceAt(SCENES.smile, 2).eyeSmile, 0);
     assert.ok(blinkHeld(SCENES.smile, 2));
     // the walk back eases to the walking face: no narrowed eyes left on it
     assert.equal(faceAt(SCENES.smile, SCENES.smile.leaveAt + 2).squint, 0);
