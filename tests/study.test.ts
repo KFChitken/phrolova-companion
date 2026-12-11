@@ -16,6 +16,7 @@ import {
     DESK_ACTIVITY_NAMES,
     FLOWER_DAYS,
     flowerOfDay,
+    herExposure,
     herLevel,
     IDLE_CLOCK,
     isBedActivity,
@@ -26,6 +27,7 @@ import {
     pickActivity,
     roomModel,
     plateUv,
+    probeOf,
     roomSoundLevels,
     spotOf,
     stepClock,
@@ -38,6 +40,7 @@ import {
     type RoomActivity,
     type M4,
     type StudyLight,
+    type StudyVariant,
     type V3
 } from "../src/shared/study.ts";
 
@@ -143,6 +146,38 @@ test("her light follows the room's: a darker lighting lights her less, never bel
     const bad = parseStudy(minimal({ variants: [{ id: "x", name: "x", hours: null, ambient: [0, 0, 0], grey: "bright" }] }));
     assert.ok("scene" in bad);
     assert.equal(bad.scene.variants.find((x) => x.id === "x")!.grey, null);
+});
+
+test("matched to the room: her lit side as bright as its grey ball says, where she is", () => {
+    const parsed = parseStudy(
+        minimal({
+            variants: [
+                { id: "night", name: "夜里", hours: [19, 6], ambient: [0.02, 0.03, 0.05], grey: 0.04 },
+                { id: "day", name: "白天", hours: [6, 19], ambient: [0.3, 0.3, 0.3], grey: 0.46 }
+            ]
+        })
+    );
+    assert.ok("scene" in parsed);
+    const [night, day] = parsed.scene.variants as [StudyVariant, StudyVariant];
+    // white would show as bright as the ball over mid-grey: day full, night dark (no floor of 0.3 any more),
+    // a little brighter than strictly true, and never quite black
+    near(herExposure(day, [], null, null)!, 1);
+    const dark = herExposure(night, [], null, null)!;
+    assert.ok(dark > 0.04 / 0.46 && dark <= 0.3, `${dark}`);
+    assert.equal(herExposure({ ...night, grey: 0.001 }, [], null, null), 0.3);
+    assert.equal(herExposure({ ...night, grey: null }, [], null, null), null);
+    // where the ball was measured: over her seat, a balustrade outdoors, else the basin
+    const probe = probeOf(parsed.scene)!;
+    nearV(probe, [0.1, 0.2, 0.86]);
+    nearV(probeOf({ kind: "deck", anchors: { 栏杆: { matrix: T(0.2, 0.4, 0) }, 座位: { matrix: T(3, 3, 0.4) } } })!, [0.2, 0.4, 1.25]);
+    nearV(probeOf({ kind: "washroom", anchors: { 洗手台: { matrix: T(1, 1, 0) } } })!, [1, 1, 1.25]);
+    assert.equal(probeOf({ kind: "study", anchors: {} }), null);
+    // further from the lamp than the ball: darker, but only so far
+    const lamp: StudyLight = { name: "台灯", type: "POINT", variant: "day", matrix: T(0.1, 0.2, 1.2), color: [1, 0.7, 0.45], energy: 40, spotSize: 1, spotBlend: 0.1, radius: 0.05 };
+    const at = herExposure(day, [lamp], probe, probe)!;
+    near(at, 1);
+    const far = herExposure(day, [lamp], probe, [2.1, 0.2, 1.2])!;
+    assert.ok(far < at && far >= at * 0.6 ** 0.7 - 1e-9, `${far} vs ${at}`);
 });
 
 test("her key light is the desk lamp beside her, not a weak moon far away", () => {

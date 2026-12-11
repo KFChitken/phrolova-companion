@@ -750,6 +750,54 @@ export function keyLight(lights: StudyLight[], at: V3): StudyLight | null {
     return best;
 }
 
+// ---------- her light, matched to the room's ----------
+
+/** How her colours are graded towards the room's picture: saturation (1 = her own), how far her darkest darks go towards the room's, overall gain */
+export interface LookGrade {
+    saturation: number;
+    lift: number;
+    gain: number;
+}
+
+/**
+ * Where the room measured its grey ball (Blender space), as study_export.py does: the scene's own spot (a deck's
+ * balustrade, 1.25 m up), else 40 cm over her seat, else 1.25 m over where she stands at the basin. null = none.
+ */
+export function probeOf(scene: Pick<StudyScene, "kind" | "anchors">): V3 | null {
+    const at = (names: string[], up: number): V3 | null => {
+        for (const n of names) {
+            const a = scene.anchors[n];
+            if (a) {
+                const p = matPoint(a.matrix, [0, 0, 0]);
+                return [p[0], p[1], p[2] + up];
+            }
+        }
+        return null;
+    };
+    return (scene.kind === "deck" ? at(["栏杆"], 1.25) : null) ?? at(["座位", "seat"], 0.4) ?? at(["洗手台", "sink"], 1.25);
+}
+
+/**
+ * How bright her lit side should be (the light on a white surface facing it, as the screen shows it; ~1 = full)
+ * in a lighting, at a spot (Blender space): from the room's grey ball. An 18 % grey that shows as g means white
+ * would show about g / 0.46 (mid-grey's place on the room's tone curve). Away from where the ball was, as much more
+ * or less as the lamps put there (seen through the screen's gamma, and only so far: the lamps' sums are rough).
+ * Dark lightings stay brighter than strictly true, as eyes used to the dark see them (and she is still there to see,
+ * not a shadow at the balustrade at night). null = not measured.
+ */
+export function herExposure(variant: StudyVariant | null, lights: StudyLight[], probe: V3 | null, at: V3 | null): number | null {
+    if (!variant?.grey) return null;
+    let t = variant.grey / 0.46;
+    if (probe && at) {
+        const on = lightsFor(lights, variant.id);
+        const sum = (p: V3): number => on.reduce((s, l) => s + lightAt(l, p), 0);
+        const there = sum(at);
+        const ball = sum(probe);
+        if (there > 0 && ball > 0) t *= Math.min(1.5, Math.max(0.6, (there / ball) ** (1 / 2.2)));
+    }
+    return Math.min(1.25, Math.max(0.3, t ** 0.7));
+}
+
 // ---------- her spots ----------
 
 /** An empty's position (app space) and the way she faces there (its -Y, like a Blender character) as a yaw */
@@ -1176,6 +1224,11 @@ export interface StudyPrefs {
     shadow: number;
     /** Film grain and vignette over the whole picture */
     film: boolean;
+    /**
+     * Her light matched to the room's: shade that turns with the lamp, the room's picture lighting her from where
+     * it is round her, her colours graded towards it (false: one flat light for all of her, as before)
+     */
+    blend: boolean;
     /** How long a focus is, in seconds (1 minute to 4 hours) */
     focusSeconds: number;
     /** The break after it, in seconds (0 = none, up to an hour) */
@@ -1201,6 +1254,7 @@ export const DEFAULT_STUDY_PREFS: StudyPrefs = {
     warmth: 0,
     shadow: 0.7,
     film: true,
+    blend: true,
     focusSeconds: 50 * 60,
     breakSeconds: 10 * 60,
     countUp: false,
@@ -1219,6 +1273,7 @@ export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
         warmth: num(r["warmth"], d.warmth, -1, 1),
         shadow: num(r["shadow"], d.shadow, 0, 1),
         film: r["film"] !== false,
+        blend: r["blend"] !== false,
         // older settings were in whole minutes
         focusSeconds: Math.round(num(r["focusSeconds"] ?? (typeof r["focusMinutes"] === "number" ? r["focusMinutes"] * 60 : undefined), d.focusSeconds, 60, 4 * 3600)),
         breakSeconds: Math.round(num(r["breakSeconds"] ?? (typeof r["breakMinutes"] === "number" ? r["breakMinutes"] * 60 : undefined), d.breakSeconds, 0, 3600)),

@@ -75,6 +75,8 @@ export interface Stage {
     physicsRuntime: MultiPhysicsRuntime | null;
     /** The collision group most of her hair and clothes collide with (-1: none), for those room bodies */
     looseGroup: number;
+    /** Each of her materials' PMX flags (which shadows it takes part in, its edge), as the model was loaded */
+    materialFlags: Map<unknown, number>;
 }
 
 export interface StageOptions {
@@ -155,7 +157,8 @@ export async function createStage(canvas: HTMLCanvasElement, opts: StageOptions)
         parts: { parts: [], kinds: [], switches: [], unseen: [] },
         partMeshes: new Map(),
         physicsRuntime,
-        looseGroup: -1
+        looseGroup: -1,
+        materialFlags: new Map()
     };
 }
 
@@ -168,6 +171,10 @@ export async function loadModel(
     bodyContact = true
 ): Promise<void> {
     const materialBuilder = new MmdStandardMaterialBuilder();
+    const flags = new Map<unknown, number>();
+    materialBuilder.afterBuildSingleMaterial = (material, _index, info) => {
+        flags.set(material, info.flag);
+    };
     const container = await LoadAssetContainerAsync(toLocalUrl(pmxPath), stage.scene, {
         pluginOptions: { mmdmodel: { materialBuilder, loggingEnabled: true, preserveSerializationData: true } }
     });
@@ -192,6 +199,7 @@ export async function loadModel(
     if (useMmdChestJoints(model, stage.chest) > 0) console.info(`[弗洛洛] 胸部：${stage.chest.mmdJoints} 个胸部关节按 MMD 原版方式算`);
     stage.mesh = mesh;
     stage.model = model;
+    stage.materialFlags = flags;
     frameCamera(stage);
 
     // 方便在开发者工具里查看这个模型实际用的骨骼和表情名
