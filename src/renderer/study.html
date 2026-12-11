@@ -227,6 +227,9 @@
       #timer-pick .seg button { flex: 1; border: 0; border-radius: 0; padding: 5px 0; letter-spacing: 2px; background: transparent; }
       #timer-pick .seg button + button { border-left: 1px solid var(--brass-line); }
       #timer-pick .seg[hidden] { display: none; }
+      #rain-seg { display: inline-flex; border: 1px solid var(--brass-line); border-radius: 5px; overflow: hidden; }
+      #rain-seg button { border: 0; border-radius: 0; padding: 3px 10px; }
+      #rain-seg button + button { border-left: 1px solid var(--brass-line); }
       #pick-bell-kinds { margin-top: 6px; }
       #pick-bell-kinds button { letter-spacing: 0; font-size: 12px; }
       #timer-pick .pick-block { margin: 4px 0 6px; }
@@ -437,6 +440,10 @@
         <div class="row" id="sky-results-row" hidden><select id="sky-results" class="grow"></select></div>
         <div class="note" id="sky-status"></div>
         <div class="row"><label><input type="checkbox" id="sky-weather" /> 那里下雨这里也下雨（问 Open-Meteo 天气，只发城市的经纬度）</label></div>
+        <div id="rain-settings" hidden>
+          <div class="row"><span>下雨</span><span class="grow"></span><span class="seg" id="rain-seg"><button data-rain="auto">随缘</button><button data-rain="on">下雨</button><button data-rain="off">不下雨</button></span></div>
+          <div class="note">随缘：勾了上面那项就跟着那里的天气；没勾时每周随机一两天下雨。夜里窗外一直在下。</div>
+        </div>
       </div>
       <h4>她在这里穿</h4>
       <div class="row"><select id="set-model" class="grow"></select></div>
