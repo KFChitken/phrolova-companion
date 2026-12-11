@@ -342,8 +342,8 @@ test("her steps fitted to her legs: in heels the back foot no longer asks for mo
     high[2]!.positions = [0, 0.4, 0, 0, 0.4, 0];
     const highFit = fitStride(high, legs, null)!;
     assert.ok(highFit.scale > 0.95 && highFit.drop > 0.4, `hips lower, steps kept (${highFit.scale}, ${highFit.drop})`);
-    const long = make(0, 8);
-    long[2]!.positions = [0, -1, 0, 0, -1, 0];
+    const long = make(0, 9);
+    long[2]!.positions = [0, -0.8, 0, 0, -0.8, 0];
     const longFit = fitStride(long, legs, null)!;
     assert.ok(longFit.scale < 0.95 && longFit.drop < 0.1, `steps shorter, hips kept (${longFit.scale}, ${longFit.drop})`);
 

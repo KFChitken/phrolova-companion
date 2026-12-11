@@ -148,10 +148,12 @@ export interface StrideFit {
     sweep: number | null;
 }
 /**
- * A foot never asks for more of her leg than this. Measured on her (walk-probe): her leg's IK settles on its target
- * while it asks up to about 0.96 of her leg; nearer straight, it falls short by up to 0.2 (a heel sinks or hangs)
+ * A foot never asks for more of her leg than this. Her leg IK solves 128 times a frame (renderer stage.ts
+ * LEG_IK_ITERATIONS), and then ends within 0.005 of its target up to 0.98 of her leg; solved as few times as models
+ * ask (15–40), it fell short by up to 0.2 from about 0.96 (walk-probe on her: a heel sinks or hangs). Lower would bend
+ * her knees more than walking does (0.98: 23° at the most)
  */
-export const STRIDE_REACH = 0.95;
+export const STRIDE_REACH = 0.98;
 /**
  * Steps no shorter than this share of their length, and her hips no lower than this share of her leg. A foot that
  * reaches too far in front or behind is fitted with shorter steps (lower hips would bend her knees all the way); her

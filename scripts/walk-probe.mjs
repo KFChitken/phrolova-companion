@@ -2,8 +2,8 @@
 // floor (the leg can't reach where the motion puts the foot, or the motion lifts it) and how far the skirt swings
 // out past the room her window keeps for her.
 //   node scripts/walk-probe.mjs <her .pmx> <走路.vmd> [--seconds 4] [--ik <iterations>]
-// --ik: her leg IK solves this many times a frame instead of what her model asks (to see if a leg near straight then
-// reaches its target).
+// --ik: her leg IK solves this many times a frame instead of what the pet sets (LEG_IK_ITERATIONS in stage.ts), to see
+// how near straight her leg then reaches its target.
 // Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched); if her own
 // app is running, both of her are on the screen for a few seconds. Prints, in her own space (her height = body):
 //   per foot, through the steps: how far the hip is from where the motion puts the ankle, as a share of her leg
@@ -77,7 +77,11 @@ const app = await electron.launch({
 try {
   const pet = await app.firstWindow();
   pet.on("console", (m) => {
-    if (m.text().includes("[待机] 走路") || m.type() === "error")
+    if (
+      m.text().includes("[待机] 走路") ||
+      m.text().includes("腿的 IK") ||
+      m.type() === "error"
+    )
       console.log(m.text());
   });
   await pet.waitForFunction(() => !!window.__phrolova?.stage?.model, null, {
