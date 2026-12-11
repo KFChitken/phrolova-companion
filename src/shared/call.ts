@@ -91,10 +91,33 @@ export const CALL_BACKGROUNDS: readonly CallBackground[] = [
     { id: "dawn", name: "晨雾", top: "#d9dde6", bottom: "#a7afbf" },
     { id: "sea", name: "深海", top: "#16324a", bottom: "#060d16" }
 ];
-export const DEFAULT_BACKGROUND = "night";
+/** What a room stands in for while its picture loads, and when the Mac has no room to show */
+export const PLAIN_BACKGROUND = "night";
 
 export const backgroundFor = (id: string | null | undefined): CallBackground =>
-    CALL_BACKGROUNDS.find((b) => b.id === id) ?? CALL_BACKGROUNDS[0]!;
+    CALL_BACKGROUNDS.find((b) => b.id === id) ?? CALL_BACKGROUNDS.find((b) => b.id === PLAIN_BACKGROUND)!;
+
+/**
+ * Her home behind her (see callHome.ts): "home" = the room she is in now (the phone's first choice), or one room
+ * by its id ("room:" and 8 hex digits, made on the Mac from the room's file)
+ */
+export const HOME_BACKGROUND = "home";
+export const DEFAULT_BACKGROUND = HOME_BACKGROUND;
+export const isRoomBackground = (id: string | null | undefined): boolean => id === HOME_BACKGROUND || /^room:[0-9a-f]{8}$/.test(id ?? "");
+
+/** One of her rooms a call can show, as the phone's background button names it */
+export interface CallRoomOption {
+    id: string;
+    /** 书房, 卧室, 观景台 (or the room's own name when two are of a kind) */
+    label: string;
+}
+
+/** The next background on the phone's button: her rooms first, then the plain ones */
+export function nextBackground(id: string, rooms: readonly CallRoomOption[]): { id: string; name: string } {
+    const list = [...rooms.map((r) => ({ id: r.id, name: r.label })), ...CALL_BACKGROUNDS.map((b) => ({ id: b.id, name: b.name }))];
+    const i = list.findIndex((b) => b.id === id);
+    return list[(i + 1) % list.length]!;
+}
 
 /** How long a pause ends what you said in a call (seconds); the phone page lets you change it */
 export const CALL_PAUSES = [1, 1.5, 2, 3] as const;

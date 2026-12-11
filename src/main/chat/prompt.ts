@@ -5,6 +5,7 @@
 import { type ActionSettings, OWN_COMPUTER_PER_DAY, type OwnMusic } from "../../shared/actions";
 import { ACTIONS, EMOTIONS } from "../../shared/chat";
 import { BEDTIME_LEVELS, type BedtimeLevel, type BedtimeStep, type LifeSettings, prettyAt, type TeasingMode, type TemperMode } from "../../shared/life";
+import { formatTime } from "../../shared/offline";
 import { activeLayers, type SenseLayer } from "../../shared/sense";
 
 export interface SystemBlock {
@@ -273,16 +274,8 @@ export function buildSystem(
     ];
 }
 
-const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
-
-/** "2026年12月6日 星期日 15:20（下午）" in local time */
-export function formatTime(d: Date): string {
-    const h = d.getHours();
-    const part = h < 5 ? "凌晨" : h < 8 ? "早上" : h < 11 ? "上午" : h < 13 ? "中午" : h < 18 ? "下午" : h < 23 ? "晚上" : "深夜";
-    const hh = String(h).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 星期${WEEKDAYS[d.getDay()]} ${hh}:${mm}（${part}）`;
-}
+/** "2026年12月6日 星期日 15:20（下午）" in local time (shared with the phone, which writes it when the Mac is away) */
+export { formatTime } from "../../shared/offline";
 
 /** "约 3 小时", "约 2 天" */
 export function formatGap(ms: number): string {

@@ -14,17 +14,21 @@ import {
     type CallSize,
     DEFAULT_DISTANCE,
     floatToPcm16,
+    isRoomBackground,
     packAudio,
     packControl,
     packVideo,
+    PLAIN_BACKGROUND,
     validDistance
 } from "../../../shared/call";
+import { type CallHome, callHomeCrop, callHomeOutdoors, callHomePlate } from "../../../shared/callHome";
+import { phaseAt, placeForZone } from "../../../shared/sky";
 import { armPoseFor, chestFor, partChoiceFor } from "../../../shared/config";
 import { attachBehavior, type Behavior } from "../behavior";
 import { readingTime } from "../chatUi";
 import { attachParts } from "../modelParts";
 import { applySnowbreakStyle } from "../renderStyle";
-import { createStage, loadIdleMotion, loadModel, type Stage } from "../stage";
+import { createStage, loadIdleMotion, loadModel, type Stage, toLocalUrl } from "../stage";
 import { attachMouth } from "../voice/mouth";
 import { VoicePlayer } from "../voice/player";
 
@@ -55,8 +59,109 @@ const out = document.createElement("canvas");
 const g = out.getContext("2d", { alpha: false })!;
 let background = backgroundFor(null);
 
+// ---------- her home behind her: a picture of her room, blurred like a phone camera's portrait mode ----------
+
+/** The room of her home the Mac gave (null: none), whether it is shown, and its picture made ready at the call's size */
+let home: CallHome | null = null;
+let showingRoom = false;
+let backdrop: { canvas: HTMLCanvasElement; file: string } | null = null;
+/** The picture being made, so a second ask for the same one waits for it */
+let making: Promise<boolean> | null = null;
+
+const VIDEO_FILE = /\.(mp4|m4v|mov|webm)$/i;
+
+/** A picture (or the first frame of a looping video) from the Mac's disk, readable into a canvas */
+async function readPicture(file: string): Promise<{ source: CanvasImageSource; width: number; height: number; done: () => void }> {
+    if (VIDEO_FILE.test(file)) {
+        const v = document.createElement("video");
+        v.crossOrigin = "anonymous";
+        v.muted = true;
+        v.preload = "auto";
+        await new Promise<void>((ok, fail) => {
+            v.addEventListener("loadeddata", () => ok(), { once: true });
+            v.addEventListener("error", () => fail(new Error("the video would not load")), { once: true });
+            v.src = toLocalUrl(file);
+        });
+        return { source: v, width: v.videoWidth, height: v.videoHeight, done: () => v.removeAttribute("src") };
+    }
+    const r = await fetch(toLocalUrl(file));
+    if (!r.ok) throw new Error(`no picture (${r.status})`);
+    const bmp = await createImageBitmap(await r.blob());
+    return { source: bmp, width: bmp.width, height: bmp.height, done: () => bmp.close() };
+}
+
+/** The picture for now: the hour's lighting, out of doors the sun's */
+function plateNow(h: CallHome): string | null {
+    const sky = callHomeOutdoors(h)
+        ? { phase: phaseAt(Date.now(), h.place ?? placeForZone(Intl.DateTimeFormat().resolvedOptions().timeZone, -new Date().getTimezoneOffset())).phase, rain: false }
+        : null;
+    return callHomePlate(h, new Date().getHours(), sky);
+}
+
+/** Make her home's picture ready (again, when the lighting has changed); false: there is none to show */
+function makeBackdrop(): Promise<boolean> {
+    const h = home;
+    const file = h ? plateNow(h) : null;
+    if (!h || !file) {
+        backdrop = null;
+        return Promise.resolve(false);
+    }
+    if (backdrop?.file === file && backdrop.canvas.width === size.width && backdrop.canvas.height === size.height) return Promise.resolve(true);
+    if (making) return making;
+    making = (async (): Promise<boolean> => {
+        try {
+            const pic = await Promise.race([
+                readPicture(file),
+                new Promise<never>((_ok, fail) => window.setTimeout(() => fail(new Error("timed out")), 20_000))
+            ]);
+            const { width: w, height: hh } = size;
+            const c = document.createElement("canvas");
+            c.width = w;
+            c.height = hh;
+            const x = c.getContext("2d")!;
+            const blur = Math.max(4, Math.round(hh / 120));
+            const k = callHomeCrop(pic.width, pic.height, w, hh, h.center, blur * 3);
+            x.filter = `blur(${blur}px)`;
+            x.drawImage(pic.source, k.sx, k.sy, k.sw, k.sh, k.dx, k.dy, k.dw, k.dh);
+            x.filter = "none";
+            pic.done();
+            // a little darker, more so at the bottom where the captions are, so she and the words stand out
+            const shade = x.createLinearGradient(0, 0, 0, hh);
+            shade.addColorStop(0, "rgba(0,0,0,0.12)");
+            shade.addColorStop(0.6, "rgba(0,0,0,0.2)");
+            shade.addColorStop(1, "rgba(0,0,0,0.45)");
+            x.fillStyle = shade;
+            x.fillRect(0, 0, w, hh);
+            backdrop = { canvas: c, file };
+            return true;
+        } catch (err) {
+            console.error("[通话] 她的家的底图读不出来", file, err);
+            backdrop = null;
+            return false;
+        } finally {
+            making = null;
+        }
+    })();
+    return making;
+}
+
+/** Show this background: a room only when its picture is ready (else the plain night); the phone is told which */
+async function useBackground(id: string, given?: CallHome | null): Promise<void> {
+    if (given !== undefined) home = given;
+    showingRoom = isRoomBackground(id) && (await makeBackdrop());
+    background = backgroundFor(showingRoom ? PLAIN_BACKGROUND : id);
+    sayBackground();
+}
+
+/** The background as the phone knows it: the room's own id ("home" asked for the room she is in), or a plain one */
+const sayBackground = (): void => control({ type: "background", id: showingRoom && home ? home.id : background.id });
+
 function paintBackground(): void {
     const { width: w, height: h } = size;
+    if (showingRoom && backdrop) {
+        g.drawImage(backdrop.canvas, 0, 0, w, h);
+        return;
+    }
     const grad = g.createLinearGradient(0, 0, 0, h);
     grad.addColorStop(0, background.top);
     grad.addColorStop(1, background.bottom);
@@ -244,10 +349,12 @@ function speakReplies(behavior: Behavior | null): void {
 async function boot(): Promise<void> {
     const setup = await call.setup();
     step = Math.max(0, Math.min(CALL_QUALITY.length - 1, setup.quality));
-    background = backgroundFor(setup.background);
     size = { width: setup.width, height: setup.height };
     out.width = size.width;
     out.height = size.height;
+    home = setup.home ?? null;
+    showingRoom = isRoomBackground(setup.background) && (await makeBackdrop());
+    background = backgroundFor(showingRoom ? PLAIN_BACKGROUND : setup.background);
     let distance = setup.distance ?? DEFAULT_DISTANCE;
     control({ type: "state", state: "loading" });
 
@@ -307,13 +414,14 @@ async function boot(): Promise<void> {
     call.onViewer(() => {
         if (lastConfig) control(lastConfig);
         control({ type: "state", state: "live" });
-        control({ type: "background", id: background.id });
+        sayBackground();
         needKey = true;
     });
-    call.onBackground((id) => {
-        background = backgroundFor(id);
-        control({ type: "background", id: background.id });
-    });
+    call.onBackground((id, given) => void useBackground(id, given));
+    // the light changes with the hours (and out of doors with the sun): her home's picture follows it
+    window.setInterval(() => {
+        if (showingRoom) void makeBackdrop();
+    }, 5 * 60_000);
     call.onFraming((d) => {
         distance = validDistance(d);
         if (stage) frameBust(stage, distance);
@@ -329,7 +437,7 @@ async function boot(): Promise<void> {
     if (stage) stage.engine.runRenderLoop(draw);
     else window.setInterval(draw, 1000 / CALL_QUALITY[step]!.fps);
     control({ type: "state", state: "live" });
-    control({ type: "background", id: background.id });
+    sayBackground();
     call.ready(true);
 
     if (api.debug) (window as unknown as { __phrolovaCall: unknown }).__phrolovaCall = { stage, behavior, voice, codec: () => codec, step: () => step, out };

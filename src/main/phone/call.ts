@@ -12,11 +12,13 @@ import {
     type CallSize,
     callSize,
     DEFAULT_DISTANCE,
+    isRoomBackground,
     nextQuality,
     packControl,
     validCallSize,
     validDistance
 } from "../../shared/call";
+import type { CallHome } from "../../shared/callHome";
 import type { CallSetup } from "../../shared/phone";
 import type { ChatBridge } from "../chat";
 
@@ -48,6 +50,8 @@ export interface CallHost {
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
     /** A model is chosen (there is someone to draw) */
     hasModel: () => boolean;
+    /** A room of her home as the background ("home": the one she is in), read now; null: none to show */
+    home?: (id: string) => CallHome | null;
     pet: { visible: () => boolean; hide: () => void; show: () => void };
     log?: (message: string) => void;
 }
@@ -104,7 +108,8 @@ export class CallService implements CallBackend {
         }
         // (an older phone page sends no size: the picture it was made for)
         const size: CallSize = validCallSize(o.size) ?? { width: 720, height: 1280 };
-        this.setupNow = { codecs, background: String(o.background ?? ""), quality: this.step, ...size, distance };
+        const background = String(o.background ?? "");
+        this.setupNow = { codecs, background, quality: this.step, ...size, distance, home: isRoomBackground(background) ? this.homeNow(background) : null };
         if (!this.host.hasModel()) return { ok: false, status: 409, error: "no-model" };
 
         this.petWasShown = this.host.pet.visible();
@@ -195,7 +200,19 @@ export class CallService implements CallBackend {
 
     background(id: string): void {
         this.setupNow.background = id;
-        if (this.active()) this.win!.webContents.send("call:background", id);
+        // a room of her home: read now (she may have moved rooms since the call began)
+        const home = isRoomBackground(id) ? this.homeNow(id) : undefined;
+        if (home !== undefined) this.setupNow.home = home;
+        if (this.active()) this.win!.webContents.send("call:background", id, home);
+    }
+
+    private homeNow(id: string): CallHome | null {
+        try {
+            return this.host.home?.(id) ?? null;
+        } catch (err) {
+            this.host.log?.(`her home for the call: ${(err as Error).message}`);
+            return null;
+        }
     }
 
     framing(distance: number): void {

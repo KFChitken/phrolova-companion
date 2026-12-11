@@ -900,3 +900,38 @@ test("her songbook: one file a song, the vocals-only one first; the folder is ke
     assert.equal(normalizeHome({ songFolder: "/Users/b/歌本" }).songFolder, "/Users/b/歌本");
     assert.equal(normalizeHome({ songFolder: 3 }).songFolder, null);
 });
+
+test("a study's rainy lightings: shown when it rains in their hours; the night stays the night; a day or two of rain a week", async () => {
+    const { rainyDay } = await import("../src/shared/study.ts");
+    const v = (id: string, hours: [number, number] | null, weather: "rain" | null = null): StudyVariant =>
+        ({ id, name: id, hours, ambient: [0, 0, 0], grey: null, sounds: {}, when: null, steam: false, weather }) as StudyVariant;
+    const variants = [v("morning", [6, 10]), v("noon", [10, 17]), v("dusk", [17, 19]), v("night", [19, 6]), v("wet_morning", [6, 10], "rain"), v("wet_noon", [10, 17], "rain")];
+    assert.equal(variantFor(variants, 12)!.id, "noon");
+    assert.equal(variantFor(variants, 12, false, false, null, true)!.id, "wet_noon");
+    assert.equal(variantFor(variants, 7, false, false, null, true)!.id, "wet_morning");
+    // no rainy twin for the hour: the dry one
+    assert.equal(variantFor(variants, 18, false, false, null, true)!.id, "dusk");
+    assert.equal(variantFor(variants, 23, false, false, null, true)!.id, "night");
+    // a rainy one for any hour: whenever it rains
+    assert.equal(variantFor([v("night", null), v("wet", null, "rain")], 23, false, false, null, true)!.id, "wet");
+    assert.equal(variantFor([v("night", null), v("wet", null, "rain")], 23)!.id, "night");
+    // never a rainy one when it is dry
+    for (let h = 0; h < 24; h++) assert.ok(!variantFor(variants, h)!.id.startsWith("wet"), String(h));
+    // the same days each time; every week one or two; Monday to Sunday counted locally
+    let weeks = 0;
+    for (let w = 0; w < 52; w++) {
+        let days = 0;
+        for (let d = 0; d < 7; d++) {
+            const date = new Date(2027, 0, 4 + w * 7 + d, 9);
+            const wet = rainyDay(date);
+            assert.equal(rainyDay(new Date(2027, 0, 4 + w * 7 + d, 22)), wet);
+            if (wet) days++;
+        }
+        assert.ok(days >= 1 && days <= 2, `week ${w}: ${days}`);
+        if (days === 2) weeks++;
+    }
+    assert.ok(weeks > 10 && weeks < 42, String(weeks));
+    assert.equal(normalizeStudyPrefs({}).rain, "auto");
+    assert.equal(normalizeStudyPrefs({ rain: "on" }).rain, "on");
+    assert.equal(normalizeStudyPrefs({ rain: "maybe" }).rain, "auto");
+});

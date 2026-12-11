@@ -60,8 +60,8 @@ function presence(el: HTMLElement, s: ChatStatus, typing = false): void {
     el.append(dot, text);
 }
 /** Where a message was sent from, after its time: typed at the Mac says nothing */
-const sourceNote = (source: string | undefined): string =>
-    source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : source === "call" ? " · 视频通话" : "";
+const sourceNote = (source: string | undefined, offline?: boolean): string =>
+    offline ? " · 手机 · Mac 不在时" : source === "voice" ? " · 语音" : source === "phone" ? " · 手机" : source === "call" ? " · 视频通话" : "";
 
 const clock = (iso: string): string => {
     const d = new Date(iso);
@@ -188,9 +188,9 @@ function setupHistory(): void {
     }
 
     function renderEntry(e: LogEntry): void {
-        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source), e.picture);
+        if (e.role === "user") addMessage("user", e.text, clock(e.t) + sourceNote(e.source, e.offline), e.picture);
         else if (e.role === "assistant") {
-            const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : ""].filter(Boolean);
+            const notes = [clock(e.t), e.proactive ? "她主动说的" : "", e.interrupted ? "被打断" : "", e.offline ? "在手机上，Mac 不在时" : ""].filter(Boolean);
             const el = addMessage("her", e.text, notes.join(" · "));
             for (const link of e.links ?? []) el.insertBefore(linkCard(link), el.querySelector(".meta"));
         } else addEvent(`${clock(e.t)} ${e.text}`);

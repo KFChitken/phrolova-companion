@@ -9,7 +9,9 @@ import type { ChatEvent, LogEntry, SendMeta } from "../../src/shared/chat";
 import type { PhoneEvent } from "../../src/shared/phone";
 import { splitSse } from "../../src/shared/phone";
 import { DeviceStore, Pairing } from "../../src/main/phone/devices";
-import { hostAllowed, type PhoneBackend, PhoneServer } from "../../src/main/phone/server";
+import { hostAllowed, type OfflineBackend, type PhoneBackend, PhoneServer, type PushBackend } from "../../src/main/phone/server";
+import type { LifeNotice } from "../../src/shared/life";
+import { normalizePushKinds, type PushState } from "../../src/shared/phone";
 import type { CallBackend, CallSink } from "../../src/main/phone/call";
 import { CallKind, CallReader, packControl, packVideo } from "../../src/shared/call";
 
@@ -35,6 +37,10 @@ async function setup(
         canCall?: () => boolean;
         givePicture?: PhoneBackend["givePicture"];
         video?: PhoneBackend["video"];
+        push?: PushBackend;
+        onNotice?: PhoneBackend["onNotice"];
+        snooze?: PhoneBackend["snooze"];
+        offline?: OfflineBackend;
     } = {}
 ) {
     const dir = mkdtempSync(join(tmpdir(), "phrolova-phone-"));
@@ -65,8 +71,12 @@ async function setup(
             avatarKey: opts.avatar?.key,
             picture: opts.avatar?.picture,
             givePicture: opts.givePicture,
-            video: opts.video
+            video: opts.video,
+            onNotice: opts.onNotice,
+            snooze: opts.snooze
         },
+        push: opts.push,
+        offline: opts.offline,
         devices,
         pairing,
         staticDir: () => (opts.staticDir === undefined ? null : opts.staticDir),
@@ -190,7 +200,11 @@ describe("the phone service", () => {
             avatar: null,
             canCall: false,
             inCall: false,
-            canGive: false
+            canGive: false,
+            canPush: false,
+            canSnooze: false,
+            callRooms: [],
+            canOffline: false
         });
         // the token itself is never written down, only its hash
         const saved = readFileSync(join(t.dir, "phone-devices.json"), "utf8");
@@ -679,5 +693,177 @@ describe("pictures and videos from the phone", () => {
         expect(readdirSync(dir)).toEqual([]);
         // and the next one can come
         expect((await t.call("/api/video/check", { token, body: { name: "b.mp4", size: 10 } })).json).toEqual({ ok: true });
+    });
+});
+
+describe("notifications through the phone service", () => {
+    function fakePush() {
+        const subs = new Map<string, { sub: unknown; kinds: PushState["kinds"]; origin: string }>();
+        const push: PushBackend = {
+            state: (id) => ({ key: "BKEY", subscribed: subs.has(id), kinds: subs.get(id)?.kinds ?? normalizePushKinds(null) }),
+            subscribe: (id, sub, kinds, origin) => {
+                if (!sub || typeof sub !== "object") return false;
+                subs.set(id, { sub, kinds: normalizePushKinds(kinds), origin });
+                return true;
+            },
+            setKinds: (id, kinds) => {
+                const s = subs.get(id);
+                if (!s) return false;
+                s.kinds = normalizePushKinds({ ...s.kinds, ...(kinds as object) });
+                return true;
+            },
+            forget: (id) => void subs.delete(id)
+        };
+        return { push, subs };
+    }
+
+    it("hands out the Mac's key, takes a subscription and the kinds wanted, and forgets it on unpair", async () => {
+        const f = fakePush();
+        const t = await setup({ push: f.push });
+        const token = await t.pair();
+        const id = t.devices.list()[0]!.id;
+        expect((await t.call("/api/status", { token })).json["canPush"]).toBe(true);
+        expect((await t.call("/api/push")).status).toBe(401);
+        expect((await t.call("/api/push", { token })).json).toEqual({ key: "BKEY", subscribed: false, kinds: { bedtime: true, reminder: true, share: true, chat: true } });
+        expect((await t.call("/api/push/kinds", { token, body: { kinds: { chat: false } } })).status).toBe(409);
+        expect((await t.call("/api/push/subscribe", { token, body: { subscription: "nope" } })).status).toBe(400);
+        const r = await t.call("/api/push/subscribe", { token, body: { subscription: { endpoint: "https://web.push.apple.com/x" }, kinds: { chat: false } } });
+        expect(r.json).toEqual({ key: "BKEY", subscribed: true, kinds: { bedtime: true, reminder: true, share: true, chat: false } });
+        // the page's own address is who the Mac says it is
+        expect(f.subs.get(id)!.origin).toBe(`https://127.0.0.1:${t.port}`);
+        expect((await t.call("/api/push/kinds", { token, body: { kinds: { share: false } } })).json["kinds"]).toEqual({ bedtime: true, reminder: true, share: false, chat: false });
+        expect((await t.call("/api/push/unsubscribe", { token, body: {} })).json["subscribed"]).toBe(false);
+        await t.call("/api/push/subscribe", { token, body: { subscription: { endpoint: "https://web.push.apple.com/x" } } });
+        t.server.dropDevice(id);
+        expect(f.subs.has(id)).toBe(false);
+    });
+
+    it("an older Mac without notifications says so", async () => {
+        const t = await setup();
+        const token = await t.pair();
+        expect((await t.call("/api/status", { token })).json["canPush"]).toBe(false);
+        expect((await t.call("/api/push", { token })).status).toBe(404);
+    });
+
+    it("knows whether the page is open in front: its stream, and what it says when it goes to the background", async () => {
+        const t = await setup();
+        const token = await t.pair();
+        const id = t.devices.list()[0]!.id;
+        expect(t.server.looking(id)).toBe(false);
+        const ac = new AbortController();
+        const res = await fetch(`${t.base}/api/events`, { headers: { Authorization: `Bearer ${token}` }, signal: ac.signal });
+        await res.body!.getReader().read();
+        expect(t.server.looking(id)).toBe(true);
+        await t.call("/api/presence", { token, body: { visible: false } });
+        expect(t.server.looking(id)).toBe(false);
+        await t.call("/api/presence", { token, body: { visible: true } });
+        expect(t.server.looking(id)).toBe(true);
+        ac.abort();
+        await new Promise((r) => setTimeout(r, 50));
+        expect(t.server.looking(id)).toBe(false);
+    });
+
+    it("passes on what she tells you outside the chat, and the bedtime snooze", async () => {
+        const listeners = new Set<(n: LifeNotice) => void>();
+        let snoozes = 2;
+        const t = await setup({
+            onNotice: (cb) => {
+                listeners.add(cb);
+                return () => listeners.delete(cb);
+            },
+            snooze: () => (snoozes > 0 ? { ok: true, left: --snoozes } : { ok: false, left: 0 })
+        });
+        const token = await t.pair();
+        const notice: LifeNotice = { kind: "bedtime", text: "十二点半了。", level: "dim", action: "snooze" };
+        const events = await readEvents(t.base, token, 2, () => listeners.forEach((cb) => cb(notice)));
+        expect(events[0]!.type).toBe("status");
+        expect((events[0] as Extract<PhoneEvent, { type: "status" }>).status.canSnooze).toBe(true);
+        expect(events[1]).toEqual({ type: "notice", notice });
+        await new Promise((r) => setTimeout(r, 50));
+        expect(listeners.size).toBe(0);
+        expect((await t.call("/api/life/snooze", { token, body: {} })).json).toEqual({ ok: true, left: 1 });
+        expect((await t.call("/api/life/snooze", { token, body: {} })).json).toEqual({ ok: true, left: 0 });
+        expect((await t.call("/api/life/snooze", { token, body: {} })).json).toEqual({ ok: false, left: 0 });
+    });
+});
+
+describe("talking on the phone while the Mac is away", () => {
+    const pack = {
+        ok: true as const,
+        at: "2026-12-10T20:00:00.000Z",
+        model: "claude-sonnet-5-5",
+        options: { max_tokens: 2048 },
+        system: [{ type: "text" as const, text: "你是弗洛洛" }],
+        history: [],
+        note: ["Mac 不在"],
+        price: { input: 3, cacheWrite: 3.75, cacheRead: 0.3, output: 15 },
+        dailyUsd: 0.5,
+        key: "sk-ant-test"
+    };
+    function backend(on = true) {
+        const handed: { phone: string; ids: string[] }[] = [];
+        let busy = false;
+        const b: OfflineBackend & { handed: typeof handed; setBusy: (v: boolean) => void } = {
+            on: () => on,
+            pack: () => (on ? pack : { ok: false, why: "off" }),
+            handback: (phone, turns) => {
+                if (busy) return "busy";
+                handed.push({ phone, ids: turns.map((t) => t.id) });
+                return turns.length;
+            },
+            handed,
+            setBusy: (v) => void (busy = v)
+        };
+        return b;
+    }
+
+    it("gives the bag only to a paired phone, and says in its status whether it may keep one", async () => {
+        const off = await setup({ offline: backend(false) });
+        const offToken = await off.pair();
+        expect((await off.call("/api/status", { token: offToken })).json["canOffline"]).toBe(false);
+        expect((await off.call("/api/offline/pack", { token: offToken })).json).toEqual({ ok: false, why: "off" });
+
+        const t = await setup({ offline: backend(true) });
+        expect((await t.call("/api/offline/pack")).status).toBe(401);
+        const token = await t.pair();
+        expect((await t.call("/api/status", { token })).json["canOffline"]).toBe(true);
+        const r = await t.call("/api/offline/pack", { token });
+        expect(r.status).toBe(200);
+        expect(r.json).toEqual(pack);
+        expect(r.headers.get("cache-control")).toBe("no-store");
+    });
+
+    it("the page may ask Claude itself (and nothing else outside)", async () => {
+        const t = await setup({ offline: backend(true) });
+        const csp = (await t.call("/")).headers.get("content-security-policy") ?? "";
+        expect(csp).toContain("connect-src 'self' https://api.anthropic.com;");
+    });
+
+    it("takes back what was said, checked, and asks again later while she is replying", async () => {
+        const b = backend(true);
+        const t = await setup({ offline: b });
+        const token = await t.pair();
+        const now = Date.now();
+        const turns = [
+            { id: "aaaaaaaa-1", t: new Date(now - 60_000).toISOString(), role: "user", text: "在吗" },
+            { id: "aaaaaaaa-2", t: new Date(now - 50_000).toISOString(), role: "assistant", text: "在。", raw: "〔平静〕在。", usage: { input: 10, cacheWrite: 0, cacheRead: 0, output: 3 }, model: "claude-sonnet-5-5" },
+            { id: "bad id", t: new Date(now).toISOString(), role: "user", text: "x" },
+            { id: "aaaaaaaa-3", t: new Date(now + 3600_000).toISOString(), role: "user", text: "from the future" }
+        ];
+        b.setBusy(true);
+        expect((await t.call("/api/offline/handback", { token, body: { turns } })).status).toBe(409);
+        b.setBusy(false);
+        const r = await t.call("/api/offline/handback", { token, body: { turns } });
+        expect(r.json).toEqual({ ok: true, taken: 2 });
+        expect(b.handed).toEqual([{ phone: expect.any(String), ids: ["aaaaaaaa-1", "aaaaaaaa-2"] }]);
+        // nothing usable: nothing asked
+        expect((await t.call("/api/offline/handback", { token, body: { turns: "no" } })).json).toEqual({ ok: true, taken: 0 });
+        expect(b.handed).toHaveLength(1);
+    });
+
+    it("isn't there without the Mac's side of it", async () => {
+        const t = await setup();
+        const token = await t.pair();
+        expect((await t.call("/api/offline/pack", { token })).status).toBe(404);
     });
 });

@@ -138,9 +138,9 @@ test("the phone's clock: a little delay, more when packets keep arriving late", 
     assert.equal(clock.anchored, false);
 });
 
-test("call backgrounds: a known one, or the first", () => {
+test("call backgrounds: a known one, or the plain night", () => {
     assert.equal(backgroundFor("sea").id, "sea");
-    assert.equal(backgroundFor("nope").id, CALL_BACKGROUNDS[0]!.id);
-    assert.equal(backgroundFor(null).id, CALL_BACKGROUNDS[0]!.id);
+    assert.equal(backgroundFor("nope").id, "night");
+    assert.equal(backgroundFor(null).id, "night");
     for (const b of CALL_BACKGROUNDS) assert.match(b.top + b.bottom, /^#[0-9a-f]{6}#[0-9a-f]{6}$/);
 });

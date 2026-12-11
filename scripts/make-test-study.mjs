@@ -179,6 +179,14 @@ export function makeTestStudy(dir) {
             return [Math.round(40 + 90 * k), Math.round(30 + 60 * k), Math.round(30 + 30 * k)];
         })
     );
+    // and its rainy twin (the same room, greyer): shown on a rainy day
+    writeFileSync(
+        join(dir, "plates", "书桌旁-下雨.png"),
+        png(320, 180, (x, y) => {
+            const k = y / 180;
+            return [Math.round(40 + 60 * k), Math.round(40 + 55 * k), Math.round(45 + 50 * k)];
+        })
+    );
     const { seat, desk, cup, book } = TEST_STUDY;
     mkdirSync(join(dir, "sounds"), { recursive: true });
     let seed = 1;
@@ -225,10 +233,16 @@ export function makeTestStudy(dir) {
                 camera: { matrix: lookAt([1.2, -2.0, 1.25], [0.2, 0, 0.85]), lens: 30, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" },
                 width: 320,
                 height: 180,
-                plates: [{ variant: "夜里", file: "plates/书桌旁-夜里.png" }]
+                plates: [
+                    { variant: "夜里", file: "plates/书桌旁-夜里.png" },
+                    { variant: "下雨", file: "plates/书桌旁-下雨.png" }
+                ]
             }
         ],
-        variants: [{ id: "夜里", name: "夜里", hours: null, ambient: [0.02, 0.02, 0.04], sounds: { rain: 0.8, clock: 0.5 } }],
+        variants: [
+            { id: "夜里", name: "夜里", hours: null, ambient: [0.02, 0.02, 0.04], sounds: { rain: 0.8, clock: 0.5 } },
+            { id: "下雨", name: "下雨", hours: null, weather: "rain", ambient: [0.02, 0.02, 0.03], sounds: { rain: 0.8, clock: 0.5 } }
+        ],
         sounds: {
             room: { rain: "sounds/rain.wav", clock: { file: "sounds/clock.wav", gain: 0.6 } },
             her: {
@@ -272,6 +286,9 @@ export const TEST_BEDROOM = {
  */
 export function makeTestBedroom(dir) {
     const study = JSON.parse(readFileSync(makeTestStudy(dir), "utf8"));
+    // no rainy days here (the bedroom's checks go by its night and its lamps-out lighting)
+    study.variants = study.variants.filter((v) => !v.weather);
+    study.views[0].plates = study.views[0].plates.filter((p) => p.variant !== "下雨");
     const { bed, pillow } = TEST_BEDROOM;
     const plate = (name, base) =>
         writeFileSync(
@@ -340,6 +357,7 @@ export const TEST_DECK = {
  */
 export function makeTestDeck(dir) {
     const study = JSON.parse(readFileSync(makeTestStudy(dir), "utf8"));
+    study.views[0].plates = study.views[0].plates.filter((p) => p.variant !== "下雨");
     const { rail, top, lighthouse, sea, lantern, rows, lit } = TEST_DECK;
     const plate = (name, at) => writeFileSync(join(dir, "plates", name), png(320, 180, at));
     const shade = (base) => (x, y) => base.map((c) => Math.min(255, Math.round(c * (0.5 + y / 180))));
