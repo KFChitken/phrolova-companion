@@ -2185,7 +2185,9 @@ function exposeForTests(): void {
             script: (replies: string[]) => chat?.test.script(replies),
             requests: () => chat?.test.requests() ?? [],
             decide: (verdicts: { speak: boolean; why: string }[]) => chat?.test.decide(verdicts),
-            decisions: () => chat?.test.decisions() ?? []
+            decisions: () => chat?.test.decisions() ?? [],
+            /** The sunsets you watched together from her terrace (times, from the chat log) */
+            sunsets: () => chat?.sunsets() ?? []
         },
         life: {
             /** Dim the screen as at bedtime (0 = off): the dimmer windows and the snooze bar */
@@ -2199,6 +2201,8 @@ function exposeForTests(): void {
             away: () => home?.test.away(),
             back: () => home?.test.back(),
             state: () => home?.test.state(),
+            /** You are with her on her terrace as the sun goes down */
+            atSunset: () => home?.atSunset() ?? false,
             layoutPath: (room: string) => home?.test.layoutPath(room),
             addRoom: (path: string) => {
                 if (!config.home.rooms.some((r) => r.path === path)) config.home.rooms.push({ name: basename(path).replace(/\.[^.]+$/, ""), path });

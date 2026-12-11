@@ -145,6 +145,12 @@ export function dayWords(t: number, now: number): string {
     return `${a.getMonth() + 1} 月 ${a.getDate()} 日（${days} 天前）`;
 }
 
+/** 「上一次是今天」, 「上一次是 12 月 8 日（3 天前）」 (a space before a number, as her other lines have) */
+const lastWas = (t: number, now: number): string => {
+    const w = dayWords(t, now);
+    return `上一次是${/^\d/.test(w) ? " " : ""}${w}`;
+};
+
 /**
  * The line in her chat log for a sunset you watched together: when it set, since when you were there, where she was,
  * and how many you have watched (`before`: the times of the ones before this, oldest first)
@@ -152,7 +158,7 @@ export function dayWords(t: number, now: number): string {
 export function watchedText(e: { setAt: number; firstAt: number }, where: string, before: readonly number[], now: number): string {
     const since = e.firstAt < e.setAt - 60_000 ? `从 ${hhmm(e.firstAt)} 就在了，` : "";
     const last = before.length ? before[before.length - 1]! : null;
-    const count = last === null ? "这是你们第一次一起看日落。" : `这是你们第 ${before.length + 1} 次一起看日落，上一次是${dayWords(last, now)}。`;
+    const count = last === null ? "这是你们第一次一起看日落。" : `这是你们第 ${before.length + 1} 次一起看日落，${lastWas(last, now)}。`;
     return `太阳在 ${hhmm(e.setAt)} 落进海里，对方在观景台陪你一起看着（${since}你在${where}）。${count}`;
 }
 
@@ -160,5 +166,5 @@ export function watchedText(e: { setAt: number; firstAt: number }, where: string
 export function sunsetsText(times: readonly number[], now: number): string {
     const last = times[times.length - 1];
     if (last === undefined) return "";
-    return `你们在观景台一起看过 ${times.length} 次日落，上一次是${dayWords(last, now)}。`;
+    return `你们在观景台一起看过 ${times.length} 次日落，${lastWas(last, now)}。`;
 }

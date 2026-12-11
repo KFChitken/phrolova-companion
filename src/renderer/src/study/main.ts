@@ -2130,6 +2130,8 @@ async function boot(): Promise<void> {
                 reportSky();
             },
             chatCut: () => chatCut?.id ?? null,
+            /** Tests: her reply is still being said (her pre-made lines wait for it) */
+            talking: () => chatUi.talking(),
             pointCut: () => pointCut?.id ?? null,
             /** Tests and pictures: hold one of the room's lightings (null: the hour's) */
             holdVariant: (id: string | null) => {

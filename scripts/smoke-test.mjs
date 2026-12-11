@@ -63,7 +63,7 @@ import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
-import { bedroomSmoke, deckSmoke, studySmoke, washroomSmoke } from "./smoke-study.mjs";
+import { bedroomSmoke, deckSmoke, studySmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SMOKE_UNDER_XVFB) {
@@ -2924,6 +2924,8 @@ try {
     await washroomSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
     console.log("roof terrace");
     await deckSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work });
+    console.log("a sunset on her terrace");
+    await sunsetSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
 
     // ---------- the workshop ----------
     console.log("workshop");
