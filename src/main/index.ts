@@ -2024,7 +2024,8 @@ app.whenReady().then(() => {
         touches: () => presets?.contextLines() ?? [],
         touchSummary: (upTo) => presets?.summarySince(upTo) ?? "",
         presetSay: (what) => presets?.say(what) ?? null,
-        presetBack: (awayMs) => presets?.back(awayMs) ?? null
+        presetBack: (awayMs) => presets?.back(awayMs) ?? null,
+        atSunset: () => home?.atSunset() ?? false
     });
     presets = setupPresets({
         getConfig: () => config,
@@ -2060,7 +2061,8 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage,
         logEvent: (text, together, ended) => chat?.logEvent(text, together, ended),
-        focusing: () => !!chat?.life.focusing()
+        focusing: () => !!chat?.life.focusing(),
+        sunsets: () => chat?.sunsets() ?? []
     });
     // studying in her study: she stays at her desk while you are away, and follows you out once it is over
     chat?.life.onStatus(() => home?.focusChanged());

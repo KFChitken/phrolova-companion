@@ -366,6 +366,15 @@ const home = {
     skyFind: (name: string): Promise<(SkyPlace & { country: string; admin: string })[]> => ipcRenderer.invoke("home:sky-find", name),
     /** The weather at a place now (only its coordinates are sent), or null */
     skyWeather: (place: SkyPlace): Promise<Weather | null> => ipcRenderer.invoke("home:sky-weather", place),
+    /** The roof terrace: the sky it shows now (the sun's height, whether it is climbing, rain), for a sunset watched together */
+    skyNow: (sky: { elevation: number; rising: boolean; rain: boolean }): void => ipcRenderer.send("home:sky-now", sky),
+    /** The sun just went into the sea with you there: `first` / `again` (you watched it together), `plain` (not yet counted) */
+    onSunset: (cb: (info: { zone: "first" | "again" | "plain" }) => void): void => {
+        ipcRenderer.on("home:sunset", (_e, info?: { zone?: string }) => {
+            const zone = info?.zone === "first" || info?.zone === "again" ? info.zone : "plain";
+            cb({ zone });
+        });
+    },
     saveLayout: (layout: RoomLayout): void => ipcRenderer.send("home:save-layout", layout),
     /** Replaces the marked points, furniture and door with the room's own suggested layout, and reloads */
     useSuggested: (): void => ipcRenderer.send("home:use-suggested"),
