@@ -25,6 +25,7 @@ import {
     type WatchView
 } from "../../shared/sense";
 import type { ProactiveCue } from "../chat/prompt";
+import { broadcast } from "../broadcast";
 import { FileWatch } from "./fileview";
 import { Hearing, type Recognised, RATE } from "./hear";
 import { fakeHearHelper, macHearHelper } from "./hearHelper";
@@ -220,7 +221,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         notifyTimer = setTimeout(() => {
             notifyTimer = null;
             const s = status();
-            for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("sense:status", s);
+            broadcast("sense:status", s);
             updateTray();
         }, 300);
     };

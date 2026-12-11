@@ -25,6 +25,7 @@ import {
 import type { ProactiveCue } from "../chat/prompt";
 import { PresetBrain, presetFileSize, STEM } from "./brain";
 import { PRESET_LINES } from "./lines";
+import { broadcast as broadcastAll } from "../broadcast";
 
 export interface PresetsHost {
     getConfig: () => AppConfig;
@@ -121,7 +122,7 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
 
     const broadcast = (): void => {
         const st = status();
-        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("presets:status", st);
+        broadcastAll("presets:status", st);
     };
 
     // ---------- making recordings ----------

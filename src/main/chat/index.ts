@@ -28,6 +28,7 @@ import { type LifeFeature, setupLife } from "../life";
 import { readVoice } from "../../shared/listen";
 import { BAILIAN_HOST, BailianProvider, testBailianKey } from "./bailian";
 import { setupBubble } from "./bubble";
+import { broadcast } from "../broadcast";
 import { Hearing, type HearingStatus } from "./hearing";
 import { ChatCore } from "./core";
 import { dayKey, MemoryStore } from "./memory";
@@ -193,9 +194,6 @@ export function setupChat(host: ChatHost): ChatFeature {
 
     type WindowKind = "history" | "settings" | "rights" | "eyes";
     const windows = new Map<WindowKind, BrowserWindow>();
-    const broadcast = (channel: string, payload: unknown): void => {
-        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload);
-    };
 
     // created right below: the core asks it for context lines and hands it the commands in her replies
     let life: LifeFeature | null = null;

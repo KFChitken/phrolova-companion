@@ -18,6 +18,7 @@ import type { MemoryStore } from "../chat/memory";
 import type { ProactiveCue } from "../chat/prompt";
 import { type ActReply, type ChatProvider, FakeProvider } from "../chat/provider";
 import type { UsageLedger } from "../chat/usage";
+import { broadcast as broadcastAll } from "../broadcast";
 import { fakeFindSong, findSong } from "../actions/find";
 import { fakeHands, type FakeHandsState, macHands } from "../actions/hands";
 import { forbiddenApp } from "../actions/computer";
@@ -294,7 +295,7 @@ export function setupLife(host: LifeHost): LifeFeature {
     const statusListeners = new Set<() => void>();
     const broadcast = (): void => {
         const st = status();
-        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:status", st);
+        broadcastAll("life:status", st);
         for (const l of statusListeners) {
             try {
                 l();
@@ -330,7 +331,7 @@ export function setupLife(host: LifeHost): LifeFeature {
     const changedProfile = (): void => {
         broadcast();
         const view = avatar.view();
-        for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("life:profile", view);
+        broadcastAll("life:profile", view);
         for (const l of profileListeners) {
             try {
                 l();

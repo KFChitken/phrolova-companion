@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+import { broadcast } from "./broadcast";
 import { type ChatFeature, setupChat } from "./chat";
 import { type HomeFeature, setupHome } from "./home";
 import { mediaType, parseRange } from "./range";
@@ -246,7 +247,7 @@ function sendVoiceStatus(): void {
     ears?.sync();
     // the pet, her home and the chat settings window all show it
     const status = voiceStatus();
-    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("voice:status", status);
+    broadcast("voice:status", status);
     phone?.voiceChanged();
 }
 

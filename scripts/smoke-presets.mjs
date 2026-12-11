@@ -295,5 +295,14 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
         saved?.followUps === false && saved?.generate === "manual" && saved?.mumble === "often" && (await settingsPage.locator("#presets-per-day").isDisabled()),
         `the switches are saved (${JSON.stringify(saved)})`
     );
-    await settingsPage.close();
+    // closed the way its close button does it, then waited on until the window is really gone: closing only the page
+    // leaves the window behind for a moment, and the next status broadcast would land on a dead page
+    const settingsGone = () =>
+        run.app.evaluate(({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows().every((w) => !w.isDestroyed() && !w.webContents.isDestroyed() && !w.webContents.getURL().includes("#settings"))
+        );
+    await run.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => !w.webContents.isDestroyed() && w.webContents.getURL().includes("#settings"))?.close());
+    let gone = false;
+    for (let i = 0; i < 40 && !(gone = await settingsGone()); i++) await sleep(250);
+    check(gone, "the settings window closes");
 }
