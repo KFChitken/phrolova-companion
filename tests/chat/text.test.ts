@@ -162,3 +162,41 @@ describe("tags for her rights and her temper", () => {
         expect(parseSentence("[吐槽大会] 很好笑", null, now).display).toBe("[吐槽大会] 很好笑");
     });
 });
+
+describe("English replies (「她说的语言」 English)", () => {
+    it("ends a sentence at a full stop followed by a space or the next tag", () => {
+        expect(split("〔平静〕I'm here. Take your time.〔微笑〕You're back?")).toEqual([
+            "〔平静〕I'm here.",
+            "Take your time.",
+            "〔微笑〕You're back?"
+        ]);
+    });
+
+    it("keeps numbers, versions, web addresses and ellipses inside the sentence", () => {
+        expect(split("〔思考〕It's 3.5 hours, on v1.2 at example.com... maybe less. Fine.", 1)).toEqual([
+            "〔思考〕It's 3.5 hours, on v1.2 at example.com...",
+            "maybe less.",
+            "Fine."
+        ]);
+    });
+
+    it("waits after a full stop at the end of the buffer", () => {
+        const s = new SentenceSplitter();
+        expect(s.push("Wait.")).toEqual([]);
+        expect(s.push(".")).toEqual([]);
+        expect(s.push(" No")).toEqual(["Wait.."]);
+        expect(s.flush()).toEqual(["No"]);
+    });
+
+    it("lets a long English sentence run longer before cutting it at a comma", () => {
+        const sixtyOdd = "If you are going to ignore me, at least do it quietly, and";
+        expect(sixtyOdd.length).toBeGreaterThan(55);
+        const s = new SentenceSplitter();
+        expect(s.push(sixtyOdd + " then leave the score where I can see it")).toEqual([]);
+    });
+
+    it("trails off an interrupted English line with three dots", () => {
+        expect(cutAt("Some melodies can never be heard again.", 15)).toBe("Some melodies c...");
+        expect(cutAt("今天的旋律很好听。", 4)).toBe("今天的旋……");
+    });
+});

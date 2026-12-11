@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildContext, buildSystem, countSentences, describeLength, lifeRules, proactiveNote, RULES, teasingRule } from "../../src/main/chat/prompt";
+import { buildContext, buildSystem, countSentences, describeLength, inLanguage, lifeRules, proactiveNote, RULES, teasingRule } from "../../src/main/chat/prompt";
 import { DEFAULT_LIFE } from "../../src/shared/life";
 
 const base = {
@@ -110,5 +110,26 @@ describe("her temper and her rights", () => {
         expect(proactiveNote({ reason: "reminder", kind: "ask", text: "面试怎么样", at: "2026-12-08T20:00", lateMs: 0 })).toContain("自然地问一句");
         expect(proactiveNote({ reason: "break", kind: "sit", minutes: 95 })).toContain("连续用电脑约 95 分钟");
         expect(proactiveNote({ reason: "return", awayMs: 3600_000 })).toContain("不必开口就只回〔静默〕");
+    });
+});
+
+describe("her language", () => {
+    const memory = { profile: "", relationship: "", thoughts: "", recentDiaries: [] };
+
+    it("keeps the Chinese rules unchanged for Chinese", () => {
+        expect(inLanguage(RULES, "zh")).toBe(RULES);
+        expect(buildSystem("人设", memory)[0]!.text).toContain("- 用中文，只写她说出口的话。");
+    });
+
+    it("asks for English, with the tags still in Chinese, when she speaks English", () => {
+        const en = inLanguage(RULES, "en");
+        expect(en).not.toContain("- 用中文，只写她说出口的话。");
+        expect(en).toContain("用英文说话");
+        expect(en).toContain("标签〔…〕照旧用中文写");
+        expect(en).toContain("每句不超过 20 个英文单词");
+        expect(en).not.toContain("每句不超过 40 个字");
+        const system = buildSystem("人设", memory, null, null, "en");
+        expect(system[0]!.text).toContain("用英文说话");
+        expect(system[0]!.text).toContain("人设");
     });
 });

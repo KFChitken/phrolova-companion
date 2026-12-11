@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import type { SttState, VoiceSettings } from "../../shared/voice";
+import type { SttState, VoiceLanguage, VoiceSettings } from "../../shared/voice";
 
 /** The Python version the voice service is locked and tested with */
 export const PYTHON_VERSION = "3.11";
@@ -32,7 +32,7 @@ export interface ServiceCommandOptions {
     projectDir: string;
     /** Where models and the Python environment live (userData/voice) */
     voiceDir: string;
-    settings: Pick<VoiceSettings, "device" | "bert"> & Partial<Pick<VoiceSettings, "emotionModel">>;
+    settings: Pick<VoiceSettings, "device" | "bert"> & Partial<Pick<VoiceSettings, "emotionModel" | "language">>;
     /** Tones instead of her voice: no models, no torch (tests) */
     fake: boolean;
 }
@@ -53,7 +53,25 @@ function uvRun(o: ServiceCommandOptions): string[] {
 }
 
 function engineArgs(o: ServiceCommandOptions): string[] {
-    return ["--voice-dir", o.voiceDir, "--device", o.settings.device, o.settings.bert ? "--bert" : "--no-bert"];
+    return [
+        "--voice-dir",
+        o.voiceDir,
+        "--device",
+        o.settings.device,
+        o.settings.bert ? "--bert" : "--no-bert",
+        // her English voice (Rae Lim); Chinese is the service's default
+        ...(o.settings.language === "en" ? ["--language", "en"] : [])
+    ];
+}
+
+/** The file `phrolova-voice setup` writes once a language's voice is downloaded (see voice-service/phrolova_voice/paths.py) */
+export function installedFile(language: VoiceLanguage): string {
+    return language === "zh" ? "installed.json" : `installed-${language}.json`;
+}
+
+/** Where the pre-made lines of a language are recorded */
+export function presetsFolder(language: VoiceLanguage): string {
+    return language === "zh" ? "presets" : `presets-${language}`;
 }
 
 export function serveArgs(o: ServiceCommandOptions & { port: number; parentPid: number }): string[] {
@@ -106,23 +124,30 @@ export function listenLabel(stt: SttState, hotkey: string): string {
 }
 
 /** What the menu shows for each state */
-export function statusLabel(state: string, message: string | undefined, settings: Pick<VoiceSettings, "device" | "bert">): string {
-    const engine = `${settings.device === "mps" ? "GPU" : "CPU"}${settings.bert ? " · BERT" : ""}`;
+export function statusLabel(
+    state: string,
+    message: string | undefined,
+    settings: Pick<VoiceSettings, "device" | "bert"> & Partial<Pick<VoiceSettings, "language">>
+): string {
+    const english = settings.language === "en";
+    // BERT only helps Chinese, so it is not loaded for her English voice
+    const engine = `${settings.device === "mps" ? "GPU" : "CPU"}${settings.bert && !english ? " · BERT" : ""}`;
+    const voice = english ? "她的英文声音" : "她的声音";
     switch (state) {
         case "off":
             return "她的声音已关闭";
         case "no-uv":
             return "需要先装 uv（终端里运行 brew install uv）";
         case "not-installed":
-            return "还没下载她的声音";
+            return `还没下载${voice}`;
         case "installing":
-            return "正在下载她的声音…";
+            return english ? "正在下载她的英文声音（约 330 MB）…" : "正在下载她的声音…";
         case "starting":
             return "语音服务启动中…";
         case "loading":
-            return `正在加载她的声音（${engine}）…`;
+            return `正在加载${voice}（${engine}）…`;
         case "ready":
-            return `她的声音已就绪（${engine}）`;
+            return `${voice}已就绪（${engine}）`;
         default:
             return `语音出错：${(message ?? "未知错误").slice(0, 60)}`;
     }

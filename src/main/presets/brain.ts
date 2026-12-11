@@ -93,6 +93,8 @@ export interface BrainDeps {
     mild: () => boolean;
     /** Her voice is on (off: the bubble only) */
     voiceOn: () => boolean;
+    /** The language she speaks (「她说的语言」): only lines in it are said; none yet in English, so she just reacts */
+    language?: () => string;
     /** A meeting app is in front: text only */
     meeting: () => boolean;
     /** Her day for a moment (4 AM to 4 AM, as her diary) */
@@ -318,7 +320,8 @@ export class PresetBrain {
 
         const settings = this.deps.settings();
         // a line whose recording you said came out wrong is not said at all until it is made again
-        const pool = this.deps.lines.filter((l) => !this.record(l.audio)?.bad);
+        const lang = this.deps.language?.() ?? "zh";
+        const pool = this.deps.lines.filter((l) => (l.lang ?? "zh") === lang && !this.record(l.audio)?.bad);
         const result = pick(pool, need!, ctx, this.saved, this.rand, this.table, warned || this.tracker.warned(now));
         const rowKey = rowFor(need!, ctx, this.table, warned, pool).key;
         if (!result || !speak || !settings.enabled || "silent" in result) {

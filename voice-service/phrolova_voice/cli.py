@@ -1,10 +1,13 @@
 """Command line for the voice service.
 
-    phrolova-voice setup  [--voice-dir D] [--device cpu|mps] [--bert/--no-bert]
-    phrolova-voice serve  --port N [--voice-dir D] [--device cpu|mps|auto] [--bert/--no-bert]
+    phrolova-voice setup  [--voice-dir D] [--device cpu|mps] [--bert/--no-bert] [--language zh|en]
+    phrolova-voice serve  --port N [--voice-dir D] [--device cpu|mps|auto] [--bert/--no-bert] [--language zh|en]
                           [--parent-pid P] [--fake] [--no-stt] [--emotion-model]   (token in PHROLOVA_VOICE_TOKEN)
-    phrolova-voice status [--voice-dir D]
-    phrolova-voice say    TEXT --out file.wav [--emotion 平静] [--device ...] [--bert/--no-bert]
+    phrolova-voice status [--voice-dir D] [--language zh|en]
+    phrolova-voice say    TEXT --out file.wav [--emotion 平静] [--device ...] [--bert/--no-bert] [--language zh|en]
+
+--language picks her voice: zh (张琦, the default) or en (Rae Lim). Each has its own model, reference
+clips and pre-made lines; listening is the same for both.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from .assets import (
     refresh_reference_clips,
     write_installed,
 )
-from .paths import Layout
+from .paths import LANGUAGES, Layout
 
 log = logging.getLogger("phrolova_voice")
 
@@ -47,13 +50,14 @@ def _setup_logging(verbose: bool = False) -> None:
 def cmd_setup(args) -> int:
     layout = Layout.at(args.voice_dir)
     layout.root.mkdir(parents=True, exist_ok=True)
-    print(f"[1/4] Phrolova's voice model -> {layout.voice_models}", flush=True)
-    gpt, sovits = fetch_voice_model(layout)
-    print(f"[2/4] reference clips -> {layout.refs}", flush=True)
-    refs = fetch_reference_clips(layout)
+    lang = args.language
+    print(f"[1/4] Phrolova's voice model ({lang}) -> {layout.voice_models_for(lang)}", flush=True)
+    gpt, sovits = fetch_voice_model(layout, language=lang)
+    print(f"[2/4] reference clips -> {layout.refs_for(lang)}", flush=True)
+    refs = fetch_reference_clips(layout, language=lang)
     print(f"[3/4] base models ({args.device}, BERT {'on' if args.bert else 'off'}) -> {layout.gsv_models}", flush=True)
     fetch_base_models(layout, args.device, args.bert)
-    write_installed(layout, gpt, sovits, refs)
+    write_installed(layout, gpt, sovits, refs, lang)
     print(f"[4/4] speech recognition -> {layout.stt_models}", flush=True)
     try:
         fetch_stt_model(layout)
@@ -65,9 +69,10 @@ def cmd_setup(args) -> int:
 
 def cmd_status(args) -> int:
     layout = Layout.at(args.voice_dir)
-    inst = load_installed(layout)
+    inst = load_installed(layout, args.language)
     print(json.dumps({
         "voiceDir": str(layout.root),
+        "language": args.language,
         "installed": inst is not None,
         "emotions": sorted(inst.refs) if inst else [],
     }, ensure_ascii=False))
@@ -78,13 +83,14 @@ def _make_engine(args):
     if getattr(args, "fake", False):
         from .engine import FakeEngine
 
-        return FakeEngine()
+        return FakeEngine(language=args.language)
     from .engine import GsvEngine
 
     layout = Layout.at(args.voice_dir)
-    inst = load_installed(layout)
+    inst = load_installed(layout, args.language)
     if inst is None:
-        raise SystemExit(f"voice files are not installed in {layout.root}; run `phrolova-voice setup` first")
+        raise SystemExit(f"{args.language} voice files are not installed in {layout.root}; "
+                         f"run `phrolova-voice setup --language {args.language}` first")
     # clips added in a newer version of the app are fetched while the model loads
     return GsvEngine(layout.gsv_models, inst, device=args.device, bert=args.bert,
                      prepare=lambda i: refresh_reference_clips(layout, i))
@@ -186,7 +192,7 @@ def cmd_serve(args) -> int:
     layout = Layout.at(args.voice_dir)
     app = create_app(engine, token, _make_stt(args), TermsFile(layout.stt_words),
                      speaker=_make_speaker(args), emotion=_make_emotion(args), wake=_make_wake(args),
-                     presets_dir=layout.root / "presets")
+                     presets_dir=layout.presets_for(args.language))
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", access_log=False)
     return 0
 
@@ -227,10 +233,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    def language_opt(p):
+        p.add_argument("--language", choices=list(LANGUAGES), default="zh", help="her voice: zh (张琦) or en (Rae Lim)")
+
     def engine_opts(p, device_default="cpu"):
         p.add_argument("--voice-dir", type=Path, default=None)
         p.add_argument("--device", choices=["cpu", "mps", "auto"], default=device_default)
         p.add_argument("--bert", action=argparse.BooleanOptionalAction, default=True)
+        language_opt(p)
 
     p = sub.add_parser("setup", help="download the voice model, reference clips and base models")
     engine_opts(p)
@@ -238,6 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("status", help="print whether setup has finished")
     p.add_argument("--voice-dir", type=Path, default=None)
+    language_opt(p)
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("serve", help="run the local HTTP service")

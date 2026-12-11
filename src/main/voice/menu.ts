@@ -1,7 +1,7 @@
 // The 「声音」 submenu of the right-click menu.
 import { shell } from "electron";
 
-import { VOLUME_PRESETS, type VoiceDevice, type VoiceSettings } from "../../shared/voice";
+import { VOICE_LANGUAGES, VOLUME_PRESETS, type VoiceDevice, type VoiceSettings } from "../../shared/voice";
 import { listenLabel, statusLabel } from "./command";
 import type { VoiceService } from "./service";
 
@@ -36,6 +36,16 @@ export function voiceMenu(
             type: "checkbox",
             checked: settings.enabled,
             click: (item) => update({ enabled: item.checked })
+        },
+        {
+            // her voice and the language she speaks in (English: Rae Lim's voice; the app stays Chinese)
+            label: "她说的语言",
+            submenu: VOICE_LANGUAGES.map((l) => ({
+                label: l.label,
+                type: "radio" as const,
+                checked: settings.language === l.value,
+                click: () => update({ language: l.value })
+            }))
         },
         {
             // quick to switch off from here; switching on needs the voiceprint (对话设置 › 叫她的名字)
@@ -74,7 +84,7 @@ export function voiceMenu(
         }
     ];
     if (status.state === "not-installed" || (status.state === "error" && !service.isInstalled())) {
-        items.push({ label: "下载她的声音（约 2 GB）…", click: () => service.setup() });
+        items.push({ label: settings.language === "en" ? "下载她的英文声音（约 330 MB）…" : "下载她的声音（约 2 GB）…", click: () => service.setup() });
     }
     if (status.state === "no-uv") {
         items.push({ label: "怎么装 uv…", click: () => void shell.openExternal("https://docs.astral.sh/uv/getting-started/installation/") });
