@@ -962,7 +962,7 @@ function goInThroughDoor(room: string, name: string, inside: Point, from: Point 
     logDrop(`let go (${how}) over the door to ${name}: she goes home`);
     const b = pet.getBounds();
     returnSpot = from;
-    hidePet(true, { x: inside.x - b.x, y: inside.y - b.y });
+    hidePet(true, { door: { x: inside.x - b.x, y: inside.y - b.y } });
     setTimeout(() => {
         void home?.enterByDoor(room).then((ok) => {
             if (ok) return;
@@ -1109,8 +1109,9 @@ function bringPetBack(): void {
 /** When she was hidden (for how long she was away, when she comes back) */
 let hiddenAt = 0;
 
-/** `door`: she goes in through one of her doors (where in her window), getting smaller as she goes */
-function hidePet(quiet = false, door: Point | null = null): void {
+/** `how.door`: she goes in through one of her doors (where in her window), getting smaller as she goes */
+function hidePet(quiet = false, how: { door?: Point } = {}): void {
+    const door = how.door ?? null;
     if (!pet || hidden) return;
     hidden = true;
     hiddenAt = Date.now();
