@@ -51,6 +51,7 @@ import { WakeEars } from "./voice/wake";
 import type { CalledEvent } from "../shared/wake";
 import { NEED_CLIPS, VoiceprintStore } from "./voice/voiceprint";
 import { type RunLog, startRunLog } from "./runLog";
+import { QuitGuard } from "./quitting";
 import { WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
 import { readModelInfo, scanModels } from "./modelScan";
@@ -468,6 +469,8 @@ const cursorPoint = (): Electron.Point => fakeCursor ?? screen.getCursorScreenPo
 let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
 
 function createPetWindow(): void {
+    // quitting: a new window now would keep the app from ever quitting (see quitting.ts)
+    if (quitGuard.started) return;
     // sized to the model as last measured (wings, crowns, long hair), else the plain preset
     const fit = fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], screen.getPrimaryDisplay().workArea);
     petFrame = fit.frame;
@@ -1084,6 +1087,8 @@ function hidePet(quiet = false): void {
 }
 
 function showPet(): void {
+    // quitting: she has left (her name, the Dock icon or the shortcut must not bring her back)
+    if (quitGuard.started) return;
     // she is at home (or stays home while you are on another desktop, or studies at her desk): go to her there
     if (home?.keepsHer()) {
         home.focus();
@@ -2241,23 +2246,64 @@ app.on("window-all-closed", () => {
     app.quit();
 });
 
-app.on("will-quit", () => {
-    if (!firstInstance) return; // handed over to the one already running: nothing was started
+/** Makes sure 「退出」 ends the app (see quitting.ts) */
+const quitGuard = new QuitGuard({
+    windows: () =>
+        BrowserWindow.getAllWindows()
+            .filter((w) => !w.isDestroyed())
+            .map((w) => ({ name: w.getTitle() || basename(w.webContents.getURL()) || `#${w.id}`, destroy: () => w.destroy() })),
+    release: releaseEverything,
+    // app.exit() and process.exit() wait for the windows too: this one does not
+    hardExit: () => (process as NodeJS.Process & { reallyExit: (code: number) => never }).reallyExit(0),
+    log: (m) => console.log(m)
+});
+
+/** What is let go when the app ends: by will-quit, or by the quit guard when Electron never gets there */
+let released = false;
+function releaseEverything(): void {
+    if (released || !firstInstance) return; // handed over to the one already running: nothing was started
+    released = true;
     home?.dispose();
     idle?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     ears?.dispose();
     voice?.shutdown();
+}
+
+app.on("will-quit", () => {
+    quitGuard.done();
+    releaseEverything();
 });
 
-// Before quitting, let the chat log the reply in progress and fold the conversation into memory
+/** The first 「退出」: she leaves at once, and nothing may bring a window back from now on */
+function startLeaving(): void {
+    // an error from here on is written to the log, not shown in a dialog that would hold the quit up
+    process.on("uncaughtException", (err) => console.error("[退出] 退出途中出错（不管它）:", err));
+    // a window opened during the quit is never closed by it, and the quit then waits for it forever
+    app.on("browser-window-created", (_e, w) => console.warn(`[退出] 退出途中又开了一个窗口 #${w.id}，会在收尾时关掉`));
+    // her ears first: their hidden window, closed by the quit, used to open itself again at once
+    ears?.dispose();
+    // she goes now, while the chat still puts the conversation away (that can take up to 20 s)
+    if (pet && !pet.isDestroyed()) {
+        pet.setIgnoreMouseEvents(true);
+        pet.hide();
+    }
+}
+
+// Before quitting, let the chat log the reply in progress (what isn't folded into her memory yet is folded in after the
+// next start)
 let quitting = false;
 app.on("before-quit", (e) => {
     if (saveTimer) saveConfig(); // flush changes that are still waiting to be written
     // the visit to her study goes into the chat log before the conversation is folded into her memory
     home?.flushVisit();
-    if (quitting || !chat) return;
+    if (quitGuard.begin()) startLeaving();
+    if (quitting || !chat) {
+        // nothing holds it any more: Electron closes every window now
+        quitGuard.closingWindows();
+        return;
+    }
     quitting = true;
     e.preventDefault();
     presets?.shutdown();
