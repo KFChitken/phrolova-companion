@@ -669,9 +669,10 @@ const nightHour = (hour: number): boolean => hour >= 20 || hour < 6;
 
 /**
  * The lighting for this hour: the first whose hours include it, else one for any time, else the first. Asleep at
- * night: the room's lamps-out lighting, when it has one (a nap in the day keeps the daylight).
+ * night: the room's lamps-out lighting, when it has one (a nap in the day keeps the daylight). Raining (a room
+ * indoors): the hour's rainy twin, when it has one.
  */
-export function variantFor(variants: StudyVariant[], hour: number, asleep = false, steam = false, sky: SkyNow | null = null): StudyVariant | null {
+export function variantFor(variants: StudyVariant[], hour: number, asleep = false, steam = false, sky: SkyNow | null = null, rain = false): StudyVariant | null {
     if (asleep && nightHour(hour)) {
         const dark = variants.find((x) => x.when === "asleep");
         if (dark) return dark;
@@ -681,11 +682,42 @@ export function variantFor(variants: StudyVariant[], hour: number, asleep = fals
         const byPhase = variantForSky(variants, sky);
         if (byPhase) return byPhase;
     }
-    const byHour = variants.filter((v) => !v.when && !v.weather);
     // steamy: the hour's steamed-up twin when the room has one; else (and not steamy) a plain one
     const pick = (list: StudyVariant[]): StudyVariant | null => list.find((x) => x.hours && inHours(x.hours, hour)) ?? list.find((x) => !x.hours) ?? null;
+    if (rain) {
+        // the rainy one for this hour, else one for any hour
+        const wet = variants.filter((v) => !v.when && !v.phase && v.weather === "rain");
+        const now = wet.find((v) => v.hours && inHours(v.hours, hour)) ?? wet.find((v) => !v.hours);
+        if (now) return now;
+    }
+    const byHour = variants.filter((v) => !v.when && !v.weather);
     const plain = byHour.filter((v) => !v.steam);
     return (steam ? pick(byHour.filter((v) => v.steam)) : null) ?? pick(plain) ?? plain[0] ?? byHour[0] ?? variants[0] ?? null;
+}
+
+/** A study's rain: "auto" = the real weather when you let it ask, else a day or two a week; or always, or never */
+export type StudyRain = "auto" | "on" | "off";
+export const STUDY_RAIN: StudyRain[] = ["auto", "on", "off"];
+
+/**
+ * Whether it rains all day on a date (the study's own weather, when it does not ask for the real one): one or two
+ * days in each week, the same ones whenever you ask (they do not change when the page reloads)
+ */
+export function rainyDay(date: Date): boolean {
+    // the week (Monday first) and the day in it, by the local calendar
+    const day = (date.getDay() + 6) % 7;
+    const monday = new Date(date.getFullYear(), date.getMonth(), date.getDate() - day);
+    const week = Math.round(monday.getTime() / (7 * 86_400_000));
+    const hash = (n: number): number => {
+        let x = (n ^ 0x5bd1e995) >>> 0;
+        x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) >>> 0;
+        x = Math.imul(x ^ (x >>> 12), 0x297a2d39) >>> 0;
+        return (x ^ (x >>> 15)) >>> 0;
+    };
+    const h = hash(week);
+    const first = h % 7;
+    const second = (first + 1 + ((h >>> 3) % 6)) % 7;
+    return day === first || ((h >>> 8) % 2 === 1 && day === second);
 }
 
 /** The light of day now and whether it rains */
@@ -928,7 +960,7 @@ export const DESK_ACTIVITIES: Record<DeskActivity, { label: string; doing: strin
     write: { label: "写谱子", doing: "在书桌前写谱子", seconds: [70, 200] },
     read: { label: "看书", doing: "在书桌前看书", seconds: [60, 160] },
     chin: { label: "托腮发呆", doing: "托着腮发呆", seconds: [20, 50] },
-    tea: { label: "喝茶", doing: "端起茶杯喝茶", seconds: [14, 20] },
+    tea: { label: "喝茶", doing: "端起茶杯喝茶", seconds: [16, 26] },
     window: { label: "看窗外", doing: "转头看着窗外", seconds: [15, 40] },
     stretch: { label: "伸懒腰", doing: "伸了个懒腰", seconds: [7, 9] },
     nap: { label: "打盹", doing: "趴在书桌上打盹", seconds: [120, 300] },
@@ -1342,6 +1374,8 @@ export interface StudyPrefs {
     place: SkyPlace | null;
     /** And the real weather there (rain, wind), asked of Open-Meteo with only the place's coordinates */
     weather: boolean;
+    /** A study's rainy days (a room with rainy lightings) */
+    rain: StudyRain;
 }
 
 export const DEFAULT_STUDY_PREFS: StudyPrefs = {
@@ -1358,7 +1392,8 @@ export const DEFAULT_STUDY_PREFS: StudyPrefs = {
     bell: null,
     model: null,
     place: null,
-    weather: false
+    weather: false,
+    rain: "auto"
 };
 
 export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
@@ -1379,7 +1414,8 @@ export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
         bell: str(r["bell"]),
         model: str(r["model"]),
         place: placeOf(r["place"]),
-        weather: r["weather"] === true
+        weather: r["weather"] === true,
+        rain: STUDY_RAIN.includes(r["rain"] as StudyRain) ? (r["rain"] as StudyRain) : d.rain
     };
 }
 
