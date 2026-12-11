@@ -61,9 +61,9 @@ try {
         }
         return false;
     };
-    /** Wait for a walk to start and end, then a moment standing */
-    const walked = async (what, pause = 1800) => {
-        const started = await until(walking, 3000);
+    /** Wait for a walk to start (within `startMs`) and end, then a moment standing */
+    const walked = async (what, pause = 1800, startMs = 3000) => {
+        const started = await until(walking, startMs);
         await until(async () => !(await walking()), 30_000);
         console.log(`${started ? "walked" : "did not walk"}: ${what}`);
         await sleep(pause);
@@ -75,8 +75,15 @@ try {
     await sleep(2500);
 
     recorder = spawn("screencapture", ["-v", "-V", String(seconds), "-x", "-C", out], { stdio: "inherit" });
+    let recorderCode = null;
+    const recorded = new Promise((r) => recorder.on("exit", (code) => r((recorderCode = code ?? -1))));
     const t0 = Date.now();
     await sleep(2500);
+    // without Screen Recording permission it quits at once (and macOS asks for the permission)
+    if (recorderCode !== null) {
+        recorder = null;
+        throw new Error(`screencapture stopped at once (exit ${recorderCode}): give the app this runs in Screen Recording permission, then try again`);
+    }
 
     await h("return h.walk.menuClick(false, '走到另一边')");
     await walked("to the other side");
@@ -96,7 +103,8 @@ try {
     void h("return h.walk.aside()");
     await walked("stepping aside", 1500);
     await h("h.setFakeCursor(a)", { x: st.workArea.x + 5, y: st.workArea.y + 5 });
-    await walked("back after the mouse has gone");
+    // she waits until the mouse has been gone a while (8 s) before going back
+    await walked("back after the mouse has gone", 1800, 12_000);
 
     await h("h.walk.comeOver()");
     await walked("to the middle, as at bedtime");
@@ -105,8 +113,9 @@ try {
 
     const left = seconds * 1000 - (Date.now() - t0);
     if (left < 0) console.log(`the recording ended ${Math.round(-left / 1000)} s before the walking did: try --seconds ${Math.ceil((Date.now() - t0) / 1000) + 5}`);
-    await new Promise((r) => recorder.on("exit", r));
+    await recorded;
     recorder = null;
+    if (!existsSync(out)) throw new Error(`screencapture ended (exit ${recorderCode}) without writing ${out}`);
     console.log(`saved ${out}`);
 } finally {
     if (recorder) recorder.kill("SIGINT");
