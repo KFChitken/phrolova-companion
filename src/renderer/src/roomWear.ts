@@ -2,7 +2,7 @@
 // she wears in this room, and which of its parts she has off here. Another model loads her again (the page darkens
 // first); parts are seen at once. Hovering a part makes it blink in the room, so you can tell which one it is.
 import type { PartChoice } from "../../shared/parts";
-import { partWords, type WearState } from "../../shared/roomWear";
+import { followLabel, partWords, type WearState } from "../../shared/roomWear";
 import type { PartsControl } from "./modelParts";
 import type { Stage } from "./stage";
 
@@ -54,8 +54,7 @@ export function setupWearBox(o: {
     const modelRow = el("div", "row");
     modelRow.append(select);
     const fillModels = (): void => {
-        const petName = wear.pet ? (wear.pet.hers || !wear.choices.length ? wear.pet.name : `桌宠现在穿的不是她，这里穿${wear.name ?? "她"}`) : null;
-        select.replaceChildren(new Option(petName ? `跟桌宠一样（${petName}）` : "跟桌宠一样", ""), ...wear.choices.map((c) => new Option(c.name, c.path)));
+        select.replaceChildren(new Option(followLabel(wear), ""), ...wear.choices.map((c) => new Option(c.name, c.path)));
         select.value = wear.own.model ?? "";
         select.disabled = !wear.choices.length;
     };

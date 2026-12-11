@@ -94,6 +94,13 @@ export function resolveWear(o: {
     return { model, name, parts, ownParts: !!roomHidden, own: { model: ownModel, hidden: o.own.hidden }, choices, pet };
 }
 
+/** The 「跟桌宠一样」 choice, naming what she would wear here by it (not what she wears now, when the room has its own) */
+export function followLabel(w: WearState): string {
+    if (!w.pet) return "跟桌宠一样";
+    if (w.pet.hers || !w.choices.length) return `跟桌宠一样（${w.pet.name}）`;
+    return `跟桌宠一样（桌宠现在穿的不是她，这里穿${w.choices[0].name}）`;
+}
+
 /** The room's choice after picking a model (null: as the pet) */
 export const wearWithModel = (own: RoomWear, model: string | null): RoomWear => ({ model, hidden: { ...own.hidden } });
 

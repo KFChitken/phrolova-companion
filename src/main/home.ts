@@ -54,7 +54,7 @@ import {
     visitStartText
 } from "../shared/study";
 import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, type SkyPlace, type Weather } from "../shared/sky";
-import { NO_WEAR, normalizeRoomWear, resolveWear, type RoomWear, type WearState, wearWithModel, wearWithParts } from "../shared/roomWear";
+import { followLabel, NO_WEAR, normalizeRoomWear, resolveWear, type RoomWear, type WearState, wearWithModel, wearWithParts } from "../shared/roomWear";
 
 export interface HomeHost {
     getConfig: () => AppConfig;
@@ -401,11 +401,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     function roomWardrobeMenu(room: RoomEntry): MenuItemConstructorOptions[] {
         const w = wearOf(room);
         const following = !w.own.model;
-        const petLabel = !w.pet
-            ? "跟桌宠一样"
-            : w.pet.hers || !w.choices.length
-              ? `跟桌宠一样（${w.pet.name}）`
-              : `跟桌宠一样（桌宠现在穿的不是她，这里穿${w.name ?? "她"}）`;
+        const petLabel = followLabel(w);
         const items: MenuItemConstructorOptions[] = [
             { label: `她在「${room.name}」穿`, enabled: false },
             { label: petLabel, type: "checkbox", checked: following, click: () => chooseWear(room, null) },

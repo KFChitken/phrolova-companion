@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { normalizeHome } from "../src/shared/home.ts";
 import type { PartChoice } from "../src/shared/parts.ts";
-import { normalizeRoomWear, partWords, resolveWear, type RoomWear, wearWithModel, wearWithParts } from "../src/shared/roomWear.ts";
+import { followLabel, normalizeRoomWear, partWords, resolveWear, type RoomWear, wearWithModel, wearWithParts } from "../src/shared/roomWear.ts";
 import { isPhrolovaPlace, placeOf } from "../src/shared/wardrobe.ts";
 
 const OFFICIAL = "/d/弗洛洛/弗洛洛.pmx";
@@ -107,6 +107,14 @@ test("her models are the wardrobe's 「鸣潮 → 弗洛洛」, by name or set b
     // a pyjama model found elsewhere, put under her by hand (「归到…」)
     assert.ok(isPhrolovaPlace(placeOf("/d/睡衣/pajama.pmx", null, { game: "鸣潮", character: "弗洛洛" })));
     assert.ok(!isPhrolovaPlace(placeOf("/d/睡衣/pajama.pmx")));
+});
+
+test("「跟桌宠一样」 names what she would wear by it, not what the room has now", () => {
+    assert.equal(followLabel(wear(NO_OWN(), OFFICIAL)), "跟桌宠一样（弗洛洛）");
+    // the pet is not her: following gives the first of hers, even while the room has LUNA of its own
+    assert.equal(followLabel(wear({ model: LUNA, hidden: {} }, FENNY)), "跟桌宠一样（桌宠现在穿的不是她，这里穿弗洛洛）");
+    assert.equal(followLabel(wear(NO_OWN(), FENNY, [{ name: "芬妮", path: FENNY }])), "跟桌宠一样（芬妮）");
+    assert.equal(followLabel(wear(NO_OWN(), null)), "跟桌宠一样");
 });
 
 test("words for her parts in the room's list", () => {
