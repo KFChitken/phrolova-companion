@@ -241,8 +241,11 @@ export async function phoneSmoke({ launch, check, sleep, writeConfig, userData, 
     const logText = readdirSync(logDir).map((f) => readFileSync(join(logDir, f), "utf8")).join("");
     check(/"text":"我出门了","source":"phone"|"source":"phone"[^\n]*"text":"我出门了"/.test(logText), "the chat log has it, from the phone");
     check(logText.includes("手机上收到了。路上小心。"), "and her answer, logged without waiting for the Mac's voice");
-    const asked = JSON.stringify((await hooks("return h.chat.requests()")).at(-1));
-    check(asked.includes("用手机发给你的"), "she is told the message came from the phone");
+    // the request that carried the phone's message (not just the last one: something else may have asked since)
+    const phoneReqs = await hooks("return h.chat.requests()");
+    const askedReq = phoneReqs.findLast((r) => String(r.messages.at(-1)?.content ?? "").includes("我出门了"));
+    check(JSON.stringify(askedReq ?? null).includes("用手机发给你的"), "she is told the message came from the phone");
+    if (!askedReq || phoneReqs.at(-1) !== askedReq) console.log(phoneReqs.slice(-3).map((r) => `        [last requests] ${r.model}: ${JSON.stringify(String(r.messages?.at(-1)?.content ?? "").slice(0, 160))}`).join("\n"));
 
     // ---- typing at the Mac shows up on the phone ----
     await hooks("h.chat.script(a)", ["〔平静〕嗯，看到了。"]);

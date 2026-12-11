@@ -109,6 +109,14 @@ function check(ok, message) {
     console.log(`${ok ? "  ok  " : "  FAIL"} ${message}`);
     if (!ok) failures.push(message);
 }
+/** A message's words (its text parts, when it has pictures too) */
+const textOf = (content) => (Array.isArray(content) ? content.filter((p) => p.type === "text").map((p) => p.text).join(" ") : String(content ?? ""));
+/** Requests the fake model got after `from`, one line each (model, first words), for a check that failed on them */
+const extraRequests = (reqs, from) =>
+    reqs
+        .slice(from)
+        .map((r) => `        [extra request] ${r.model}: ${JSON.stringify(textOf(r.messages?.at(-1)?.content).replace(/<context>[\s\S]*?<\/context>\s*/, "").slice(0, 120))}`)
+        .join("\n");
 const near = (a, b, tolerance = 3) => typeof a === "number" && Math.abs(a - b) <= tolerance;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readConfig = () => JSON.parse(readFileSync(configPath, "utf8"));
@@ -1811,7 +1819,11 @@ try {
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     const noPrivateLook = await eyes.evaluate(() => window.companion.sense.look());
     await sleep(300);
-    check(noPrivateLook === null && (await mainHooks("return h.chat.requests()")).length === reqBefore, "she doesn't look at a private window");
+    // she didn't look: no picture went out (other requests may come and go meanwhile; they are printed if it fails)
+    const afterPrivate = await mainHooks("return h.chat.requests()");
+    const privatePicture = afterPrivate.slice(reqBefore).some((r) => r.messages.some((m) => m.image));
+    check(noPrivateLook === null && !privatePicture, "she doesn't look at a private window");
+    if (afterPrivate.length > reqBefore) console.log(extraRequests(afterPrivate, reqBefore));
     const privateBehind = { ...fakeMac, tabs: { "com.google.Chrome": { ok: true, value: { ...fakeMac.tabs["com.google.Chrome"].value, anyPrivate: "yes" } } } };
     const behindStatus = await eyes.evaluate((st) => window.companion.sense.testSet(st), privateBehind);
     check(
@@ -1835,6 +1847,17 @@ try {
     check(mark?.visible === true && mark.size[0] <= 40, `陪你看 shows a small eye above her head (${JSON.stringify(mark)})`);
     // pictures and what is heard go to a cheap model, which writes notes; she reads the notes, never the pictures
     const NOTE_MODEL = "claude-haiku-5-5";
+    // Her memory is folded in first (as for the video file below): the looks above made her history long enough to be
+    // cut, so each reply that ends starts a fold of its own, and a fold that comes after the note's answer is scripted
+    // takes it (the fake model has one queue of JSON answers), leaving the note none.
+    await eyes.evaluate((script) => window.companion.life.testOuting(script), {
+        json: [{ profile: "", relationship: "", thoughts: "", hobbies: "", diaries: [], signature: "", avatar_wish: "", mood: "", outing_wish: "" }]
+    });
+    // (twice: the first may only wait for a fold already under way, which had nothing scripted)
+    await history.evaluate(async () => {
+        await window.companion.chat.consolidate();
+        await window.companion.chat.consolidate();
+    });
     await eyes.evaluate((script) => window.companion.life.testOuting(script), { json: [{ note: "CapCut 里在剪一段雨天的转场，两个镜头切得很快。", moment: "转场太急" }] });
     await mainHooks(`h.chat.script(["〔静默〕"])`);
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
@@ -1854,7 +1877,12 @@ try {
         !!watchMsg && !watchMsg.image && watchMsg.content.includes("陪你看") && watchMsg.content.includes("两个镜头切得很快") && watchMsg.content.includes("〔静默〕"),
         `she reads the notes, not the pictures, and may stay quiet (${String(watchMsg?.content ?? "").slice(-160).replace(/\n/g, " / ")})`
     );
-    await eyes.waitForFunction(() => document.getElementById("val-watch")?.textContent?.includes("记了 1 段笔记"), null, { timeout: 5000 });
+    if (!watchMsg) console.log(extraRequests(await mainHooks("return h.chat.requests()"), Math.max(0, reqBefore - 3)));
+    const noted = await eyes
+        .waitForFunction(() => document.getElementById("val-watch")?.textContent?.includes("记了 1 段笔记"), null, { timeout: 5000 })
+        .then(() => true)
+        .catch(() => false);
+    check(noted, `the panel counts the note (${await eyes.locator("#val-watch").innerText().catch(() => "?")})`);
     const videoSpent = await eyes.evaluate(() => window.companion.sense.status().then((s) => s.video));
     check(videoSpent.spentUsd > 0 && (await eyes.locator("#video-spent").innerText()).includes("今天花了"), `the notes count toward the video cap ($${videoSpent.spentUsd.toFixed(4)} of $${videoSpent.capUsd})`);
     await sleep(800);
