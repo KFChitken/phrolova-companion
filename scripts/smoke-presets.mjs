@@ -17,7 +17,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** The written lines (texts only), to tell which kind of line she said */
-const LINES = ["lines-step1.json", "lines-step2.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
+const LINES = ["lines-step1.json", "lines-step2.json", "lines-sunset.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
 
 export async function presetsSmoke({ run, check, sleep, userData, configPath, shots }) {
     console.log("pre-made lines");
@@ -322,7 +322,7 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
         on: document.getElementById("presets-on").checked,
         making: document.getElementById("presets-making").textContent
     }));
-    check(/766 句台词/.test(shown.count) && shown.groups >= 13 && shown.on, `「预设语音」 shows the library, both batches (${shown.count}; ${shown.groups} groups; ${shown.making})`);
+    check(shown.count.includes(`${LINES.length} 句台词`) && shown.groups >= 13 && shown.on, `「预设语音」 shows the library, every batch (${shown.count}; ${shown.groups} groups; ${shown.making})`);
     check(!shown.stage && shown.perDay === "3" && shown.mumble === "some", `…a word of her own at most 3 times a day, she mumbles now and then; how close you are is not shown (${shown.perDay}, ${shown.mumble})`);
     if (shots) {
         // the section with its title and footnote, the window made tall enough to hold it
