@@ -2,7 +2,7 @@
 //   node scripts/approach-video.mjs <her .pmx> <走路 folder> <out .mov> [--seconds 110] [--kinds cute,greet,smile,stare,sulk] [--size S|M|L]
 // The 走路 folder is her idle folder's: 走路.vmd, and 走近.vmd / 快走.vmd / 开心.vmd if there (missing ones fall back to
 // 走路.vmd). She lands at the bottom of the screen, then comes over once for each kind, a few seconds apart.
-// Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched); if her own
+// Builds nothing: run `npm run build` first. Needs Playwright, which the project doesn't install (`npm i --no-save playwright`). Uses a throwaway settings folder (your own is not touched); if her own
 // app is running, both of her are on the screen. Records the main screen with `screencapture -v`, which needs Screen
 // Recording permission for the app the command runs in (System Settings → 隐私与安全性 → 录屏与系统录音).
 import { spawn } from "node:child_process";
@@ -59,7 +59,7 @@ try {
         if (m.text().startsWith("[走近]") || m.text().includes("[待机] 走路")) console.log(m.text());
     });
     await pet.waitForFunction(() => !!window.__phrolova?.stage?.model, null, { timeout: 90_000 });
-    const h = (fn, a) => app.evaluate((_e, [body, arg]) => new Function("h", "a", body)(globalThis.__phrolovaMain, arg), [fn, arg]);
+    const h = (fn, a) => app.evaluate((_e, [body, arg]) => new Function("h", "a", body)(globalThis.__phrolovaMain, arg), [fn, a]);
     const until = async (test, ms) => {
         for (let t = 0; t < ms; t += 100) {
             if (await test()) return true;

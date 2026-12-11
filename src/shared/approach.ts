@@ -404,7 +404,8 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
             { at: 1.07, wink: 1, browDownL: 0.3 },
             { at: 1.27, wink: 0, browDownL: 0 },
             { at: 1.3, tilt: 8, smile: 0.3, eyeSmile: 0 },
-            { at: 1.8, tilt: 4, smile: 0.5, eyeSmile: 0.2, mouthUpL: 0.25 }
+            { at: 1.3, mouthUpR: 0 },
+            { at: 1.8, tilt: 4, smile: 0.5, eyeSmile: 0.2, mouthUpL: 0.4, mouthUpR: 0.3 }
         ],
         leaveAt: 2.7,
         headLag: 0.5,
@@ -413,12 +414,12 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
     },
     greet: {
         kind: "greet",
-        walkFace: { smile: 0.25 },
+        walkFace: { smile: 0.25, mouthUpL: 0.15, mouthUpR: 0.15 },
         keys: [
             { at: 0, browUp: 0, hand: 0, nod: 0 },
-            { at: 0.5, browUp: 0.35, hand: 0, smile: 0.25 },
+            { at: 0.5, browUp: 0.35, hand: 0, smile: 0.25, mouthUpL: 0.15, mouthUpR: 0.15 },
             { at: 0.9, nod: 0, wave: 0 },
-            { at: 1.0, hand: 1, smile: 0.6, eyeSmile: 0.3, wave: 1 },
+            { at: 1.0, hand: 1, smile: 0.6, eyeSmile: 0.3, wave: 1, mouthUpL: 0.45, mouthUpR: 0.45 },
             { at: 1.2, nod: 6 },
             { at: 1.5, nod: 0 },
             { at: 1.8, wave: 1 },
@@ -440,7 +441,7 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
             { at: 0.7, blink: 1 },
             { at: 0.85, blink: 0 },
             { at: 1.0, smile: 0, eyeSmile: 0, blush: 0, mouthUpL: 0, mouthUpR: 0, wide: 0.12 },
-            { at: 1.8, smile: 0.65, eyeSmile: 0.35, mouthUpL: 0.3, mouthUpR: 0.3, blush: 0.25, wide: 0, lean: 8, tilt: 5, nod: 0 },
+            { at: 1.8, smile: 0.65, eyeSmile: 0.35, mouthUpL: 0.55, mouthUpR: 0.55, blush: 0.25, wide: 0, lean: 8, tilt: 5, nod: 0 },
             { at: 2.4, lean: 0, tilt: 0 },
             { at: 2.7, nod: 5 },
             { at: 3.0, nod: 0 }
@@ -455,11 +456,11 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
         walkFace: { halfEyes: 0.35, browFlat: 0.4 },
         keys: [
             { at: 0, nod: 0, halfEyes: 0.35, browAngry: 0, mouthDownL: 0, mouthDownR: 0 },
-            { at: 0.6, nod: 4, halfEyes: 0.55, browAngry: 0.2, browFlat: 0.4, mouthDownL: 0.3, mouthDownR: 0.3, blink: 0 },
+            { at: 0.6, nod: 8, halfEyes: 0.55, browAngry: 0.2, browFlat: 0.4, mouthDownL: 0.3, mouthDownR: 0.3, blink: 0 },
             { at: 3.0, blink: 0 },
             { at: 3.2, blink: 1 },
             { at: 3.4, blink: 0 },
-            { at: 4.5, turn: 0, nod: 4, gaze: 1, halfEyes: 0.55 },
+            { at: 4.5, turn: 0, nod: 8, gaze: 1, halfEyes: 0.55 },
             { at: 5.3, turn: 25, nod: -4, halfEyes: 0.8, gaze: 0 }
         ],
         leaveAt: 5.3,

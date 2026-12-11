@@ -58,7 +58,9 @@ export interface ApproachOptions {
     motion: Motion;
     idle: IdleDirector | null;
     armPose: () => ArmPose;
-    /** Talking with you, or the input bar is open: she stays near while it lasts */
+    /** The input bar is open: you are talking to her */
+    inputOpen: () => boolean;
+    /** She is answering (or saying something of her own) */
     talking: () => boolean;
 }
 
@@ -84,6 +86,8 @@ interface Visit {
     arrived: number;
     /** The way she faced before (degrees) */
     faced: number;
+    /** You opened the input bar during the visit: a chat she stays near for */
+    chatting: boolean;
     /** Last time you were talking with her (performance.now()) */
     talkAt: number;
     /** Her body's turn (radians) when she began turning back: the head lags behind it */
@@ -107,8 +111,13 @@ const BUSY_SPAN_MS = 1400;
 /** How far her eyes turn back toward you when her head turns away (radians) */
 const EYE_TURN_MAX = 0.3;
 const EYE_PITCH_MAX = 0.2;
-/** The greeting hand: palm turned toward you (radians around the forearm; to be checked on her model) */
-const PALM_TWIST = -1.1;
+/** The hello: her right wrist in front of the right of her chest (shares of her arm's length from the shoulder: inward, up, forward) */
+const HELLO_AT = { inward: 0.08, up: -0.22, forward: 0.3 };
+/** …the elbow down and a little out */
+const HELLO_POLE = new Vector3(-0.4, -1, 0.15).normalize();
+/** Her fingers moving: from nearly straight to a little bent (the arm pose's finger amounts) */
+const FINGERS_OPEN = 2;
+const FINGERS_BENT = 14;
 const DEG = Math.PI / 180;
 const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v));
 const smooth = (u: number): number => {
@@ -224,7 +233,9 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             }
             case "there": {
                 const tt = (now - v.arrived) / 1000;
-                if (opts.talking()) v.talkAt = now;
+                // only a chat you start holds her here (not a line of her own she happens to be saying)
+                if (opts.inputOpen()) v.chatting = true;
+                if (v.chatting && (opts.inputOpen() || opts.talking())) v.talkAt = now;
                 const talkHold = v.talkAt > 0 ? (v.talkAt - v.arrived) / 1000 + TALK_STAY_SEC : 0;
                 if (tt < Math.max(v.leaveAt, talkHold)) return;
                 v.backFrom = opts.motion.yaw;
@@ -309,6 +320,7 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             leaveAt: scene.leaveAt,
             arrived: 0,
             faced: degreesNow(),
+            chatting: false,
             talkAt: 0,
             backFrom: 0,
             walkStarted: false
@@ -346,12 +358,44 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
         if (v.phase === "there") v.leaveAt = Math.min(v.leaveAt, (now - v.arrived) / 1000);
         else if (v.phase === "turn" || v.phase === "in") v.leaveAt = 0.3;
         v.talkAt = 0;
+        v.chatting = false;
     }
 
     // ---- the mouse working on her or behind her ----
     let trail: { t: number; x: number; y: number }[] = [];
 
     // ---- the greeting hand ----
+    /** Upper arm, forearm and forearm twist for the hello: worked out once, the palm turned to face you */
+    let hello: { arm: Quaternion; elbow: Quaternion; twist: Quaternion } | null = null;
+    function helloPose(arm: Arm): { arm: Quaternion; elbow: Quaternion; twist: Quaternion } {
+        if (hello) return hello;
+        const L = arm.a + arm.b;
+        // her right arm is on -X: inward is +X; she faces -Z
+        const target = arm.S.add(new Vector3(HELLO_AT.inward * L, HELLO_AT.up * L, -HELLO_AT.forward * L));
+        const solved = reach(arm, target, HELLO_POLE);
+        let twist = Quaternion.Identity();
+        // the palm's side at rest, from where her index and little fingers start (right hand: −(forearm × across))
+        const index = bone("右人指1");
+        const little = bone("右小指1");
+        if (index && little) {
+            const across = restPos(little).subtract(restPos(index));
+            const palm0 = Vector3.Cross(arm.f0, across).scale(-1);
+            if (palm0.lengthSquared() > 1e-10) {
+                palm0.normalize();
+                const fore = solved.arm.multiply(solved.elbow);
+                const f1 = arm.f0.rotateByQuaternionToRef(fore, new Vector3()).normalize();
+                const palm1 = palm0.rotateByQuaternionToRef(fore, new Vector3());
+                // toward you (−Z), as far as turning the forearm can bring it
+                const want = new Vector3(0, 0, -1).subtract(f1.scale(-f1.z)).normalize();
+                const angle = Math.acos(clamp(Vector3.Dot(palm1, want), -1, 1));
+                const tryTurn = (a: number): number => Vector3.Dot(palm1.rotateByQuaternionToRef(Quaternion.RotationAxis(f1, a), new Vector3()), want);
+                const best = tryTurn(angle) >= tryTurn(-angle) ? angle : -angle;
+                twist = Quaternion.RotationAxis(arm.f0, best);
+            }
+        }
+        hello = { arm: solved.arm, elbow: solved.elbow, twist };
+        return hello;
+    }
     let fingersOpen: Map<string, Quaternion> | null = null;
     let fingersCurled: Map<string, Quaternion> | null = null;
     let fingersFor = "";
@@ -361,8 +405,8 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
         if (!fingersOpen || !fingersCurled || fingersFor !== key) {
             const pick = (fingersAmount: number): Map<string, Quaternion> =>
                 new Map(armRotations(stage, { ...pose, fingers: fingersAmount }).filter((r) => /^右(人指|中指|薬指|小指)/.test(r.name)).map((r) => [r.name, r.rotation]));
-            fingersOpen = pick(3);
-            fingersCurled = pick(22);
+            fingersOpen = pick(FINGERS_OPEN);
+            fingersCurled = pick(FINGERS_BENT);
             fingersFor = key;
         }
         return { open: fingersOpen, curled: fingersCurled };
@@ -416,15 +460,15 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             }
             // hello: the right hand up at her chest, palm to you, the fingers moving
             if (f.hand > 0.001 && rightArm) {
-                const L = rightArm.a + rightArm.b;
-                const target = rightArm.S.add(new Vector3(0.2 * L, -0.26 * L, -0.34 * L));
-                const solved = reach(rightArm, target, new Vector3(-0.7, -1, 0.3).normalize());
+                const pose = helloPose(rightArm);
                 const w = smooth(f.hand);
-                ctx.set(rightArm.arm, solved.arm, w);
-                ctx.set(rightArm.elbow, solved.elbow, w);
-                const turnPalm = Quaternion.RotationAxis(rightArm.f0, PALM_TWIST);
-                if (rightArm.twist) ctx.rotate(rightArm.twist, Quaternion.Slerp(Quaternion.Identity(), turnPalm, w));
-                else ctx.rotate(rightArm.wrist, Quaternion.Slerp(Quaternion.Identity(), turnPalm, w));
+                ctx.set(rightArm.arm, pose.arm, w);
+                ctx.set(rightArm.elbow, pose.elbow, w);
+                // the palm to you: the forearm turns (its twist bone, else the wrist); the wrist straight
+                if (rightArm.twist) {
+                    ctx.set(rightArm.twist, pose.twist, w);
+                    ctx.set(rightArm.wrist, Quaternion.Identity(), w);
+                } else ctx.set(rightArm.wrist, pose.twist, w);
                 const { open, curled } = fingers();
                 const t = (now - v.arrived) / 1000;
                 const curl = f.wave * (0.5 - 0.5 * Math.cos(t * Math.PI * 2 * 2));

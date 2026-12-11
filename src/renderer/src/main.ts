@@ -574,7 +574,8 @@ async function boot(): Promise<void> {
         motion,
         idle,
         armPose: () => armNow,
-        talking: () => chatUi.talking() || chatUi.input.isOpen()
+        inputOpen: () => chatUi.input.isOpen(),
+        talking: () => chatUi.talking()
     });
     if (restingFace() !== "平静") behavior.setEmotion(restingFace());
     const mouth = attachMouth(stage, behavior, voice);
