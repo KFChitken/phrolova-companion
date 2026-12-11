@@ -59,6 +59,11 @@ export interface LifeSettings {
     actions: ActionSettings;
     /** Walking about on the desktop by herself (「她会走动」) */
     walk: WalkSettings;
+    /**
+     * She may sing in the chat (〔唱歌〕): one of the songs in her songbook (home settings), in her own voice. Off by
+     * default while singing is still being worked out
+     */
+    sing: boolean;
 }
 
 /** Models she can browse with on Claude (her thoughts on what she read always use the chat model) */
@@ -111,7 +116,8 @@ export const DEFAULT_LIFE: LifeSettings = {
     avatarLocked: false,
     sense: DEFAULT_SENSE,
     actions: DEFAULT_ACTIONS,
-    walk: DEFAULT_WALK
+    walk: DEFAULT_WALK,
+    sing: false
 };
 
 export const SIT_CHOICES = [0, 60, 90, 120];
@@ -166,7 +172,8 @@ export function normalizeLife(raw: unknown): LifeSettings {
         avatarLocked: r["avatarLocked"] === true,
         sense: normalizeSense(r["sense"]),
         actions: normalizeActions(r["actions"]),
-        walk: normalizeWalk(r["walk"])
+        walk: normalizeWalk(r["walk"]),
+        sing: r["sing"] === true
     };
 }
 
@@ -332,6 +339,8 @@ export type LifeCommand =
     | { kind: "web_media"; op: "pause" | "resume" }
     /** Close the tab in front (「关标签」) or the tabs whose title or address has these words (「关标签=B站」) */
     | { kind: "close_tab"; match: string | null }
+    /** She sings one of the songs in her songbook (〔唱歌〕), when 「她会唱歌」 is on */
+    | { kind: "sing" }
     /** Level 3: one task with the mouse and keyboard. 「动手=…」 when you asked for it; 「想动手=…」 (`ask`) when it
      *  is her idea, so you are asked first; 「借电脑=…」 (`own`, also `ask`) when it is something she wants for herself */
     | { kind: "computer"; task: string; ask: boolean; own?: boolean };

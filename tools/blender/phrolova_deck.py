@@ -177,6 +177,15 @@ if things.get("pen"):
 # the teapot and the sugar bowl at the far end of the table
 tea = model("tea_set_01", "茶具", (TABLE.x + 0.08, TABLE.y - 0.34, DESK_Z), 200, coll_=furn, only=["teapot", "sugar"])
 lantern = model("Lantern_01", "灯笼", (TABLE.x + 0.18, TABLE.y + 0.36, DESK_Z), 15, coll_=furn)
+# Her cup and her book stand where the table is free, in front of her between the tea things and the lantern: the
+# study's places for them are behind the teapot and behind the lantern as the bench's camera sees them (drawn live
+# over the picture, her cup sat on the teapot and her book hung in front of the lantern), and the book's end was
+# off the table.
+def slide(o, at, to, turn=0.0):
+    """What stands at `at` on the table goes to `to` (x, y), turned by `turn` degrees about its middle"""
+    o.matrix_world = Matrix.Translation((to[0], to[1], 0)) @ Matrix.Rotation(math.radians(turn), 4, "Z") @ Matrix.Translation((-at.x, -at.y, 0)) @ o.matrix_world
+slide(things["cup"], things["cup_at"], (TABLE.x - 0.08, TABLE.y - 0.05))
+slide(things["book"], things["book_at"], (TABLE.x - 0.05, TABLE.y + 0.17), turn=7)
 lantern2 = model("Lantern_01", "灯笼_墩", (RAIL_X, PIERS_N[2], CAP + 0.11), -20, coll_=furn)
 
 # the lemon tree in a big pot at the corner, pots of green along the north balustrade
@@ -246,6 +255,12 @@ P("bench_seat", (bhi.x - blo.x, bhi.y - blo.y, SEAT_Z), ((blo.x + bhi.x) / 2, (b
 P("bench_back", (0.06, bhi.y - blo.y, bhi.z - SEAT_Z), (blo.x + 0.05, (blo.y + bhi.y) / 2, (bhi.z + SEAT_Z) / 2))
 P("desk_top", (TW, TD, 0.05), (TABLE.x, TABLE.y, DESK_Z - 0.025))
 P("desk_apron", (TW - 0.08, TD - 0.08, 0.07), (TABLE.x, TABLE.y, DESK_Z - 0.08))
+# What stands on the table in the pictures hides her too (her hand behind the teapot, her sleeve and her book behind
+# the lantern; from the far camera the lantern is in front of her) and takes her shadow: light copies of them, and
+# the table's thin legs as they are. Without these she and her things were drawn over them.
+K.stand_in("dress_tea", meshes_of(tea), proxy, ratio=0.35)
+K.stand_in("dress_lantern", meshes_of(lantern), proxy, ratio=0.35)
+K.stand_in("desk_legs", [o for o in furn.objects if o.name.startswith("小桌_腿")], proxy)
 if pot:
     plo, phi = world_bounds(meshes_of(pot))
     P("pot", (phi.x - plo.x, phi.y - plo.y, phi.z), ((plo.x + phi.x) / 2, (plo.y + phi.y) / 2, phi.z / 2))
@@ -415,6 +430,12 @@ scene.camera = cam1
 
 K.render_settings(QUICK, name="弗洛洛的观景台")
 scene["kind"] = "deck"
+# the table's top lies on its frame and the tea things' stand-ins are their own shapes: her shadow on the face the
+# camera sees only (see study_export.py)
+scene["proxy_shadow"] = "nearest"
+# her cup and her notebook lie beside a rendered tea set under a lantern: lit as the table is where they lie, not as
+# she is (the light there is measured at export: study_export.py)
+scene["prop_light"] = 1
 scene["probe"] = "栏杆"
 scene["probe_up"] = 1.25
 scene["lights"] = 0

@@ -155,7 +155,8 @@ const WHAT_TEXT: Record<ProjectFile["what"], string> = {
     adjust: "只动调整骨（要模型带这种骨头才有用）",
     stage: "不是人的动作（舞台或道具）",
     audio: "声音",
-    note: "文字说明"
+    note: "文字说明",
+    model: "舞台或道具的模型（复制进「场景道具」）"
 };
 
 /** The roles a file can be given, by what it seems to be */
@@ -180,6 +181,8 @@ function choices(f: ProjectFile): BundleRole[] {
             return [{ kind: "note" }, skip];
         case "adjust":
             return [skip];
+        case "model":
+            return [{ kind: "scene" }, { kind: "prop" }, skip];
     }
 }
 
@@ -248,8 +251,8 @@ export function importSheet(scan: ProjectScan, into: string): Promise<ProjectImp
         const left = Object.entries(scan.left);
         const notes = [
             "选好的文件会复制进「动作」，成为一个文件夹（点它就能打开），原来的文件不动。",
-            "场景和道具这次先存着，台上显示下一步做。",
-            left.length ? `还有 ${left.map(([ext, n]) => `${n} 个 ${ext}`).join("、")} 没列出（模型、图片、MMD 自己的项目文件），这次不导入。` : ""
+            scan.files.some((f) => f.what === "model") ? "舞台和道具的模型连贴图复制进「场景道具」，打开这支舞时会一起摆上台、跟着它们的动作动。" : "",
+            left.length ? `还有 ${left.map(([ext, n]) => `${n} 个 ${ext}`).join("、")} 没列出（人物模型、图片、MMD 自己的项目文件），这次不导入。` : ""
         ].filter((x) => x);
         return el(
             "div",

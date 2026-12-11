@@ -546,3 +546,50 @@ test("touch zones on a standing figure, from the front", () => {
     assert.equal(touchZone(figure(), [0, 0.86, 5], [0, 0, -1]), "sensitive");
     assert.equal(touchZone({ shells: [], limbs: [], pelvis: [0, 0, 0], right: [1, 0, 0] }, [0, 0, -5], [0, 0, 1]), "any");
 });
+
+test("her terrace at sunset: its own lines when the sun goes down with you there, at golden hour, after it set", () => {
+    const SUNSET = readBatch("lines-sunset.json");
+    const all = shippedLines([STEP1, STEP2, SUNSET]);
+    const ids = new Set(all.map((l) => l.id));
+    assert.equal(ids.size, all.length, "no id shared with the earlier batches");
+    const grouped = new Set(PRESET_GROUPS.flatMap((g) => g.cats));
+    for (const l of SUNSET) {
+        assert.match(l.audio, /^[0-9a-f]{12}$/);
+        assert.equal(Array.from(l.mouth).length, Array.from(l.text).length, l.id);
+        assert.ok(grouped.has(l.cat), l.cat);
+        assert.equal(l.place, "study");
+        // the lesson of the earlier batches: no very short lines, none that start with 「……」
+        assert.ok(Array.from(l.text).length > 4 && !l.text.startsWith("……"), l.id);
+    }
+    assert.ok(FEEL_TABLE["sunset"]);
+    const study = ctx({ place: "study" });
+    const rand = seeded(5);
+    for (const zone of ["first", "again", "plain"] as const) {
+        for (let i = 0; i < 20; i++) {
+            const r = pick(all, needFor({ kind: "sunset", zone }), study, fresh(), rand);
+            assert.ok(r && "line" in r && r.line.cat === "sunset" && r.line.zone === zone, `${zone}: ${JSON.stringify(r)}`);
+        }
+    }
+    for (const [kind, zone] of [
+        ["arrive", "deck_golden"],
+        ["arrive", "deck_late"],
+        ["leave", "deck_golden"]
+    ] as const) {
+        const r = pick(all, needFor({ kind, zone } as Parameters<typeof needFor>[0]), study, fresh(), rand);
+        assert.ok(r && "line" in r && r.line.cat === kind && r.line.zone === zone, `${kind} ${zone}: ${JSON.stringify(r)}`);
+    }
+});
+
+test("a zone with no lines of its own falls back: the terrace at sunset to the terrace, a sunset to a plain word", () => {
+    // as without the sunset batch (or in a language it was not written in)
+    const study = ctx({ place: "study" });
+    const r = pick(LINES, needFor({ kind: "arrive", zone: "deck_golden" }), study, fresh(), seeded(3));
+    assert.ok(r && "line" in r && r.line.cat === "arrive" && r.line.zone === "deck", JSON.stringify(r));
+    const l = pick(LINES, needFor({ kind: "leave", zone: "deck_golden" }), study, fresh(), seeded(3));
+    assert.ok(l && "line" in l && l.line.cat === "leave" && l.line.zone === "deck", JSON.stringify(l));
+    const plainOnly = readBatch("lines-sunset.json").filter((x) => x.zone === "plain");
+    const s = pick(plainOnly, needFor({ kind: "sunset", zone: "first" }), study, fresh(), seeded(3));
+    assert.ok(s && "line" in s && s.line.zone === "plain", JSON.stringify(s));
+    // nothing written for it at all: nothing to say
+    assert.equal(pick(LINES, needFor({ kind: "sunset", zone: "first" }), study, fresh(), seeded(3)), null);
+});

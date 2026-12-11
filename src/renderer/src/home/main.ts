@@ -28,6 +28,7 @@ import {
 import type { Goal } from "../../../shared/homeActivity";
 import type { VoiceStatus } from "../../../shared/voice";
 import { setupChatUi } from "../chatUi";
+import { followMood } from "../moodFace";
 import { attachParts } from "../modelParts";
 import { markChanging, setupWearBox, wasChanging } from "../roomWear";
 import { applySnowbreakStyle } from "../renderStyle";
@@ -397,8 +398,11 @@ async function boot(): Promise<void> {
         accessories: $("chat-accessories"),
         hint: $("chat-hint"),
         actor: () => actor,
+        restingFace: () => moodFace.resting(),
         source: "home"
     });
+    // between sentences her face follows the mood she is in
+    const moodFace = followMood(api, (e) => her.behavior.setEmotion(e), () => chatUi.talking());
     $<HTMLInputElement>("chat-text").addEventListener("focus", noteInput);
     $<HTMLInputElement>("chat-text").addEventListener("keydown", noteInput);
 
@@ -412,7 +416,7 @@ async function boot(): Promise<void> {
         sayPart: (text, hold) => chatUi.sayPart(text, hold),
         talking: () => chatUi.talking(),
         face: (e) => her.behavior.setEmotion(e),
-        rest: () => her.behavior.setEmotion("平静"),
+        rest: () => her.behavior.setEmotion(moodFace.resting()),
         action: (a) => actor.doAction(a),
         tilt: () => her.behavior.poke(),
         // she turns her face away (she stays where she is in her home)
@@ -541,12 +545,13 @@ async function boot(): Promise<void> {
         playMusic(false);
         api.chat.setContext(null);
     });
-    api.home.onResume(() => {
+    api.home.onResume(({ carried }) => {
         present = true;
         fade.classList.remove("on");
         walkIn();
         updateContext(true);
-        window.setTimeout(() => void presets.react({ kind: "arrive" }), 900);
+        // carried in through her door from the desktop: she says so, instead of welcoming you
+        window.setTimeout(() => void presets.react({ kind: carried ? "carried" : "arrive" }), 900);
     });
     // the pet changed clothes (or her render style or physics): the room has her change too, when it follows the pet
     api.home.onReloadModel(() => changeClothes());
@@ -659,7 +664,7 @@ async function boot(): Promise<void> {
     window.setTimeout(() => loading.classList.add("done"), 250);
     const greeted = layout.points.length === 0;
     window.setTimeout(() => {
-        void presets.react({ kind: "arrive" });
+        void presets.react({ kind: state.carried ? "carried" : "arrive" });
         if (greeted) toast("点右上角「布置」告诉她哪里是沙发、钢琴和床。", 5000);
     }, 1100);
     if (stage.model && !stage.hasIdleMotion) stage.model.initializePhysics();

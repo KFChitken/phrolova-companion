@@ -30,7 +30,7 @@ const smooth = (t: number): number => {
 /** 0 before `a`, rising to 1 at `b`, staying 1 until `c`, falling to 0 at `d` */
 const window4 = (t: number, a: number, b: number, c: number, d: number): number => (t < b ? smooth((t - a) / (b - a)) : t < c ? 1 : 1 - smooth((t - c) / (d - c)));
 
-function restPos(bone: IMmdRuntimeBone): Vector3 {
+export function restPos(bone: IMmdRuntimeBone): Vector3 {
     return bone.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation();
 }
 
@@ -43,7 +43,7 @@ function frameRotation(from: Vector3, to: Vector3, n0: Vector3, n1: Vector3): Qu
     return Quaternion.RotationAxis(to, angle).multiply(q1);
 }
 
-interface Arm {
+export interface Arm {
     side: 1 | -1;
     arm: IMmdRuntimeBone;
     elbow: IMmdRuntimeBone;
@@ -58,7 +58,7 @@ interface Arm {
     n0: Vector3;
 }
 
-function findArm(bones: readonly IMmdRuntimeBone[], side: "左" | "右"): Arm | null {
+export function findArm(bones: readonly IMmdRuntimeBone[], side: "左" | "右"): Arm | null {
     const get = (...names: string[]): IMmdRuntimeBone | null => {
         for (const n of names) {
             const b = bones.find((x) => x.name === side + n);
@@ -91,7 +91,7 @@ function findArm(bones: readonly IMmdRuntimeBone[], side: "左" | "右"): Arm | 
 }
 
 /** Upper arm and elbow rotations that put the wrist at `target` (her own space), the elbow out toward `pole` */
-function reach(arm: Arm, target: Vector3, pole: Vector3): { arm: Quaternion; elbow: Quaternion } {
+export function reach(arm: Arm, target: Vector3, pole: Vector3): { arm: Quaternion; elbow: Quaternion } {
     const d = target.subtract(arm.S);
     const len = d.length() || 1e-6;
     const dist = clamp(len, Math.abs(arm.a - arm.b) * 1.05 + 1e-4, (arm.a + arm.b) * 0.985);

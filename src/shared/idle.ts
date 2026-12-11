@@ -167,11 +167,27 @@ export function idleClipsFrom(files: string[], join: (rel: string) => string = (
 const ACTION_WORDS: Partial<Record<Action, string[]>> = {
     抬手指挥: ["抬手指挥", "指挥", "指令", "conduct"],
     抱臂: ["抱臂", "抱手", "腕組", "arms crossed", "crossed arms"],
+    托腮: ["托腮", "思考", "考え", "thinking", "pensive"],
     行礼: ["行礼", "鞠躬", "お辞儀", "bow", "curtsy"]
 };
 
-/** The motion for an action in her replies (抬手指挥 / 抱臂 / 行礼), or null when she has none for it */
-export function clipForAction(action: Action, clips: IdleClip[]): IdleClip | null {
+/**
+ * Gestures that say something (arms crossed looks put out, a hand at her chin looks puzzled): she does them only
+ * when she means it, in a reply or a line of hers, never as a random gesture while idle
+ */
+const ON_CUE: Action[] = ["抱臂", "托腮"];
+export const onCue = (clip: IdleClip): boolean => clip.kind === "gesture" && ON_CUE.some((a) => has(clip.name, ACTION_WORDS[a]!));
+
+/**
+ * The motion for an action in her replies (抬手指挥 / 抱臂 / 托腮 / 行礼, or 跳舞: one of her dances at random), or
+ * null when she has none for it
+ */
+export function clipForAction(action: Action, clips: IdleClip[], random: () => number = Math.random): IdleClip | null {
+    if (action === "跳舞") {
+        // a dance from her 跳舞 folder; conducting (built in, or a file of it) is not dancing
+        const dances = clips.filter((c) => c.kind === "big" && c.path !== null && !has(c.name, ACTION_WORDS.抬手指挥!));
+        return dances.length ? dances[Math.min(dances.length - 1, Math.floor(random() * dances.length))]! : null;
+    }
     const words = ACTION_WORDS[action];
     if (!words) return null;
     // a gesture first (short), then a big piece; the first word is the most exact
@@ -390,7 +406,7 @@ export class IdlePlanner {
             }
         }
         if (now >= this.nextGesture) {
-            const gestures = this.of("gesture").filter((c) => !c.night || night);
+            const gestures = this.of("gesture").filter((c) => (!c.night || night) && !onCue(c));
             const clip = this.pick(gestures, this.lastGesture);
             if (clip) out.push(this.start(clip, now, false));
             else this.nextGesture = now + between(this.random, pace.gesture) * 1000;
@@ -404,7 +420,7 @@ export class IdlePlanner {
      */
     request(what: "gesture" | "big" | IdleClip, now: number, opts: { asked?: boolean } = {}): IdleCommand | null {
         let clip: IdleClip | null;
-        if (what === "gesture") clip = this.pick(this.of("gesture").filter((c) => !c.night), this.lastGesture) ?? this.pick(this.of("gesture"), null);
+        if (what === "gesture") clip = this.pick(this.of("gesture").filter((c) => !c.night && !onCue(c)), this.lastGesture) ?? this.pick(this.of("gesture"), null);
         else if (what === "big") clip = this.pick([...this.of("big"), CONDUCT], this.lastBig);
         else clip = what;
         if (!clip) return null;

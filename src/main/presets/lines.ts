@@ -7,5 +7,19 @@ import step1 from "./lines-step1.json";
 import step1en from "./lines-step1-en.json";
 import step2 from "./lines-step2.json";
 import step2en from "./lines-step2-en.json";
+import sunset from "./lines-sunset.json";
+import sunsetEn from "./lines-sunset-en.json";
+// carried in through one of her doors from the desktop, one set per kind of room
+import carried from "./lines-carried.json";
+import carriedEn from "./lines-carried-en.json";
 
-export const PRESET_LINES: PresetLine[] = shippedLines([catalog(step1), catalog(step2), catalog(step1en), catalog(step2en)]);
+export const PRESET_LINES: PresetLine[] = shippedLines([
+    catalog(step1),
+    catalog(step2),
+    catalog(sunset),
+    catalog(carried),
+    catalog(step1en),
+    catalog(step2en),
+    catalog(sunsetEn),
+    catalog(carriedEn)
+]);

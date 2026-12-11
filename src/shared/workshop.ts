@@ -8,6 +8,7 @@ import { HOME_PLACE, MAX_CAST, normalizePlacement, type Placement } from "./cast
 import type { ChestMode, ChestStrength } from "./chest.ts";
 import type { ArmPose } from "./config.ts";
 import { cleanPose, type PoseData } from "./pose.ts";
+import { normalizeSets, SET_EXTS, type SetMember } from "./sets.ts";
 import { emptyTimeline, normalizeTimeline, type TimelineData } from "./timeline.ts";
 import type { ModelPlace } from "./wardrobe.ts";
 
@@ -154,6 +155,8 @@ export interface WorkshopSettings {
     /** The model's own hide / show switches turned on in the workshop, per model path */
     switchesOn: Record<string, string[]>;
     outfits?: Record<string, OutfitChoice>;
+    /** Stages and props on the stage (场景道具), in the order they were put there */
+    sets: SetMember[];
 }
 
 export const LIGHT_PRESETS: { id: string; label: string; light: Omit<LightSettings, "background" | "backgroundColor" | "floor"> }[] = [
@@ -461,7 +464,8 @@ export const DEFAULT_WORKSHOP: WorkshopSettings = {
     localAxes: true,
     screenshotScale: 2,
     hiddenParts: {},
-    switchesOn: {}
+    switchesOn: {},
+    sets: []
 };
 
 export function newCastMember(path: string, place: Placement = HOME_PLACE): CastMember {
@@ -601,16 +605,18 @@ export function normalizeWorkshop(raw: unknown): WorkshopSettings {
         screenshotScale: oneOf(r.screenshotScale, [1, 2, 4] as const, d.screenshotScale),
         hiddenParts: perModel(r.hiddenParts),
         switchesOn: perModel(r.switchesOn),
-        ...(Object.keys(outfits).length ? { outfits } : {})
+        ...(Object.keys(outfits).length ? { outfits } : {}),
+        sets: normalizeSets(r.sets)
     };
 }
 
 // ---------- the library folder (~/Documents/弗洛洛工坊/) ----------
 
-export type LibraryKind = "pose" | "motion" | "combo" | "preset" | "shot";
+export type LibraryKind = "pose" | "motion" | "combo" | "preset" | "shot" | "set";
 
-export const LIBRARY_FOLDERS: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", combo: "组合", preset: "预设", shot: "截图" };
-export const LIBRARY_EXT: Record<LibraryKind, string> = { pose: ".vpd", motion: ".vmd", combo: ".json", preset: ".json", shot: ".png" };
+export const LIBRARY_FOLDERS: Record<LibraryKind, string> = { pose: "姿势", motion: "动作", combo: "组合", preset: "预设", shot: "截图", set: "场景道具" };
+/** What the workshop itself writes in each folder (场景道具 holds only what was copied in) */
+export const LIBRARY_EXT: Record<LibraryKind, string> = { pose: ".vpd", motion: ".vmd", combo: ".json", preset: ".json", shot: ".png", set: ".pmx" };
 export const LIBRARY_KINDS = Object.keys(LIBRARY_FOLDERS) as LibraryKind[];
 export const isLibraryKind = (v: unknown): v is LibraryKind => typeof v === "string" && v in LIBRARY_FOLDERS;
 
@@ -619,12 +625,19 @@ export const isLibraryKind = (v: unknown): v is LibraryKind => typeof v === "str
  * out to be a whole motion just plays). A combo is a .json right in 组合 (the folder of the same name beside it holds
  * its people's own files, and is not listed).
  */
-export const LIBRARY_LIST_EXT: Record<LibraryKind, readonly string[]> = { pose: [".vpd", ".vmd"], motion: [".vmd"], combo: [".json"], preset: [".json"], shot: [".png"] };
+export const LIBRARY_LIST_EXT: Record<LibraryKind, readonly string[]> = {
+    pose: [".vpd", ".vmd"],
+    motion: [".vmd"],
+    combo: [".json"],
+    preset: [".json"],
+    shot: [".png"],
+    set: SET_EXTS
+};
 /**
  * How many folders deep poses and motions are looked for: a download unzips into a folder (often with folders
  * inside: a big pack sorts its poses by kind), and it should show up as it is, dropped into 姿势 / 动作.
  */
-export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 8, motion: 8, combo: 0, preset: 0, shot: 0 };
+export const LIBRARY_DEPTH: Record<LibraryKind, number> = { pose: 8, motion: 8, combo: 0, preset: 0, shot: 0, set: 6 };
 /** Pictures a pack may ship beside a pose (same name): the workshop's own .png first, then a pack's .jpg */
 export const THUMB_EXT = [".png", ".jpg", ".jpeg"] as const;
 
@@ -809,6 +822,18 @@ export interface PresetFile {
 }
 
 /** What the window gets when it opens */
+/** One wardrobe model in the workshop's 「刷新脸红」 list (see shared/blushAdapt.ts) */
+export interface BlushModelReport {
+    path: string;
+    name: string;
+    /** own = its own blush now fades in; added = a painted one was added; ready = it already faded; skipped = not changed */
+    outcome: "own" | "added" | "ready" | "skipped";
+    detail: string;
+    tears: boolean;
+    /** Turned off for this model: it loads as it is */
+    off: boolean;
+}
+
 export interface WorkshopState {
     settings: WorkshopSettings;
     /** The wardrobe (the pet's models are the workshop's too), each with the game and character it goes under */

@@ -9,9 +9,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 import { broadcast } from "./broadcast";
 import { type ChatFeature, setupChat } from "./chat";
 import { callHomeFor, callRoomOptions, type HomeFeature, setupHome, wearIn } from "./home";
+import { type DoorsFeature, setupDoors } from "./doors";
 import { mediaType, parseRange } from "./range";
 import { type IdleFeature, setupIdle } from "./idle";
+import { setupApproach, type ApproachFeature } from "./approach";
 import { setupWalk, type WalkFeature } from "./walk";
+import type { ApproachKind } from "../shared/approach";
 import type { WalkStyle } from "../shared/walk";
 import { type PhoneFeature, setupPhone } from "./phone";
 import { type PresetsFeature, setupPresets } from "./presets";
@@ -42,6 +45,7 @@ import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, planTrash, type TrashPlan } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
+import { DOOR_CLOSE_MS, DOOR_ENTER_MS, type Point } from "../shared/doors";
 import { normalizeIdle } from "../shared/idle";
 import { type LifeNotice, normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
@@ -57,6 +61,8 @@ import { type RunLog, startRunLog } from "./runLog";
 import { QuitGuard } from "./quitting";
 import { WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
+import { type BlushService, createBlushService } from "./blush";
+import type { BlushModelReport } from "../shared/workshop";
 import { readModelInfo, scanModels } from "./modelScan";
 import { setupModelsWindow, type ModelsWindow } from "./modelsWindow";
 import { displayName, gameChoices, groupByGame, isPhrolovaPlace, type ModelPlace, type ModelsWindowState, placeOf } from "../shared/wardrobe";
@@ -102,6 +108,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
         // the defaults (auto, mid) are not stored
         if (!isChestMode(clean.chest) || clean.chest === "auto") delete clean.chest;
         if (!isChestStrength(clean.chestStrength) || clean.chestStrength === "mid") delete clean.chestStrength;
+        if (clean.blush !== false) delete clean.blush;
         modelSettings[path] = clean;
     }
     const modelExtents: Record<string, ModelExtent> = {};
@@ -425,8 +432,52 @@ function allowedRoots(): string[] {
         ...paths.map((p) => resolve(dirname(p))),
         ...(home?.roots() ?? []),
         ...(idle?.roots() ?? []),
+        // the workshop's stages and props (场景道具), copied in with their textures
+        ...(workshop ? [workshop.setRoot()] : []),
         ...(watching ? [resolve(watching)] : [])
     ];
+}
+
+// ---------- natural blushing (see main/blush.ts) ----------
+
+let blushService: BlushService | null = null;
+/** Every wardrobe model gets a blush that fades in (her own made to fade, or a painted one), unless turned off for it */
+function blush(): BlushService {
+    blushService ??= createBlushService({
+        reportFile: join(app.getPath("userData"), "blush.json"),
+        isOff: (path) => Object.entries(config.modelSettings).some(([p, s]) => s.blush === false && resolve(p) === path),
+        log: (line) => runLog?.write(line)
+    });
+    return blushService;
+}
+
+/** 「刷新脸红」 in the workshop: every wardrobe model again; the pet (and her home) put hers on again */
+async function refreshBlush(progress: (done: number, total: number) => void): Promise<BlushModelReport[]> {
+    const list = await blush().refresh(config.models.map((m) => ({ path: m.path, name: m.name })), progress);
+    reloadPet();
+    return list;
+}
+
+/** What each wardrobe model got, as last worked out (models never loaded since have no line yet) */
+function blushList(): BlushModelReport[] {
+    const reports = blush().reports();
+    return config.models.flatMap((m) => {
+        const r = reports[resolve(m.path)];
+        const off = config.modelSettings[m.path]?.blush === false;
+        return r ? [{ path: m.path, name: m.name, ...r, off }] : [];
+    });
+}
+
+/** Turns natural blushing on or off for one model; the pet puts the model on again if she wears it */
+function setBlush(path: string, on: boolean): void {
+    if (!config.models.some((m) => m.path === path)) return;
+    const own: ModelSettings = { ...(config.modelSettings[path] ?? {}) };
+    if (on) delete own.blush;
+    else own.blush = false;
+    config.modelSettings[path] = own;
+    pruneModelSettings();
+    saveConfig();
+    if (path === config.currentModel) reloadPet();
 }
 
 function registerLocalProtocol(): void {
@@ -436,8 +487,17 @@ function registerLocalProtocol(): void {
         if (process.platform === "win32") filePath = filePath.replace(/^\//, "");
         filePath = resolve(filePath);
         const ok = allowedRoots().some((root) => filePath === root || filePath.startsWith(root + sep));
-        if (!ok || !existsSync(filePath)) {
+        if (!ok) return new Response("not found", { status: 404 });
+        // the textures of the blush painted on a model: made here, not in the model's folder
+        const blushPng = blush().texture(filePath);
+        if (blushPng) return new Response(new Uint8Array(blushPng), { headers: { "Content-Type": "image/png" } });
+        if (!existsSync(filePath)) {
             return new Response("not found", { status: 404 });
+        }
+        // a wardrobe model: the copy with natural blushing (her file stays as it is)
+        if (config.models.some((m) => resolve(m.path) === filePath)) {
+            const adapted = blush().modelBytes(filePath);
+            if (adapted) return new Response(new Uint8Array(adapted), { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
         }
         // videos (the study's moving backgrounds, a video she watches) are read in parts, so they can loop and seek;
         // the page that watches a video reads its pictures and sound, which a browser allows only with this header
@@ -479,7 +539,11 @@ let forcedClickThrough = false;
 /** Tests: a screen point used instead of the real cursor position */
 let fakeCursor: { x: number; y: number } | null = null;
 const cursorPoint = (): Electron.Point => fakeCursor ?? screen.getCursorScreenPoint();
-let dragOrigin: { cursor: Electron.Point; win: number[] } | null = null;
+let dragOrigin: { cursor: Electron.Point; win: number[]; size: number[] } | null = null;
+/** Where her feet were before you carried her to one of her doors: her window goes back there once she is out of sight */
+let returnSpot: Point | null = null;
+/** When checkStuckDrag last looked (it runs every 33 ms while the main process keeps up) */
+let lastStuckCheck = 0;
 
 function createPetWindow(): void {
     // quitting: a new window now would keep the app from ever quitting (see quitting.ts)
@@ -667,6 +731,8 @@ function applyFit(): void {
     if (!pet) return;
     if (fitRetry) clearTimeout(fitRetry);
     fitRetry = null;
+    // walked up to you: her window holds the whole walk; it takes its own size again when she is back
+    if (approach?.active) return;
     if (dragging || fall || glide) {
         fitRetry = setTimeout(applyFit, 400);
         return;
@@ -807,6 +873,7 @@ function updateWatcher(): void {
 function stopFall(): void {
     // carried, falling, hidden, put back in the corner: a walk on the desktop stops too
     if (walker?.walking) walker.stop("被拎起来、掉下去、藏起来或回到角落");
+    approach?.abort("被拎起来、掉下去、藏起来或回到角落");
     if (fall) clearInterval(fall.timer);
     fall = null;
     if (glide) clearInterval(glide.timer);
@@ -1005,8 +1072,14 @@ async function settle(): Promise<void> {
 /** Let go of her: carried somewhere (or caught mid-air), she falls from there, keeping the speed of the throw */
 function finishDrag(moved: boolean, how: string): void {
     if (!dragging) return;
+    const origin = dragOrigin;
     dragOrigin = null;
     dragging = false;
+    // let go over one of the doors to her rooms: she goes in there instead of dropping
+    const went = doors?.letGo(moved ? cursorPoint() : null) ?? null;
+    // where her feet were: picked up in mid-step her window was wider than it will be when she comes out
+    const feet = origin ? { x: origin.win[0]! + origin.size[0]! / 2, y: origin.win[1]! + origin.size[1]! * metrics.footRatio } : null;
+    if (went) return goInThroughDoor(went.room.path, went.room.name, went.inside, feet, how);
     logDrop(`let go (${how}), ${moved ? "carried" : "only clicked"}${config.dropToSurface ? "" : "; 松手后落下 is off, so she stays there"}`);
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
@@ -1018,12 +1091,37 @@ function finishDrag(moved: boolean, how: string): void {
 }
 
 /**
+ * Carried to the door of one of her rooms and let go: she gets smaller as she goes in through it, the door closes
+ * behind her, and the home opens in that room. Her window goes back to where you picked her up, so she comes out of
+ * her home there. If the room can't be opened after all, she is back on the desktop at once.
+ */
+function goInThroughDoor(room: string, name: string, inside: Point, from: Point | null, how: string): void {
+    if (!pet || !home) return;
+    logDrop(`let go (${how}) over the door to ${name}: she goes home`);
+    const b = pet.getBounds();
+    returnSpot = from;
+    hidePet(true, { door: { x: inside.x - b.x, y: inside.y - b.y } });
+    setTimeout(() => {
+        void home?.enterByDoor(room).then((ok) => {
+            if (ok) return;
+            logDrop(`the room ${name} could not be opened: she stays on the desktop`);
+            showPet();
+        });
+    }, DOOR_ENTER_MS + DOOR_CLOSE_MS);
+}
+
+/**
  * Carried, but the cursor has moved away from where she hangs and the page has sent no move for a while: the page
  * is no longer getting the mouse, so the button was let go without it noticing (seen on a Mac). Let go of her.
  * While the button really is held, every move of the mouse reaches the page and moves her along with it.
  */
 function checkStuckDrag(cursor: Electron.Point, bounds: Electron.Rectangle): void {
-    if (!dragging || !dragOrigin || Date.now() - lastDragMoveAt < 300) return;
+    const now = Date.now();
+    // the main process was busy (a window opening, say): the page's moves may still be waiting in line, look again
+    const busy = now - lastStuckCheck > 150;
+    lastStuckCheck = now;
+    // while the doors' window opens her page can be slow to report the mouse (a new page starting up): wait longer
+    if (busy || !dragging || !dragOrigin || now - lastDragMoveAt < (doors?.opening() ? 1500 : 300)) return;
     const ex = dragOrigin.win[0]! + cursor.x - dragOrigin.cursor.x;
     const ey = dragOrigin.win[1]! + cursor.y - dragOrigin.cursor.y;
     if (Math.hypot(ex - bounds.x, ey - bounds.y) < 24) return;
@@ -1126,6 +1224,13 @@ const tuckByOpacity = process.platform === "darwin" || process.env["PHROLOVA_PET
 function tuckPetAway(): void {
     if (!pet || pet.isDestroyed()) return;
     tuckedAway = true;
+    // carried to a door at the top of the screen: back where you picked her up, for when she comes out again
+    if (returnSpot) {
+        const b = pet.getBounds();
+        movePet(Math.round(returnSpot.x - b.width / 2), Math.round(returnSpot.y - footOffset()));
+        perch = null;
+        returnSpot = null;
+    }
     pet.setIgnoreMouseEvents(true, { forward: true });
     if (tuckByOpacity) {
         pet.setOpacity(0);
@@ -1149,16 +1254,20 @@ function bringPetBack(): void {
 /** When she was hidden (for how long she was away, when she comes back) */
 let hiddenAt = 0;
 
-/** `how.away`: she walked off the screen herself (no goodbye either, but she is not at home) */
-function hidePet(quiet = false, how: { away?: boolean } = {}): void {
+/**
+ * `how.away`: she walked off the screen herself (no goodbye either, but she is not at home).
+ * `how.door`: she goes in through one of her doors (where in her window), getting smaller as she goes
+ */
+function hidePet(quiet = false, how: { away?: boolean; door?: Point } = {}): void {
     const away = !!how.away;
+    const door = how.door ?? null;
     if (!pet || hidden) return;
     hidden = true;
     hiddenAt = Date.now();
     stopFall();
     updateWatcher();
     pet.setIgnoreMouseEvents(true, { forward: true });
-    pet.webContents.send("pet:hide", { quiet: quiet || away, away });
+    pet.webContents.send("pet:hide", { quiet: quiet || away, away, door });
     // the pet says goodbye and fades out, then answers "pet:hidden-ready"; put it away anyway if it does not
     hideTimer = setTimeout(tuckPetAway, quiet || away ? 1000 : 2500);
 }
@@ -1842,6 +1951,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         ...(forTray ? [] : [hideItem]),
         { label: "回到屏幕右下角", enabled: !!pet, click: () => resetPosition() },
         ...(walker && config.currentModel ? walker.menuItems(forTray) : []),
+        ...(approach && config.currentModel ? approach.menuItems() : []),
         {
             label: "松手后落下",
             type: "checkbox",
@@ -1969,8 +2079,9 @@ function registerIpc(): void {
         buttonUpSnapshots = 0;
         perch = null;
         dragSamples = [];
-        dragOrigin = { cursor: cursorPoint(), win: pet.getPosition() };
+        dragOrigin = { cursor: cursorPoint(), win: pet.getPosition(), size: pet.getSize() };
         logDrop(`picked up (window ${dragOrigin.win.join(",")}, cursor ${dragOrigin.cursor.x},${dragOrigin.cursor.y})`);
+        doors?.pickedUp(dragOrigin.cursor);
         updateWatcher();
     });
     ipcMain.on("drag:move", () => {
@@ -1980,6 +2091,9 @@ function registerIpc(): void {
         const x = dragOrigin.win[0]! + p.x - dragOrigin.cursor.x;
         const y = dragOrigin.win[1]! + p.y - dragOrigin.cursor.y;
         movePet(x, y);
+        doors?.carried(p);
+        // opening the doors' window can keep the main process busy for a moment: that is not the page going quiet
+        lastDragMoveAt = Date.now();
         const now = Date.now();
         dragSamples.push({ t: now, x, y });
         while (dragSamples.length > 2 && now - dragSamples[0]!.t > 150) dragSamples.shift();
@@ -2076,8 +2190,11 @@ function registerIpc(): void {
 
 let chat: ChatFeature | null = null;
 let home: HomeFeature | null = null;
+let doors: DoorsFeature | null = null;
 let idle: IdleFeature | null = null;
 let walker: WalkFeature | null = null;
+/** Walking up to you (main/approach.ts) */
+let approach: ApproachFeature | null = null;
 let phone: PhoneFeature | null = null;
 let presets: PresetsFeature | null = null;
 let workshop: Workshop | null = null;
@@ -2140,7 +2257,8 @@ app.whenReady().then(() => {
             const said = presets?.back(awayMs) ?? null;
             if (said !== null) walker?.aboutToSpeak(false);
             return said;
-        }
+        },
+        atSunset: () => home?.atSunset() ?? false
     });
     presets = setupPresets({
         getConfig: () => config,
@@ -2162,6 +2280,7 @@ app.whenReady().then(() => {
         petWindow: () => (pet && !pet.isDestroyed() && !hidden ? pet : null),
         lastChat: () => chat?.lastChat()?.getTime() ?? null,
         logEvent: (text) => chat?.logEvent(text),
+        noteDoing: (d) => chat?.noteDoing(d),
         dayOf: (t) => chat?.dayOf(t) ?? new Date(t).toISOString().slice(0, 10),
         musicAskable: async () => !!chat && (await chat.life.canAskMusic()),
         musicAsked: () => chat?.life.askedMusic()
@@ -2177,7 +2296,16 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage,
         logEvent: (text, together, ended) => chat?.logEvent(text, together, ended),
-        focusing: () => !!chat?.life.focusing()
+        noteDoing: (d) => chat?.noteDoing(d),
+        focusing: () => !!chat?.life.focusing(),
+        sunsets: () => chat?.sunsets() ?? []
+    });
+    doors = setupDoors({
+        rooms: () => home?.doors() ?? [],
+        enabled: () => config.home.doors && !home?.isPresent(),
+        pet: () => pet,
+        preload: join(here, "../preload/index.cjs"),
+        loadPage
     });
     // studying in her study: she stays at her desk while you are away, and follows you out once it is over
     chat?.life.onStatus(() => home?.focusChanged());
@@ -2210,6 +2338,7 @@ app.whenReady().then(() => {
         addModels: addModelFiles,
         placeOf: placeFor,
         manageModels: (near) => modelsWin?.open(near),
+        blush: { refresh: refreshBlush, list: blushList, set: setBlush },
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });
@@ -2234,7 +2363,8 @@ app.whenReady().then(() => {
             if (!pet || pet.isDestroyed()) return null;
             const b = pet.getBounds();
             return { x: b.x + b.width / 2, y: b.y + b.height * metrics.footRatio, workArea: screen.getDisplayMatching(b).workArea };
-        }
+        },
+        noteDoing: (d) => chat?.noteDoing(d)
     });
     walker = setupWalk({
         getConfig: () => config,
@@ -2245,7 +2375,7 @@ app.whenReady().then(() => {
             chat?.life.settingsChanged();
         },
         getPet: () => pet,
-        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && (!!perch || !config.dropToSurface),
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && (!!perch || !config.dropToSurface) && !approach?.active,
         surface: () => {
             if (!pet || pet.isDestroyed()) return null;
             const d = displayUnderPet();
@@ -2290,7 +2420,31 @@ app.whenReady().then(() => {
             }, 1000);
         },
         show: showPet,
-        logEvent: (text) => chat?.logEvent(text)
+        logEvent: (text) => chat?.logEvent(text),
+        noteDoing: (d) => chat?.noteDoing(d)
+    });
+    approach = setupApproach({
+        getPet: () => pet,
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !(walker?.walking ?? false),
+        surface: () => {
+            if (!pet || pet.isDestroyed()) return null;
+            if (perch?.kind === "window") return "window";
+            return perch?.kind === "ground" || !config.dropToSurface ? "ground" : null;
+        },
+        workArea: () => (pet && !pet.isDestroyed() ? displayUnderPet().workArea : screen.getPrimaryDisplay().workArea),
+        setBounds: (r) => {
+            if (!pet || pet.isDestroyed()) return;
+            // she stays where she is in the scene: a jump, not a movement for the physics
+            fitJumpUntil = Date.now() + 500;
+            pet.setBounds({ x: Math.round(r.x) || 0, y: Math.round(r.y) || 0, width: Math.round(r.width), height: Math.round(r.height) });
+            const [x, y] = pet.getPosition() as [number, number];
+            pet.webContents.send("pet:pos", { x, y, jump: true });
+        },
+        mood: () => {
+            const m = chat?.life.mood() ?? null;
+            return m ? { tone: m.tone, strength: m.strength, since: m.since } : null;
+        },
+        refit: () => applyFit()
     });
     createPetWindow();
     createTray();
@@ -2390,13 +2544,19 @@ function exposeForTests(): void {
             show: () => showPet(),
             tray: () => menuTemplate(true).map((i) => i.label ?? null),
             comeOver,
+            approach: (kind: ApproachKind | "mood") => approach?.come(kind, "test"),
+            approachState: () => approach?.test.state() ?? null,
+            approachMenu: () =>
+                ((approach?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).filter((i) => i.type !== "separator").map((i) => i.label ?? ""),
             perch: () => perch?.kind ?? null
         },
         chat: {
             script: (replies: string[]) => chat?.test.script(replies),
             requests: () => chat?.test.requests() ?? [],
             decide: (verdicts: { speak: boolean; why: string }[]) => chat?.test.decide(verdicts),
-            decisions: () => chat?.test.decisions() ?? []
+            decisions: () => chat?.test.decisions() ?? [],
+            /** The sunsets you watched together from her terrace (times, from the chat log) */
+            sunsets: () => chat?.sunsets() ?? []
         },
         life: {
             /** Dim the screen as at bedtime (0 = off): the dimmer windows and the snooze bar */
@@ -2410,6 +2570,8 @@ function exposeForTests(): void {
             away: () => home?.test.away(),
             back: () => home?.test.back(),
             state: () => home?.test.state(),
+            /** You are with her on her terrace as the sun goes down */
+            atSunset: () => home?.atSunset() ?? false,
             layoutPath: (room: string) => home?.test.layoutPath(room),
             addRoom: (path: string) => {
                 if (!config.home.rooms.some((r) => r.path === path)) config.home.rooms.push({ name: basename(path).replace(/\.[^.]+$/, ""), path });
@@ -2420,6 +2582,11 @@ function exposeForTests(): void {
                 config.home = normalizeHome({ ...config.home, ...patch });
                 saveConfig();
             }
+        },
+        /** The doors to her rooms while you carry her: where they are, which one the cursor is over */
+        doors: {
+            state: () => doors?.state() ?? null,
+            rooms: () => home?.doors() ?? []
         },
         phone: {
             open: () => phone?.open(),
@@ -2499,8 +2666,10 @@ function releaseEverything(): void {
     if (released || !firstInstance) return; // handed over to the one already running: nothing was started
     released = true;
     home?.dispose();
+    doors?.dispose();
     idle?.dispose();
     walker?.dispose();
+    approach?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     ears?.dispose();

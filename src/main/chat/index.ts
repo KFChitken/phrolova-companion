@@ -23,6 +23,7 @@ import {
     providerOf,
     worthRemembering
 } from "../../shared/chat";
+import type { Doing } from "../../shared/doings";
 import { type AppConfig, normalizeChatSettings } from "../../shared/config";
 import type { Happening } from "../../shared/presets";
 import type { GiveResult } from "../../shared/sense";
@@ -34,6 +35,7 @@ import { setupBubble } from "./bubble";
 import { broadcast } from "../broadcast";
 import { Hearing, type HearingStatus } from "./hearing";
 import { ChatCore } from "./core";
+import { DoingsBook } from "./doings";
 import { dayKey, MemoryStore } from "./memory";
 import type { ProactiveCue } from "./prompt";
 import defaultHobbies from "../life/hobbies-default.md?raw";
@@ -84,6 +86,8 @@ export interface ChatHost {
     presetSay?: (what: Happening) => string | null;
     /** Back at the computer and she didn't speak live: a pre-made line, maybe */
     presetBack?: (awayMs: number) => string | null;
+    /** You are with her on her terrace as the sun goes down (golden hour or the blue hour after it) */
+    atSunset?: () => boolean;
 }
 
 /** Told to her in every message typed on the phone while the Mac is away */
@@ -143,6 +147,8 @@ export interface ChatFeature {
     lastHeardAt: () => number;
     /** How close she thinks you are (null: she hasn't said yet) */
     stage: () => string | null;
+    /** When the sunsets you watched together from her terrace went down (ms, oldest first), from the chat log */
+    sunsets: () => number[];
     /** Her day (from 4 AM) for a moment */
     dayOf: (t: number) => string;
     /**
@@ -151,6 +157,11 @@ export interface ChatFeature {
      * quiet spell, the new day or the next start (not on its own: that cost a call each time)
      */
     logEvent: (text: string, together?: TogetherKind, ended?: boolean) => void;
+    /**
+     * Something she did by herself (walked over, said a pre-made line, wrote her score in her study, danced …): written
+     * in her little book (shared/doings.ts); her next message is told, and her diary
+     */
+    noteDoing: (d: Omit<Doing, "t">) => void;
     /** How you usually sound, as far as she has learnt it (for the settings), and forgetting it */
     hearing: { status: () => HearingStatus; forget: () => void };
     /** She is answering (or speaking first) right now */
@@ -183,6 +194,7 @@ export function setupChat(host: ChatHost): ChatFeature {
     const userData = app.getPath("userData");
     const memoryDir = join(userData, "弗洛洛的记忆");
     const memory = new MemoryStore(memoryDir, defaultPersona, undefined, { past: PAST, hobbies: defaultHobbies });
+    const doings = new DoingsBook(memoryDir);
     const ledger = new UsageLedger(join(userData, "chat-usage.json"), () => memory.today());
     const hearing = new Hearing(join(userData, "voice-tone.json"), undefined, (m) => console.warn(m));
     // one key per provider, each encrypted in its own file
@@ -269,6 +281,9 @@ export function setupChat(host: ChatHost): ChatFeature {
         }
     };
 
+    /** The sunsets you watched together (sunsets() below), once read */
+    let sunsetTimes: number[] | null = null;
+
     const core = new ChatCore({
         memory,
         ledger,
@@ -293,6 +308,9 @@ export function setupChat(host: ChatHost): ChatFeature {
         mood: () => life?.moodText() ?? null,
         touches: () => host.touches?.() ?? [],
         touchSummary: () => host.touchSummary?.(memory.consolidatedUpTo()) ?? "",
+        doings: (since) => doings.lines(since, memory.consolidatedUpTo()),
+        doingsDiary: () => doings.diary(memory.consolidatedUpTo()),
+        sunsets: () => ({ evening: host.atSunset?.() ?? false, times: sunsets() }),
         onImageCost: (usd) => life?.addVisionCost(usd),
         log: (m) => console.log(m)
     });
@@ -304,10 +322,28 @@ export function setupChat(host: ChatHost): ChatFeature {
      */
     function logEvent(text: string, together?: TogetherKind, _ended = false): void {
         try {
-            memory.appendLog({ t: new Date().toISOString(), role: "event", text, ...(together ? { together } : {}) });
+            const t = new Date();
+            memory.appendLog({ t: t.toISOString(), role: "event", text, ...(together ? { together } : {}) });
+            if (together === "sunset") sunsetTimes?.push(t.getTime());
         } catch (err) {
             console.warn(`[记忆] 写聊天记录失败：${(err as Error).message}`);
         }
+    }
+
+    /** When the sunsets you watched together from her terrace went down: read from the chat log once, then kept up */
+    function sunsets(): number[] {
+        if (!sunsetTimes) {
+            const times: number[] = [];
+            try {
+                for (const day of memory.listLogDays()) {
+                    for (const e of memory.readLog(day)) if (e.role === "event" && e.together === "sunset") times.push(Date.parse(e.t));
+                }
+            } catch (err) {
+                console.warn(`[记忆] 读一起看过的日落失败：${(err as Error).message}`);
+            }
+            sunsetTimes = times.filter(Number.isFinite).sort((a, b) => a - b);
+        }
+        return [...sunsetTimes];
     }
 
     life = setupLife({
@@ -648,11 +684,13 @@ export function setupChat(host: ChatHost): ChatFeature {
         bridge,
         life,
         logEvent,
+        noteDoing: (d) => doings.note(d),
         speakFirst: (cue) => (host.isHidden() ? null : core.proactive(cue, { count: false })),
         talking: () => core.busy(),
         lastHeardAt: () => core.lastHeard(),
         lastChat: () => core.lastChat(),
         stage: () => memory.stage(),
+        sunsets,
         dayOf: (t) => dayKey(new Date(t)),
         hearing: { status: () => hearing.status("mac"), forget: () => hearing.forget() },
         busy: () => core.busy(),

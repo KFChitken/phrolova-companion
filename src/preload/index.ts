@@ -30,15 +30,20 @@ import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
 import type { ModelsWindowState } from "../shared/wardrobe";
 import type { WearState } from "../shared/roomWear";
 import type { CallHome } from "../shared/callHome";
+import type { DoorsView } from "../shared/doors";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { CalledEvent, WakeConfig, WakeResult } from "../shared/wake";
+import type { ApproachRequest, ApproachStop } from "../shared/approach";
 import type { WalkStyle } from "../shared/walk";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
 import type { ProjectImport, ProjectScan } from "../shared/bundle";
-import type { AttachReply, LibraryKind, LibraryListing, RecoverReport, SavedTweak, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { AttachReply, BlushModelReport, LibraryKind, LibraryListing, RecoverReport, SavedTweak, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { SetKind } from "../shared/sets";
+import type { SetAdded } from "../main/workshopSets";
+import type { ImportDone } from "../main/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -131,6 +136,12 @@ const life = {
         const listener = (_e: unknown, s: LifeStatus): void => cb(s);
         ipcRenderer.on("life:status", listener);
         return () => ipcRenderer.off("life:status", listener);
+    },
+    /** 〔唱歌〕 in a reply: one of her songs to sing (the pet) */
+    onSing: (cb: (song: { file: string; name: string }) => void): (() => void) => {
+        const listener = (_e: unknown, song: { file: string; name: string }): void => cb(song);
+        ipcRenderer.on("life:sing", listener);
+        return () => ipcRenderer.off("life:sing", listener);
     },
     setSettings: (
         patch: Partial<Omit<LifeSettings, "bedtime" | "outings" | "actions" | "walk">> & {
@@ -285,6 +296,16 @@ const workshop = {
     pickModel: (): Promise<{ path: string; models: WorkshopState["models"] } | null> => ipcRenderer.invoke("workshop:pick-model"),
     /** 「管理…」: the 管理模型 window (delete several, put under a game / character) */
     manageModels: (): void => ipcRenderer.send("workshop:manage-models"),
+    /** 「刷新脸红」: every wardrobe model through natural blushing again; resolves to what each got */
+    refreshBlush: (): Promise<BlushModelReport[]> => ipcRenderer.invoke("workshop:blush-refresh"),
+    /** What each wardrobe model got, as last worked out */
+    blushList: (): Promise<BlushModelReport[]> => ipcRenderer.invoke("workshop:blush-list"),
+    /** Natural blushing on or off for one model; resolves to the list again */
+    setBlush: (path: string, on: boolean): Promise<BlushModelReport[]> => ipcRenderer.invoke("workshop:blush-set", path, on),
+    /** Progress of 「刷新脸红」 */
+    onBlushProgress: (cb: (done: number, total: number) => void): void => {
+        ipcRenderer.on("workshop:blush-progress", (_e, done: number, total: number) => cb(done, total));
+    },
     /** Open a .vpd / .vmd from anywhere */
     importFile: (): Promise<WorkshopFile | null> => ipcRenderer.invoke("workshop:import"),
     /** The bytes of a file that came with a motion (its camera, face file or music), or of picked music */
@@ -307,15 +328,31 @@ const workshop = {
     /** 导入 MMD 项目: pick a folder; resolves to its files with a first guess of what each is (null: cancelled) */
     scanProject: (): Promise<ProjectScan | { error: string } | null> => ipcRenderer.invoke("workshop:scan-project"),
     /** Copy the files given a role into a new folder of 动作 */
-    importProject: (opts: ProjectImport): Promise<{ folder: string; copied: number } | { error: string }> => ipcRenderer.invoke("workshop:import-project", opts),
+    importProject: (opts: ProjectImport): Promise<ImportDone | { error: string }> => ipcRenderer.invoke("workshop:import-project", opts),
     /** One folder of a tab ("" for the top): its folders and its own files; pictures come from thumbs() */
     list: (kind: LibraryKind, folder = ""): Promise<LibraryListing | null> => ipcRenderer.invoke("workshop:list", kind, folder),
     /** Small pictures (data: URLs) for listed files, null where there is none */
     thumbs: (kind: LibraryKind, files: string[]): Promise<(string | null)[]> => ipcRenderer.invoke("workshop:thumbs", kind, files),
     /** `file`: a listed item's file (its path from the kind's folder) */
     read: (kind: LibraryKind, file: string): Promise<WorkshopFile | { preset: unknown } | null> => ipcRenderer.invoke("workshop:read", kind, file),
-    /** A picture beside a pose / motion from elsewhere that has none (never replaces one) */
-    thumb: (kind: "pose" | "motion", file: string, png: Uint8Array): Promise<boolean> => ipcRenderer.invoke("workshop:thumb", kind, file, png),
+    /** A picture beside a pose / motion from elsewhere that has none (never replaces one); a stage's or prop's picture */
+    thumb: (kind: "pose" | "motion" | "set", file: string, png: Uint8Array): Promise<boolean> => ipcRenderer.invoke("workshop:thumb", kind, file, png),
+    /** 「＋ 添加场景/道具…」: pick models anywhere; they are copied into 场景道具 (into 场景 / 道具 when `kind` says) */
+    addSets: (kind: SetKind | null): Promise<{ added: SetAdded[]; failed: string[] } | null> => ipcRenderer.invoke("workshop:set-add", kind),
+    /** Models (or folders of them) dragged in from Finder */
+    addSetPaths: (paths: string[], kind: SetKind | null): Promise<{ added: SetAdded[]; failed: string[] }> => ipcRenderer.invoke("workshop:set-add-paths", paths, kind),
+    /** 「改成场景 / 改成道具」: the model's folder moves between 场景 and 道具; resolves to where it is now */
+    setKind: (rel: string, kind: SetKind): Promise<{ rel: string } | { error: string }> => ipcRenderer.invoke("workshop:set-kind", rel, kind),
+    /** Stage / prop motions (the bones each moves): the model of 场景道具 each was made for, or null */
+    findSets: (motions: { bones: string[]; kind: SetKind | null }[]): Promise<(string | null)[]> => ipcRenderer.invoke("workshop:set-find", motions),
+    /** The path of a file dragged in from Finder ("" when it is not a file on this Mac) */
+    pathOf: (file: File): string => {
+        try {
+            return webUtils.getPathForFile(file);
+        } catch {
+            return "";
+        }
+    },
     /** Save a file; resolves to the name it got (" 2" is added when the name is taken, unless overwrite) */
     write: (
         kind: LibraryKind,
@@ -369,6 +406,15 @@ const home = {
     skyFind: (name: string): Promise<(SkyPlace & { country: string; admin: string })[]> => ipcRenderer.invoke("home:sky-find", name),
     /** The weather at a place now (only its coordinates are sent), or null */
     skyWeather: (place: SkyPlace): Promise<Weather | null> => ipcRenderer.invoke("home:sky-weather", place),
+    /** The roof terrace: the sky it shows now (the sun's height, whether it is climbing, rain), for a sunset watched together */
+    skyNow: (sky: { elevation: number; rising: boolean; rain: boolean }): void => ipcRenderer.send("home:sky-now", sky),
+    /** The sun just went into the sea with you there: `first` / `again` (you watched it together), `plain` (not yet counted) */
+    onSunset: (cb: (info: { zone: "first" | "again" | "plain" }) => void): void => {
+        ipcRenderer.on("home:sunset", (_e, info?: { zone?: string }) => {
+            const zone = info?.zone === "first" || info?.zone === "again" ? info.zone : "plain";
+            cb({ zone });
+        });
+    },
     saveLayout: (layout: RoomLayout): void => ipcRenderer.send("home:save-layout", layout),
     /** Replaces the marked points, furniture and door with the room's own suggested layout, and reloads */
     useSuggested: (): void => ipcRenderer.send("home:use-suggested"),
@@ -395,8 +441,9 @@ const home = {
     onPause: (cb: (info: { staying: boolean }) => void): void => {
         ipcRenderer.on("home:pause", (_e, info?: { staying?: boolean }) => cb({ staying: !!info?.staying }));
     },
-    onResume: (cb: () => void): void => {
-        ipcRenderer.on("home:resume", () => cb());
+    /** `carried`: you carried her in through its door from the desktop just now */
+    onResume: (cb: (info: { carried: boolean }) => void): void => {
+        ipcRenderer.on("home:resume", (_e, info?: { carried?: boolean }) => cb({ carried: !!info?.carried }));
     },
     /** Her clothes, render style or physics changed */
     onReloadModel: (cb: () => void): void => {
@@ -417,6 +464,13 @@ const home = {
 };
 
 /** What she does on her own on the desktop (pet window) */
+/** The doors to her rooms while you carry her (doors.html) */
+const doors = {
+    onView: (cb: (view: DoorsView) => void): void => {
+        ipcRenderer.on("doors:view", (_e, view: DoorsView) => cb(view));
+    }
+};
+
 const idle = {
     /** Her settings and every motion in her idle folder */
     get: (): Promise<IdleState> => ipcRenderer.invoke("idle:get"),
@@ -435,7 +489,9 @@ const idle = {
         ipcRenderer.on("idle:do", (_e, what: string) => cb(what));
     },
     /** Room she needs while conducting or dancing (null = done) */
-    reportExtent: (e: ModelExtent | null): void => ipcRenderer.send("idle:extent", e)
+    reportExtent: (e: ModelExtent | null): void => ipcRenderer.send("idle:extent", e),
+    /** A dance or her conducting started (for her little book of what she did) */
+    did: (id: string, name: string): void => ipcRenderer.send("idle:did", id, name)
 };
 
 // One API shared by the pet window and the tuning panel
@@ -525,9 +581,30 @@ const api = {
         /** She turned round again: back to where she stood */
         stepBack: (): void => ipcRenderer.send("walk:step-back")
     },
-    /** `quiet`: she went home, so she fades out without a goodbye line */
-    onHide: (cb: (opts: { quiet: boolean; away: boolean }) => void): void => {
-        ipcRenderer.on("pet:hide", (_e, opts?: { quiet?: boolean; away?: boolean }) => cb({ quiet: !!opts?.quiet, away: !!opts?.away }));
+    /** Walking up to you (main/approach.ts grows her window; renderer/approach.ts walks, zooms and makes faces) */
+    approach: {
+        onStart: (cb: (r: ApproachRequest) => void): void => {
+            ipcRenderer.on("approach:start", (_e, r: ApproachRequest) => cb(r));
+        },
+        /** "leave": go back now (typing, a menu); "abort": back at once, no walk (carried off, hidden) */
+        onStop: (cb: (why: ApproachStop) => void): void => {
+            ipcRenderer.on("approach:stop", (_e, why: ApproachStop) => cb(why));
+        },
+        /** The window that holds the whole walk (null: she stays where she is) */
+        window: (id: number, rect: { x: number; y: number; width: number; height: number } | null): void => ipcRenderer.send("approach:window", id, rect),
+        /** Back where she was: her window can shrink back */
+        done: (id: number): void => ipcRenderer.send("approach:done", id)
+    },
+    /**
+     * `quiet`: she went home, so she fades out without a goodbye line. `away`: she walked off the screen herself.
+     * `door`: you carried her to one of her doors and let go: she goes in there (where in the window), getting
+     * smaller as she goes
+     */
+    onHide: (cb: (opts: { quiet: boolean; away: boolean; door: { x: number; y: number } | null }) => void): void => {
+        ipcRenderer.on("pet:hide", (_e, opts?: { quiet?: boolean; away?: boolean; door?: { x?: unknown; y?: unknown } }) => {
+            const d = opts?.door;
+            cb({ quiet: !!opts?.quiet, away: !!opts?.away, door: d && typeof d.x === "number" && typeof d.y === "number" ? { x: d.x, y: d.y } : null });
+        });
     },
     /** She is shown again after `awayMs` hidden */
     onShow: (cb: (info: { awayMs: number }) => void): void => {
@@ -544,6 +621,7 @@ const api = {
     },
 
     idle,
+    doors,
     presets,
 
     // ---- her voice and her ears (pet, home, chat settings) ----

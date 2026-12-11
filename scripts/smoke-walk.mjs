@@ -18,10 +18,11 @@
 //   menu bar calls her back
 //   her walks: the usual one, the quick one while she is put out (her mood's tone), the happy one while pleased
 //   the rights page has 「她会走动」, saved to the config
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { askedSince } from "./smoke-requests.mjs";
 
-export async function walkSmoke({ launch, check, sleep, near, configPath, work, idleDir, makeTestModel, makeHomeMotions, shots }) {
+export async function walkSmoke({ launch, check, sleep, near, configPath, readConfig, work, idleDir, makeTestModel, makeHomeMotions, shots }) {
     console.log("Walking on the desktop");
     const motions = join(work, "walk-motions");
     makeHomeMotions(motions);
@@ -34,7 +35,6 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
     mkdirSync(join(work, "walk-model"), { recursive: true });
     makeTestModel(legs, { legs: true, ikParents: true });
     writeFileSync(configPath, JSON.stringify({ models: [{ name: "有腿", path: legs }], currentModel: legs, renderStyle: "mmd", rotation: 10 }, null, 2));
-    const readConfig = () => JSON.parse(readFileSync(configPath, "utf8"));
 
     const run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
     const h = (fn, arg) => run.app.evaluate((_e, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
@@ -326,9 +326,9 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         await standStill();
         st = await state();
         check(cameOver && Math.abs(st.bounds.x + w / 2 - mouse.x) <= 0.8 * w, `〔走过来〕 in her reply: she walks over beside the mouse (x ${st.bounds.x})`);
-        const req = (await h("return h.chat.requests()")).at(-1);
-        check((await h("return h.chat.requests()")).length > asked && JSON.stringify(req.messages.at(-1).content).includes("等了 5 分钟对方没理你"), "the next message tells her you didn't notice her");
-        check(JSON.stringify(req.system).includes("「走过来」（走到对方鼠标旁边）"), "her rules tell her she can walk over or away");
+        const req = (await askedSince(h, asked)).at(-1);
+        check(JSON.stringify(req?.messages.at(-1).content ?? "").includes("等了 5 分钟对方没理你"), "the next message tells her you didn't notice her");
+        check(JSON.stringify(req?.system ?? "").includes("「走过来」（走到对方鼠标旁边）"), "her rules tell her she can walk over or away");
         check((await h("return h.walk.peekTell()")).length === 0, "and it is told once");
         await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
         await run.pet.evaluate(() => window.companion.chat.send("好了你可以走了"));

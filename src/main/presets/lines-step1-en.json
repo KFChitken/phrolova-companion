@@ -555,11 +555,11 @@
    "feel": "不悦",
    "emotion": "不悦",
    "place": "pet",
-   "text": "That's enough. I'm practicing.",
+   "text": "That is enough, I am trying to practice.",
    "lang": "en",
    "zh": "……够了，我在练习。",
-   "audio": "7a3f5898c377",
-   "mouth": "aaaaaa-aaaaaa--aaa-Aaaaaaaaaa-"
+   "audio": "f47c0f2b9956",
+   "mouth": "aaaa-ii-aaaaaa--a-aa-aaaaaa-uu-Aaaaaaaa-"
   },
   {
    "id": "en.poke.any.038",
@@ -1337,11 +1337,11 @@
    "feel": "害羞",
    "emotion": "害羞",
    "place": "pet",
-   "text": "You're standing much too close.",
+   "text": "You are standing far too close to me.",
    "lang": "en",
    "zh": "……你离得太近了。",
-   "audio": "a6855357ee0f",
-   "mouth": "uuuuuu-aaaaaaaa-Aaaa-uuu-ooooo-"
+   "audio": "b33e0e94acb5",
+   "mouth": "uuu-aaa-aaaaaaaa-aaa-uuu-ooooo-uu-Ii-"
   },
   {
    "id": "en.poke.face.013",
@@ -1577,11 +1577,11 @@
    "feel": "害羞",
    "emotion": "害羞",
    "place": "pet",
-   "text": "I never said you couldn't.",
+   "text": "I never said no to that, did I?",
    "lang": "en",
    "zh": "……我没说不可以。",
-   "audio": "f6eaa48366bf",
-   "mouth": "a-eeeee-eeee-uuu-uuuuuuuu-"
+   "audio": "a00a59b2123d",
+   "mouth": "a-eeeee-eeee-oo-uu-aaaa--iii-a-"
   },
   {
    "id": "en.poke.hand.013",
@@ -1592,11 +1592,11 @@
    "feel": "微笑",
    "emotion": "微笑",
    "place": "pet",
-   "text": "Mm, I'm here. I'm not going anywhere.",
+   "text": "I am right here, and I am not going anywhere.",
    "lang": "en",
    "zh": "嗯，我在。哪儿也不去。",
-   "audio": "3386f1bb8f82",
-   "mouth": "Nn--aaa-iiii--aaa-aaa-ooooo-eeeeeeee-"
+   "audio": "f17d323aca8f",
+   "mouth": "a-aa-aaaaa-iiii--aaa-a-aa-aaa-ooooo-eeeeeeee-"
   },
   {
    "id": "en.poke.hand.014",
@@ -2154,11 +2154,11 @@
    "emotion": "轻笑",
    "item": "cup",
    "place": "pet",
-   "text": "Want some? Go and pour your own.",
+   "text": "If you would like a cup, go and pour one yourself.",
    "lang": "en",
    "zh": "想喝？自己去倒。",
-   "audio": "c7625d53c5ef",
-   "mouth": "aaaa-aaaa--oo-aaa-Oooo-oooo-ooo-"
+   "audio": "2231ea634b17",
+   "mouth": "ii-uuu-uuuuu-aaaa-a-aaa--oo-aaa-Oooo-aaa-eeeeeeee-"
   },
   {
    "id": "en.poke.held.008",
@@ -2716,11 +2716,11 @@
    "feel": "调侃",
    "emotion": "轻笑",
    "place": "pet",
-   "text": "That's hardly what I'd call good manners.",
+   "text": "That is hardly what anyone would call good manners.",
    "lang": "en",
    "zh": "你这样，可算不上礼貌。",
-   "audio": "78149c8ef563",
-   "mouth": "aaaaaa-aaaaaa-aaaa-aaa-oooo-uuuu-Aaaaaaa-"
+   "audio": "2230de5b5714",
+   "mouth": "aaaa-ii-aaaaaa-aaaa-eeeeee-uuuuu-oooo-uuuu-Aaaaaaa-"
   },
   {
    "id": "en.sensitive.sensitive.036",
@@ -4193,11 +4193,11 @@
    "feel": "惊讶",
    "emotion": "惊讶",
    "place": "pet",
-   "text": "Slow down, please. I'm getting dizzy.",
+   "text": "Slow down, please, you are making me dizzy.",
    "lang": "en",
    "zh": "……慢一点，头晕。",
-   "audio": "9b7c0a14397c",
-   "mouth": "oooo-aaaa--Iiiiii--aaa-eeeeeee-iiiii-"
+   "audio": "244260bbde97",
+   "mouth": "oooo-aaaa--Iiiiii--uuu-aaa-Eeeeee-Ii-iiiii-"
   },
   {
    "id": "en.drag.shake.002",
@@ -4298,11 +4298,11 @@
    "feel": "不悦",
    "emotion": "不悦",
    "place": "pet",
-   "text": "Stop that this instant.",
+   "text": "Stop shaking me this instant.",
    "lang": "en",
    "zh": "停。马上。",
-   "audio": "7bd777a9c377",
-   "mouth": "aaaa-aaaa-iiii-iiiiiii-"
+   "audio": "aeddeaa11ab5",
+   "mouth": "aaaa-eeeeeee-Ii-iiii-iiiiiii-"
   },
   {
    "id": "en.drag.drop.001",
@@ -4703,11 +4703,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "pet",
-   "text": "A rest in the score. I'll wait for your next downbeat.",
+   "text": "Call it a rest in the music. I will wait for your cue.",
    "lang": "en",
    "zh": "……休止符。等你再起拍。",
-   "audio": "5fbbe947cc06",
-   "mouth": "a-eeee-ii-aaa-ooooo--aaaa-eeee-ooo-oooo-eeee-iiiiiiii-"
+   "audio": "ed3199b63304",
+   "mouth": "oooo-ii-a-eeee-ii-aaa-Uuuuu--a-iiii-eeee-ooo-oooo-uuu-"
   },
   {
    "id": "en.hide.any.004",
@@ -5408,11 +5408,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "pet",
-   "text": "You missed the beat. Gentler next time.",
+   "text": "You missed the beat there. Be more gentle next time.",
    "lang": "en",
    "zh": "落拍了……下次轻一点。",
-   "audio": "6bb50532e4ab",
-   "mouth": "uuu-Iiiiii-aaa-Iiii--eeeeeee-eeee-aaaa-"
+   "audio": "e520a5a8605b",
+   "mouth": "uuu-Iiiiii-aaa-Iiii-eeeee--Ii-Oooo-eeeeee-eeee-aaaa-"
   },
   {
    "id": "en.drag.drop.013",
@@ -5453,11 +5453,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "pet",
-   "text": "I'll go backstage and tune up.",
+   "text": "I am heading backstage to get my instrument ready.",
    "lang": "en",
    "zh": "我去后台调音。",
-   "audio": "0a29a82b7006",
-   "mouth": "aaaa-oo-Aaaaaaaaa-aaa-uuuu-aa-"
+   "audio": "26e3e4d4db1d",
+   "mouth": "a-aa-eeeeeee-Aaaaaaaaa-uu-eee-Aa-iiiiiiiiii-eeeee-"
   },
   {
    "id": "en.poke.any.091",
@@ -5588,11 +5588,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "pet",
-   "text": "I'm here. Right here.",
+   "text": "I am here, right here with you.",
    "lang": "en",
    "zh": "我在。",
-   "audio": "73e988e63638",
-   "mouth": "aaa-iiii--aaaaa-iiii-"
+   "audio": "d3c2f251e865",
+   "mouth": "a-aa-iiii--aaaaa-iiii-iiii-uuu-"
   },
   {
    "id": "en.arrive.any.001",
@@ -5678,11 +5678,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "home",
-   "text": "Behave. I'm listening to something.",
+   "text": "Please behave, I am listening to something.",
    "lang": "en",
    "zh": "别闹，我在听。",
-   "audio": "1e60c0c5c31c",
-   "mouth": "Eeeeee--aaa-iiiiiiiii-uu-aaaaaaaaa-"
+   "audio": "3a3d20871c39",
+   "mouth": "Iiiiii-Eeeeee--a-aa-iiiiiiiii-uu-aaaaaaaaa-"
   },
   {
    "id": "en.poke.any.101",
@@ -5813,11 +5813,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "study",
-   "text": "I'm in the middle of writing.",
+   "text": "I am in the middle of writing something.",
    "lang": "en",
    "zh": "我在写东西呢。",
-   "audio": "099e92139aad",
-   "mouth": "aaa-ii-aaa-Iiiiii-aa-aaaaaaa-"
+   "audio": "6a6fb9bd7a06",
+   "mouth": "a-aa-ii-aaa-Iiiiii-aa-aaaaaaa-aaaaaaaaa-"
   },
   {
    "id": "en.poke.any.104",
@@ -5888,11 +5888,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "study",
-   "text": "I'm right here. Keep going.",
+   "text": "I am right here, so please keep going.",
    "lang": "en",
    "zh": "我在这儿，你继续。",
-   "audio": "1ce58d8c6f3d",
-   "mouth": "aaa-aaaaa-iiii--iiii-ooooo-"
+   "audio": "ba47d4f7a049",
+   "mouth": "a-aa-aaaaa-iiii--oo-Iiiiii-iiii-ooooo-"
   },
   {
    "id": "en.focus_start.any.001",

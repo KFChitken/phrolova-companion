@@ -70,7 +70,7 @@ export const CONSOLIDATION_SCHEMA = {
 
 const INSTRUCTIONS = `# 现在要做的事：整理记忆
 你是弗洛洛。刚才和对方的一段对话（或者一起度过的一段时间）结束了，现在像真人睡前回想一样，把它整理进你的记忆。
-记录里括号中的是当时发生的事，比如对方陪你在书房待了多久、对方专注学习了多久、你在书房里做了什么。这些是你们一起度过的时间，就算那段时间谁都没说话，也是真实发生过的。
+记录里括号中的是当时发生的事，比如对方陪你在书房待了多久、对方专注学习了多久、你在书房里做了什么、你们在观景台一起看了日落。这些是你们一起度过的时间，就算那段时间谁都没说话，也是真实发生过的。
 你有自己的判断：对方说的话不一定全信；你会从细节里推测，也会怀疑。按 JSON 格式输出下面这些：
 
 1. profile：「关于你.md」的完整新内容。第一行「# 关于你」，下面分三节，各用简短的条目：
@@ -90,6 +90,7 @@ const INSTRUCTIONS = `# 现在要做的事：整理记忆
    - 用你自己的口吻、第一人称，写今天和对方聊了什么、你注意到什么、心里怎么想，也可以写你的推测和怀疑。100 到 400 字。
    - 你跟对方说了上网看到的事，就写下说了哪件、对方怎么回的。
    - 你们在书房一起待过、对方专注学习过，就写下大概什么时候、多久、学完没有、你那时在做什么（写谱子、看书……），哪怕没说话。
+   - 你们在观景台一起看了日落，就写下是哪天、几点落的、天色和海是什么样子、那时你们说了什么、你心里怎么想；第一次一起看要写得清楚些。没看全的（对方来晚了、没看完就走了、下雨没看到）也照实写，在不在意由你。
    - 如果这一天已经有日记，在原有内容上续写或改写成一篇完整的，不要丢掉原来记下的事。
 5. hobbies：「我的爱好.md」的完整新内容，你出门上网时照着它找东西看。
    - 保留原来的结构和对方写进去的东西。对方聊起、你也起了好奇的话题，可以加进「最近好奇的」；淡了的可以删。
@@ -125,7 +126,8 @@ export function buildConsolidationRequest(
     signature: string | null = null,
     listened: string[] = [],
     mood: string | null = null,
-    touches = ""
+    touches = "",
+    doings = ""
 ): { system: SystemBlock[]; user: string; days: string[] } {
     const days = daysOf(entries);
     const diaries = days
@@ -162,6 +164,14 @@ export function buildConsolidationRequest(
                   "这段时间对方用鼠标碰过你（程序记的次数，不是对方说的话）。可以写进日记、算进关系，在不在意由你：",
                   touches.trim(),
                   "</touched>"
+              ]
+            : []),
+        ...(doings.trim()
+            ? [
+                  "<her_doings>",
+                  "这段时间你自己做过的事（程序记的，不是对方说的）。值得记的可以写进日记，平常的小事不用写：",
+                  doings.trim(),
+                  "</her_doings>"
               ]
             : []),
         ...(listened.length
@@ -213,7 +223,9 @@ export async function consolidate(
     mood: string | null = null,
     signal?: AbortSignal,
     /** The touches since last time, in words (「12-10：摸头 12 次、牵手 3 次」) */
-    touches = ""
+    touches = "",
+    /** What she did by herself since last time, a line each (shared/doings.ts) */
+    doings = ""
 ): Promise<{ usage: TokenUsage; extras: ConsolidationExtras } | null> {
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
@@ -223,7 +235,7 @@ export async function consolidate(
         memory.markConsolidated(upTo);
         return null;
     }
-    const req = buildConsolidationRequest(memory, entries, signature, listened, mood, touches);
+    const req = buildConsolidationRequest(memory, entries, signature, listened, mood, touches, doings);
     const { value, usage } = await provider.json<ConsolidationResult>({
         model,
         system: req.system,

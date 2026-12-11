@@ -20,6 +20,8 @@ export interface HomeSettings {
     currentRoom: string | null;
     /** Swiping to another desktop takes her along as the desktop pet; swiping back she walks in again */
     followOut: boolean;
+    /** Carrying her on the desktop shows the doors to her rooms at the top of the screen (「拎起来时出现回家的门」) */
+    doors: boolean;
     /** After a few minutes without input she goes to a piece of furniture on her own */
     autonomy: boolean;
     autonomyMinutes: number;
@@ -77,6 +79,7 @@ export const DEFAULT_HOME: HomeSettings = {
     rooms: [],
     currentRoom: null,
     followOut: true,
+    doors: true,
     autonomy: true,
     autonomyMinutes: 3,
     quality: "standard",
@@ -116,6 +119,7 @@ export function normalizeHome(raw: unknown): HomeSettings {
         rooms,
         currentRoom: current && rooms.some((x) => x.path === current) ? current : (rooms[0]?.path ?? null),
         followOut: r["followOut"] !== false,
+        doors: r["doors"] !== false,
         autonomy: r["autonomy"] !== false,
         autonomyMinutes: Math.round(num(r["autonomyMinutes"], DEFAULT_HOME.autonomyMinutes, 1, 60)),
         quality: r["quality"] === "high" ? "high" : "standard",
@@ -296,7 +300,7 @@ export function postureOf(kind: PointKind): Posture {
 }
 
 /** Actions from her replies that need her to stand */
-export const STANDING_ACTIONS = ["抬手指挥", "抱臂", "行礼"] as const;
+export const STANDING_ACTIONS = ["抬手指挥", "抱臂", "托腮", "行礼", "跳舞"] as const;
 
 export function actionAllowed(action: string, posture: Posture): boolean {
     return posture === "stand" || !(STANDING_ACTIONS as readonly string[]).includes(action);

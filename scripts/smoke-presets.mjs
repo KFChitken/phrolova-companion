@@ -15,18 +15,18 @@
 //   she mumbles (saved); how close she thinks you are is not shown
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { askedSince, withoutFolds } from "./smoke-requests.mjs";
 
 /** The written lines (texts only), to tell which kind of line she said */
-const LINES = ["lines-step1.json", "lines-step2.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
+const LINES = ["lines-step1.json", "lines-step2.json", "lines-sunset.json", "lines-carried.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
 
-export async function presetsSmoke({ run, check, sleep, userData, configPath, shots }) {
+export async function presetsSmoke({ run, check, sleep, userData, readConfig, shots }) {
     console.log("pre-made lines");
     const hooks = (fn, arg) => run.app.evaluate((_e, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     const reactions = () => hooks("return h.presets.reactions()");
     // the log keeps the last 50, numbered: what came after a mark
     const mark = async () => (await reactions()).at(-1)?.n ?? 0;
     const since = async (m) => (await reactions()).filter((r) => r.n > m);
-    const readConfig = () => JSON.parse(readFileSync(configPath, "utf8"));
 
     // ---- making the recordings (fake engine: tones; nothing to listen to, so only their length is checked) ----
     const before = await hooks("return h.presets.status()");
@@ -188,15 +188,11 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
     const asked = (await hooks("return h.chat.requests()")).length;
     await run.pet.evaluate(() => window.companion.chat.send("刚才怎么了", "pet"));
-    let reqs = [];
-    for (let i = 0; i < 40 && reqs.length <= asked; i++) {
-        await sleep(250);
-        reqs = await hooks("return h.chat.requests()");
-    }
+    await askedSince(hooks, asked);
     // her answer is over before the next part (it would take a reply scripted for something else)
     await sleep(500);
     await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
-    const sent = reqs.slice(asked0).map((r) => JSON.stringify(r.messages?.at(-1)?.content ?? ""));
+    const sent = withoutFolds((await hooks("return h.chat.requests()")).slice(asked0)).map((r) => JSON.stringify(r.messages?.at(-1)?.content ?? ""));
     const ctx = sent.join("\n");
     check(ctx.includes("对方刚才用鼠标碰了你") && sent.at(-1).includes("今天对方用鼠标"), "the next message tells her where she was touched, what she said and today's count");
     check(ctx.includes("摸你的头") && ctx.includes("戳你的脸"), "…by the part of her (her head, her face)");
@@ -261,7 +257,7 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
         await sleep(250);
         herPick = await run.pet.evaluate(() => window.companion.life.testHands());
     }
-    const yes = (await hooks("return h.chat.requests()")).slice(askedAt).map((r) => JSON.stringify(r.messages?.at(-1)?.content ?? "")).join("\n");
+    const yes = withoutFolds((await hooks("return h.chat.requests()")).slice(askedAt)).map((r) => JSON.stringify(r.messages?.at(-1)?.content ?? "")).join("\n");
     check(!!ask && yes.includes(ask) && yes.includes("你在问对方要不要听歌"), "your yes comes with what she asked, so she knows to play something");
     check(!!herPick?.calls?.includes("play spotify:track:herpick00001"), "she puts on her pick");
     await quiet();
@@ -289,11 +285,7 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
     await quiet();
     const toldAt = (await hooks("return h.chat.requests()")).length;
     await run.pet.evaluate(() => window.companion.chat.send("嗯", "pet"));
-    let told = [];
-    for (let i = 0; i < 40 && told.length <= toldAt; i++) {
-        await sleep(250);
-        told = await hooks("return h.chat.requests()");
-    }
+    const told = await askedSince(hooks, toldAt);
     check(JSON.stringify(told.at(-1)?.messages?.at(-1)?.content ?? "").includes("对方把你放的《她挑的歌》切掉了"), "…and her next message knows you skipped it");
     await quiet();
     await run.pet.evaluate(() => window.companion.sense.setSettings({ app: false, spotify: false }));
@@ -322,7 +314,7 @@ export async function presetsSmoke({ run, check, sleep, userData, configPath, sh
         on: document.getElementById("presets-on").checked,
         making: document.getElementById("presets-making").textContent
     }));
-    check(/766 句台词/.test(shown.count) && shown.groups >= 13 && shown.on, `「预设语音」 shows the library, both batches (${shown.count}; ${shown.groups} groups; ${shown.making})`);
+    check(shown.count.includes(`${LINES.length} 句台词`) && shown.groups >= 13 && shown.on, `「预设语音」 shows the library, every batch (${shown.count}; ${shown.groups} groups; ${shown.making})`);
     check(!shown.stage && shown.perDay === "3" && shown.mumble === "some", `…a word of her own at most 3 times a day, she mumbles now and then; how close you are is not shown (${shown.perDay}, ${shown.mumble})`);
     if (shots) {
         // the section with its title and footnote, the window made tall enough to hold it

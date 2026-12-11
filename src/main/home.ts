@@ -13,9 +13,11 @@ import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFil
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { CALL_ROOM_KINDS, type CallHome, callHomeOf } from "../shared/callHome";
+import { type DoorPicture, doorPicture, type DoorRoom, doorRooms } from "../shared/doors";
 import { type CallRoomOption, HOME_BACKGROUND } from "../shared/call";
 import type { TogetherKind } from "../shared/chat";
 import { type AppConfig, partChoiceFor } from "../shared/config";
+import type { Doing } from "../shared/doings";
 import {
     type ClipName,
     CORNER_MAX,
@@ -36,6 +38,8 @@ import {
     STUDY_FILE
 } from "../shared/home";
 import {
+    activityInfo,
+    isRailActivity,
     isRoomActivity,
     normalizeStudyPrefs,
     noteVisitActivity,
@@ -53,8 +57,21 @@ import {
     visitEndText,
     visitStartText
 } from "../shared/study";
-import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, type SkyPlace, type Weather } from "../shared/sky";
+import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, phaseAt, placeForZone, type SkyPlace, type Weather } from "../shared/sky";
 import { followLabel, NO_WEAR, normalizeRoomWear, resolveWear, type RoomWear, type WearState, wearWithModel, wearWithParts } from "../shared/roomWear";
+import {
+    EVENING_BOTTOM,
+    EVENING_TOP,
+    eveningSeen,
+    eveningText,
+    newSunsetWatch,
+    SUNSET_MIN_MS,
+    type SunsetEvent,
+    sunsetPresence,
+    sunsetSky,
+    type SunsetWatch,
+    watchedText
+} from "../shared/sunset";
 
 export interface HomeHost {
     getConfig: () => AppConfig;
@@ -73,8 +90,12 @@ export interface HomeHost {
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
     /** A line in the chat log for her memory (a visit to the study is time you two spent together) */
     logEvent?: (text: string, together?: TogetherKind, ended?: boolean) => void;
+    /** What she did in her room (wrote her score, combed her hair …): into her little book (shared/doings.ts) */
+    noteDoing?: (d: Omit<Doing, "t">) => void;
     /** Focus time is running: studying together, she stays at her desk in the study while you are away */
     focusing?: () => boolean;
+    /** When the sunsets you watched together from her terrace went down (ms, oldest first), from her chat log */
+    sunsets?: () => number[];
 }
 
 /** What the home window gets when it starts */
@@ -91,6 +112,8 @@ export interface HomeState {
     suggested: boolean;
     /** What she wears in this room */
     wear: WearState;
+    /** You just carried her in through its door from the desktop (she says so instead of greeting you) */
+    carried: boolean;
 }
 
 /** What the study window (a room rendered ahead of time in Blender) gets when it starts */
@@ -120,6 +143,8 @@ export interface StudyState {
     songs: string[];
     /** What she wears in this room */
     wear: WearState;
+    /** You just carried her in through its door from the desktop (she says so instead of greeting you) */
+    carried: boolean;
 }
 
 export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "study-sound-folder" | "song-folder" | "vmd";
@@ -127,6 +152,13 @@ export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" |
 export interface HomeFeature {
     /** 回家: open the home (asks for a room first when there is none) */
     open: () => Promise<void>;
+    /** Her rooms as doors, for carrying her home from the desktop (shared/doors.ts) */
+    doors: () => DoorRoom[];
+    /**
+     * You carried her to the door of this room and let go: the home opens there (or, open already, you go back to it
+     * and to that room). false: the room can't be opened (she stays on the desktop).
+     */
+    enterByDoor: (room: string) => Promise<boolean>;
     /** 出门: she walks out of the door, then the home closes */
     leave: () => void;
     isOpen: () => boolean;
@@ -145,6 +177,8 @@ export interface HomeFeature {
     flushVisit: () => void;
     /** She is in her home, not on the desktop: you are there, she stays home while you are away, or she studies */
     keepsHer: () => boolean;
+    /** You are with her on her terrace as the sun goes down (golden hour or the blue hour after it) */
+    atSunset: () => boolean;
     /** Focus time started or ended: studying, she stays at her desk; once it is over she follows you out */
     focusChanged: () => void;
     /** The corner window, while it is open (you talk to her there while you study elsewhere) */
@@ -156,6 +190,8 @@ export interface HomeFeature {
 
 /** Seconds the home waits for her to walk out of the door before it closes anyway */
 const LEAVE_TIMEOUT_MS = 12_000;
+/** Carried in through a door: the room's page has this long to start (or the home to come back) and say so */
+const CARRIED_FRESH_MS = 15_000;
 
 /** Asks macOS whether a window is on the desktop (Space) being shown; prints 1 or 0 */
 const ON_SCREEN_SCRIPT = `
@@ -322,7 +358,7 @@ const listDir = (dir: string | null): string[] => {
 };
 
 /** Audio files in a folder and the folders in it (a few levels down: a soundtrack keeps its mp3 and flac apart) */
-const listAudio = (dir: string | null, depth = 3): string[] => {
+export const listAudio = (dir: string | null, depth = 3): string[] => {
     if (!dir) return [];
     const out: string[] = [];
     let entries: Dirent[] = [];
@@ -351,6 +387,15 @@ export function setupHome(host: HomeHost): HomeFeature {
     const roomFolders = new Set<string>();
     let layoutCache: RoomLayout | null = null;
     let quitting = false;
+    /** When you last carried her in through a door: the room's page (or its coming back) says so, once */
+    let carriedAt = 0;
+    /** Carried to another room's door while you were on another desktop: switch to it when you are back */
+    let switchOnReturn = false;
+    const takeCarried = (): boolean => {
+        const was = Date.now() - carriedAt < CARRIED_FRESH_MS;
+        carriedAt = 0;
+        return was;
+    };
     app.on("before-quit", () => {
         quitting = true;
     });
@@ -439,7 +484,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             .map((f) => join(home().musicFolder!, f));
         const suggested = room ? readSuggested(room.path) : null;
         const same = !!suggested && !!layout && JSON.stringify({ ...suggested, lighting: null }) === JSON.stringify({ ...layout, lighting: null });
-        return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same, wear: wearOf(room) };
+        return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same, wear: wearOf(room), carried: takeCarried() };
     }
 
     function studyState(isMini: boolean): StudyState | null {
@@ -474,7 +519,8 @@ export function setupHome(host: HomeHost): HomeFeature {
             mineFolder,
             fromRoom,
             songs,
-            wear: wearOf(room)
+            wear: wearOf(room),
+            carried: !isMini && takeCarried()
         };
     }
 
@@ -495,6 +541,10 @@ export function setupHome(host: HomeHost): HomeFeature {
     let stayedToStudy = false;
     // tests shorten the wait before a visit counts
     const visitMinMs = Number(process.env["PHROLOVA_STUDY_VISIT_MS"]) || VISIT_MIN_MS;
+    /** This visit's evening (on her terrace only): the sun going down while you are there */
+    let sunset: SunsetWatch | null = null;
+    // tests shorten the stay round the sunset that counts
+    const sunsetMinMs = Number(process.env["PHROLOVA_SUNSET_MIN_MS"]) || SUNSET_MIN_MS;
 
     function clearVisitTimers(): void {
         if (visitStartTimer) clearTimeout(visitStartTimer);
@@ -522,11 +572,32 @@ export function setupHome(host: HomeHost): HomeFeature {
     function endVisit(): void {
         clearVisitTimers();
         const v = visit;
+        const w = sunset;
         visit = null;
+        sunset = null;
         if (!v) return;
         const now = Date.now();
         if (!v.logged && visitActiveMs(v, now) < visitMinMs) return;
-        host.logEvent?.(visitEndText(v, now), "study", true);
+        const evening = w ? eveningText(eveningSeen(w, now, sunsetMinMs)) : "";
+        host.logEvent?.(visitEndText(v, now) + evening, "study", true);
+    }
+
+    // ---------- the sun going down from her terrace, for her memory ----------
+    // The page reports the sky it shows (the real sun where you are); here it is matched with you looking at it.
+
+    function onSunset(events: SunsetEvent[]): void {
+        for (const e of events) {
+            if (e.kind === "set") {
+                // the moment it goes into the sea: she says a word (not in the rain: there was no sun to see)
+                if (e.rain || !win || win.isDestroyed()) continue;
+                const zone = !e.counted ? "plain" : (host.sunsets?.() ?? []).length ? "again" : "first";
+                win.webContents.send("home:sunset", { zone });
+            } else {
+                const a = visit?.current?.activity;
+                const where = a && isRailActivity(a) ? "栏杆边" : "长椅上";
+                host.logEvent?.(watchedText(e, where, host.sunsets?.() ?? [], Date.now()), "sunset");
+            }
+        }
     }
 
     /** Starts, pauses, resumes or ends the visit to match the window: open on a study, and you looking at it */
@@ -541,7 +612,10 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!visit) {
             if (!together) return;
             visit = startVisit(want.path, want.name, now, readStudy(want.path).scene?.kind ?? "study");
+            sunset = visit.kind === "deck" ? newSunsetWatch(now, false) : null;
         }
+        // the sun going down counts only while the terrace is in front of you (not studying on another desktop)
+        if (sunset) onSunset(sunsetPresence(sunset, now, present, sunsetMinMs));
         if (together) {
             if (visitAwayTimer) clearTimeout(visitAwayTimer);
             visitAwayTimer = null;
@@ -612,6 +686,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             if (win === w) win = null;
             present = false;
             stayedToStudy = false;
+            switchOnReturn = false;
             closeMini();
             if (leaving) clearTimeout(leaving);
             leaving = null;
@@ -626,6 +701,43 @@ export function setupHome(host: HomeHost): HomeFeature {
         });
         if (process.env["PHROLOVA_DEBUG"]) w.webContents.on("console-message", (e) => console.log(`[home:${e.level}] ${e.message}`));
         host.loadPage(w, pageFor(), "");
+    }
+
+    /** A rendered room's glimpse through its door, in the lighting of now */
+    function pictureOf(room: RoomEntry): DoorPicture | null {
+        if (!isStudy(room)) return null;
+        const { scene } = readStudy(room.path);
+        if (!scene) return null;
+        const prefs = readStudyPrefs(room.path);
+        const now = new Date();
+        const outdoors = scene.variants.some((v) => !!v.phase);
+        const place = prefs.place ?? placeForZone(Intl.DateTimeFormat().resolvedOptions().timeZone, -now.getTimezoneOffset());
+        return doorPicture(scene, dirname(room.path), prefs.view, now.getHours(), outdoors ? { phase: phaseAt(now.getTime(), place).phase, rain: false } : null);
+    }
+
+    function doors(): DoorRoom[] {
+        return doorRooms(home().rooms, currentRoom()?.path ?? null, existsSync, pictureOf);
+    }
+
+    async function enterByDoor(path: string): Promise<boolean> {
+        if (!home().rooms.some((r) => r.path === path) || !existsSync(path)) return false;
+        carriedAt = Date.now();
+        if (win && !win.isDestroyed()) {
+            if (currentRoom()?.path !== path) {
+                home().currentRoom = path;
+                host.saveConfig();
+                // away on another desktop (she followed you out): the room changes as you come back in, so its page
+                // starts once, there, and says she was carried in; not a reload now and a "welcome back" after it
+                if (present) reloadPage();
+                else switchOnReturn = true;
+            }
+            focus();
+            return true;
+        }
+        home().currentRoom = path;
+        host.saveConfig();
+        await open();
+        return !!win && !win.isDestroyed();
     }
 
     /** Ask her to walk out of the door; the window closes when she has (or after a while anyway) */
@@ -696,7 +808,11 @@ export function setupHome(host: HomeHost): HomeFeature {
         miniDismissed = false;
         closeMini();
         host.hidePet();
-        win.webContents.send("home:resume");
+        if (switchOnReturn) {
+            // carried in through the door of another room while you were away: that room starts now
+            switchOnReturn = false;
+            reloadPage();
+        } else win.webContents.send("home:resume", { carried: takeCarried() });
         syncVisit();
     }
 
@@ -911,6 +1027,15 @@ export function setupHome(host: HomeHost): HomeFeature {
     ipcMain.on("home:study-activity", (e, a: unknown) => {
         if (!(fromHome(e) || fromMini(e)) || !visit || !isRoomActivity(a)) return;
         noteVisitActivity(visit, a, Date.now());
+        // while you are there (the corner window and focus time from another desktop count as with you)
+        if (visit.since !== null) host.noteDoing?.({ text: activityInfo(a, visit.kind).label, group: `在${ROOM_KINDS[visit.kind].label}里` });
+    });
+    // the sky her terrace shows now (the page works the sun out where you are), for the sunset you may watch together
+    ipcMain.on("home:sky-now", (e, raw: unknown) => {
+        if (!fromHome(e) || !sunset || !raw || typeof raw !== "object") return;
+        const { elevation, rising, rain } = raw as { elevation?: unknown; rising?: unknown; rain?: unknown };
+        if (typeof elevation !== "number" || !Number.isFinite(elevation) || Math.abs(elevation) > 90) return;
+        onSunset(sunsetSky(sunset, Date.now(), elevation, rising === true, rain === true, sunsetMinMs));
     });
     // the roof terrace's sky: a place found by its name, the weather there now. Open-Meteo (free, no account) is
     // asked only for the name you typed or the place's coordinates; nothing about you goes with it
@@ -1050,12 +1175,24 @@ export function setupHome(host: HomeHost): HomeFeature {
         return [
             isOpen && present
                 ? { label: "出门（回到桌面）", click: () => leave() }
-                : { label: isOpen ? "回家（她的家）" : "回家…", click: () => void open() }
+                : { label: isOpen ? "回家（她的家）" : "回家…", click: () => void open() },
+            {
+                label: "拎起来时出现回家的门",
+                type: "checkbox",
+                checked: home().doors,
+                enabled: home().rooms.length > 0,
+                click: (item) => {
+                    home().doors = item.checked;
+                    host.saveConfig();
+                }
+            }
         ];
     }
 
     return {
         open,
+        doors,
+        enterByDoor,
         leave,
         isOpen: () => !!win && !win.isDestroyed(),
         isPresent: () => !!win && !win.isDestroyed() && present,
@@ -1069,6 +1206,10 @@ export function setupHome(host: HomeHost): HomeFeature {
             endVisit();
         },
         keepsHer: () => !!win && !win.isDestroyed() && (present || !home().followOut || stayedToStudy),
+        atSunset: () => {
+            const w = sunset;
+            return !!w && present && w.elevation !== null && !w.rising && w.elevation <= EVENING_TOP && w.elevation >= EVENING_BOTTOM;
+        },
         focusChanged,
         miniWindow: () => (mini && !mini.isDestroyed() ? mini : null),
         test: {
@@ -1081,6 +1222,7 @@ export function setupHome(host: HomeHost): HomeFeature {
                 bounds: win && !win.isDestroyed() ? win.getBounds() : null,
                 room: currentRoom()?.path ?? null,
                 visit: visit ? { name: visit.name, logged: visit.logged, away: visit.since === null, doing: visit.current?.activity ?? null } : null,
+                sunset: sunset ? { ...sunset } : null,
                 stayed: stayedToStudy,
                 mini: mini && !mini.isDestroyed() ? { bounds: mini.getBounds(), visible: mini.isVisible(), onTop: mini.isAlwaysOnTop() } : null
             }),
