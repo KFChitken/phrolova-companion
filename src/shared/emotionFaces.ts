@@ -3,9 +3,11 @@
 // each entry lists alternatives and a morph a model lacks is skipped. Many models (hers too) split the mouth corners
 // and brows into a left and a right morph: a name the model lacks whole is used as its 左 + 右 pair.
 // (The workshop's 表情 shortcuts are a separate list, in faces.ts.)
-// Blushes, tears, sweat and the marks over her head (照れ, 涙, 汗, #, ？, ……, 星目) are little pictures a morph moves
-// into place: they show only at full weight, so those are 1. On her own model the brows sit under her fringe, so a
-// face has to show in her eyes and mouth too.
+// Blushes, tears, sweat and the marks over her head (照れ, 涙, 汗, #, ？, ……, 星目) are little pictures. On her
+// original model a morph moves them into place, so they show only at full weight (those are 1, and ？ …… 涙 星目 stay
+// hidden in her hair or under her skin); her fixed models (「_表情修正」) fade them in by weight instead, where 照れ is
+// a soft blush and 照れ2 a deeper one with lines. On her own model the brows sit under her fringe, so a face has to
+// show in her eyes and mouth too.
 // .ts extensions: the Node test runner loads these files directly
 import type { Emotion } from "./chat.ts";
 import type { MoodView } from "./life.ts";
