@@ -18,7 +18,9 @@
 #                     Blender finds); the CPU if there is none
 #
 # How the .blend tells it what is what (names can be Chinese or English):
-#   Cameras        every camera is a view (机位); the scene's active camera comes first.
+#   Cameras        every camera is a view (机位); the scene's active camera comes first. A camera with depth of
+#                  field writes how far it is focused and its f-stop: the app does not draw her things lying sharp
+#                  where the picture is out of focus.
 #   Lightings      collections named "灯光_<名字>" (e.g. 灯光_夜里, 灯光_白天): one picture per camera for each,
 #                  with only that collection's lights on. Custom properties on the collection:
 #                  hours = "19-7" (when it shows, by the clock), world = name of a World to use for it,
@@ -33,8 +35,17 @@
 #   Stand-ins      collection "替身" (or "proxy"): low-poly boxes where the desk, chair, floor … are. They are
 #                  hidden in the pictures. An object with the custom property 替身 = 1 is exported as one as well
 #                  (and stays visible in the pictures).
+#                  A room with stand-ins that are more than plain boxes side by side (a copy of a teapot that stands
+#                  in the pictures, a table top on its frame) sets the scene custom property proxy_shadow =
+#                  "nearest": her shadow then darkens only the stand-in face the camera sees. Without it every
+#                  face it falls on darkens the picture, hidden ones too (such stand-ins go black).
 #   Her things     collection "道具" (or "props"): hidden in the pictures, drawn live by the app. Names the app
 #                  knows: 笔 (pen), 书 (book), 杯子 (cup).
+#                  With the scene custom property prop_light = 1 the light where each of them rests is measured in
+#                  every lighting ("propLight" in the file): a small matt white cube there, each of its six sides
+#                  rendered in a few pixels, with all the light and without the lamp that lights that spot most. The
+#                  app lights the thing by it while it lies there, so it sits in the picture like what was rendered
+#                  beside it (her own light is far brighter than a room at night: that is for her and what she holds).
 #   Her spots      empties named 座位 (where her hips sit, on the seat, facing the empty's -Y: required),
 #                  书桌 (the middle of where she writes, on the desk top), 窗 (what she looks at by the window),
 #                  你 (where she looks when she looks at you; default: the camera). Any empty in a collection
@@ -303,6 +314,8 @@ def main():
     # how bright a grey ball where her chest will be looks in each lighting (her light follows it in the app);
     # kept from an earlier export when this run renders nothing or not that lighting
     greys = {}
+    # the light where her things rest (scene prop_light = 1), kept the same way while they lie where they did
+    things = thing_spots(props) if scene.get("prop_light") and render.engine == "CYCLES" else []
     # the sounds written into the file by hand (the room's, and how loud each is in each lighting) are kept too
     kept_sounds = None
     variant_sounds = {}
@@ -317,10 +330,16 @@ def main():
                     greys[str(pv.get("id"))] = float(pv["grey"])
                 if isinstance(pv.get("sounds"), dict):
                     variant_sounds[str(pv.get("id"))] = pv["sounds"]
-        except (OSError, ValueError, AttributeError):
+            for pt in before.get("propLight") or []:
+                t = next((x for x in things if x["name"] == pt.get("name")), None)
+                if t and pt.get("size") == t["size"] and max(abs(a - b) for a, b in zip(pt.get("at") or (9e9,) * 3, t["at"])) < 1e-3:
+                    t["lights"] = dict(pt.get("lights") or {})
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
     if opt["force"]:
         greys = {k: g for k, g in greys.items() if lightings and k not in lightings}
+        for t in things:
+            t["lights"] = {k: x for k, x in t["lights"].items() if lightings and k not in lightings}
     # where her chest will be (the app works out her key light from there, and so does this): 40 cm over her seat,
     # or 1.25 m over the floor where she stands at the basin; a room may name its own spot (scene "probe", "probe_up")
     probe_name = str(scene.get("probe") or "")
@@ -371,7 +390,8 @@ def main():
             have = os.path.exists(base + ext) and not opt["force"]
             need_share = render.engine == "CYCLES" and chest and key_light(lights, v["id"], chest) and (not os.path.exists(base + "-share.png") or opt["force"])
             need_lights = bool(groups and v["lights"] and not loops and (opt["force"] or any(not os.path.exists(f"{base}-lights{k}.png") for k in range(1, groups + 1))))
-            if have and (cam != cams[0] or v["id"] in greys) and not need_share and not need_lights:
+            need_things = cam == cams[0] and any(v["id"] not in t["lights"] for t in things)
+            if have and (cam != cams[0] or v["id"] in greys) and not need_share and not need_lights and not need_things:
                 print(f"[书房] 已经有了，跳过：{rel}")
                 continue
             for other in variants:
@@ -395,11 +415,19 @@ def main():
             if key and render.engine == "CYCLES" and (not os.path.exists(share_file) or opt["force"]):
                 print(f"[书房] 影子图 {cam.name} · {v['name']}（{key['name']}）…", flush=True)
                 share_map(scene, key["name"], share_file)
-            if cam == cams[0] and spot is not None:
+            # (a picture that was there keeps the grey measured with it: this run is here for something else)
+            if cam == cams[0] and spot is not None and not (have and v["id"] in greys):
                 g = grey_probe(scene, cam, spot, plates_dir, up)
                 if g is not None:
                     greys[v["id"]] = g
                     print(f"[书房] 灰球亮度 {v['name']}：{g}", flush=True)
+            if cam == cams[0]:
+                for t in things:
+                    if v["id"] in t["lights"]:
+                        continue
+                    near = key_light(lights, v["id"], t["at"])
+                    print(f"[书房] 量光 {t['name']} · {v['name']}（{near['name'] if near else '没有灯'}）…", flush=True)
+                    t["lights"][v["id"]] = thing_light(scene, t["at"], t["size"], near["name"] if near else None, plates_dir)
             if groups and v["lights"] and not loops:
                 light_layers(scene, v, base, groups, excluded, opt["force"])
         mask_rel = None
@@ -431,6 +459,7 @@ def main():
                 "sensorWidth": round(d.sensor_width, 4),
                 "sensorHeight": round(d.sensor_height, 4),
                 "sensorFit": d.sensor_fit,
+                **({"focus": round(focus_distance(cam), 4), "fstop": round(d.dof.aperture_fstop, 3)} if d.dof.use_dof else {}),
             },
             "width": width,
             "height": height,
@@ -487,7 +516,9 @@ def main():
         "lights": lights,
         "anchors": anchors,
         "proxies": "proxies.glb" if has_proxies else None,
+        **({"proxyShadow": "nearest"} if has_proxies and str(scene.get("proxy_shadow") or "") == "nearest" else {}),
         "props": "props.glb" if has_props else None,
+        **({"propLight": [t for t in things if t["lights"]]} if has_props and any(t["lights"] for t in things) else {}),
         "floor": float(scene.get("floor", 0.0)),
         **({"sounds": kept_sounds} if kept_sounds else {}),
         "things": things,
@@ -665,6 +696,120 @@ def grey_probe(scene, cam, seat, folder, up=0.40):
             scene.cycles.samples = samples
         bpy.data.objects.remove(ball)
         bpy.data.meshes.remove(me)
+        bpy.data.materials.remove(mat)
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def focus_distance(cam):
+    """How far a camera with depth of field is focused (metres along its view)"""
+    d = cam.data
+    if d.dof.focus_object is None:
+        return d.dof.focus_distance
+    to = d.dof.focus_object.matrix_world.translation - cam.matrix_world.translation
+    return abs(to.dot(cam.matrix_world.to_3x3().col[2].normalized()))
+
+
+def thing_spots(props):
+    """Where each of her things rests: its name, the middle of its bounds and the size of the cube its light is
+    measured with there (3 cm, or as thin as the thing is: a book lying flat)"""
+    from mathutils import Vector
+
+    out = []
+    for o in props:
+        if o.parent in props:
+            continue
+        pts = [m.matrix_world @ Vector(c) for m in [o] + list(o.children_recursive) if m.type == "MESH" for c in m.bound_box]
+        if not pts:
+            continue
+        lo = [min(p[i] for p in pts) for i in range(3)]
+        hi = [max(p[i] for p in pts) for i in range(3)]
+        size = round(max(0.004, min(0.03, 0.9 * min(h - l for l, h in zip(lo, hi)))), 4)
+        out.append({"name": o.name, "at": [round((l + h) / 2, 4) for l, h in zip(lo, hi)], "size": size, "lights": {}})
+    return out
+
+
+def thing_light(scene, at, size, key, folder):
+    """How a small matt white cube (it reflects 80 % of the light) where one of her things rests looks, as shown,
+    on each of its six sides (+x, -x, +y, -y, +z, -z) in the lighting that is on: with all the light ("all"), and
+    with the lamp that lights that spot most turned off ("rest"; `key` is that lamp's name, None when no lamp reaches
+    it). Each side is rendered straight on in a few pixels; the numbers are their mean as shown, linear 0..1."""
+    from mathutils import Vector
+    import bmesh
+
+    render = scene.render
+    me = bpy.data.meshes.new("_量光")
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=size)
+    bm.to_mesh(me)
+    bm.free()
+    mat = bpy.data.materials.new("_量光")
+    mat.use_nodes = True
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1)
+    bsdf.inputs["Roughness"].default_value = 1.0
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.0
+    me.materials.append(mat)
+    cube = bpy.data.objects.new("_量光", me)
+    scene.collection.objects.link(cube)
+    cube.location = at
+    lens = bpy.data.cameras.new("_量光")
+    lens.type = "ORTHO"
+    lens.ortho_scale = size * 0.6
+    lens.clip_start = 0.001
+    lens.clip_end = 1.0
+    eye = bpy.data.objects.new("_量光机", lens)
+    scene.collection.objects.link(eye)
+    lamp = bpy.data.objects.get(key) if key else None
+
+    s = render.image_settings
+    saved = (render.resolution_x, render.resolution_y, render.resolution_percentage, render.use_border, render.filepath,
+             scene.camera, scene.cycles.samples, scene.cycles.use_denoising, s.file_format, s.color_mode, s.color_depth,
+             lamp.hide_render if lamp else None)
+    path = os.path.join(folder, "_light.png")
+
+    def six():
+        out = []
+        for n in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
+            n = Vector(n)
+            eye.location = Vector(at) + n * (size / 2 + 0.01)
+            eye.rotation_euler = (-n).to_track_quat("-Z", "Y").to_euler()
+            bpy.ops.render.render(write_still=True)
+            img = bpy.data.images.load(path)
+            px = img.pixels[:]
+            bpy.data.images.remove(img)
+            count = len(px) // 4
+            out.append([round(sum(px[c::4]) / count, 5) for c in range(3)])
+        return out
+
+    try:
+        render.resolution_x = render.resolution_y = 8
+        render.resolution_percentage = 100
+        render.use_border = False
+        scene.cycles.samples = 128
+        scene.cycles.use_denoising = False
+        scene.camera = eye
+        if hasattr(s, "media_type"):
+            s.media_type = "IMAGE"
+        s.file_format = "PNG"
+        s.color_mode = "RGB"
+        s.color_depth = "16"
+        render.filepath = path
+        out = {"key": key if lamp else None, "all": six()}
+        if lamp:
+            lamp.hide_render = True
+            out["rest"] = six()
+        return out
+    finally:
+        if lamp:
+            lamp.hide_render = saved[11]
+        (render.resolution_x, render.resolution_y, render.resolution_percentage, render.use_border, render.filepath,
+         scene.camera, scene.cycles.samples, scene.cycles.use_denoising, s.file_format, s.color_mode, s.color_depth) = saved[:11]
+        bpy.data.objects.remove(cube)
+        bpy.data.objects.remove(eye)
+        bpy.data.meshes.remove(me)
+        bpy.data.cameras.remove(lens)
         bpy.data.materials.remove(mat)
         if os.path.exists(path):
             os.remove(path)
