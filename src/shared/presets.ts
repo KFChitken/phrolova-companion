@@ -29,6 +29,16 @@ export type TouchZone = "head" | "face" | "headpiece" | "shoulder" | "hand" | "w
 export type HeldItem = "baton" | "book" | "cup";
 export type DragZone = "lift" | "shake" | "drop" | "on_window" | "window_gone" | "spin";
 export type FocusEvent = "focus_start" | "focus_end" | "focus_stop" | "focus_done_open" | "break_end";
+/** The time of day a greeting (and her mumbling) is written for */
+export type DayZone = "morning" | "day" | "evening" | "night" | "late";
+/** The kinds of room she has (shared/study.ts RoomKind) */
+export type RoomZone = "study" | "bedroom" | "deck" | "washroom";
+/** Coming into one of her rooms: the room, or her in bed (awake) or in the shower */
+export type ArriveZone = RoomZone | "bed" | "shower";
+/** Back at the computer after 20 minutes to 2 hours, a few hours, a day and more */
+export type BackZone = "short" | "hours" | "long";
+export type BedtimeStepZone = "soon" | "now" | "late";
+export type MusicEvent = "ask" | "paused" | "skipped";
 
 /** One written line, as in src/main/presets/lines-*.json */
 export interface PresetLine {
@@ -58,6 +68,10 @@ export interface PresetLine {
     press?: boolean;
     /** One of the lines the app had before the library */
     legacy?: boolean;
+    /** Busy pokes in her rooms: what she is doing (shared/study.ts activity names: write, read, tea…) */
+    activity?: string;
+    /** Pointing things out on the terrace: only after dark */
+    dark?: boolean;
 }
 
 /** What just happened (sent by the window she is in) */
@@ -69,17 +83,40 @@ export type Happening =
     | { kind: "hide" }
     | { kind: "show"; awayMs: number }
     | { kind: "outfit" }
+    /** She sees you for the first time today (the app starts): what she says goes by the time of day */
     | { kind: "greet" }
-    | { kind: "arrive" }
-    | { kind: "leave" }
+    /** You come into her home or one of her rooms (no zone: her home) */
+    | { kind: "arrive"; zone?: ArriveZone }
+    | { kind: "leave"; zone?: RoomZone }
     | { kind: "unreachable" }
-    | { kind: "focus"; event: FocusEvent };
+    | { kind: "focus"; event: FocusEvent }
+    /** Back at the computer after being away (the computer untouched this long) */
+    | { kind: "back"; awayMs: number }
+    /** You have been sitting too long */
+    | { kind: "sit" }
+    /** Time for bed: soon, now, late (last counts as late) */
+    | { kind: "bedtime"; step: BedtimeStepZone | "last" }
+    /** You put bedtime off (「再给我 15 分钟」), or told her not to nag tonight */
+    | { kind: "snooze" }
+    | { kind: "tonight_off" }
+    /** A word to herself on the desktop, now and then */
+    | { kind: "mumble" }
+    | { kind: "music"; event: MusicEvent }
+    /** You opened Wuthering Waves (her own game) */
+    | { kind: "game" }
+    /** In bed (awake): a poke; asleep or dozing at her desk: woken up */
+    | { kind: "bed_poke" }
+    | { kind: "woken" }
+    /** On the terrace, pointing something out across the bay (灯塔, 钟楼, 教堂, 港口, 灯桩) */
+    | { kind: "sight"; name: string; dark: boolean };
 
 export interface ReactRequest {
     place: PresetPlace;
     what: Happening;
     /** She is busy (writing a score, reading, focus time): pokes get the 「她正忙」 row */
     busy?: boolean;
+    /** What she is doing while busy (her own lines for it first) */
+    activity?: string;
 }
 
 /** What she does about it */
@@ -154,7 +191,23 @@ export const FEEL_TABLE: Record<string, Weights> = {
     arrive: { 平静: 50, 微笑: 40, 惊讶: 10 },
     leave: { 平静: 60, 哀伤: 25, 微笑: 15 },
     /** (app) she can't walk there */
-    unreachable: { 平静: 100 }
+    unreachable: { 平静: 100 },
+    /** (app) in the shower, through the door */
+    "arrive.shower": { 平静: 70, 不悦: 30 },
+    back: { 平静: 45, 微笑: 30, 调侃: 15, 不出声: 10 },
+    sit: { 平静: 50, 不悦: 20, 思考: 20, 调侃: 10 },
+    "bedtime.soon": { 平静: 70, 思考: 30 },
+    "bedtime.now": { 平静: 50, 不悦: 30, 调侃: 20 },
+    "bedtime.late": { 不悦: 70, 平静: 15, 哀伤: 15 },
+    snooze: { 不悦: 40, 平静: 40, 哀伤: 20 },
+    tonight_off: { 不悦: 40, 平静: 40, 哀伤: 20 },
+    /** (more 哀伤 late at night) */
+    mumble: { 思考: 40, 平静: 30, 哀伤: 15, 轻笑: 10, 害羞: 5 },
+    music: { 平静: 40, 微笑: 30, 思考: 20, 调侃: 10 },
+    game: { 调侃: 40, 轻笑: 20, 思考: 20, 平静: 20 },
+    bed_poke: { 平静: 40, 不悦: 30, 轻笑: 15, 微笑: 15 },
+    woken: { 平静: 70, 不悦: 15, 微笑: 15 },
+    sight: { 平静: 70, 微笑: 30 }
 };
 
 /** 部位微调: a pat on the head and holding hands are more often shy or smiling; a poke on the cheek more often not welcome */
@@ -166,6 +219,8 @@ const ZONE_TILT: Partial<Record<TouchZone, Partial<Record<Choice, number>>>> = {
 };
 
 const TOUCH_KINDS = new Set(["poke", "press", "stare"]);
+/** Categories that are a touch on her (her mood rows apply to them on their own) */
+const TOUCH_CATS = new Set(["poke", "press", "stare", "hold", "poke_repeat", "sensitive", "sensitive_again", "sensitive_third"]);
 const WARM_FEELS: Choice[] = ["微笑", "调侃", "轻笑"];
 const CLOSE_FEELS: Choice[] = ["调侃", "暧昧", "微笑", "轻笑", "害羞"];
 
@@ -260,19 +315,36 @@ export interface Need {
     level?: number;
     item?: HeldItem;
     press?: boolean;
+    /** Busy pokes: what she is doing */
+    activity?: string;
+    /** Pointing things out: it is dark */
+    dark?: boolean;
     /** Poking, holding, staring: her mood rows apply in full */
     touch: boolean;
 }
 
 const stageRank = (s: RelStage): number => REL_STAGES.indexOf(s);
 
-/** The table's row for a need, with her mood and how close you are applied; also which mood's lines to use */
-export function rowFor(need: Need, ctx: PickContext, table: Record<string, Weights> = FEEL_TABLE, warned = false): { key: string; weights: Weights; lines: PresetLine["mood"] } {
+/**
+ * The table's row for a need, with her mood and how close you are applied; also which mood's lines to use. `all`:
+ * the lines there are; angry or down, a situation with lines of its own for that mood (a greeting) takes the mood's row
+ */
+export function rowFor(
+    need: Need,
+    ctx: PickContext,
+    table: Record<string, Weights> = FEEL_TABLE,
+    warned = false,
+    all: readonly PresetLine[] = []
+): { key: string; weights: Weights; lines: PresetLine["mood"] } {
     const strong = ctx.mood && ctx.mood.strength >= 2 ? ctx.mood.tone : null;
     const stage = ctx.stage === "很亲近" ? "亲近" : ctx.stage;
+    const moodWord = strong === "cold" ? "生气" : strong === "low" ? "低落" : null;
     let key: string;
     let lines: PresetLine["mood"] = "any";
-    if (need.cat === "poke" || need.cat === "press" || need.cat === "stare") {
+    if (!TOUCH_CATS.has(need.cat) && moodWord && all.some((l) => l.cat === need.cat && l.mood === moodWord)) {
+        key = `mood.${moodWord}`;
+        lines = moodWord;
+    } else if (need.cat === "poke" || need.cat === "press" || need.cat === "stare") {
         if (strong === "cold") (key = "mood.生气"), (lines = "生气");
         else if (strong === "low") (key = "mood.低落"), (lines = "低落");
         else if (ctx.busy && need.cat === "poke") (key = "mood.忙"), (lines = "忙");
@@ -283,6 +355,10 @@ export function rowFor(need: Need, ctx: PickContext, table: Record<string, Weigh
         key = `poke_repeat.${need.level ?? 2}`;
     } else if (need.cat === "drag") {
         key = `drag.${need.zone}`;
+    } else if (need.cat === "bedtime") {
+        key = `bedtime.${need.zone}`;
+    } else if (need.cat === "arrive" && need.zone === "shower") {
+        key = "arrive.shower";
     } else key = need.cat;
     const base = table[key] ?? FEEL_TABLE[key] ?? { 平静: 1 };
     const w: Weights = { ...base };
@@ -308,6 +384,8 @@ export function rowFor(need: Need, ctx: PickContext, table: Record<string, Weigh
         const tilt = ZONE_TILT[need.zone as TouchZone];
         if (tilt) for (const [c, k] of Object.entries(tilt) as [Choice, number][]) scale(c, k);
     }
+    // late at night her mumbling is more often a little sad
+    if (need.cat === "mumble" && need.zone === "night") scale("哀伤", 2);
     // teasing from the start: strangers may get a teasing word too
     if (ctx.teasing === "open" && stage === "初识" && (key === "poke.初识" || key === "drag.lift" || key === "hide" || key === "show") && !(ctx.mood?.tone === "cold" || ctx.mood?.tone === "low")) {
         w["调侃"] = Math.max(w["调侃"] ?? 0, 10);
@@ -324,10 +402,17 @@ export function stageAllows(line: PresetLine, stage: RelStage, teasing: "gradual
     return stageRank(stage) >= stageRank(line.stage);
 }
 
-/** Lines that fit the need (any feeling); the place's and the zone's own lines are weighted up */
+/**
+ * Lines that fit the need (any feeling); the place's and the zone's own lines are weighted up. Everything else is
+ * the zone's own lines or ones written for any zone (no morning greeting at midnight, no bedroom lines in the study)
+ */
 export function candidates(all: readonly PresetLine[], need: Need, ctx: PickContext, moodLines: PresetLine["mood"]): { line: PresetLine; weight: number }[] {
     const out: { line: PresetLine; weight: number }[] = [];
     const pokeLike = need.cat === "poke" || need.cat === "sensitive" || need.cat === "sensitive_again" || need.cat === "sensitive_third" || need.cat === "poke_repeat" || need.cat === "hold";
+    // busy with something she has lines for: those, not the general 「我在忙」 ones
+    const ownActivity = moodLines === "忙" && !!need.activity && all.some((l) => l.cat === "poke" && l.mood === "忙" && l.activity === need.activity && (l.place === ctx.place || l.place === "pet"));
+    // after dark, what she points out has lines of its own
+    const ownDark = need.cat === "sight" && !!need.dark && all.some((l) => l.cat === "sight" && l.zone === need.zone && l.dark && l.place === ctx.place);
     for (const line of all) {
         // the touch lines are her own wherever she is; the rest belong to where they were written for
         if (line.place !== ctx.place && !(pokeLike && line.place === "pet")) continue;
@@ -342,6 +427,7 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
                     if (line.item) weight *= 3;
                 } else if (line.zone === need.zone && need.zone !== "any") weight *= 3;
                 else if (line.zone !== "any") continue;
+                if (line.activity ? line.activity !== need.activity : ownActivity) continue;
                 break;
             case "poke_repeat":
                 if (line.cat !== "poke_repeat" || (line.level ?? 2) !== (need.level ?? 2)) continue;
@@ -361,6 +447,9 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
                 break;
             default:
                 if (line.cat !== need.cat) continue;
+                if (line.zone === need.zone && need.zone !== "any") weight *= 3;
+                else if (line.zone !== "any") continue;
+                if (line.dark ? !need.dark : ownDark) continue;
         }
         // the mood rows have their own lines; the ordinary rows only the ordinary ones
         if (moodLines === "any" ? line.mood !== "any" : line.mood !== moodLines) continue;
@@ -369,6 +458,14 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
     // a mood with no lines of its own for this (dragged while angry): the ordinary lines, with the mood's leaning
     if (!out.length && moodLines !== "any") return candidates(all, need, ctx, "any");
     return out;
+}
+
+/**
+ * The batches as the app uses them. The first batch's coming-in and going-out lines for her rooms were written for the
+ * study (「灯给你留着呢」): since the second batch has lines for each kind of room, they are the study's own
+ */
+export function shippedLines(batches: readonly (readonly PresetLine[])[]): PresetLine[] {
+    return batches.flat().map((l) => (l.place === "study" && l.zone === "any" && (l.cat === "arrive" || l.cat === "leave") ? { ...l, zone: "study" } : l));
 }
 
 /** How often each line has been said, and the last 20 said (by their audio, so a shared clip counts once) */
@@ -391,7 +488,7 @@ export function pick(
     table: Record<string, Weights> = FEEL_TABLE,
     warned = false
 ): { line: PresetLine; row: string } | { silent: Emotion; row: string } | null {
-    const row = rowFor(need, ctx, table, warned);
+    const row = rowFor(need, ctx, table, warned, all);
     const pool = candidates(all, need, ctx, row.lines);
     const byFeel = new Map<Choice, { line: PresetLine; weight: number }[]>();
     for (const c of pool) {
@@ -463,8 +560,8 @@ export function faceOf(c: Choice): Emotion {
 /** Feelings that come with the little smile and head tilt of being poked */
 export const SMILING: Choice[] = ["微笑", "轻笑", "害羞", "调侃", "暧昧", "平静"];
 
-/** The need for a happening that is not a touch on her */
-export function needFor(what: Exclude<Happening, { kind: "poke" }>): Need {
+/** The need for a happening that is not a touch on her (`hour`: her clock, for greetings and mumbling) */
+export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number = new Date().getHours()): Need {
     switch (what.kind) {
         case "press":
             return { cat: "hold", zone: "any", press: true, touch: true };
@@ -476,10 +573,44 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>): Need {
             return { cat: "show", zone: showZone(what.awayMs), touch: false };
         case "focus":
             return { cat: what.event, zone: "any", touch: false };
+        case "greet":
+            return { cat: "greet", zone: dayZone(hour), touch: false };
+        case "mumble":
+            return { cat: "mumble", zone: dayZone(hour) === "late" ? "night" : dayZone(hour), touch: false };
+        case "arrive":
+        case "leave":
+            return { cat: what.kind, zone: what.zone ?? "any", touch: false };
+        case "back":
+            return { cat: "back", zone: backZone(what.awayMs), touch: false };
+        case "bedtime":
+            return { cat: "bedtime", zone: what.step === "last" ? "late" : what.step, touch: false };
+        case "music":
+            return { cat: "music", zone: what.event, touch: false };
+        case "sight":
+            return { cat: "sight", zone: what.name, dark: what.dark, touch: false };
         default:
             return { cat: what.kind, zone: "any", touch: false };
     }
 }
+
+/** Morning 5–11, day 11–17, evening 17–22, night 22–2, the small hours 2–5 */
+export function dayZone(hour: number): DayZone {
+    if (hour >= 5 && hour < 11) return "morning";
+    if (hour >= 11 && hour < 17) return "day";
+    if (hour >= 17 && hour < 22) return "evening";
+    if (hour >= 22 || hour < 2) return "night";
+    return "late";
+}
+
+/** Away under 2 hours, under a day, or longer */
+export function backZone(awayMs: number): BackZone {
+    if (awayMs < 2 * 3600_000) return "short";
+    if (awayMs < 24 * 3600_000) return "hours";
+    return "long";
+}
+
+/** Away at least this long and she says something when you are back */
+export const BACK_AFTER_MS = 20 * 60_000;
 
 /** Hidden for a few minutes, a few hours, or a day and more */
 export function showZone(awayMs: number): "minutes" | "hours" | "days" {
@@ -509,7 +640,8 @@ export const TOUCH_WORDS: Record<string, string> = {
     shake: "拎着你甩",
     spin: "把你转得太快",
     outfit: "给你换衣服",
-    hide: "把你藏起来"
+    hide: "把你藏起来",
+    bed_poke: "在你躺着时戳你"
 };
 
 /** Short names for the day's tally (「今天：摸头 12 次、牵手 3 次」) */
@@ -531,7 +663,8 @@ const TALLY_WORDS: Record<string, string> = {
     shake: "甩你",
     spin: "把你转晕",
     outfit: "给你换衣服",
-    hide: "把你藏起来"
+    hide: "把你藏起来",
+    bed_poke: "躺着时戳你"
 };
 
 /** 「摸头 12 次、牵手 3 次、碰到不该碰的地方 1 次」, the most first; "" when nothing happened */
@@ -547,6 +680,11 @@ export function tallyText(tally: Record<string, number>): string {
 
 /** ask = asks once before making lines on its own; idle = when the Mac is plugged in and left alone; manual = only on 「开始」 */
 export type PresetGenerate = "ask" | "idle" | "manual";
+/** How often she says a word to herself on the desktop */
+export type MumbleOften = "off" | "rare" | "some" | "often";
+/** About this many minutes apart (while you are at the computer and not talking to her) */
+export const MUMBLE_MINUTES: Record<Exclude<MumbleOften, "off">, number> = { rare: 120, some: 45, often: 20 };
+const isMumbleOften = (v: unknown): v is MumbleOften => v === "off" || v === "rare" || v === "some" || v === "often";
 
 export interface PresetSettings {
     /** She reacts with her pre-made lines; off: only a face and a small movement */
@@ -556,9 +694,11 @@ export interface PresetSettings {
     followUps: boolean;
     /** At most this many of those a day (1–20) */
     followUpsPerDay: number;
+    /** She says a word to herself now and then */
+    mumble: MumbleOften;
 }
 
-export const DEFAULT_PRESETS: PresetSettings = { enabled: true, generate: "ask", followUps: true, followUpsPerDay: 3 };
+export const DEFAULT_PRESETS: PresetSettings = { enabled: true, generate: "ask", followUps: true, followUpsPerDay: 3, mumble: "some" };
 
 export function normalizePresets(raw: unknown): PresetSettings {
     const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -567,7 +707,8 @@ export function normalizePresets(raw: unknown): PresetSettings {
         generate: r["generate"] === "idle" || r["generate"] === "manual" ? r["generate"] : "ask",
         followUps: r["followUps"] !== false,
         followUpsPerDay:
-            typeof r["followUpsPerDay"] === "number" && Number.isFinite(r["followUpsPerDay"]) ? Math.min(20, Math.max(1, Math.round(r["followUpsPerDay"]))) : DEFAULT_PRESETS.followUpsPerDay
+            typeof r["followUpsPerDay"] === "number" && Number.isFinite(r["followUpsPerDay"]) ? Math.min(20, Math.max(1, Math.round(r["followUpsPerDay"]))) : DEFAULT_PRESETS.followUpsPerDay,
+        mumble: isMumbleOften(r["mumble"]) ? r["mumble"] : DEFAULT_PRESETS.mumble
     };
 }
 
@@ -580,8 +721,39 @@ export const PRESET_GROUPS: { label: string; cats: string[] }[] = [
     { label: "拖、甩、放下", cats: ["drag"] },
     { label: "藏起和叫回", cats: ["hide", "show"] },
     { label: "换衣服", cats: ["outfit"] },
-    { label: "见面、家和书房", cats: ["greet", "arrive", "leave", "unreachable", "focus_start", "focus_end", "focus_stop", "focus_done_open", "break_end"] }
+    { label: "见面和你回来", cats: ["greet", "back"] },
+    { label: "她的家和房间", cats: ["arrive", "leave", "unreachable", "bed_poke", "woken", "sight"] },
+    { label: "书房里一起专注", cats: ["focus_start", "focus_end", "focus_stop", "focus_done_open", "break_end"] },
+    { label: "提醒和催睡", cats: ["sit", "bedtime", "snooze", "tonight_off"] },
+    { label: "自己嘀咕", cats: ["mumble"] },
+    { label: "放歌和游戏", cats: ["music", "game"] }
 ];
+
+/**
+ * What she is doing in one of her rooms that makes a poke an interruption, and how often it does (writing, reading,
+ * brushing her teeth: always; having tea or gazing at the sea: half the time, else an ordinary poke)
+ */
+export const BUSY_ACTIVITIES: Record<string, number> = {
+    write: 1,
+    read: 1,
+    comb: 1,
+    brush: 1,
+    wash: 1,
+    tea: 0.5,
+    tap: 0.5,
+    hair: 0.5,
+    flowers: 0.5,
+    gaze: 0.5,
+    stars: 0.5,
+    lean: 0.5
+};
+
+/** The game that is her own world (Wuthering Waves), by the app's name or bundle id */
+export function isHerGame(app: { name?: string | null; bundleId?: string | null }): boolean {
+    const name = (app.name ?? "").toLowerCase();
+    const id = (app.bundleId ?? "").toLowerCase();
+    return /wuthering|鸣潮|鳴潮|명조/.test(name) || /wuthering|kurogame|kurogames/.test(id);
+}
 
 /** The library as the settings window shows it */
 export interface PresetStatus {

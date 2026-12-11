@@ -39,6 +39,7 @@ export class ProactiveScheduler {
     private lastInputAt: number | null = null;
     private lateNightDay: string | null = null;
     private lastFiredAt = -Infinity;
+    private returned: number | null = null;
 
     private allowed(i: ProactiveInput): boolean {
         return i.enabled && !i.busy && !i.quiet && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
@@ -62,6 +63,16 @@ export class ProactiveScheduler {
         return this.allowed(i) ? this.fire(i, { reason: "startup" }) : null;
     }
 
+    /**
+     * You came back after 20+ minutes away (noticed by the last tick, whether she may speak or not): how long you were
+     * away, once; null otherwise. Her pre-made lines greet you when her live voice didn't
+     */
+    takeReturn(): number | null {
+        const r = this.returned;
+        this.returned = null;
+        return r;
+    }
+
     /** Called every 30 seconds or so */
     tick(i: ProactiveInput): ProactiveDecision | null {
         const now = i.now.getTime();
@@ -73,6 +84,7 @@ export class ProactiveScheduler {
         // Back after a long break (also covers the computer sleeping, when no ticks ran)
         if (active && prev !== null && inputAt - prev >= SHARE_AWAY_MS) {
             const awayMs = inputAt - prev;
+            this.returned = awayMs;
             if (awayMs >= AWAY_MS && this.allowed(i)) return this.fire(i, { reason: "return", awayMs });
             if (this.shareAllowed(i)) return this.fire(i, { reason: "share", awayMs });
             if (awayMs >= AWAY_MS) return null;

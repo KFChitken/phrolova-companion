@@ -130,6 +130,8 @@ const presetVoice = attachPresets({
     turnAway
 });
 const react = (what: Happening): void => void presetVoice.react(what);
+// lines the app chose itself (you are back, bedtime when she can't speak live, a word to herself…)
+api.presets.onPlay(({ what, reaction }) => void presetVoice.play(what, reaction));
 
 // While she is at home, the home window speaks her replies and listens; the pet steps aside
 let atHome = false;

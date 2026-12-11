@@ -25,6 +25,7 @@ import {
     type WatchView
 } from "../../shared/sense";
 import type { ProactiveCue } from "../chat/prompt";
+import { broadcast } from "../broadcast";
 import { FileWatch } from "./fileview";
 import { Hearing, type Recognised, RATE } from "./hear";
 import { fakeHearHelper, macHearHelper } from "./hearHelper";
@@ -60,6 +61,8 @@ export interface SenseHost {
     mark: (m: EyeMark) => void;
     /** Spotify was read: 「我们听过的歌」 counts from here */
     onSpotify?: (track: SpotifyTrack | null) => void;
+    /** You switched to another app (only while she may see which app is in front) */
+    onFrontApp?: (app: { name: string; bundleId: string | null }) => void;
     /** Notes of the videos she watches: the cheap model, and the day's spending on them */
     notes: NoteDeps & { spent: () => number };
     /** A line in the chat log for her memory (`together`: time you two spent together) */
@@ -220,7 +223,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         notifyTimer = setTimeout(() => {
             notifyTimer = null;
             const s = status();
-            for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("sense:status", s);
+            broadcast("sense:status", s);
             updateTray();
         }, 300);
     };
@@ -236,6 +239,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         changed: notify,
         launcher: host.fake ? "终端" : launcherName(),
         onSpotify: (t) => host.onSpotify?.(t),
+        onFrontApp: (a) => host.onFrontApp?.(a),
         log: (m) => console.log(m)
     });
 

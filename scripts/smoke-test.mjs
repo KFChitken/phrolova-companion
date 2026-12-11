@@ -2454,7 +2454,8 @@ try {
         "the 声音 menu can switch the ears off quickly"
     );
 
-    // forgetting the voiceprint
+    // forgetting the voiceprint (a copy is kept for quitting with the ears on, below)
+    const vpKept = readFileSync(vpFile);
     await hearWin.locator("#vp-clear").click();
     await hearWin.waitForFunction(() => document.getElementById("vp-status")?.textContent === "还没录", null, { timeout: 5000 }).catch(() => undefined);
     check(!existsSync(vpFile) && (await voiceHooks("return h.voiceStatus()"))?.voiceprint === null, "deleting the voiceprint removes it");
@@ -2474,6 +2475,32 @@ try {
     check(readConfig().voice?.enabled === false, "the voice setting is saved");
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
+
+    // ---------- 「退出」 with the always-on ears listening ----------
+    // Electron's quit closes every window and waits until none is left; the ears' hidden window used to open itself
+    // again when the quit closed it, and the app never quit (every later 「退出」 was ignored)
+    console.log("quitting with the ears on");
+    writeFileSync(vpFile, vpKept);
+    writeConfig({ voice: { ears: true } });
+    run = await launch({ PHROLOVA_VOICE_FAKE: "1", PHROLOVA_FAKE_CHAT: "1" }, [
+        "--use-fake-ui-for-media-stream",
+        "--use-fake-device-for-media-stream",
+        `--use-file-for-fake-audio-capture=${speechWav}`
+    ]);
+    for (let i = 0; i < 240 && !run.app.windows().some((w) => w.url().includes("wake.html")); i++) await sleep(250);
+    check(run.app.windows().some((w) => w.url().includes("wake.html")), "with the ears on, their listening window is open");
+    await sleep(1500); // its spotter loaded and listening, as when he clicks 「退出」
+    const quitProc = run.app.process();
+    const quitStart = Date.now();
+    const quitExit = new Promise((r) => quitProc.once("exit", (code) => r(code)));
+    await run.app.evaluate(({ app }) => setTimeout(() => app.quit(), 0)); // what 「退出」 does
+    const quitCode = await Promise.race([quitExit, sleep(12_000).then(() => "still running")]);
+    const quitMs = Date.now() - quitStart;
+    const quitLog = readFileSync(join(userData, "logs", "main.log"), "utf8").split("[退出] 开始退出").at(-1) ?? "";
+    check(quitCode === 0 && quitMs < 4000, `「退出」 ends the app with the ears listening (${quitCode}, ${quitMs} ms)`);
+    check(quitLog.includes("[退出] 窗口都关了") && !quitLog.includes("卡住了") && !quitLog.includes("又开了一个窗口"), "it quits cleanly: no window opens again on the way out");
+    if (quitCode !== 0) quitProc.kill("SIGKILL");
+    rmSync(vpFile, { force: true });
 
     // ---------- her home (synthetic room and piano; no motion files, so her built-in poses) ----------
     console.log("her home");

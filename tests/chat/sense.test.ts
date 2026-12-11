@@ -31,7 +31,9 @@ function setup(over: Partial<SenseSettings> = {}, opts: { supported?: boolean } 
         tab: (b: (typeof BROWSERS)[number]) => (calls.tab++, probes.tab(b))
     };
     let changes = 0;
+    const fronts: { name: string; bundleId: string | null }[] = [];
     const w = new SenseWatcher({
+        onFrontApp: (a) => fronts.push(a),
         settings: () => settings,
         probes: counted,
         supported: opts.supported ?? true,
@@ -47,7 +49,7 @@ function setup(over: Partial<SenseSettings> = {}, opts: { supported?: boolean } 
         await w.poll(idle);
         await new Promise((r) => setTimeout(r, 0)); // lyrics lookups settle
     };
-    return { w, settings, state, clock, calls, tick, dir, changes: () => changes };
+    return { w, settings, state, clock, calls, tick, dir, fronts, changes: () => changes };
 }
 
 const chrome = BROWSERS[0]!;
@@ -145,6 +147,23 @@ describe("what she sees", () => {
         await u.tick();
         expect(u.calls.front).toBe(0);
         expect(u.w.status().layers.app.state).toBe("unsupported");
+    });
+
+    it("tells when another app comes to the front (her game gets a word), only while she may see the app", async () => {
+        const t = setup({ app: true });
+        t.state.front = { name: "Wuthering Waves", bundleId: "com.kurogame.wutheringwaves.global", pid: 7 };
+        await t.tick();
+        await t.tick(3000);
+        expect(t.fronts).toEqual([{ name: "Wuthering Waves", bundleId: "com.kurogame.wutheringwaves.global" }]);
+        t.state.front = { name: "CapCut", bundleId: "com.lemon.lvoverseas", pid: 1 };
+        await t.tick(3000);
+        expect(t.fronts.map((f) => f.name)).toEqual(["Wuthering Waves", "CapCut"]);
+        // the front app is read for the browser layer too, but she isn't told which app it is
+        const u = setup({ browser: true });
+        u.state.front = { name: "Wuthering Waves", bundleId: "com.kurogame.wutheringwaves.global", pid: 7 };
+        await u.tick();
+        expect(u.calls.front).toBeGreaterThan(0);
+        expect(u.fronts).toEqual([]);
     });
 
     it("the app you are using, and the one you came to her from", async () => {
