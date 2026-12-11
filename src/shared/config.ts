@@ -106,6 +106,8 @@ export interface ModelSettings {
     chest?: ChestMode;
     /** How far the simulated chest spring moves; missing = mid */
     chestStrength?: ChestStrength;
+    /** false = load the model as it is, without the natural blushing (see shared/blushAdapt.ts); missing = on */
+    blush?: false;
 }
 
 /** How one model's chest moves */

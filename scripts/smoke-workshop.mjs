@@ -1840,6 +1840,64 @@ export async function bundleSmoke(t, ws, { click, sleep }) {
         w.cast.setPlace(w.cast.actors[0], { x: 0, z: 0, yaw: 0 }, true);
     });
     await sleep(1500);
+
+    // ---- natural blushing: a model with no blush gets one that 照れ fades in; 「刷新脸红」 lists every model ----
+    await blushSmoke({ ws, check, sleep, click, clickAt, modelPath, readConfig: t.readConfig, shots });
+}
+
+async function blushSmoke({ ws, check, sleep, click, clickAt, modelPath, readConfig, shots }) {
+    const blushNow = () =>
+        ws.evaluate(() => {
+            const r = window.__workshop.rig;
+            const m = r.loaded.materials.find((x) => x.material.name === "頬染め(自动)");
+            return { weight: r.loaded.model.morph.getMorphWeight("照れ"), alpha: m ? m.material.alpha : null, path: r.loaded.path };
+        });
+    await ws.evaluate((p) => window.__workshop.cast.setModel(window.__workshop.cast.actors[0], p), modelPath);
+    await ws.waitForFunction(() => window.__workshop.rig, null, { timeout: 90_000 });
+    await sleep(1500);
+    await click(ws.locator('#panel-tabs button[data-tab="face"]'));
+    await sleep(500);
+    const rows = await ws.evaluate(() => ["照れ", "照れ2"].map((n) => !!document.querySelector(`.morph-row[data-morph="${n}"]`)));
+    check(rows.every(Boolean), `a model with no blush gets 照れ and 照れ2 (${rows.join(", ")})`);
+    const range = ws.locator('.morph-row[data-morph="照れ"] input[type=range]');
+    if (await range.count()) {
+        await range.scrollIntoViewIfNeeded();
+        const rb = await range.boundingBox();
+        await clickAt(rb.x + rb.width * 0.5, rb.y + rb.height / 2);
+        await sleep(800);
+        const half = await blushNow();
+        check(half.alpha !== null && Math.abs(half.alpha - half.weight) < 0.02 && half.weight > 0.3 && half.weight < 0.7, `照れ halfway shows the blush half strong (weight ${half.weight?.toFixed(2)}, opacity ${half.alpha?.toFixed(2)})`);
+        if (shots) await ws.screenshot({ path: join(shots, "workshop-blush-half.png") });
+        await clickAt(rb.x + 1, rb.y + rb.height / 2);
+        await sleep(500);
+    }
+
+    await click(ws.locator("#blush-refresh"));
+    await ws.waitForFunction(() => document.querySelectorAll("#blush-card li").length > 0, null, { timeout: 120_000 });
+    await sleep(1500);
+    const list = await ws.evaluate(() =>
+        Array.from(document.querySelectorAll("#blush-card li")).map((li) => ({
+            name: li.querySelector(".name span")?.textContent,
+            tag: li.querySelector(".tag")?.textContent,
+            on: li.querySelector("input")?.checked
+        }))
+    );
+    check(list.length >= 2 && list.some((r) => r.tag === "补上了红晕"), `「刷新脸红」 lists every model and what it got (${list.map((r) => `${r.name}:${r.tag}`).join(", ")})`);
+    if (shots) await ws.screenshot({ path: join(shots, "workshop-blush-card.png") });
+
+    // off for one model: it loads as it is (no 照れ), and on again
+    const row = ws.locator("#blush-card li", { has: ws.locator(".tag", { hasText: "补上了红晕" }) }).first();
+    const name = await row.locator(".name span").first().textContent();
+    await row.locator("input").click();
+    await sleep(2500);
+    const offCfg = readConfig().modelSettings ?? {};
+    check(Object.values(offCfg).some((x) => x.blush === false), "unticking a model keeps it off in the config");
+    await ws.locator("#blush-card li", { has: ws.locator(".name span", { hasText: name }) }).locator("input").click();
+    await sleep(2500);
+    check(!Object.values(readConfig().modelSettings ?? {}).some((x) => x.blush === false), `ticking it again turns it back on (${name})`);
+    await click(ws.locator("#blush-card .head button"));
+    await sleep(300);
+    check(await ws.locator("#blush-card").isHidden(), "× closes the list");
 }
 
 export { cameraVmd, dancerVmd, faceVmd, wav };

@@ -32,6 +32,7 @@ import { MmdBulletPhysics } from "babylon-mmd/esm/Runtime/Optimized/Physics/mmdB
 
 import type { ChestMode, ChestStrength } from "../../shared/chest";
 import type { PetFrame } from "../../shared/fit";
+import { isFaceOverlayMaterial } from "../../shared/faceOverlay";
 import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
 import { describeRepair, repairPhysics } from "../../shared/physicsRepair";
 import { looseCollisionGroup } from "../../shared/roomCollision";
@@ -265,7 +266,8 @@ export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<str
             partMeshes.set(keys[index]!, list);
         }
     }
-    const parts = keys.filter((k) => partMeshes.has(k));
+    // the blush and tears laid over her face (shared/blushAdapt.ts) are expressions, not parts to hide
+    const parts = keys.filter((k, i) => partMeshes.has(k) && !isFaceOverlayMaterial(materials[i]!.name));
     return {
         partMeshes,
         parts: {
@@ -274,7 +276,7 @@ export function partsOf(mesh: MmdMesh): { parts: ModelParts; partMeshes: Map<str
             switches: findPartSwitches(morphs, keys, switchIndices),
             outfitWardrobe,
             variantGroups,
-            unseen: keys.filter((k, i) => partMeshes.has(k) && materials[i]!.alpha === 0)
+            unseen: keys.filter((k, i) => parts.includes(k) && materials[i]!.alpha === 0)
         }
     };
 }

@@ -809,6 +809,18 @@ export interface PresetFile {
 }
 
 /** What the window gets when it opens */
+/** One wardrobe model in the workshop's 「刷新脸红」 list (see shared/blushAdapt.ts) */
+export interface BlushModelReport {
+    path: string;
+    name: string;
+    /** own = its own blush now fades in; added = a painted one was added; ready = it already faded; skipped = not changed */
+    outcome: "own" | "added" | "ready" | "skipped";
+    detail: string;
+    tears: boolean;
+    /** Turned off for this model: it loads as it is */
+    off: boolean;
+}
+
 export interface WorkshopState {
     settings: WorkshopSettings;
     /** The wardrobe (the pet's models are the workshop's too), each with the game and character it goes under */
