@@ -52,7 +52,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .emotion import EmotionModel
-from .engine import MAX_TEXT, Engine
+from .engine import MAX_TEXT, Engine, soften_sentence_ends
 from .speaker import SpeakerJudge
 from .stt import MAX_SECONDS, Stt, pcm16_to_float
 from .terms import TermsFile, fix_terms
@@ -373,10 +373,10 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
         cancel = threading.Event()
         checking = req.check and stt is not None and stt.state == "ready"
 
-        def take() -> tuple[bytes, int]:
+        def take(text: str) -> tuple[bytes, int]:
             pcm = bytearray()
             rate = 32000
-            for chunk in engine.stream(req.text, emotion=req.emotion, speed=1.0, cancel=cancel):
+            for chunk in engine.stream(text, emotion=req.emotion, speed=1.0, cancel=cancel):
                 if cancel.is_set():
                     break
                 pcm += chunk.pcm
@@ -390,7 +390,10 @@ def create_app(engine: Engine, token: str, stt: Stt | None = None, terms: TermsF
                 if cancel.is_set():
                     return None
                 tries += 1
-                pcm, rate = take()
+                # The model tends to stop at a sentence end inside the line, sometimes with the rest of
+                # the take silent ("All right. I'll take my exit for now." came out as "All right." in
+                # every take): later takes read those sentence ends as commas.
+                pcm, rate = take(req.text if tries == 1 else soften_sentence_ends(req.text))
                 if cancel.is_set():
                     return None
                 seconds = len(pcm) / 2 / rate

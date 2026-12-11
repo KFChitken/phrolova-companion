@@ -945,11 +945,11 @@
    "feel": "调侃",
    "emotion": "微笑",
    "place": "pet",
-   "text": "Whatever happened to \"I'll be right back\"?",
+   "text": "Didn't you promise you would be right back?",
    "lang": "en",
    "zh": "说好的马上回来呢？",
-   "audio": "ea9ccc42b113",
-   "mouth": "eeeeeeee-aaaaaaaa-uu--aaaa-Ii-aaaaa-Aaaa--"
+   "audio": "1c3a74f75a27",
+   "mouth": "iiiiii-uuu-Aaaaaaa-uuu-uuuuu-Ii-aaaaa-Aaaa-"
   },
   {
    "id": "en.back.short.008",
@@ -1215,11 +1215,11 @@
    "feel": "调侃",
    "emotion": "轻笑",
    "place": "pet",
-   "text": "Any longer, and I'd have composed a requiem for you.",
+   "text": "A little longer, and I would have written you a requiem.",
    "lang": "en",
    "zh": "再不回来，我就要为你写一首安魂曲了。",
-   "audio": "430b69ff423e",
-   "mouth": "eee-oooooo--aaa-aaa-aaaa-oooooooo-a-eeeeeee-ooo-uuu-"
+   "audio": "21eb98d356a1",
+   "mouth": "a-iiiiii-oooooo--aaa-a-uuuuu-aaaa-iiiiiii-uuu-a-eeeeeee-"
   },
   {
    "id": "en.sit.any.001",
@@ -3124,11 +3124,11 @@
    "emotion": "平静",
    "place": "study",
    "activity": "comb",
-   "text": "I'm combing my hair. Go ahead, I'm listening.",
+   "text": "I am combing my hair. Go ahead, I am listening.",
    "lang": "en",
    "zh": "我在梳头。你说，我听着。",
-   "audio": "a70624cf53f1",
-   "mouth": "aaa-ooooooo-Aa-eeee--oo-eeeee--aaa-iiiiiiiii-"
+   "audio": "3fb030059f90",
+   "mouth": "a-aa-ooooooo-Aa-eeee--oo-eeeee--a-aa-iiiiiiiii-"
   },
   {
    "id": "en.poke.any.128",
@@ -3156,11 +3156,11 @@
    "emotion": "平静",
    "place": "study",
    "activity": "flowers",
-   "text": "I'm changing the flowers. Almost done.",
+   "text": "I am changing the flowers, and I am almost done.",
    "lang": "en",
    "zh": "我在换花。马上好。",
-   "audio": "0880e423a94b",
-   "mouth": "aaa-eeeeeeee-aaa-aaaaaaa--oooooo-aaaa-"
+   "audio": "e20334fdeb4b",
+   "mouth": "a-aa-eeeeeeee-aaa-aaaaaaa--aaa-a-aa-oooooo-aaaa-"
   },
   {
    "id": "en.poke.any.130",
@@ -3300,11 +3300,11 @@
    "emotion": "不悦",
    "place": "study",
    "activity": "wash",
-   "text": "Behave, or you'll splash water everywhere.",
+   "text": "Please behave, or the water will splash everywhere.",
    "lang": "en",
    "zh": "别闹，水会溅出来。",
-   "audio": "697b6b7f663b",
-   "mouth": "Eeeeee--oo-uuuuuu-aaaaaa-ooooo-eeeeeeeeee-"
+   "audio": "99f9a997df70",
+   "mouth": "Iiiiii-Eeeeee--oo-aaa-ooooo-iiii-aaaaaa-eeeeeeeeee-"
   },
   {
    "id": "en.poke.any.139",
@@ -3426,11 +3426,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "study",
-   "text": "You're here? I'm in the middle of copying out a score.",
+   "text": "You came? I am in the middle of copying some sheet music.",
    "lang": "en",
    "zh": "来了？我正在抄谱子。",
-   "audio": "c7dd168dc918",
-   "mouth": "uuuuuu-iiii--aaa-ii-aaa-Iiiiii-aa-aaaaaaa-aaa-a-ooooo-"
+   "audio": "2a5ff121a912",
+   "mouth": "uuu-eeee--a-aa-ii-aaa-Iiiiii-aa-aaaaaaa-aaaa-iiiii-Uuuuu-"
   },
   {
    "id": "en.arrive.study.003",
@@ -3636,11 +3636,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "study",
-   "text": "I'm washing up. I'll only be a moment.",
+   "text": "I am washing up, I will only be a moment.",
    "lang": "en",
    "zh": "我在洗漱。马上好。",
-   "audio": "43f82d9dcdf4",
-   "mouth": "aaa-aaaaaaa-aa--aaaa-oooo-Ii-a-Oooooo-"
+   "audio": "e96f3e7bc0f2",
+   "mouth": "a-aa-aaaaaaa-aa--a-iiii-oooo-Ii-a-Oooooo-"
   },
   {
    "id": "en.arrive.washroom.002",
@@ -3666,11 +3666,11 @@
    "feel": "微笑",
    "emotion": "微笑",
    "place": "study",
-   "text": "You're here. I've just washed my face.",
+   "text": "There you are. I have just finished washing my face.",
    "lang": "en",
    "zh": "你来了。我刚洗完脸。",
-   "audio": "2193354a67c5",
-   "mouth": "uuuuuu-iiii--aaaa-aaaa-aaaaaa-Aa-eeee-"
+   "audio": "dc26fcfde801",
+   "mouth": "eeeee-uuu-aaa--a-aaaa-aaaa-iiiiiiii-aaaaaaa-Aa-eeee-"
   },
   {
    "id": "en.arrive.washroom.004",
@@ -3696,11 +3696,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "home",
-   "text": "You're back. Is it cold outside?",
+   "text": "Welcome back. Is it cold outside?",
    "lang": "en",
    "zh": "回来了。外面冷吗？",
-   "audio": "2664c502787e",
-   "mouth": "uuuuuu-Aaaa--ii-ii-oooo-aaaaaaa-"
+   "audio": "3ac414ff0354",
+   "mouth": "eeeeeee-Aaaa--ii-ii-oooo-aaaaaaa-"
   },
   {
    "id": "en.arrive.any.008",
@@ -3726,11 +3726,11 @@
    "feel": "微笑",
    "emotion": "微笑",
    "place": "home",
-   "text": "You're here. I've only just finished tidying the place.",
+   "text": "There you are. I have only just finished cleaning up the room.",
    "lang": "en",
    "zh": "你来了。我刚把屋子收拾好。",
-   "audio": "4139cc5e81e4",
-   "mouth": "uuuuuu-iiii--aaaa-oooo-aaaa-iiiiiiii-iiiiiii-aaa-Eeeee-"
+   "audio": "58707901b880",
+   "mouth": "eeeee-uuu-aaa--a-aaaa-oooo-aaaa-iiiiiiii-iiiiiiii-aa-aaa-uuuu-"
   },
   {
    "id": "en.arrive.any.010",
@@ -4161,11 +4161,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "study",
-   "text": "Mm... Oh, it's you. You're here.",
+   "text": "Oh... it is you. You came to see me.",
    "lang": "en",
    "zh": "唔……你来了啊。",
-   "audio": "118c585328ec",
-   "mouth": "Nn----oo--iiii-uuu--uuuuuu-iiii-"
+   "audio": "549f08abce2f",
+   "mouth": "oo----ii-ii-uuu--uuu-eeee-uu-iii-Ii-"
   },
   {
    "id": "en.woken.any.002",
@@ -4403,11 +4403,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "study",
-   "text": "The clock tower over there chimes on the hour.",
+   "text": "The clock tower over there rings its bell every hour.",
    "lang": "en",
    "zh": "那边的钟楼，整点会敲钟。",
-   "audio": "c13bf9c398ae",
-   "mouth": "aaa-aaaaa-aaaaa-oooo-eeeee-aaaaaa-aa-aaa-aaaa-"
+   "audio": "02cfbc0e46bd",
+   "mouth": "aaa-aaaaa-aaaaa-oooo-eeeee-iiiii-iii-Eeee-eeeee-aaaa-"
   },
   {
    "id": "en.sight.钟楼.002",
@@ -4585,11 +4585,11 @@
    "feel": "思考",
    "emotion": "思考",
    "place": "pet",
-   "text": "Yesterday, I just couldn't get this chord right.",
+   "text": "Yesterday, this chord simply would not come out right.",
    "lang": "en",
    "zh": "这个和弦，昨天怎么都不对。",
-   "audio": "0edb4267e8e9",
-   "mouth": "eeeeeeeee--a-aaaa-uuuuuuuu-eee-iiii-ooooo-aaaaa-"
+   "audio": "845653803be2",
+   "mouth": "eeeeeeeee--iiii-ooooo-iiiiii-uuuuu-aaa-aaaa-aaa-aaaaa-"
   },
   {
    "id": "en.mumble.morning.004",
@@ -4990,11 +4990,11 @@
    "feel": "平静",
    "emotion": "平静",
    "place": "pet",
-   "text": "One more bar, and then I'll rest.",
+   "text": "Just one more measure, and then I will rest.",
    "lang": "en",
    "zh": "再写一小节，就休息。",
-   "audio": "8670cd41d935",
-   "mouth": "aaa-Oooo-Aaa--aaa-eeee-aaaa-eeee-"
+   "audio": "53e65c8e907c",
+   "mouth": "aaaa-aaa-Oooo-Eeeeeee--aaa-eeee-a-iiii-eeee-"
   },
   {
    "id": "en.mumble.night.006",

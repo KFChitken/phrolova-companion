@@ -41,8 +41,9 @@ WARM_UP = {"zh": (WARM_UP_TEXT, "嗯。"), "en": ("Hello, I'm here.", "Mm.")}
 # Characters that carry sound: anything but punctuation, symbols and spaces.
 _SPEAKABLE = re.compile(r"[\w㐀-䶿一-鿿]", re.UNICODE)
 _HAN = re.compile(r"[㐀-䶿一-鿿]")
-# Units of speech for the length check: each CJK character, each Latin word or number.
-_SYLLABLE = re.compile(r"[぀-ヿ㐀-䶿一-鿿]|[A-Za-z0-9]+")
+# Units of speech for the length check: each CJK character, each Latin word or number ("I'm" is one word).
+_CJK_UNIT = re.compile(r"[぀-ヿ㐀-䶿一-鿿]")
+_WORD = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)*")
 
 # Sentence ends. Inside one segment the model tends to stop at the first of them
 # ("下雪了？这么早？" came out as "下雪了"), so each Chinese sentence gets its own segment.
@@ -55,9 +56,19 @@ _SENTENCE = re.compile(r"(?:[。！？!?…]|\.{2,}|\.(?=\s))+[”’」』）)�
 # of slack allowed (a soft "好吧。" is short), it is made again, up to RETRIES times.
 # A segment that streams on past its first clip goes out as it comes: holding it until
 # it showed enough speech made her start half a second to a second later.
-MIN_SPEECH_PER_UNIT = 0.12  # seconds; she speaks about 0.2 s per character
+MIN_SPEECH_PER_UNIT = 0.12  # seconds per CJK character; she speaks about 0.2 s per character
+MIN_SPEECH_PER_WORD = 0.2  # seconds per Latin word; in English she speaks about 0.3 s per word
 MIN_SPEECH = 0.15
 RETRIES = 2
+
+# Inside one segment the model tends to stop at the first sentence end (see _SENTENCE). English
+# sentences share segments (said alone, short ones came out garbled), and on the Mac (2026-12-11)
+# "All right. I'll take my exit for now." came out as "All right." three times in a row. A segment
+# that comes out short is made again with each sentence end inside it read as a comma (same
+# length, so the subtitles still line up with the text).
+_INNER_END = re.compile(r"(?<=[\w㐀-䶿一-鿿”’」』）)】\]\"'])(?:\.(?=[”’」』）)】\]\"']*\s)|[!?。！？](?![.!?。！？…]))")
+_CLOSERS = " \t\n”’」』）)】]\"'"
+_AS_COMMA = {".": ",", "!": ",", "?": ",", "。": "，", "！": "，", "？": "，"}
 
 
 class Cancelled(Exception):
@@ -108,7 +119,7 @@ def to_pcm16(audio: np.ndarray) -> bytes:
 
 
 def speech_units(text: str) -> int:
-    return len(_SYLLABLE.findall(text))
+    return len(_CJK_UNIT.findall(text)) + len(_WORD.findall(text))
 
 
 def speech_seconds(audio: np.ndarray, sample_rate: int, threshold: float = 0.02) -> float:
@@ -130,7 +141,18 @@ def is_whole(clip) -> bool:
 
 def needed_speech(text: str) -> float:
     """The least speech a segment of this text should have; less means the model stopped early."""
-    return max(MIN_SPEECH, MIN_SPEECH_PER_UNIT * (speech_units(text) - 1))
+    chars, words = len(_CJK_UNIT.findall(text)), len(_WORD.findall(text))
+    slack = MIN_SPEECH_PER_UNIT if chars else MIN_SPEECH_PER_WORD  # one unit of slack
+    return max(MIN_SPEECH, MIN_SPEECH_PER_UNIT * chars + MIN_SPEECH_PER_WORD * words - slack)
+
+
+def soften_sentence_ends(text: str) -> str:
+    """The text with each single sentence end inside it (not the last) as a comma, length kept."""
+    out = list(text)
+    for m in _INNER_END.finditer(text):
+        if text[m.end():].strip(_CLOSERS):
+            out[m.start()] = _AS_COMMA[text[m.start()]]
+    return "".join(out)
 
 
 def split_sentences(text: str) -> list[str]:
@@ -400,12 +422,15 @@ class GsvEngine:
     def _segment_clips(self, text: str, emotion, speed: float, cancel):
         """One segment's clips, made again (at most RETRIES times) when it comes out cut short."""
         need = needed_speech(text)
+        soft = soften_sentence_ends(text)
         best: list = []
         best_speech = -1.0
         for attempt in range(RETRIES + 1):
             if cancel is not None and cancel.is_set():
                 raise Cancelled()
-            with contextlib.closing(self._synth(text, emotion, speed, cancel)) as gen:
+            # again after a short take: with no sentence end inside for the model to stop at
+            said = soft if attempt else text
+            with contextlib.closing(self._synth(said, emotion, speed, cancel)) as gen:
                 held: list = []
                 speech = 0.0
                 for clip in gen:
@@ -419,8 +444,9 @@ class GsvEngine:
             if speech >= need:
                 yield from held
                 return
-            log.warning("segment came out cut short (attempt %d, %.2f of %.2f s speech): %r",
-                        attempt + 1, speech, need, text[:20])
+            log.warning("segment came out cut short (attempt %d, %.2f of %.2f s speech): %r%s",
+                        attempt + 1, speech, need, text[:20],
+                        "; again with its inner sentence ends as commas" if soft != text and attempt < RETRIES else "")
             if speech > best_speech:
                 best, best_speech = held, speech
         yield from best  # every attempt was short: send the fullest one
