@@ -291,8 +291,9 @@ void main(void) {
         w *= 1.0 + lit * min(flash * flash, 1.5);
         // Where the sun lies on the water: a streak up the picture, all but white, brighter than the water on both
         // sides of it. What it adds to that water is the sun mirrored by the waves, so it breaks up as their
-        // reflections of the town's lights do: its edges and its near end shimmer. Its middle stays nearly whole:
-        // burnt out, it has more light than the picture can show
+        // reflections of the town's lights do: its edges shimmer, and close by, where the picture shows the waves,
+        // they part it. Far off its middle stays nearly whole: burnt out, it has more light than the picture can
+        // show, and the waves there are too fine to part it
         float glow = smoothstep(0.78, 0.9, even) * open;
         if (glow > 0.0) {
             vec4 left = darker(aside(at, -0.06, soft), aside(at, -0.14, soft));
@@ -301,7 +302,7 @@ void main(void) {
             float rest = dot(beside, LUMA);
             float white = smoothstep(0.75, 1.0, clamp((even - rest) / max(1.0 - rest, 0.02), 0.0, 1.0));
             // (only where the water on both sides is there to tell by: not next to the shore, or between balusters)
-            w += max(calm - beside, 0.0) * (glow * left.a * right.a) * (more < 0.0 ? more * (1.0 - 0.8 * white) : more);
+            w += max(calm - beside, 0.0) * (glow * left.a * right.a) * (more < 0.0 ? more * (1.0 - 0.8 * white * (1.0 - seen)) : more);
         }
 #endif
         c = mix(c, w, wet);
@@ -377,8 +378,10 @@ void main(void) {
         c = min(c, about) + star * max(tw, 0.0);
     }
 #ifdef SHARE
-    // the lantern's flame wavers: what it lights wavers with it
-    c *= 1.0 + life.y * texture2D(shareSampler, vUV).r;
+    // The lantern's flame wavers: what it lights wavers with it. That is the terrace and what stands on it, not
+    // the sky, the sea or anything far off (the picture of shares gives it those as well: by night nearly all the
+    // light in front of them is the haze the lantern lights, and a whole sky going dim with a flame looks wrong)
+    c *= 1.0 + life.y * texture2D(shareSampler, vUV).r * (1.0 - max(m.r, max(m.g, m.b)));
 #endif
 #endif
     gl_FragColor = vec4(c, 1.0) * color;

@@ -664,6 +664,8 @@ function deckLook(page) {
     ];
     const parts = {
         sky: { rows: [3, rows.far - 3], cols: sides },
+        // (the sky over the columns the lantern lights)
+        skyLit: { rows: [3, rows.far - 3], cols: [sides[0]] },
         // (gulls fly over the upper part by day)
         seaTop: { rows: [rows.sea + 3, 89], cols: sides },
         seaLow: { rows: [96, rows.near - 3], cols: sides },
@@ -863,6 +865,26 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     check(
         waver > 1.01 && Math.abs(hi.parts.lit.mean / lo.parts.lit.mean - waver) < 0.012,
         `the lantern's flame wavers, and what it lights in the picture with it (${(hi.parts.lit.mean / lo.parts.lit.mean).toFixed(4)} for ${waver.toFixed(4)}, ${seen.length} looks)`
+    );
+    // The picture of the lantern's share is white up those columns, sky and all (a real room's is: by night the
+    // haze in front of the sky is lit by the lantern). A sky must not go dim with a flame, so only the terrace
+    // wavers. Told with the flame held low, then high (the picture's own value for it, whatever the clock says):
+    // the sky is dark and has stars and lights that shimmer on their own, the flame's few hundredths would not show
+    const holdFlame = (value) =>
+        page.evaluate((f) => {
+            const plate = window.__study.stage.scene.layers.filter((l) => l.name.startsWith("plate-") && l.texture).pop();
+            if (f === null) Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, writable: true, value: 0 });
+            else Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, get: () => f, set: () => undefined });
+        }, value);
+    await holdFlame(-0.25);
+    const low = await look(0.25);
+    await holdFlame(0.1);
+    const high = await look(0.25);
+    await holdFlame(null);
+    const held = (part) => high.parts[part].mean / low.parts[part].mean;
+    check(
+        high.parts.skyLit.n > 200 && Math.abs(held("lit") - 1.1 / 0.75) < 0.03 && Math.abs(held("skyLit") - 1) < 0.03,
+        `… the terrace only, not the sky over it (flame held at -0.25 and 0.1: the terrace ${held("lit").toFixed(3)} for ${(1.1 / 0.75).toFixed(3)}, the sky ${held("skyLit").toFixed(3)})`
     );
     check(
         lo.lamps["灯笼"] > 0 && Math.abs(hi.lamps["灯笼"] / lo.lamps["灯笼"] - waver) < 1e-4 && Object.keys(lo.lamps).every((k) => k === "灯笼" || lo.lamps[k] === hi.lamps[k]),
