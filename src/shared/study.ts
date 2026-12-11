@@ -775,6 +775,123 @@ export function keyLight(lights: StudyLight[], at: V3): StudyLight | null {
     return best;
 }
 
+// ---------- her light, matched to the room's ----------
+
+/** How her colours are graded towards the room's picture: saturation (1 = her own), how far her darkest darks go towards the room's, overall gain */
+export interface LookGrade {
+    saturation: number;
+    lift: number;
+    gain: number;
+}
+
+/** How her look is matched to a room in one lighting */
+export interface LookTuning {
+    /** herExposure: the grey ball's brightness (over white's) to this power, then kept within floor..ceiling */
+    curve: number;
+    floor: number;
+    ceiling: number;
+    /** the share of her lit side's light that comes from the lamps (the room's picture gives the rest) */
+    keyShare: number;
+    /** how much of a lamp's colour her eyes (and ours) take off */
+    adapt: number;
+    /** how strongly the room's picture round her lights her */
+    env: number;
+    /** the least light on the side of her the camera sees, against her lamps' (a dark room's camera still sees her) */
+    fill: number;
+    /** how her colours meet the picture's own */
+    grade: LookGrade;
+    /** how dark the shaded side of her body goes (her face keeps its own, gentler shade) */
+    depth: number;
+}
+
+/** By day, at dawn and dusk: as close to the room's own light as she looks right */
+export const LOOK_DAY: Readonly<LookTuning> = {
+    curve: 0.7,
+    floor: 0.3,
+    ceiling: 1.25,
+    keyShare: 0.9,
+    adapt: 0.25,
+    env: 0.7,
+    fill: 0.7,
+    grade: { saturation: 0.94, lift: 0.5, gain: 1 },
+    depth: 0.5
+};
+
+/** At night (lamps out and rainy nights too): brighter, her own colours, shallower shade (as Breeze picked) */
+export const LOOK_NIGHT: Readonly<LookTuning> = {
+    curve: 0.6,
+    floor: 0.38,
+    ceiling: 1.3,
+    keyShare: 1,
+    adapt: 0.35,
+    env: 0.8,
+    fill: 0.9,
+    grade: { saturation: 1, lift: 0.35, gain: 1 },
+    depth: 0.45
+};
+
+/**
+ * Whether a lighting is one of the night's: an outdoor room's night phase (dry or rainy), the lamps out while she
+ * sleeps, hours that run past midnight, or a name that says so. Dawn, dusk and blue hour are not.
+ */
+export function isNightLighting(v: Pick<StudyVariant, "id" | "name" | "hours" | "when" | "phase"> | null): boolean {
+    if (!v) return false;
+    if (v.phase) return v.phase === "night";
+    if (v.when === "asleep") return true;
+    if (v.hours && v.hours[0] > v.hours[1]) return true;
+    return /夜|night/i.test(`${v.id} ${v.name}`);
+}
+
+/** How her look is matched to the room in a lighting: night's brighter one or the day's */
+export function lookTuning(v: Pick<StudyVariant, "id" | "name" | "hours" | "when" | "phase"> | null): Readonly<LookTuning> {
+    return isNightLighting(v) ? LOOK_NIGHT : LOOK_DAY;
+}
+
+/**
+ * Where the room measured its grey ball (Blender space), as study_export.py does: the scene's own spot (a deck's
+ * balustrade, 1.25 m up), else 40 cm over her seat, else 1.25 m over where she stands at the basin. null = none.
+ */
+export function probeOf(scene: Pick<StudyScene, "kind" | "anchors">): V3 | null {
+    const at = (names: string[], up: number): V3 | null => {
+        for (const n of names) {
+            const a = scene.anchors[n];
+            if (a) {
+                const p = matPoint(a.matrix, [0, 0, 0]);
+                return [p[0], p[1], p[2] + up];
+            }
+        }
+        return null;
+    };
+    return (scene.kind === "deck" ? at(["栏杆"], 1.25) : null) ?? at(["座位", "seat"], 0.4) ?? at(["洗手台", "sink"], 1.25);
+}
+
+/**
+ * How bright her lit side should be (the light on a white surface facing it, as the screen shows it; ~1 = full)
+ * in a lighting, at a spot (Blender space): from the room's grey ball. An 18 % grey that shows as g means white
+ * would show about g / 0.46 (mid-grey's place on the room's tone curve). Away from where the ball was, as much more
+ * or less as the lamps put there (seen through the screen's gamma, and only so far: the lamps' sums are rough).
+ * Dark lightings stay brighter than strictly true, as eyes used to the dark see them (and she is still there to see,
+ * not a shadow at the balustrade at night): the lighting's tuning says how much. null = not measured.
+ */
+export function herExposure(
+    variant: StudyVariant | null,
+    lights: StudyLight[],
+    probe: V3 | null,
+    at: V3 | null,
+    tuning: Pick<LookTuning, "curve" | "floor" | "ceiling"> = lookTuning(variant)
+): number | null {
+    if (!variant?.grey) return null;
+    let t = variant.grey / 0.46;
+    if (probe && at) {
+        const on = lightsFor(lights, variant.id);
+        const sum = (p: V3): number => on.reduce((s, l) => s + lightAt(l, p), 0);
+        const there = sum(at);
+        const ball = sum(probe);
+        if (there > 0 && ball > 0) t *= Math.min(1.5, Math.max(0.6, (there / ball) ** (1 / 2.2)));
+    }
+    return Math.min(tuning.ceiling, Math.max(tuning.floor, t ** tuning.curve));
+}
+
 // ---------- her spots ----------
 
 /** An empty's position (app space) and the way she faces there (its -Y, like a Blender character) as a yaw */
@@ -1201,6 +1318,11 @@ export interface StudyPrefs {
     shadow: number;
     /** Film grain and vignette over the whole picture */
     film: boolean;
+    /**
+     * Her light matched to the room's: shade that turns with the lamp, the room's picture lighting her from where
+     * it is round her, her colours graded towards it (false: one flat light for all of her, as before)
+     */
+    blend: boolean;
     /** How long a focus is, in seconds (1 minute to 4 hours) */
     focusSeconds: number;
     /** The break after it, in seconds (0 = none, up to an hour) */
@@ -1228,6 +1350,7 @@ export const DEFAULT_STUDY_PREFS: StudyPrefs = {
     warmth: 0,
     shadow: 0.7,
     film: true,
+    blend: true,
     focusSeconds: 50 * 60,
     breakSeconds: 10 * 60,
     countUp: false,
@@ -1247,6 +1370,7 @@ export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
         warmth: num(r["warmth"], d.warmth, -1, 1),
         shadow: num(r["shadow"], d.shadow, 0, 1),
         film: r["film"] !== false,
+        blend: r["blend"] !== false,
         // older settings were in whole minutes
         focusSeconds: Math.round(num(r["focusSeconds"] ?? (typeof r["focusMinutes"] === "number" ? r["focusMinutes"] * 60 : undefined), d.focusSeconds, 60, 4 * 3600)),
         breakSeconds: Math.round(num(r["breakSeconds"] ?? (typeof r["breakMinutes"] === "number" ? r["breakMinutes"] * 60 : undefined), d.breakSeconds, 0, 3600)),
