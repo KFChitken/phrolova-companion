@@ -1,5 +1,5 @@
 // Pictures and a short video of her in a study, for checking how she looks at her desk.
-//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--clip write:9,tea:16] [--only 写谱子,…] [--hands] [--mini]
+//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--clip write:9@书桌旁,tea:16] [--only 写谱子,…] [--hands] [--mini] [--view 窗边,门口] [--first] [--rain on|off]
 // --hands adds a close-up of her hands (without the room) after each still where her hands do something.
 // --clip: what she does in the video, one after another (activity:seconds); default write:9,tea:16. --only - skips the stills.
 // The video comes with 书房-声音.json: what the room and she sounded like, on the video's clock (seconds from its
@@ -14,8 +14,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const W = 1600;
-const H = 900;
+// SHOTS_SIZE=1280x720: a smaller screen (software drawing is quicker); SHOTS_FAST=1: a video frame is one 1/30 s step
+const [W, H] = (process.env.SHOTS_SIZE ?? "1600x900").split("x").map(Number);
+const FAST = process.env.SHOTS_FAST === "1";
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SHOTS_UNDER_XVFB) {
     const r = spawnSync("xvfb-run", ["-a", "-s", `-screen 0 ${W}x${H}x24`, process.execPath, ...process.argv.slice(1)], {
         stdio: "inherit",
@@ -34,11 +35,22 @@ const flag = (name) => {
 };
 const hide = (flag("--hide") ?? "").split(",").filter(Boolean);
 const videoSeconds = Number(flag("--video") ?? 0);
+// an entry may name the camera it is seen from: write:30@书桌旁
 const clip = (flag("--clip") ?? "write:9,tea:16").split(",").map((x) => {
-    const [a, n] = x.split(":");
-    return [a, Number(n) || 20];
+    const [what, at] = x.split("@");
+    const [a, n] = what.split(":");
+    return [a, Number(n) || 20, at ?? null];
 });
 const only = (flag("--only") ?? "").split(",").filter(Boolean);
+// --view 窗边: the stills from that camera (named after it); --first: only the first picture of each thing she does
+const viewIds = (flag("--view") ?? "").split(",").filter(Boolean);
+const viewId = viewIds[0] ?? null;
+// --rain on|off: a rainy day or a dry one (else as the room's calendar has it); TZ=… in front picks the time of day
+// (the room's light goes by the local hour)
+const rainSetting = flag("--rain");
+const firstAt = args.indexOf("--first");
+const firstOnly = firstAt >= 0;
+if (firstOnly) args.splice(firstAt, 1);
 const handsAt = args.indexOf("--hands");
 const hands = handsAt >= 0;
 if (hands) args.splice(handsAt, 1);
@@ -111,6 +123,13 @@ writeFileSync(
     )
 );
 
+if (rainSetting) {
+    // the room's own settings file, as the app names it (userData/rooms/<sha1 of the room's path>-书房.json)
+    const { createHash } = await import("node:crypto");
+    const id = createHash("sha1").update(study).digest("hex").slice(0, 16);
+    mkdirSync(join(userData, "rooms"), { recursive: true });
+    writeFileSync(join(userData, "rooms", `${id}-书房.json`), JSON.stringify({ rain: rainSetting }));
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const app = await electron.launch({
     executablePath: require("electron"),
@@ -156,6 +175,7 @@ try {
         console.log(`  a frame takes ${Math.round((Date.now() - t0) / 3)} ms`);
     }
     await page.evaluate(() => document.body.classList.add("idle-ui"));
+    console.log(`  lighting: ${await page.evaluate(() => window.__study.variant())}`);
     const shot = async (file) => {
         await page.screenshot({ path: join(outDir, file), timeout: 180_000 });
         console.log(`  ${file}`);
@@ -164,7 +184,9 @@ try {
     // close-ups of her hands: the camera in front of her, beside the hand (her right +, her left -), the room hidden
     // [hand, how far to her side, how far in front]; the desk's stand-in is drawn plain so the hand has something under it
     const HAND_SHOTS = { write: ["右", -2.5, 7.5], read: ["both", 0, 8], tea: ["右", 3, 8], chin: ["near-head", 0, 8], tap: ["右", 7, 3.5] };
-    const closeUp = ([which, side, ahead]) => {
+    // and from over her shoulder, where it matters what her fingers do on her side of a thing (a page she turns)
+    const HAND_SHOTS_BEHIND = { read: ["both", 3.5, -4.5, 5] };
+    const closeUp = ([which, side, ahead, up = 3]) => {
         const s = window.__study;
         const scene = s.stage.scene;
         const cam = scene.activeCamera;
@@ -219,7 +241,7 @@ try {
         }
         scene.clearColor.set(0.16, 0.15, 0.15, 1);
         cam.upVector.set(0, 1, 0);
-        cam.position.set(target[0] + fwd[0] * ahead + right[0] * sideways, target[1] + 3, target[2] + fwd[2] * ahead + right[2] * sideways);
+        cam.position.set(target[0] + fwd[0] * ahead + right[0] * sideways, target[1] + up, target[2] + fwd[2] * ahead + right[2] * sideways);
         const t = cam.position.clone();
         t.set(...target);
         cam.setTarget(t);
@@ -238,12 +260,13 @@ try {
         };
     };
 
-    // stills: each activity, a few seconds in (and the cup at her lips, the book held up …)
+    // stills: each activity, a few seconds in (and the cup at her lips, the book held up …). "stop": wait until she
+    // stops writing for a moment (thinking, reading back, her chin on her hand), the picture named after which
     const STILLS = [
-        ["write", 30, [4.5, 9], "写谱子"],
-        ["read", 40, [5, 20], "看书"],
-        ["tea", 18, [4.2, 9], "喝茶"],
-        ["chin", 30, [4], "托腮"],
+        ["write", 120, [4.5, 9, "stop", "stop", "stop"], "写谱子"],
+        ["read", 40, [5, 17.4, 18.2, 30], "看书"],
+        ["tea", 20, [3.45, 5.8, 10, 14.3], "喝茶"],
+        ["chin", 30, [4, 4.15, 16, 20], "托腮"],
         ["window", 30, [5], "看窗外"],
         ["stretch", 8, [3], "伸懒腰"],
         ["nap", 60, [6], "打盹"],
@@ -252,8 +275,25 @@ try {
     for (const [a, len, times, label] of STILLS) {
         if (only.length && !only.includes(label)) continue;
         await page.evaluate(([act, l]) => window.__study.start(act, l), [a, len]);
+        if (viewId) await page.evaluate((v) => window.__study.showView(v), viewId);
         let t = 0;
-        for (const [i, at] of times.entries()) {
+        for (const [i, wanted] of (firstOnly ? times.slice(0, 1) : times).entries()) {
+            let at = wanted;
+            let name = `${viewId ? `${viewId}-` : ""}${label}${times.length > 1 ? `-${i + 1}` : ""}`;
+            if (wanted === "stop") {
+                const stroke = () => page.evaluate(() => window.__study.poser.debug.stroke ?? { pause: 0, kind: "" });
+                // writing again after the last one, then on to the next stop
+                while ((await stroke()).pause > 0 && t < len - 8) {
+                    await step(1, 0.1);
+                    t += 0.1;
+                }
+                while ((await stroke()).pause < 0.2 && t < len - 8) {
+                    await step(1, 0.1);
+                    t += 0.1;
+                }
+                at = t + 1.4;
+                name = `${label}-停-${(await stroke()).kind}-${i + 1}`;
+            }
             // physics steps 1/60 s a frame; her time can run in bigger steps between pictures
             while (t < at - 1.5) {
                 await step(1, 0.1);
@@ -262,12 +302,25 @@ try {
             // the last second at full rate (her hair and clothes swing at 60 steps a second)
             await step(Math.round((at - t) * 30), 1 / 30);
             t = at;
-            await shot(`${label}${times.length > 1 ? `-${i + 1}` : ""}.png`);
+            await shot(`${name}.png`);
+            // the same moment from the other views asked for
+            for (const v of viewIds.slice(1)) {
+                await page.evaluate((id) => window.__study.showView(id), v);
+                await step(1, 1 / 600);
+                await shot(`${name.replace(`${viewId}-`, `${v}-`)}.png`);
+            }
+            if (viewIds.length > 1) await page.evaluate((id) => window.__study.showView(id), viewId);
             if (hands && HAND_SHOTS[a]) {
                 await page.evaluate(closeUp, HAND_SHOTS[a]);
                 await step(1, 1 / 600);
-                await shot(`手-${label}${times.length > 1 ? `-${i + 1}` : ""}.png`);
+                await shot(`手-${name}.png`);
                 await page.evaluate(() => window.__closeUpUndo?.());
+                if (HAND_SHOTS_BEHIND[a]) {
+                    await page.evaluate(closeUp, HAND_SHOTS_BEHIND[a]);
+                    await step(1, 1 / 600);
+                    await shot(`手-背后-${name}.png`);
+                    await page.evaluate(() => window.__closeUpUndo?.());
+                }
             }
         }
     }
@@ -277,15 +330,18 @@ try {
         const frames = join(work, "frames");
         mkdirSync(frames, { recursive: true });
         await page.evaluate(([a, n]) => window.__study.start(a, n), clip[0]);
+        const firstView = clip[0][2] ?? viewId;
+        if (firstView) await page.evaluate((v) => window.__study.showView(v), firstView);
         await step(60);
         const t0 = await page.evaluate(() => window.__study.herClock());
         let next = 1;
         const fps = 30;
         for (let f = 0; f < videoSeconds * fps; f++) {
-            await step(2);
+            await (FAST ? step(1, 1 / fps) : step(2));
             const done = await page.evaluate(() => window.__study.poser.time > window.__study.poser.length - 0.2);
             if (done && next < clip.length) {
                 await page.evaluate(([a, n]) => window.__study.start(a, n), clip[next]);
+                if (clip[next][2]) await page.evaluate((v) => window.__study.showView(v), clip[next][2]);
                 next++;
             }
             await page.screenshot({ path: join(frames, `f${String(f).padStart(5, "0")}.png`), timeout: 180_000 });

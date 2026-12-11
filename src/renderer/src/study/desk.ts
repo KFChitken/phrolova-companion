@@ -3,7 +3,7 @@
 // rhythm. All of it is code, no motion files: her arms are placed by two-bone IK solved in her rest space, her
 // fingers curl about axes taken from the model's own hand (the workshop's hand shapes), and each activity is a
 // timeline of poses that she fades through. What she holds (pen, cup, book) is in `props`, for props.ts.
-import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import { curlAngles, type Finger, FINGERS, fingerBones } from "../../../shared/hands";
@@ -77,12 +77,20 @@ export interface DeskPose {
     lean2: number;
     /** Upper body turned (positive = to her right) */
     twist: number;
+    /** Upper body tipped to one side (about the way she faces) */
+    roll: number;
+    /** Her shoulders drawn up (radians at the shoulder joint; breathing is added to it) */
+    shoulder: number;
     neck: Vector3;
     head: Vector3;
     R: HandPose;
     L: HandPose;
     /** 0..1 eyes closed */
     eyes: number;
+    /** 0..1 her lips pursed, blowing on her tea */
+    blow: number;
+    /** 0..1 how free she is to look up from what she is doing for a moment (her hands are not busy at something) */
+    free: number;
     /** Her cup: 0 on the desk, 1 in her hand; where it is (her space, middle of its bottom) and how it is turned from the desk */
     cup: Held;
     /** Her book: 0 on the desk, 1 held up; its middle (her space) and how it is turned from the desk */
@@ -160,11 +168,15 @@ export function mixPose(a: DeskPose, b: DeskPose, t: number): DeskPose {
         lean: lerp(a.lean, b.lean, t),
         lean2: lerp(a.lean2, b.lean2, t),
         twist: lerp(a.twist, b.twist, t),
+        roll: lerp(a.roll, b.roll, t),
+        shoulder: lerp(a.shoulder, b.shoulder, t),
         neck: mixV(a.neck, b.neck, t),
         head: mixV(a.head, b.head, t),
         R: mixHand(a.R, b.R, t),
         L: mixHand(a.L, b.L, t),
         eyes: lerp(a.eyes, b.eyes, t),
+        blow: lerp(a.blow, b.blow, t),
+        free: Math.min(a.free, b.free),
         cup: mixHeld(a.cup, b.cup, t),
         book: mixHeld(a.book, b.book, t),
         pen: t < 0.5 ? a.pen : b.pen,
@@ -266,6 +278,10 @@ export interface DeskPoser {
     can(a: DeskActivity): boolean;
     /** 0..1: she turns to you (talking); her head leaves its activity, her hands slow down */
     attention: number;
+    /** A look up at you she has just started (how long, ms; 0 if none since last asked): look at the camera that long */
+    takeGlance(): number;
+    /** The look up she is giving now, if any (tests) */
+    readonly glance: string | null;
     /** This frame's pose */
     readonly pose: DeskPose;
     readonly places: DeskPlaces;
@@ -280,7 +296,7 @@ export interface DeskPoser {
         pen: { pinch: Vector3; dir: Vector3; tip: Vector3 } | null;
     };
     /** Tests: the solved hand targets, and her solved pen grip (with the finger joints it was solved for) */
-    readonly debug: { reachable: Record<"R" | "L", number>; pen?: unknown };
+    readonly debug: { reachable: Record<"R" | "L", number>; pen?: unknown; stroke?: { kind: string; pause: number; chin: number; writing: boolean; tip?: Vector3 }; corner?: Vector3; chin?: Vector3 };
 }
 
 /** How far her pen's tip sticks out past her pinching fingertips, in lengths of her palm (about 2.5 cm) */
@@ -330,13 +346,53 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const eyes = eyeL && eyeR ? eyeL.add(eyeR).scale(0.5) : (restPos(B.eyes) ?? headRest.add(V(0, 1.2 * scale, -0.5 * scale)));
     // a face is a little in front of its eye bones; the mouth and chin below them
     const mouthRest = eyes.add(V(0, -0.75 * scale, -0.45 * scale));
-    const chinRest = eyes.add(V(0, -1.3 * scale, -0.25 * scale));
+    // her chin: the lowest point of her face's skin under her eyes (the skin her head bone moves), else a guess
+    const chinRest = ((): Vector3 => {
+        const guess = eyes.add(V(0, -1.3 * scale, -0.25 * scale));
+        const head = B.head;
+        if (!head || !stage.mesh) return guess;
+        let best: Vector3 | null = null;
+        for (const mesh of stage.mesh.getChildMeshes()) {
+            const sk = mesh.skeleton;
+            const pos = mesh.getVerticesData("position");
+            const idx = mesh.getVerticesData("matricesIndices");
+            const wt = mesh.getVerticesData("matricesWeights");
+            if (!sk || !pos || !idx || !wt) continue;
+            const hi = sk.bones.indexOf(head.linkedBone as never);
+            if (hi < 0) continue;
+            for (let v = 0; v < pos.length / 3; v++) {
+                let bi = -1;
+                let bw = 0;
+                for (let k = 0; k < 4; k++) {
+                    if (wt[v * 4 + k]! > bw) {
+                        bw = wt[v * 4 + k]!;
+                        bi = idx[v * 4 + k]!;
+                    }
+                }
+                if (bi !== hi) continue;
+                const x = pos[v * 3]!;
+                const y = pos[v * 3 + 1]!;
+                const z = pos[v * 3 + 2]!;
+                // in front, under her eyes, no lower than a face could be (not hair hanging off her head bone)
+                if (Math.abs(x - eyes.x) > 0.35 * scale || y > eyes.y - 0.6 * scale || y < eyes.y - 1.8 * scale || z > eyes.z + 0.2 * scale) continue;
+                if (!best || y < best.y) best = V(eyes.x, y, z);
+            }
+        }
+        return best ?? guess;
+    })();
 
     // sitting: hips come down onto the seat (a little above it: the hip joint is inside the body) and back
     const hipAboveSeat = 1.25 * scale;
     const drop = clamp(hipRest.y - (fromSeat.seatY + hipAboveSeat), -2 * scale, hipRest.y * 0.7);
     const back = 0.3 * scale;
-    const centerMove = V(0, -drop, back);
+    /** Her hips moved down onto the seat; and now, with however she has shifted on it (`settle`, each frame) */
+    const centerSeat = V(0, -drop, back);
+    const centerMove = centerSeat.clone();
+    /**
+     * Every so often she shifts on her seat: her hips a little to one side (her upper body leaning back over them),
+     * a little turned, sitting up or down a little. Her hands stay where they are; it goes into every pose (base)
+     */
+    const settle = { x: 0, lean: 0, twist: 0, roll: 0 };
     const hip = V(hipRest.x, hipRest.y - drop, hipRest.z + back);
     // her hips a little forward of the seat's middle; everything measured from her model's origin from here on
     const shift = V(hip.x, 0, hip.z + 0.6 * scale);
@@ -367,6 +423,22 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     };
     const arms = { R: findArm("右"), L: findArm("左") };
     const armLen = arms.R ? arms.R.a + arms.R.b : 7 * scale;
+
+    // her shoulders: they come up a little as she breathes in (and in a stretch); her arms are solved below them
+    const shoulderBones = { R: find("右肩"), L: find("左肩") };
+    const shoulderJoint = { R: restPos(shoulderBones.R), L: restPos(shoulderBones.L) };
+    /** The shoulder's turn that lifts the top of its arm by about `lift` radians, or null */
+    const shoulderTurn = (side: "R" | "L", lift: number): Quaternion | null => {
+        const arm = arms[side];
+        const P = shoulderJoint[side];
+        if (!arm || !P || !shoulderBones[side] || Math.abs(lift) < 1e-5) return null;
+        const d = arm.S.subtract(P);
+        const len = d.length();
+        if (len < 1e-4) return null;
+        const q = new Quaternion();
+        Quaternion.FromUnitVectorsToRef(d.scale(1 / len), d.add(V(0, Math.tan(lift) * len, 0)).normalize(), q);
+        return q;
+    };
 
     // fingers: bones and the axis each curls about (toward the palm), from the hand's rest shape
     interface FingerRig {
@@ -779,7 +851,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         qh: Quaternion;
     }
     const bendOf = (p: DeskPose): Bend => ({
-        q1: qY(p.twist).multiply(qX(p.lean)),
+        q1: qY(p.twist).multiply(qX(p.lean)).multiply(qZ(p.roll)),
         q2: qX(p.lean2),
         qn: qPYR(p.neck),
         qh: qPYR(p.head)
@@ -796,11 +868,12 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         p = turnAbout(p, pivot1, b.q1);
         return p.add(centerMove);
     };
-    /** A target in her space, in the rest space of her arms (undo the leaning and sitting) */
-    const unposed = (v: Vector3, b: Bend): Vector3 => {
+    /** A target in her space, in the rest space of her arms (undo the leaning and sitting, and the shoulder's lift) */
+    const unposed = (v: Vector3, b: Bend, side?: "R" | "L", shoulder?: Quaternion | null): Vector3 => {
         let p = v.subtract(centerMove);
         p = turnAbout(p, pivot1, Quaternion.Inverse(b.q1));
         p = turnAbout(p, pivot2, Quaternion.Inverse(b.q2));
+        if (side && shoulder) p = turnAbout(p, shoulderJoint[side]!, Quaternion.Inverse(shoulder));
         return p;
     };
 
@@ -816,13 +889,17 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const cupHome = places.cup ?? D.add(V(-3 * s, 0, 0));
     const bookHome = places.book ?? D.add(V(3 * s, 0, 0));
     const base = (): DeskPose => ({
-        lean: -0.13,
+        lean: -0.13 + settle.lean,
         lean2: -0.05,
-        twist: 0,
+        twist: settle.twist,
+        roll: settle.roll,
+        shoulder: 0,
         neck: V(-0.06, 0, 0),
         head: V(-0.14, 0, 0),
         ...restHands(),
         eyes: 0,
+        blow: 0,
+        free: 0,
         cup: { held: 0, at: cupHome, turn: Quaternion.Identity(), grip: { R: 0, L: 0 } },
         book: { held: 0, at: bookHome, turn: Quaternion.Identity(), grip: { R: 0, L: 0 } },
         pen: 0,
@@ -840,6 +917,34 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const wristAt = (side: "R" | "L", contact: Vector3, along: Vector3, palm: Vector3): Vector3 => {
         const L = handLength(side);
         return contact.subtract(along.scale(0.45 * L)).subtract(palm.scale(0.16 * L));
+    };
+    /**
+     * The wrist of a hand pointing `along`, palm `palm`, whose thumb and index tips meet at `point` (her space): where
+     * they meet for that curl is worked out from her own finger bones (in her hand's rest frame), not guessed
+     */
+    const pinchMemo = new Map<string, Vector3 | null>();
+    const pinchWrist = (side: "R" | "L", point: Vector3, along: Vector3, palm: Vector3, curl: Curl, opp: number): Vector3 => {
+        const key = `${side}${curl.join()}${opp}`;
+        let off = pinchMemo.get(key);
+        if (off === undefined) {
+            const sd = side === "R" ? "右" : "左";
+            const info = hands[sd];
+            const wrist = restPos(wrists[side]);
+            const thumb = fingers[side].find((f) => f.finger === "親指");
+            const index = fingers[side].find((f) => f.finger === "人指");
+            off = null;
+            if (info && wrist && thumb && index) {
+                const tip = (f: FingerRig, c: number): Vector3 => fingerPose(sd, f, c, opp).joints.at(-1)!;
+                const mid = tip(thumb, curl[0]).add(tip(index, curl[1])).scale(0.5).subtract(wrist);
+                const a = info.along;
+                const pa = info.palm.subtract(a.scale(Vector3.Dot(info.palm, a))).normalize();
+                off = V(Vector3.Dot(mid, a), Vector3.Dot(mid, pa), Vector3.Dot(mid, Vector3.Cross(a, pa)));
+            }
+            pinchMemo.set(key, off);
+        }
+        if (!off) return point.subtract(along.scale(0.95 * handLength(side)));
+        const pa = palm.subtract(along.scale(Vector3.Dot(palm, along))).normalize();
+        return point.subtract(along.scale(off.x)).subtract(pa.scale(off.y)).subtract(Vector3.Cross(along, pa).scale(off.z));
     };
     /** The palm of a hand pointing `along` whose thumb side is `thumb` (it wraps round something standing that way) */
     const palmFor = (side: "R" | "L", along: Vector3, thumb: Vector3): Vector3 => (side === "R" ? Vector3.Cross(along, thumb) : Vector3.Cross(thumb, along)).normalize();
@@ -917,22 +1022,99 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const WRITE_WRIST = 0.8;
     /** Her pen's tip on the paper: a notebook's pages above the desk top (~9 mm; the room does not say how thick) */
     const PEN_ON_PAPER = 0.11;
-    // writing: lines across the page, left to right as she sees it (her left is +X), moving down the page
-    const writeAt = D.add(V(-0.55 * s, 0, 1.25 * s));
-    const stroke = (t: number): { at: Vector3; pause: number; down: number } => {
-        // every ~20 s she stops for a moment and thinks
-        const cycle = t % 21;
-        const pause = seg(cycle, 15.5, 16.2) * (1 - seg(cycle, 17.8, 18.5));
-        const w = t - Math.max(0, Math.min(cycle - 15.5, 3)); // the pen keeps still while she thinks
-        const lineLen = 5.2;
-        const line = Math.floor(w / lineLen) % 7;
-        const u = (w % lineLen) / lineLen;
-        const across = u < 0.88 ? lerp(1.1, -1.5, u / 0.88) : lerp(-1.5, 1.1, ease((u - 0.88) / 0.12));
-        const lift = (u < 0.88 ? 0.05 * Math.max(0, Math.sin(w * 7.1)) : 0.28 * Math.sin(((u - 0.88) / 0.12) * Math.PI)) + 0.45 * pause;
+    // writing: lines across the page, left to right as she sees it (her left is +X), moving down the page. The desk's
+    // mark is the middle of her open notebook (its spine): she writes on the right-hand page, from a little below its
+    // top to a little above its foot (seven lines, ~12 cm), not along its near edge
+    const writeAt = D.add(V(-1.4 * s, 0, -0.7 * s));
+    // She writes in bursts, a line or two at a time (7-16 s), then stops. Each stop is one of three kinds: she looks up
+    // and thinks, her pen tapping the page now and then; she reads back over what she has written; or she rests her
+    // chin on her left hand a while, thinking. Each time she writes it goes differently (`seed`).
+    type Stop = "think" | "reread" | "chin";
+    interface Burst {
+        /** When it starts (seconds of writing time), how much she had written by then, how long she writes and stops */
+        from: number;
+        w0: number;
+        write: number;
+        stop: number;
+        kind: Stop;
+        taps: number;
+    }
+    let seed = 0;
+    let bursts: Burst[] = [];
+    const rnd = (i: number, k: number): number => {
+        const x = Math.sin((i + 1) * 12.9898 + k * 78.233 + seed) * 43758.5453;
+        return x - Math.floor(x);
+    };
+    const burstAt = (t: number): Burst => {
+        for (;;) {
+            const last = bursts[bursts.length - 1];
+            if (last && t < last.from + last.write + last.stop) break;
+            const i = bursts.length;
+            const r = rnd(i, 2);
+            const kind: Stop = r < 0.5 ? "think" : r < 0.78 ? "reread" : "chin";
+            bursts.push({
+                from: last ? last.from + last.write + last.stop : 0,
+                w0: last ? last.w0 + last.write : 0,
+                write: 7 + 9 * rnd(i, 1),
+                stop: kind === "think" ? 2.8 + 1.6 * rnd(i, 3) : kind === "reread" ? 2.4 + rnd(i, 3) : 6 + 3 * rnd(i, 3),
+                kind,
+                taps: kind === "reread" ? 0 : kind === "think" ? 2 + Math.floor(2 * rnd(i, 4)) : Math.floor(3 * rnd(i, 4))
+            });
+        }
+        for (let i = bursts.length - 1; i > 0; i--) if (t >= bursts[i]!.from) return bursts[i]!;
+        return bursts[0]!;
+    };
+    interface Stroke {
+        /** Her pen's tip */
+        at: Vector3;
+        /** 0..1 how far into a stop she is (her pen up, her head up) */
+        pause: number;
+        /** 0..1 her pen on the page */
+        down: number;
+        kind: Stop;
+        /** Reading back: how far along the line her eyes are (0..1); her chin on her hand (0..1) */
+        sweep: number;
+        chin: number;
+        /** 1 while she could look up a moment (her pen still, not reading back) */
+        free: number;
+        /** Which way her head is tipped while she thinks (-1 or 1) */
+        tip: number;
+    }
+    const LINE = 5.2;
+    const stroke = (t: number): Stroke => {
+        const b = burstAt(t);
+        const into = t - b.from;
+        const u = into - b.write; // into the stop (negative while she writes)
+        const w = b.w0 + Math.min(into, b.write); // the pen keeps still while she stops
+        const line = Math.floor(w / LINE) % 7;
+        const v = (w % LINE) / LINE;
+        const across = v < 0.88 ? lerp(1.0, -1.3, v / 0.88) : lerp(-1.3, 1.0, ease((v - 0.88) / 0.12));
+        const P = b.stop;
+        const pause = u < 0 ? 0 : seg(u, 0, 0.6) * (1 - seg(u, P - 0.7, P - 0.05));
+        // her pen tapping the page while she thinks: down onto it and up, a third of a second apart
+        let tap = 0;
+        for (let k = 0; k < b.taps; k++) {
+            const c = u - (b.kind === "chin" ? 2.2 : 1.1) - k * 0.34;
+            if (c > 0 && c < 0.22) tap = Math.max(tap, Math.sin((c / 0.22) * Math.PI));
+        }
+        const writing = (v < 0.88 ? 0.05 * Math.max(0, Math.sin(w * 7.1)) : 0.28 * Math.sin(((v - 0.88) / 0.12) * Math.PI)) * (1 - pause);
+        // a long stop with her chin on her other hand: the pen hand rests low over the page, not held up
+        const lift = writing + (b.kind === "chin" ? 0.18 : 0.45) * pause * (1 - tap);
         const wiggle = 0.035 * Math.sin(w * 23) + 0.02 * Math.sin(w * 31 + 1);
-        // the pen is on the page (and moving) while it writes along a line, off it between words and lines
-        const down = u < 0.88 ? clamp(1 - lift / 0.025, 0, 1) * (1 - clamp(pause * 3, 0, 1)) : 0;
-        return { at: writeAt.add(V((across + wiggle) * s, (lift + 0.025 * Math.sin(w * 17)) * s, (line * 0.24 + 0.03 * Math.sin(w * 11)) * s)), pause, down };
+        // the pen is on the page (and moving) while it writes along a line, off it between words and lines; a tap is a tick
+        const down = u < 0 ? (v < 0.88 ? clamp(1 - lift / 0.025, 0, 1) : 0) : tap > 0.9 ? 0.5 : 0;
+        const sweep = b.kind === "reread" && u >= 0 ? clamp((u - 0.5) / Math.max(0.5, P - 1.3), 0, 1) : 0;
+        const chin = b.kind === "chin" && u >= 0 ? seg(u, 0.3, 1.6) * (1 - seg(u, P - 1.7, P - 0.4)) : 0;
+        return {
+            at: writeAt.add(V((across + wiggle) * s, (lift + 0.025 * Math.sin(w * 17) * (1 - pause)) * s, (line * 0.24 + 0.03 * Math.sin(w * 11)) * s)),
+            pause,
+            down,
+            kind: b.kind,
+            sweep,
+            chin,
+            free: b.kind !== "reread" && u > 0.8 && u < P - 1.8 ? 1 : 0,
+            tip: rnd(bursts.indexOf(b), 5) < 0.5 ? -1 : 1
+        };
     };
 
     const head0 = posed(headRest, bendOf(base()));
@@ -964,6 +1146,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     const write: Timeline = (t, T) => {
         const p = base();
         const sw = stroke(Math.max(0, t - 2.3));
+        poser.debug.stroke = { kind: sw.kind, pause: sw.pause, chin: sw.chin, writing: t > 2.3 && sw.pause === 0, tip: sw.at };
         const into = seg(t, 1.2, 2.3) * (1 - seg(t, T - 2.3, T - 1.2));
         const grab = seg(t, 0, 1.2) * (1 - seg(t, T - 1.2, T));
         const penCurl = penGrip?.curl ?? SHAPE.pen;
@@ -1004,73 +1187,131 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         p.pen = t > 1.1 && t < T - 1.1 ? 1 : 0;
         p.sound.pen = t > 2.3 ? sw.down * into * into : 0;
         const k = into;
-        p.lean = lerp(p.lean, -0.24, k);
-        p.lean2 = lerp(p.lean2, -0.08, k);
+        // bent over the page (the middle of the right-hand page is a good reach from her chair: not with her arm out)
+        p.lean = lerp(p.lean, -0.3, k);
+        p.lean2 = lerp(p.lean2, -0.1, k);
         p.neck = mixV(p.neck, V(-0.16, 0.02, 0), k);
-        p.head = mixV(p.head, V(-0.4 + 0.22 * sw.pause, 0.07 + 0.05 * Math.sin(t * 0.35), 0.06 + 0.1 * sw.pause), k);
+        const writingHead = V(-0.36, 0.12 + 0.05 * Math.sin(t * 0.35), 0.06);
+        // stopped: thinking, her head comes up and tips a little; reading back, her eyes go along the line she wrote
+        const think = sw.kind === "think" ? sw.pause : 0;
+        const reread = sw.kind === "reread" ? sw.pause : 0;
+        const head = writingHead
+            .add(V(0.34, 0.1 * sw.tip, 0.1 + 0.06 * sw.tip).scale(think))
+            .add(V(-0.04, lerp(-0.14, 0.1, sw.sweep) - writingHead.y + 0.04, 0).scale(reread));
+        p.head = mixV(p.head, head, k);
+        // or her chin on her left hand a while, her pen still in her right
+        if (sw.chin > 0) {
+            // her neck straightens again so her chin comes down onto her hand, not her throat
+            p.neck = mixV(p.neck, V(-0.06, 0, 0), sw.chin * k);
+            chinPose(p, "L", sw.chin * k);
+        }
+        p.free = sw.free * k;
         return p;
     };
 
     const read: Timeline = (t, T) => {
         const p = base();
-        const b0 = bendOf(p);
-        // held up in front of her, below her eyes, turned up toward her face
-        const heldAt = posed(eyes, b0, true).add(V(0, -3.1 * s, -3.3 * s));
         const lift = seg(t, 1.3, 2.9) * (1 - seg(t, T - 3.0, T - 1.4));
+        // after a while she sits back with it for a time, then comes forward over it again
+        const ph = t - 16;
+        const back = ph > 0 ? seg(ph % 44, 0, 3) * (1 - seg(ph % 44, 22, 25)) * (1 - seg(t, T - 5.5, T - 3.4)) : 0;
+        p.lean = lerp(p.lean, lerp(-0.05, 0.07, back), lift);
+        p.lean2 = lerp(p.lean2, lerp(-0.05, 0.02, back), lift);
+        p.head = mixV(p.head, V(lerp(-0.3, -0.24, back), 0.04 * Math.sin(t * 0.9), 0.04), lift);
+        p.neck = mixV(p.neck, V(-0.1, 0, 0), lift);
+        // held up in front of her, below her eyes, turned up toward her face; sitting back, a little lower and nearer
+        const heldAt = posed(eyes, bendOf(p), true).add(V(0, lerp(-3.1, -3.4, back) * s, lerp(-3.3, -3.0, back) * s));
         const bookAt = Vector3.Lerp(bookHome, heldAt, lift);
         const f = bookFrame(lift);
         const reachL = seg(t, 0, 1.3) * (1 - seg(t, T - 1.4, T));
         const both = seg(t, 2.6, 3.5) * (1 - seg(t, T - 3.6, T - 2.9));
         // her left hand takes it up by its left side; her right hand comes to its right side
         p.L = mixHand(p.L, bookHand("L", bookAt, f, lift), reachL);
-        // now and then her right hand turns a page: round the side to the front of the right page, across, and back
-        const tr = Math.max(0, t - 6);
-        const page = tr % 16;
-        const turn = Math.sin(clamp((page - 13) / 2.2, 0, 1) * Math.PI) * both;
+        // Now and then her right hand turns a page: round to the front of the right page's lower corner, her thumb and
+        // finger pinch the corner and lift it, carry it over toward the spine and let it go, and back to holding the book
+        const page = Math.max(0, t - 4) % 16;
         const L = handLength("R");
-        const sweep = clamp((page - 13) / 2.2, 0, 1);
-        const turnPalm = f.n.scale(-1);
-        const turnAlong = flatten(f.y.scale(0.45).add(f.x.scale(0.9)), turnPalm);
-        // her fingers lie on the page, hardly curled (curled, they would go into it)
-        const onPage = bookAt.subtract(f.x.scale(bookW * lerp(0.34, 0.08, sweep))).add(f.n.scale(bookT / 2 + 0.45 * L)).add(f.y.scale(bookH * 0.12));
-        const turning: HandPose = { at: wristAt("R", onPage, turnAlong, turnPalm), pole: V(-1, -1.3, 0.2), wrist: V(0, 0, 0), curl: [0.3, 0.08, 0.1, 0.16, 0.22], aim: { along: turnAlong, palm: turnPalm, w: 1 } };
+        const to = seg(page, 12.2, 13.0) * (1 - seg(page, 15.2, 15.9));
+        const pinch = seg(page, 12.9, 13.3) * (1 - seg(page, 14.7, 15.0));
+        const over = seg(page, 13.3, 14.8);
+        const turn = to * both;
+        // the corner goes round the spine: flat on the right page, up toward her, over
+        const theta = over * 0.55 * Math.PI;
+        const r = bookW / 2 - 0.12 * L;
+        const corner = bookAt
+            .subtract(f.y.scale(bookH / 2 - 0.2 * L))
+            .add(f.x.scale(-r * Math.cos(theta)))
+            .add(f.n.scale(bookT / 2 + r * Math.sin(theta) + 0.1 * L * pinch));
+        // her hand: fingers in over the page, palm to it; turning over toward the spine as it goes
+        const palm = f.n.scale(-Math.cos(theta)).add(f.x.scale(Math.sin(theta))).normalize();
+        const along = flatten(f.x.scale(0.8).add(f.y.scale(0.55)), palm);
+        // where her thumb and index tips meet, on the corner (a hair off the page, on its near side)
+        const openCurl: Curl = [0.3, 0.08, 0.12, 0.2, 0.26];
+        const atCorner = Vector3.Lerp(
+            pinchWrist("R", corner.subtract(palm.scale(0.04 * L)), along, palm, openCurl, 0),
+            pinchWrist("R", corner, along, palm, SHAPE.pinch, 0.5),
+            pinch
+        );
+        const turning: HandPose = {
+            at: atCorner,
+            pole: V(-1, -1.3, 0.2),
+            wrist: V(0, 0, 0),
+            curl: mixCurl(openCurl, SHAPE.pinch, pinch),
+            thumbOpp: 0.5 * pinch,
+            aim: { along, palm, w: 1 }
+        };
+        poser.debug.corner = corner;
         const gripR = bookHand("R", bookAt, f, lift);
         const handR = mixHand(gripR, turning, turn);
-        // out round the book's edge on the way, not through it
-        handR.at = handR.at.subtract(f.x.scale(Math.sin(Math.PI * turn) * 0.9 * L));
+        // out round the book's edge on the way there and back, not through it
+        handR.at = handR.at.subtract(f.x.scale(Math.sin(Math.PI * turn) * 0.7 * L));
         p.R = mixHand(p.R, handR, both);
         p.book = { held: t > 1.3 && t < T - 1.4 ? 1 : 0, at: bookAt, turn: f.turn, grip: { L: reachL, R: both * (1 - turn) } };
         p.sound.book = lift;
-        p.sound.page = both > 0.5 && page >= 13 ? sweep : 0;
-        p.lean = lerp(p.lean, -0.05, lift);
-        p.head = mixV(p.head, V(-0.3, 0.04 * Math.sin(t * 0.9), 0.04), lift);
-        p.neck = mixV(p.neck, V(-0.1, 0, 0), lift);
+        p.sound.page = both > 0.5 && page >= 13.3 ? over : 0;
+        p.free = lift * both * (1 - to);
         return p;
     };
 
     const tea: Timeline = (t, T) => {
         const p = base();
-        // reach 0-1.4, lift 1.4-3, sip 3-5.6, down to her chest 5.6-7, hold, (second sip), down T-6..T-4.6, back
+        // reach 0-1.4; up in front of her mouth 1.6-3, blows on it twice; two small sips 5.2-7.8; down to her chest
+        // 7.8-9; holds it there, a sip now and then; a look at it, down T-6..T-4.6, back
         const holdEnd = T - 6;
-        const second = holdEnd - 7 > 1.5 ? holdEnd - 4.2 : -1;
-        const up = seg(t, 1.4, 3.0) * (1 - seg(t, 5.6, 7.0)) + (second > 0 ? seg(t, second, second + 1.1) * (1 - seg(t, second + 2.6, second + 3.6)) : 0);
-        const toChest = seg(t, 5.6, 7.0) * (1 - seg(t, holdEnd, T - 4.6));
+        const puff = (c: number): number => (c > 0 && c < 0.5 ? Math.sin((c / 0.5) * Math.PI) : 0);
+        const blowAt = seg(t, 1.6, 3.0) * (1 - seg(t, 4.6, 5.2));
+        let up = seg(t, 4.6, 5.2) * (1 - seg(t, 7.8, 8.8));
+        let sip = seg(t, 5.2, 5.6) * (1 - seg(t, 6.0, 6.3)) + seg(t, 6.6, 7.0) * (1 - seg(t, 7.4, 7.8));
+        for (let ts = 13; ts + 3.4 < holdEnd; ts += 7.5) {
+            up += seg(t, ts, ts + 1.0) * (1 - seg(t, ts + 2.4, ts + 3.2));
+            sip += seg(t, ts + 0.9, ts + 1.3) * (1 - seg(t, ts + 1.9, ts + 2.3));
+        }
+        const blow = Math.max(puff(t - 3.2), puff(t - 3.95)) * blowAt;
+        const toChest = seg(t, 7.8, 9.0) * (1 - seg(t, holdEnd, T - 4.6));
         const lifted = seg(t, 1.4, 2.4) * (1 - seg(t, T - 5.4, T - 4.6));
-        const sip = seg(t, 2.9, 3.6) * (1 - seg(t, 5.0, 5.6)) + (second > 0 ? seg(t, second + 1, second + 1.5) * (1 - seg(t, second + 2.2, second + 2.7)) : 0);
-        p.lean = lerp(p.lean, -0.02, Math.max(up, toChest));
-        p.head = mixV(p.head, V(-0.08 + 0.12 * sip, 0, 0), Math.max(up, toChest));
-        p.eyes = 0.55 * sip;
+        // a look down at it before she puts it down
+        const look = seg(t, holdEnd - 0.7, holdEnd + 0.3) * (1 - seg(t, T - 4.4, T - 3.6));
+        const near = Math.max(up, toChest, blowAt);
+        p.lean = lerp(p.lean, -0.02, near);
+        p.head = mixV(p.head, V(-0.08 + 0.12 * sip - 0.1 * blowAt * (1 - up), 0, 0), near);
+        const atCup = lookToward(cupHome);
+        p.head = mixV(p.head, V(clamp(atCup.pitch * 0.6, -0.55, 0), clamp(atCup.yaw * 0.35, -0.3, 0.3), 0), look);
+        p.neck = mixV(p.neck, V(-0.16, clamp(atCup.yaw * 0.2, -0.2, 0.2), 0), look);
+        p.eyes = 0.55 * sip + 0.25 * blowAt * (1 - up);
+        p.blow = blow;
         const b = bendOf(p);
-        const tilt = 0.6 * sip + 0.05 * up;
-        // sipping: the near side of its rim at her lower lip; before and after, a little lower and further out
+        const tilt = 0.45 * sip + 0.05 * up;
+        // sipping: the near side of its rim at her lower lip; blowing, a little lower and further out, level
         const U = V(0, Math.cos(tilt), Math.sin(tilt));
         const nearRim = V(0, -Math.sin(tilt), Math.cos(tilt));
         const lip = posed(mouthRest, b, true).add(V(0, -0.12 * s, -0.08 * s));
-        const atMouth = lip.subtract(U.scale(cupH)).subtract(nearRim.scale(cupR)).add(V(0, -0.45 * s, -0.55 * s).scale(1 - sip));
+        const atMouth = lip.subtract(U.scale(cupH)).subtract(nearRim.scale(cupR)).add(V(0, -0.4 * s, -0.5 * s).scale(1 - sip));
+        const atBlow = lip.subtract(V(0, cupH, 0)).add(V(0, -0.55 * s, -0.95 * s - cupR));
         const atChest = posed(pivot2, b).add(V(0, 1.2 * s, -3.6 * s));
         let at = Vector3.Lerp(cupHome, cupHome.add(V(0, 0.9 * s, 0)), lifted);
         at = Vector3.Lerp(at, atChest, toChest);
-        at = Vector3.Lerp(at, atMouth, up);
+        at = Vector3.Lerp(at, atBlow, blowAt);
+        at = Vector3.Lerp(at, atMouth, Math.min(1, up));
         const reachK = seg(t, 0, 1.4) * (1 - seg(t, T - 4.6, T - 3.4));
         const held = holdCup(at, tilt, b);
         if (cupSide === "R") p.R = mixHand(p.R, held.hand, reachK);
@@ -1080,7 +1321,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const underAlong = flatten(V(cupSign * 0.55, 0, -0.85), U);
         const underAt = wristAt(other, at.add(V(-cupSign * 0.12 * s, 0, 0)), underAlong, U);
         const under: HandPose = { at: underAt, pole: V(-cupSign, -0.8, 0.5), wrist: V(0, 0, 0), curl: [0.25, 0.3, 0.35, 0.4, 0.45], aim: { along: underAlong, palm: U, w: 1 } };
-        const underK = toChest * (1 - up);
+        const underK = toChest * (1 - Math.min(1, up));
         if (other === "L") p.L = mixHand(p.L, under, underK);
         else p.R = mixHand(p.R, under, underK);
         const grip = { R: 0, L: 0 };
@@ -1088,26 +1329,64 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         p.cup = { held: t > 1.4 && t < T - 4.6 ? 1 : 0, at, turn: held.turn, grip };
         p.sound.cup = lifted;
         p.sound.sip = sip;
+        p.free = toChest * (1 - Math.min(1, up)) * (1 - look);
         return p;
     };
 
+    const headM = new Matrix();
+    /** Her bones have been posed at least once (their world matrices are hers, not the rest pose's) */
+    let drawn = false;
+    const chinNow = (): Vector3 | null => {
+        const head = B.head;
+        const rest = restPos(head);
+        if (!head || !rest || !drawn) return null;
+        head.getWorldMatrixToRef(headM);
+        return Vector3.TransformCoordinates(chinRest.subtract(rest), headM);
+    };
     const chinPose = (p: DeskPose, side: "R" | "L", k: number): void => {
         const sign = side === "R" ? -1 : 1;
         // leaning on her elbow: forward enough for the elbow to come down near the desk, the elbow under the hand
         p.lean = lerp(p.lean, -0.36, k);
         p.lean2 = lerp(p.lean2, -0.1, k);
         p.head = mixV(p.head, V(0.08, p.head.y, -sign * 0.15), k);
-        const chin = posed(chinRest, bendOf(p), true);
-        const hand: HandPose = { at: chin.add(V(sign * 0.25 * s, -1.25 * s, 0.15 * s)), pole: V(sign * 0.25, -1, -0.45), wrist: V(0.9, sign * 0.15, sign * 0.2), curl: SHAPE.chin };
+        // where her chin really is (her head as it was drawn last: looking up at you or out of the window, it goes along)
+        const chin = chinNow() ?? posed(chinRest, bendOf(p), true);
+        poser.debug.chin = chin;
+        // her loose fist under her jaw, a little to its side: the backs of her curled fingers under it
+        const hand: HandPose = { at: chin.add(V(sign * 0.1 * s, -1.08 * s, 0.02 * s)), pole: V(sign * 0.25, -1, -0.45), wrist: V(0.9, sign * 0.15, sign * 0.2), curl: SHAPE.chin };
         if (side === "R") p.R = mixHand(p.R, hand, k);
         else p.L = mixHand(p.L, hand, k);
+    };
+    /** Her index and middle fingers lifted off her cheek and let fall, three times, a few seconds apart */
+    const cheekTaps = (t: number): { index: number; middle: number } => {
+        const c = (t - 4) % 6.5;
+        if (t < 4 || c > 1.2) return { index: 0, middle: 0 };
+        const lift = (d: number): number => {
+            const x = (c - d) % 0.34;
+            return c - d > 0 && c - d < 1.02 && x < 0.26 ? Math.sin((x / 0.26) * Math.PI) : 0;
+        };
+        return { index: lift(0), middle: lift(0.09) };
     };
     const chin: Timeline = (t, T) => {
         const p = base();
         const k = seg(t, 0, 1.6) * (1 - seg(t, T - 1.6, T));
         p.head = V(p.head.x, 0.12 * Math.sin(t * 0.21) + 0.05 * Math.sin(t * 0.53), 0);
-        chinPose(p, "L", k);
+        // a long while: half way through she changes hands, the right one up before the left comes down
+        const ts = T > 16 ? T * 0.5 : Infinity;
+        const right = seg(t, ts, ts + 1.6);
+        const leftDown = seg(t, ts + 0.9, ts + 2.5);
+        chinPose(p, "L", k * (1 - leftDown));
+        if (right > 0) chinPose(p, "R", k * right);
+        // and her fingers tapping her cheek now and then (not while she changes hands)
+        const switching = right > 0 && leftDown < 1;
+        const tap = switching ? { index: 0, middle: 0 } : cheekTaps(t > ts ? t - ts - 2.5 + 4 : t);
+        const hand = right >= 1 ? p.R : p.L;
+        const curl = [...hand.curl] as Curl;
+        curl[1] = Math.max(0.05, curl[1] - 0.4 * tap.index * k);
+        curl[2] = Math.max(0.05, curl[2] - 0.32 * tap.middle * k);
+        hand.curl = curl;
         p.eyes = 0.25 * k;
+        p.free = switching ? 0 : k;
         return p;
     };
 
@@ -1136,6 +1415,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         p.lean2 = lerp(p.lean2, 0.05, up);
         p.twist = 0.08 * Math.sin(Math.max(0, t - 1.8) * 1.3) * up;
         p.head = mixV(p.head, V(0.22, 0, 0.05), up);
+        p.shoulder = 0.12 * up;
         p.eyes = 0.85 * up;
         return p;
     };
@@ -1169,6 +1449,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         p.R = { ...p.R, at: p.R.at.add(V(0, 0.12 * s * (1 - hit) * k, 0)), curl: mixCurl(SHAPE.relaxed, curl, k) };
         p.sound.tap = hit * (k > 0.9 ? 1 : 0);
         p.head = mixV(p.head, V(-0.1 - 0.04 * hit, 0.1, 0.06 * Math.sin(t * 0.8)), k);
+        p.free = k;
         return p;
     };
 
@@ -1271,7 +1552,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
 
     const TIMELINES: Record<DeskActivity, Timeline> = { write, read, tea, chin, window: outside, stretch, nap, tap, hair, comb, flowers };
     /** The shortest each one can be (what she picks up has to be put back) */
-    const MIN: Record<DeskActivity, number> = { write: 6, read: 9, tea: 14, chin: 4, window: 6, stretch: 6, nap: 8, tap: 3, hair: 12, comb: 10, flowers: 8 };
+    const MIN: Record<DeskActivity, number> = { write: 6, read: 9, tea: 16, chin: 4, window: 6, stretch: 6, nap: 8, tap: 3, hair: 12, comb: 10, flowers: 8 };
     /** When an activity can be cut short: from here on it puts things back */
     const ENDING: Record<DeskActivity, number> = { write: 2.4, read: 3.2, tea: 6.2, chin: 1.7, window: 2.5, stretch: 2.5, nap: 3.3, tap: 1.1, hair: 1.6, comb: 2.7, flowers: 1.7 };
 
@@ -1285,15 +1566,84 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
     /** Her breathing's clock (it goes on from one activity to the next) */
     let breath = 0;
 
+    // ---------- shifting on her seat ----------
+    // how far her head goes sideways for a turn of her upper body about the way she faces (to lean back over her hips)
+    const headSideways = ((): number => {
+        const h = headRest.subtract(pivot1);
+        return (h.rotateByQuaternionToRef(qZ(0.05), new Vector3()).x - h.x) / 0.05 || 1;
+    })();
+    let settleFrom = { ...settle };
+    let settleTo = { ...settle };
+    let settleT = 1;
+    let nextSettle = 25 + Math.random() * 30;
+    const settleStep = (dt: number): void => {
+        if (settleT >= 1 && breath >= nextSettle) {
+            if (fade >= 1 && (pose.free > 0.5 || current === "window")) {
+                // to the other side more often than not
+                const x = (settle.x > 0 ? -1 : 1) * (0.3 + 0.7 * Math.random()) * 0.16 * s * (Math.random() < 0.8 ? 1 : -1);
+                settleFrom = { ...settle };
+                settleTo = { x, roll: (-x * 0.7) / headSideways, twist: (Math.random() * 2 - 1) * 0.035, lean: (Math.random() * 2 - 1) * 0.025 };
+                settleT = 0;
+                nextSettle = breath + 35 + Math.random() * 50;
+            } else nextSettle = breath + 2;
+        }
+        let up = 0;
+        if (settleT < 1) {
+            settleT = Math.min(1, settleT + dt / 1.5);
+            const e = ease(settleT);
+            settle.x = lerp(settleFrom.x, settleTo.x, e);
+            settle.lean = lerp(settleFrom.lean, settleTo.lean, e);
+            settle.twist = lerp(settleFrom.twist, settleTo.twist, e);
+            settle.roll = lerp(settleFrom.roll, settleTo.roll, e);
+            // a little up off the seat while she moves
+            up = 0.06 * s * Math.sin(Math.PI * settleT);
+        }
+        centerMove.set(centerSeat.x + settle.x, centerSeat.y + up, centerSeat.z);
+    };
+
+    // ---------- looking up a moment ----------
+    // When her hands are free for a moment (between lines, holding her tea, over her book), now and then she looks up:
+    // at you (the page turns her head to the camera), or out of the window
+    let glance: { kind: "you" | "window"; t: number; len: number } | null = null;
+    let nextGlance = 15 + Math.random() * 25;
+    let glanceAsk = 0;
+    const glanceStep = (dt: number): void => {
+        if (glance) {
+            glance.t += dt;
+            if (glance.t >= glance.len) glance = null;
+        } else if (breath >= nextGlance) {
+            if (pose.free > 0.9 && fade >= 1 && poser.attention < 0.1) {
+                const kind = places.window && Math.random() < 0.4 ? "window" : "you";
+                const len = kind === "you" ? 1.4 + Math.random() * 1.4 : 2 + Math.random() * 2;
+                glance = { kind, t: 0, len };
+                if (kind === "you") glanceAsk = len * 1000;
+                nextGlance = breath + len + 18 + Math.random() * 30;
+            } else nextGlance = breath + 0.5;
+        }
+        if (glance?.kind === "window" && places.window) {
+            // her chin on her hand: only a little, or it leaves her hand
+            const chinOn = current === "chin" || (current === "write" && pose.L.curl[1] > 0.4);
+            const g = seg(glance.t, 0, 0.7) * (1 - seg(glance.t, glance.len - 0.7, glance.len)) * pose.free * (chinOn ? 0.35 : 1);
+            const w = lookToward(places.window);
+            const yaw = clamp(w.yaw, -1.3, 1.3);
+            const pitch = clamp(w.pitch, -0.3, 0.35);
+            pose = { ...pose, neck: mixV(pose.neck, V(pitch * 0.4, yaw * 0.3, 0), g), head: mixV(pose.head, V(pitch * 0.5, yaw * 0.42, 0), g) };
+        }
+    };
+    const blowMorph = ["う", "u"].find((n) => stage.morphNames.includes(n)) ?? null;
+    let blowShown = 0;
+
     /** The wrist's turn: `wrist` as given, or, as much as `aim.w`, whatever points the hand as `aim` says */
-    const wristTurn = (side: "R" | "L", h: HandPose, sol: { arm: Quaternion; elbow: Quaternion }, bend: Bend): Quaternion => {
+    const wristTurn = (side: "R" | "L", h: HandPose, sol: { arm: Quaternion; elbow: Quaternion }, bend: Bend, shoulder: Quaternion | null): Quaternion => {
         const given = qPYR(h.wrist);
         const info = hands[side === "R" ? "右" : "左"];
         if (!h.aim || h.aim.w < 1e-3 || !info) return given;
-        // the aim in her upper body's rest space (the arm was solved there)
+        // the aim in her shoulder's rest space (the arm was solved there)
         const back = Quaternion.Inverse(bend.q1);
         const back2 = Quaternion.Inverse(bend.q2);
-        const unturn = (v: Vector3): Vector3 => v.rotateByQuaternionToRef(back, new Vector3()).rotateByQuaternionToRef(back2, new Vector3()).normalize();
+        const back3 = shoulder ? Quaternion.Inverse(shoulder) : Quaternion.Identity();
+        const unturn = (v: Vector3): Vector3 =>
+            v.rotateByQuaternionToRef(back, new Vector3()).rotateByQuaternionToRef(back2, new Vector3()).rotateByQuaternionToRef(back3, new Vector3()).normalize();
         const along = unturn(h.aim.along);
         const palm = unturn(h.aim.palm);
         // the palm square to the hand's direction
@@ -1306,6 +1656,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
 
     const apply = (ctx: PoseContext): void => {
         const p = pose;
+        drawn = true;
         const look = 1 - poser.attention * 0.85;
         // sitting: hips down onto the seat and a little back; feet forward under the knees
         ctx.move(B.center, centerMove);
@@ -1317,16 +1668,22 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         ctx.set(B.upper2, bend.q2);
         ctx.rotate(B.neck, qPYR(p.neck.scale(look)));
         ctx.rotate(B.head, qPYR(p.head.scale(look)));
+        if (blowMorph && (p.blow > 0 || blowShown > 0)) {
+            stage.model!.morph.setMorphWeight(blowMorph, 0.75 * p.blow);
+            blowShown = p.blow;
+        }
         for (const side of ["R", "L"] as const) {
             const arm = arms[side];
             const h = p[side];
             if (!arm) continue;
-            const target = unposed(h.at, bend);
+            const lift = shoulderTurn(side, p.shoulder);
+            if (lift) ctx.set(shoulderBones[side], lift);
+            const target = unposed(h.at, bend, side, lift);
             const sol = reach(arm, target, h.pole);
             poser.debug.reachable[side] = Vector3.Distance(target, arm.S) / armLen;
             ctx.set(arm.arm, sol.arm);
             ctx.set(arm.elbow, sol.elbow);
-            ctx.set(wrists[side], wristTurn(side, h, sol, bend));
+            ctx.set(wrists[side], wristTurn(side, h, sol, bend, lift));
             const along = hands[side === "R" ? "右" : "左"]?.along ?? V(1, 0, 0);
             for (const f of fingers[side]) {
                 const i = FINGERS.indexOf(f.finger);
@@ -1361,7 +1718,13 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             hand: hands,
             pen: penGrip ? { pinch: penGrip.pinch, dir: penGrip.dir, tip: penGrip.tip } : null
         },
-        debug: { reachable: { R: 0, L: 0 }, pen: penGrip ? { ...penGrip, ms: penSolveMs } : null },
+        debug: {
+            reachable: { R: 0, L: 0 },
+            pen: penGrip ? { ...penGrip, ms: penSolveMs } : null,
+            stroke: undefined as { kind: string; pause: number; chin: number; writing: boolean; tip?: Vector3 } | undefined,
+            corner: undefined as Vector3 | undefined,
+            chin: undefined as Vector3 | undefined
+        },
         can(a: DeskActivity): boolean {
             if (a === "tea") return !!places.cup;
             if (a === "read") return !!places.book;
@@ -1373,6 +1736,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         start(a: DeskActivity, seconds: number): void {
             from = pose;
             fade = 0;
+            seed = Math.random() * 1000;
+            bursts = [];
             current = a;
             time = 0;
             length = Math.max(MIN[a], seconds);
@@ -1384,10 +1749,22 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             time += dt;
             breath += dt;
             fade = Math.min(1, fade + dt / 1.2);
+            settleStep(dt);
             const next = TIMELINES[current](Math.min(time, length), length);
             pose = from && fade < 1 ? mixPose(from, next, ease(fade)) : next;
             if (fade >= 1) from = null;
-            pose = { ...pose, lean2: pose.lean2 + 0.012 * Math.sin(breath * 1.6) };
+            // breathing: her chest and her shoulders rise a little as she breathes in
+            const inhale = Math.sin(breath * 1.6);
+            pose = { ...pose, lean2: pose.lean2 + 0.012 * inhale, shoulder: pose.shoulder + 0.025 * (0.5 + 0.5 * inhale) };
+            glanceStep(dt);
+        },
+        takeGlance(): number {
+            const ms = glanceAsk;
+            glanceAsk = 0;
+            return ms;
+        },
+        get glance(): string | null {
+            return glance ? glance.kind : null;
         },
         apply
     };
