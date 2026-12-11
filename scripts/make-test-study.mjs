@@ -190,6 +190,9 @@ export function makeTestStudy(dir) {
     for (const [name, hz] of [["page", 900], ["cup-up", 2400], ["cup-down", 2000], ["sip", 500], ["tap", 300], ["book", 200], ["chime", 660]]) {
         writeFileSync(join(dir, "sounds", `${name}.wav`), wav(0.2, blip(hz)));
     }
+    // a set of timer bells of the room's own
+    writeFileSync(join(dir, "sounds", "bell-start.wav"), wav(0.4, blip(1320)));
+    writeFileSync(join(dir, "sounds", "bell-end.wav"), wav(0.4, blip(990)));
     // sounds the room brings from a folder beside it (named 「group·name」, so the mixer puts them under headings)
     const own = join(dir, "..", "书房带的声音");
     mkdirSync(own, { recursive: true });
@@ -239,7 +242,8 @@ export function makeTestStudy(dir) {
                 bookDown: "sounds/book.wav",
                 chime: "sounds/chime.wav"
             },
-            mine: "../书房带的声音"
+            mine: "../书房带的声音",
+            bells: { 叮: { start: "sounds/bell-start.wav", end: "sounds/bell-end.wav" } }
         },
         lights: [{ name: "台灯", type: "SPOT", variant: "夜里", matrix: lamp, color: [1, 0.7, 0.45], energy: 120, spotSize: 2.0, spotBlend: 0.3, radius: 0.04 }],
         anchors: {

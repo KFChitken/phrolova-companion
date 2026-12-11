@@ -12,6 +12,11 @@ const SOFT_BREAKS = ["，", "、", "；", ",", ";"];
 /** A sentence longer than this is cut at its last comma so the voice can start sooner */
 const MAX_SENTENCE = 60;
 const MIN_SOFT_CUT = 16;
+/** The same for English (「她说的语言」 English): a word takes about as long to say as two or three characters */
+const MAX_SENTENCE_EN = 160;
+const MIN_SOFT_CUT_EN = 40;
+const HAN = /[\u3400-\u9fff]/;
+const LATIN = /[A-Za-z]/;
 
 /**
  * Cuts streamed text into sentences as soon as each one is complete.
@@ -47,17 +52,31 @@ export class SentenceSplitter {
             const c = b[i]!;
             if (c === "〔") inTag = true;
             else if (c === "〕") inTag = false;
-            if (inTag || !ENDERS.has(c)) continue;
+            if (inTag) continue;
+            if (c === ".") {
+                // an English full stop (or "..."): a sentence ends when a space or a new tag follows it; "3.5",
+                // "v1.2" and a web address go on
+                let j = i + 1;
+                while (j < b.length && (b[j] === "." || CLOSERS.has(b[j]!))) j++;
+                if (j === b.length) return -1; // wait: more dots, a closer or a digit may follow
+                const next = b[j]!;
+                if (next === " " || next === "\n" || next === "〔" || next === "\t") return j;
+                i = j - 1;
+                continue;
+            }
+            if (!ENDERS.has(c)) continue;
             let j = i + 1;
             while (j < b.length && CLOSERS.has(b[j]!)) j++;
             // Wait for the next character: it might be another closer
             if (j === b.length && c !== "\n") return -1;
             return j;
         }
-        if (!inTag && b.length > MAX_SENTENCE) {
+        const english = !HAN.test(b.replace(/〔[^〕]*〕?/g, "")) && LATIN.test(b);
+        const max = english ? MAX_SENTENCE_EN : MAX_SENTENCE;
+        if (!inTag && b.length > max) {
             let best = -1;
-            for (const mark of SOFT_BREAKS) best = Math.max(best, b.lastIndexOf(mark, MAX_SENTENCE));
-            if (best >= MIN_SOFT_CUT) return best + 1;
+            for (const mark of SOFT_BREAKS) best = Math.max(best, b.lastIndexOf(mark, max));
+            if (best >= (english ? MIN_SOFT_CUT_EN : MIN_SOFT_CUT)) return best + 1;
         }
         return -1;
     }
@@ -290,5 +309,7 @@ export function toSpeakText(display: string): string {
 export function cutAt(text: string, charIndex: number): string {
     const chars = Array.from(text);
     if (charIndex >= chars.length) return text;
-    return chars.slice(0, Math.max(0, charIndex)).join("") + "……";
+    const kept = chars.slice(0, Math.max(0, charIndex)).join("");
+    // English (「她说的语言」 English) trails off in its own way
+    return HAN.test(text) || !LATIN.test(text) ? kept + "……" : kept.trimEnd() + "...";
 }

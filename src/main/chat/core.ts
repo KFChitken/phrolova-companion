@@ -36,6 +36,8 @@ export interface CoreDeps {
     emit: (e: ChatEvent) => void;
     /** Her rights (which ones are on, how freely she teases): they add lines to the rules she follows */
     getLife?: () => LifeSettings;
+    /** 「她说的语言」: English makes her answer in English (her voice is then Rae Lim's) */
+    language?: () => "zh" | "en";
     /**
      * Lines about her life beside you for the <context> block (focus time, tonight's bedtime, her promises, what she
      * means to tell you). `cue` is why she speaks first, or null when you wrote to her.
@@ -287,7 +289,8 @@ export class ChatCore {
                 selfView: this.deps.memory.readSelfView()
             },
             this.deps.memory.readPastOverview(),
-            this.deps.getLife?.() ?? null
+            this.deps.getLife?.() ?? null,
+            this.deps.language?.() ?? "zh"
         );
     }
 
