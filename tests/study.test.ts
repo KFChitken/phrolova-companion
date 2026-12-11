@@ -683,10 +683,28 @@ test("every sound on its own: hers and the bell in the mix, and folders the room
     // a room with only its folders still has sounds
     const bare = parseStudy(minimal({ sounds: { music: "音乐" } }));
     assert.ok("scene" in bare);
-    assert.deepEqual(bare.scene.sounds, { room: {}, her: {}, music: "音乐", mine: null });
+    assert.deepEqual(bare.scene.sounds, { room: {}, her: {}, music: "音乐", mine: null, bells: {} });
     const none = parseStudy(minimal({ sounds: {} }));
     assert.ok("scene" in none);
     assert.equal(none.scene.sounds, null);
+});
+
+test("timer bells a room brings: picked by name, the first by default, the clock otherwise", async () => {
+    const { bellOf, CLOCK_BELL } = await import("../src/shared/study.ts");
+    const parsed = parseStudy(
+        minimal({ sounds: { bells: { A: { start: "s/a1.wav", end: "s/a2.wav" }, B: "s/b.wav", 钟声: "s/x.wav", C: { end: "s/c.wav" }, D: "../out.wav" } } })
+    );
+    assert.ok("scene" in parsed);
+    const sounds = parsed.scene.sounds;
+    assert.deepEqual(sounds?.bells, { A: { start: "s/a1.wav", end: "s/a2.wav" }, B: { start: "s/b.wav", end: null } });
+    assert.equal(parsed.warnings.filter((w) => w.includes("提示铃")).length, 3);
+    assert.equal(bellOf(sounds ?? null, null), "A");
+    assert.equal(bellOf(sounds ?? null, "B"), "B");
+    assert.equal(bellOf(sounds ?? null, CLOCK_BELL), CLOCK_BELL);
+    assert.equal(bellOf(sounds ?? null, "gone"), "A");
+    assert.equal(bellOf(null, "A"), CLOCK_BELL);
+    assert.equal(normalizeStudyPrefs({ bell: "B" }).bell, "B");
+    assert.equal(normalizeStudyPrefs({}).bell, null);
 });
 
 test("at a dressing table: her hair at the mirror, combing it (mostly before bed) and her flowers; never at a study desk", () => {
