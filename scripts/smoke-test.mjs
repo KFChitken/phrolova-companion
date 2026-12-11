@@ -119,7 +119,20 @@ const extraRequests = (reqs, from) =>
         .join("\n");
 const near = (a, b, tolerance = 3) => typeof a === "number" && Math.abs(a - b) <= tolerance;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const readConfig = () => JSON.parse(readFileSync(configPath, "utf8"));
+/**
+ * config.json as the app last saved it. The app writes it in place, and work in the background (folding memory,
+ * walking, ...) saves it at any moment, so a read can catch it empty or half-written: then wait a little and read again.
+ */
+const readConfig = () => {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return JSON.parse(readFileSync(configPath, "utf8"));
+        } catch (e) {
+            if (!(e instanceof SyntaxError) || attempt >= 20) throw e;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        }
+    }
+};
 
 function writeConfig(extra) {
     writeFileSync(
@@ -648,7 +661,7 @@ try {
     mkdirSync(idleDir, { recursive: true });
 
     // ---------- walking on the desktop ----------
-    await walkSmoke({ launch, check, sleep, near, configPath, work, idleDir, makeTestModel, makeHomeMotions, shots });
+    await walkSmoke({ launch, check, sleep, near, configPath, readConfig, work, idleDir, makeTestModel, makeHomeMotions, shots });
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 
@@ -2011,10 +2024,9 @@ try {
         );
     // her replies only: not the notes, and not folding the talk into memory (it can come in between when old messages
     // drop out of the history, e.g. after the reply to the picture on the pet is cut short by the next message)
-    const chatTurns = async (after) => {
-        const memoryModel = readConfig().chat?.memoryModel;
-        return (await mainHooks("return h.chat.requests()")).slice(after).filter((r) => r.model !== NOTE_MODEL && r.model !== memoryModel);
-    };
+    const memoryModel = readConfig().chat?.memoryModel;
+    const chatTurns = async (after) =>
+        (await mainHooks("return h.chat.requests()")).slice(after).filter((r) => r.model !== NOTE_MODEL && r.model !== memoryModel);
     await mainHooks(`h.chat.script(["〔轻笑〕……这只猫，在发呆。", "〔思考〕窗外？嗯，要下雨了。"])`);
     reqBefore = (await mainHooks("return h.chat.requests()")).length;
     await dropFile(run.pet, "window", "发呆的猫.png", pngB64, "image/png");
@@ -2587,7 +2599,7 @@ try {
     await run.pet.waitForFunction(() => window.__phrolova.voice.ready, null, { timeout: 10_000 });
 
     // her pre-made lines: recordings made through the (fake) voice service, real clicks on her
-    await presetsSmoke({ run, check, sleep, userData, configPath, shots });
+    await presetsSmoke({ run, check, sleep, userData, readConfig, shots });
 
     // switching her voice off: the service stops, lines show as text straight away, and it is saved
     await voiceHooks("h.updateVoice({ enabled: false })");

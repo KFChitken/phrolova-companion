@@ -19,14 +19,13 @@ import { join } from "node:path";
 /** The written lines (texts only), to tell which kind of line she said */
 const LINES = ["lines-step1.json", "lines-step2.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
 
-export async function presetsSmoke({ run, check, sleep, userData, configPath, shots }) {
+export async function presetsSmoke({ run, check, sleep, userData, readConfig, shots }) {
     console.log("pre-made lines");
     const hooks = (fn, arg) => run.app.evaluate((_e, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
     const reactions = () => hooks("return h.presets.reactions()");
     // the log keeps the last 50, numbered: what came after a mark
     const mark = async () => (await reactions()).at(-1)?.n ?? 0;
     const since = async (m) => (await reactions()).filter((r) => r.n > m);
-    const readConfig = () => JSON.parse(readFileSync(configPath, "utf8"));
 
     // ---- making the recordings (fake engine: tones; nothing to listen to, so only their length is checked) ----
     const before = await hooks("return h.presets.status()");

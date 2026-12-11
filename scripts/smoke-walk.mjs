@@ -18,10 +18,10 @@
 //   menu bar calls her back
 //   her walks: the usual one, the quick one while she is put out (her mood's tone), the happy one while pleased
 //   the rights page has 「她会走动」, saved to the config
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export async function walkSmoke({ launch, check, sleep, near, configPath, work, idleDir, makeTestModel, makeHomeMotions, shots }) {
+export async function walkSmoke({ launch, check, sleep, near, configPath, readConfig, work, idleDir, makeTestModel, makeHomeMotions, shots }) {
     console.log("Walking on the desktop");
     const motions = join(work, "walk-motions");
     makeHomeMotions(motions);
@@ -34,7 +34,6 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
     mkdirSync(join(work, "walk-model"), { recursive: true });
     makeTestModel(legs, { legs: true, ikParents: true });
     writeFileSync(configPath, JSON.stringify({ models: [{ name: "有腿", path: legs }], currentModel: legs, renderStyle: "mmd", rotation: 10 }, null, 2));
-    const readConfig = () => JSON.parse(readFileSync(configPath, "utf8"));
 
     const run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
     const h = (fn, arg) => run.app.evaluate((_e, [body, a]) => new Function("h", "a", body)(globalThis.__phrolovaMain, a), [fn, arg]);
