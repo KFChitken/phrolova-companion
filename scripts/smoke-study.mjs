@@ -641,7 +641,8 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
         configPath,
         JSON.stringify({ models: [{ name: "测试模型（有腿）", path: modelPath }], currentModel: modelPath, home: { rooms: [{ name: "测试观景台", path: roomPath }], currentRoom: roomPath } }, null, 2)
     );
-    const run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    // her evening (the town's lights dim after midnight by her clock, and the cloud machine runs on UTC)
+    const run = await launch({ PHROLOVA_FAKE_CHAT: "1", TZ: zoneAt(21) });
     const hooks = (fn) => run.app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
     const opened = run.app.waitForEvent("window");
     await hooks("h.home.open()");
