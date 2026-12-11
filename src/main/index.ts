@@ -425,6 +425,8 @@ function allowedRoots(): string[] {
         ...paths.map((p) => resolve(dirname(p))),
         ...(home?.roots() ?? []),
         ...(idle?.roots() ?? []),
+        // the workshop's stages and props (场景道具), copied in with their textures
+        ...(workshop ? [workshop.setRoot()] : []),
         ...(watching ? [resolve(watching)] : [])
     ];
 }

@@ -38,6 +38,9 @@ import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
 import type { ProjectImport, ProjectScan } from "../shared/bundle";
 import type { AttachReply, LibraryKind, LibraryListing, RecoverReport, SavedTweak, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { SetKind } from "../shared/sets";
+import type { SetAdded } from "../main/workshopSets";
+import type { ImportDone } from "../main/workshop";
 
 /** A part (material key) or one of the model's own switches; null = stop blinking */
 type PartTarget = { kind: "part" | "switch"; name: string } | null;
@@ -312,15 +315,31 @@ const workshop = {
     /** 导入 MMD 项目: pick a folder; resolves to its files with a first guess of what each is (null: cancelled) */
     scanProject: (): Promise<ProjectScan | { error: string } | null> => ipcRenderer.invoke("workshop:scan-project"),
     /** Copy the files given a role into a new folder of 动作 */
-    importProject: (opts: ProjectImport): Promise<{ folder: string; copied: number } | { error: string }> => ipcRenderer.invoke("workshop:import-project", opts),
+    importProject: (opts: ProjectImport): Promise<ImportDone | { error: string }> => ipcRenderer.invoke("workshop:import-project", opts),
     /** One folder of a tab ("" for the top): its folders and its own files; pictures come from thumbs() */
     list: (kind: LibraryKind, folder = ""): Promise<LibraryListing | null> => ipcRenderer.invoke("workshop:list", kind, folder),
     /** Small pictures (data: URLs) for listed files, null where there is none */
     thumbs: (kind: LibraryKind, files: string[]): Promise<(string | null)[]> => ipcRenderer.invoke("workshop:thumbs", kind, files),
     /** `file`: a listed item's file (its path from the kind's folder) */
     read: (kind: LibraryKind, file: string): Promise<WorkshopFile | { preset: unknown } | null> => ipcRenderer.invoke("workshop:read", kind, file),
-    /** A picture beside a pose / motion from elsewhere that has none (never replaces one) */
-    thumb: (kind: "pose" | "motion", file: string, png: Uint8Array): Promise<boolean> => ipcRenderer.invoke("workshop:thumb", kind, file, png),
+    /** A picture beside a pose / motion from elsewhere that has none (never replaces one); a stage's or prop's picture */
+    thumb: (kind: "pose" | "motion" | "set", file: string, png: Uint8Array): Promise<boolean> => ipcRenderer.invoke("workshop:thumb", kind, file, png),
+    /** 「＋ 添加场景/道具…」: pick models anywhere; they are copied into 场景道具 (into 场景 / 道具 when `kind` says) */
+    addSets: (kind: SetKind | null): Promise<{ added: SetAdded[]; failed: string[] } | null> => ipcRenderer.invoke("workshop:set-add", kind),
+    /** Models (or folders of them) dragged in from Finder */
+    addSetPaths: (paths: string[], kind: SetKind | null): Promise<{ added: SetAdded[]; failed: string[] }> => ipcRenderer.invoke("workshop:set-add-paths", paths, kind),
+    /** 「改成场景 / 改成道具」: the model's folder moves between 场景 and 道具; resolves to where it is now */
+    setKind: (rel: string, kind: SetKind): Promise<{ rel: string } | { error: string }> => ipcRenderer.invoke("workshop:set-kind", rel, kind),
+    /** Stage / prop motions (the bones each moves): the model of 场景道具 each was made for, or null */
+    findSets: (motions: { bones: string[]; kind: SetKind | null }[]): Promise<(string | null)[]> => ipcRenderer.invoke("workshop:set-find", motions),
+    /** The path of a file dragged in from Finder ("" when it is not a file on this Mac) */
+    pathOf: (file: File): string => {
+        try {
+            return webUtils.getPathForFile(file);
+        } catch {
+            return "";
+        }
+    },
     /** Save a file; resolves to the name it got (" 2" is added when the name is taken, unless overwrite) */
     write: (
         kind: LibraryKind,

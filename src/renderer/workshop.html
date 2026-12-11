@@ -66,7 +66,8 @@
       .tabs { display: flex; gap: 2px; padding: 6px 6px 0; border-bottom: 1px solid var(--line); }
       .tabs button { border: none; background: none; border-radius: 6px 6px 0 0; padding: 5px 8px; color: var(--dim); border-bottom: 2px solid transparent; }
       .tabs button.on { color: var(--text); border-bottom-color: var(--accent); background: none; }
-      #lib-tabs button { padding: 5px 6px; }
+      #lib-tabs { gap: 0; }
+      #lib-tabs button { padding: 5px 3px; font-size: 12px; white-space: nowrap; }
       #lib-items { flex: 1; overflow: auto; padding: 6px; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: max-content; gap: 6px; align-content: start; }
       .lib-item { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2); cursor: pointer; }
       .lib-item:hover { border-color: var(--accent); }
@@ -206,6 +207,20 @@
       .cast-chip button.mini.warn { background: var(--warn); color: #fff; }
       #cast-bar .cast-add { border-radius: 999px; border: 1.5px dashed rgba(255, 255, 255, 0.45); background: rgba(20, 22, 28, 0.5); color: #fff; padding: 2px 10px; font-size: 12px; }
       #cast-bar .cast-add:disabled { opacity: 0.4; }
+      .cast-chip.set-chip { padding-left: 7px; border-style: dashed; }
+      .cast-chip.set-chip.sel { border-style: solid; border-color: var(--accent); }
+      .cast-chip .icon { font-size: 11px; }
+      #cast-bar .set-add { border-color: rgba(255, 255, 255, 0.3); color: rgba(255, 255, 255, 0.85); }
+      #set-tools { position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center;
+        max-width: calc(100% - 20px); padding: 5px 8px; border-radius: 10px; background: rgba(20, 22, 28, 0.82); color: #fff; font-size: 12px; z-index: 3; }
+      #set-tools[hidden] { display: none; }
+      #set-tools .name { max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 2px; }
+      #set-tools .grp { display: flex; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 7px; overflow: hidden; }
+      #set-tools button { border: 0; border-radius: 0; background: none; color: rgba(255, 255, 255, 0.85); padding: 3px 8px; font-size: 12px; }
+      #set-tools > button { border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 7px; }
+      #set-tools button:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+      #set-tools button.on { background: var(--accent); color: #fff; }
+      #lib-items.drop-in { outline: 2px dashed var(--accent); outline-offset: -4px; background: var(--accent-soft); }
       #cast-names { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
       .cast-name { position: absolute; left: 0; top: 0; padding: 1px 8px; border-radius: 999px; background: rgba(20, 22, 28, 0.7); color: #fff; font-size: 12px;
         border: 1.5px solid var(--c); white-space: nowrap; pointer-events: auto; cursor: pointer; }
@@ -318,6 +333,7 @@
         <div class="tabs" id="lib-tabs">
           <button data-kind="pose">姿势</button>
           <button data-kind="motion">动作</button>
+          <button data-kind="set" title="舞台、房间和道具：摆上台，拿在手上">场景道具</button>
           <button data-kind="combo" title="整个台子：谁站哪、什么姿势、跳什么、镜头和音乐">组合</button>
           <button data-kind="preset">预设</button>
           <button data-kind="shot">截图</button>
