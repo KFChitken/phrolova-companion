@@ -16,6 +16,7 @@ import { CALL_ROOM_KINDS, type CallHome, callHomeOf } from "../shared/callHome";
 import { type CallRoomOption, HOME_BACKGROUND } from "../shared/call";
 import type { TogetherKind } from "../shared/chat";
 import type { AppConfig } from "../shared/config";
+import type { Doing } from "../shared/doings";
 import {
     type ClipName,
     CORNER_MAX,
@@ -36,6 +37,7 @@ import {
     STUDY_FILE
 } from "../shared/home";
 import {
+    activityInfo,
     isRoomActivity,
     normalizeStudyPrefs,
     noteVisitActivity,
@@ -70,6 +72,8 @@ export interface HomeHost {
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
     /** A line in the chat log for her memory (a visit to the study is time you two spent together) */
     logEvent?: (text: string, together?: TogetherKind, ended?: boolean) => void;
+    /** What she did in her room (wrote her score, combed her hair …): into her little book (shared/doings.ts) */
+    noteDoing?: (d: Omit<Doing, "t">) => void;
     /** Focus time is running: studying together, she stays at her desk in the study while you are away */
     focusing?: () => boolean;
 }
@@ -808,6 +812,8 @@ export function setupHome(host: HomeHost): HomeFeature {
     ipcMain.on("home:study-activity", (e, a: unknown) => {
         if (!(fromHome(e) || fromMini(e)) || !visit || !isRoomActivity(a)) return;
         noteVisitActivity(visit, a, Date.now());
+        // while you are there (the corner window and focus time from another desktop count as with you)
+        if (visit.since !== null) host.noteDoing?.({ text: activityInfo(a, visit.kind).label, group: `在${ROOM_KINDS[visit.kind].label}里` });
     });
     // the roof terrace's sky: a place found by its name, the weather there now. Open-Meteo (free, no account) is
     // asked only for the name you typed or the place's coordinates; nothing about you goes with it

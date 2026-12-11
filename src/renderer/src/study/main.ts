@@ -39,6 +39,7 @@ import {
     lengthText,
     pickActivity,
     type RoomActivity,
+    roomActivityNames,
     roomModel,
     sightsOf,
     type SkyNow,
@@ -61,6 +62,7 @@ import {
     lookTuning,
     probeOf
 } from "../../../shared/study";
+import { type RoomView, roomThings } from "../../../shared/roomAbout";
 import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
 import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
@@ -302,9 +304,12 @@ async function boot(): Promise<void> {
     let propList: Prop[] = [];
     // flowers on her dressing table (花…, each in its own vase, all in one place): one at a time, a new one every few days
     let flowers: TransformNode | null = null;
+    /** The names of the things drawn live (what she is told is here, in a room file that does not list its things) */
+    let propNames: string[] = [];
     if (scene.props) {
         try {
             const obj = await loadObject(stage.scene, join(scene.props), "study-props");
+            propNames = (obj.root.getChildren()[0]?.getChildren() ?? []).map((n) => n.name);
             const found = findProps(obj.root);
             for (const [name, meshes] of found) propList.push(prepareProp(name, meshes));
             for (const m of obj.meshes) m.renderingGroupId = 1;
@@ -699,11 +704,27 @@ async function boot(): Promise<void> {
         const pointing = doing === "point" && railPlaces?.target ? `；她正指着${railPlaces.target.name}给对方看` : "";
         return `（${[SKY_PHASE_WORDS[sky.phase], w].filter(Boolean).join("，")}；眼前：${seen}${pointing}）`;
     };
+    /** What is in this room and what she does here, for the chat (shared/roomAbout.ts) */
+    const roomView = (): RoomView => ({
+        kind: scene.kind,
+        name: scene.name,
+        things: roomThings(scene.kind, scene.name, scene.things, propNames),
+        flower: flowers?.name ?? null,
+        // what this room lets her do (wiping the mirror and the shower count though not just now)
+        canDo: [
+            ...new Set(
+                roomActivityNames(scene.kind)
+                    .filter((a) => (a === "wipe" ? mirrorMeshes.length > 0 : a === "shower" ? !!showerSpot : canDo(a)))
+                    .map((a) => activityInfo(a, scene.kind).label)
+            )
+        ],
+        note: prefs.aboutNote
+    });
     const updateContext = (force = false): void => {
         const place = studyPlaceText(scene.name, doing, clock.mode, scene.kind) + skyWords();
         if (!force && place === lastContext) return;
         lastContext = place;
-        if (present || staying) api.chat.setContext({ place, furniture: washFurniture });
+        if (present || staying) api.chat.setContext({ place, furniture: washFurniture, room: roomView() });
     };
     /** When she last went into the shower (performance.now()) */
     let lastShower = -Infinity;
@@ -1347,6 +1368,13 @@ async function boot(): Promise<void> {
         savePrefs({ blend: blendBox.checked });
         look.setOn(blendBox.checked);
         relight();
+    });
+    // what you want her to know about this room (she is told it with the rest of the room)
+    const aboutBox = $<HTMLTextAreaElement>("set-about");
+    aboutBox.value = prefs.aboutNote;
+    aboutBox.addEventListener("change", () => {
+        savePrefs({ aboutNote: aboutBox.value.trim().slice(0, 300) });
+        updateContext(true);
     });
     const filmBox = $<HTMLInputElement>("set-film");
     filmBox.checked = prefs.film;

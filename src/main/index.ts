@@ -2156,6 +2156,7 @@ app.whenReady().then(() => {
         petWindow: () => (pet && !pet.isDestroyed() && !hidden ? pet : null),
         lastChat: () => chat?.lastChat()?.getTime() ?? null,
         logEvent: (text) => chat?.logEvent(text),
+        noteDoing: (d) => chat?.noteDoing(d),
         dayOf: (t) => chat?.dayOf(t) ?? new Date(t).toISOString().slice(0, 10),
         musicAskable: async () => !!chat && (await chat.life.canAskMusic()),
         musicAsked: () => chat?.life.askedMusic()
@@ -2170,6 +2171,7 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage,
         logEvent: (text, together, ended) => chat?.logEvent(text, together, ended),
+        noteDoing: (d) => chat?.noteDoing(d),
         focusing: () => !!chat?.life.focusing()
     });
     // studying in her study: she stays at her desk while you are away, and follows you out once it is over
@@ -2227,7 +2229,8 @@ app.whenReady().then(() => {
             if (!pet || pet.isDestroyed()) return null;
             const b = pet.getBounds();
             return { x: b.x + b.width / 2, y: b.y + b.height * metrics.footRatio, workArea: screen.getDisplayMatching(b).workArea };
-        }
+        },
+        noteDoing: (d) => chat?.noteDoing(d)
     });
     walker = setupWalk({
         getConfig: () => config,
@@ -2283,7 +2286,8 @@ app.whenReady().then(() => {
             }, 1000);
         },
         show: showPet,
-        logEvent: (text) => chat?.logEvent(text)
+        logEvent: (text) => chat?.logEvent(text),
+        noteDoing: (d) => chat?.noteDoing(d)
     });
     createPetWindow();
     createTray();

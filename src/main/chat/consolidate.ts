@@ -125,7 +125,8 @@ export function buildConsolidationRequest(
     signature: string | null = null,
     listened: string[] = [],
     mood: string | null = null,
-    touches = ""
+    touches = "",
+    doings = ""
 ): { system: SystemBlock[]; user: string; days: string[] } {
     const days = daysOf(entries);
     const diaries = days
@@ -162,6 +163,14 @@ export function buildConsolidationRequest(
                   "这段时间对方用鼠标碰过你（程序记的次数，不是对方说的话）。可以写进日记、算进关系，在不在意由你：",
                   touches.trim(),
                   "</touched>"
+              ]
+            : []),
+        ...(doings.trim()
+            ? [
+                  "<her_doings>",
+                  "这段时间你自己做过的事（程序记的，不是对方说的）。值得记的可以写进日记，平常的小事不用写：",
+                  doings.trim(),
+                  "</her_doings>"
               ]
             : []),
         ...(listened.length
@@ -213,7 +222,9 @@ export async function consolidate(
     mood: string | null = null,
     signal?: AbortSignal,
     /** The touches since last time, in words (「12-10：摸头 12 次、牵手 3 次」) */
-    touches = ""
+    touches = "",
+    /** What she did by herself since last time, a line each (shared/doings.ts) */
+    doings = ""
 ): Promise<{ usage: TokenUsage; extras: ConsolidationExtras } | null> {
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
@@ -223,7 +234,7 @@ export async function consolidate(
         memory.markConsolidated(upTo);
         return null;
     }
-    const req = buildConsolidationRequest(memory, entries, signature, listened, mood, touches);
+    const req = buildConsolidationRequest(memory, entries, signature, listened, mood, touches, doings);
     const { value, usage } = await provider.json<ConsolidationResult>({
         model,
         system: req.system,

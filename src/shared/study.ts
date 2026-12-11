@@ -183,6 +183,11 @@ export interface StudyScene {
     floor: number;
     /** What the room sounds like, and the sounds of what she does; null = a quiet room */
     sounds: StudySounds | null;
+    /**
+     * The names of the objects in it (Blender's, without .001), for what she is told is in the room
+     * (shared/roomAbout.ts); absent in a file exported before
+     */
+    things?: string[];
 }
 
 // ---------- sounds ----------
@@ -449,7 +454,8 @@ export function parseStudy(raw: unknown): StudyParse {
             proxies: relFile(raw["proxies"]),
             props: relFile(raw["props"]),
             floor: num(raw["floor"], 0),
-            sounds: parseSounds(raw["sounds"], warnings)
+            sounds: parseSounds(raw["sounds"], warnings),
+            ...(Array.isArray(raw["things"]) ? { things: (raw["things"] as unknown[]).filter((t): t is string => typeof t === "string" && !!t).slice(0, 2000) } : {})
         },
         warnings
     };
@@ -1137,6 +1143,17 @@ function washWeight(a: WashActivity, hour: number): [number, number, number] {
 }
 
 /** The next thing she does: never the same twice running, less of what she did lately */
+/** Everything she may do in a room of this kind (what the room has decides which of them she does) */
+export function roomActivityNames(kind: RoomKind = "study"): RoomActivity[] {
+    return kind === "bedroom"
+        ? [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES]
+        : kind === "washroom"
+          ? WASH_ACTIVITY_NAMES
+          : kind === "deck"
+            ? [...DESK_ACTIVITY_NAMES, ...RAIL_ACTIVITY_NAMES]
+            : DESK_ACTIVITY_NAMES;
+}
+
 export function pickActivity<A extends RoomActivity = DeskActivity>(
     hour: number,
     mode: StudyMode,
@@ -1145,15 +1162,7 @@ export function pickActivity<A extends RoomActivity = DeskActivity>(
     rand: () => number = Math.random,
     kind: RoomKind = "study"
 ): A {
-    const names = (
-        kind === "bedroom"
-            ? [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES]
-            : kind === "washroom"
-              ? WASH_ACTIVITY_NAMES
-              : kind === "deck"
-                ? [...DESK_ACTIVITY_NAMES, ...RAIL_ACTIVITY_NAMES]
-                : DESK_ACTIVITY_NAMES
-    ) as A[];
+    const names = roomActivityNames(kind) as A[];
     const last = recent[recent.length - 1];
     const lately = recent.slice(-3);
     // asleep, she sleeps on (once woken she does something else)
@@ -1376,6 +1385,8 @@ export interface StudyPrefs {
     weather: boolean;
     /** A study's rainy days (a room with rainy lightings) */
     rain: StudyRain;
+    /** What you want her to know about this room besides what is in it (「还想让她知道的」, shared/roomAbout.ts) */
+    aboutNote: string;
 }
 
 export const DEFAULT_STUDY_PREFS: StudyPrefs = {
@@ -1393,8 +1404,12 @@ export const DEFAULT_STUDY_PREFS: StudyPrefs = {
     model: null,
     place: null,
     weather: false,
-    rain: "auto"
+    rain: "auto",
+    aboutNote: ""
 };
+
+/** What you may write for her about a room (「还想让她知道的」), at most */
+export const ROOM_NOTE_MAX = 300;
 
 export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
     const r = isObj(raw) ? raw : {};
@@ -1415,7 +1430,8 @@ export function normalizeStudyPrefs(raw: unknown): StudyPrefs {
         model: str(r["model"]),
         place: placeOf(r["place"]),
         weather: r["weather"] === true,
-        rain: STUDY_RAIN.includes(r["rain"] as StudyRain) ? (r["rain"] as StudyRain) : d.rain
+        rain: STUDY_RAIN.includes(r["rain"] as StudyRain) ? (r["rain"] as StudyRain) : d.rain,
+        aboutNote: typeof r["aboutNote"] === "string" ? r["aboutNote"].slice(0, ROOM_NOTE_MAX) : ""
     };
 }
 

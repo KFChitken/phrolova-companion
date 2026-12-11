@@ -400,6 +400,7 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         show(key(clip), { frame: 0, run: !clip.loop });
         if (cmd.music) void startMusic(clip);
         else stopMusic();
+        if (clip.kind === "big") api.idle.did(clip.id, clip.name);
         console.info(`[待机] ${clip.kind === "big" ? "大段" : "小动作"}：${clip.name}（${cmd.seconds.toFixed(0)} 秒${cmd.music ? "，放音乐" : ""}）`);
     };
     const runAll = (cmds: IdleCommand[]): void => {

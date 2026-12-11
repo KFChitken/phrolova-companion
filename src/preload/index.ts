@@ -422,7 +422,9 @@ const idle = {
         ipcRenderer.on("idle:do", (_e, what: string) => cb(what));
     },
     /** Room she needs while conducting or dancing (null = done) */
-    reportExtent: (e: ModelExtent | null): void => ipcRenderer.send("idle:extent", e)
+    reportExtent: (e: ModelExtent | null): void => ipcRenderer.send("idle:extent", e),
+    /** A dance or her conducting started (for her little book of what she did) */
+    did: (id: string, name: string): void => ipcRenderer.send("idle:did", id, name)
 };
 
 // One API shared by the pet window and the tuning panel

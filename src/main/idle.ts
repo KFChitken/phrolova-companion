@@ -7,9 +7,11 @@ import { existsSync, type FSWatcher, mkdirSync, readdirSync, statSync, watch } f
 import { basename, dirname, join, resolve } from "node:path";
 
 import type { AppConfig } from "../shared/config";
+import type { Doing } from "../shared/doings";
 import { isModelExtent, type ModelExtent } from "../shared/fit";
 import { CLIPS } from "../shared/home";
 import {
+    CONDUCT,
     type IdleClip,
     idleClipsFrom,
     type IdleRoom,
@@ -40,6 +42,8 @@ export interface IdleHost {
     reloadPet: () => void;
     /** Where her feet are on the screen (px) and the work area of that screen; null without a pet window */
     feet: () => { x: number; y: number; workArea: { x: number; y: number; width: number; height: number } } | null;
+    /** She danced or conducted: into her little book of what she did (shared/doings.ts) */
+    noteDoing?: (d: Omit<Doing, "t">) => void;
 }
 
 export interface IdleFeature {
@@ -183,6 +187,12 @@ export function setupIdle(host: IdleHost): IdleFeature {
     ipcMain.handle("idle:get", () => {
         rescan();
         return state();
+    });
+    // a dance or her conducting has started (on her own, or from the menu)
+    ipcMain.on("idle:did", (e, id: unknown, name: unknown) => {
+        const pet = host.getPet();
+        if (!pet || pet.isDestroyed() || e.sender !== pet.webContents || typeof id !== "string" || typeof name !== "string") return;
+        host.noteDoing?.({ text: id === CONDUCT.id ? "抬手指挥了一段" : `跳了一段舞${name ? `「${name.slice(0, 40)}」` : ""}`, group: "在桌面上" });
     });
     let danceExtent: ModelExtent | null = null;
     ipcMain.on("idle:extent", (_e, raw: unknown) => {
