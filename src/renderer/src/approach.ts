@@ -165,9 +165,14 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
     const upperArmTwist = bone("右腕捩");
     const shoulders = [bone("右肩"), bone("左肩")];
     const morphs = resolveFaceMorphs(stage.morphNames);
+    const morphType = (name: string): number => stage.model?.morph.morphs.find((m) => m.name === name)?.type ?? -1;
+    // A blush that fades in is used as 照れ, the name her expressions and her walk use: on a model the blush adapter
+    // has been over (and on her 「_表情修正」 models) 照れ and FaceRed fade in one blush, and faces on top of each other
+    // take the larger weight of a morph, so with two names a visit's blush would add to her own face's
+    if (morphType("照れ") === PmxObject.Morph.Type.MaterialMorph) morphs.set("blush", "照れ");
     // her blush slid into place by a vertex morph (switched on), or faded in by a material one (as it is)
     const blushName = morphs.get("blush");
-    const blushSlides = !!blushName && (stage.model?.morph.morphs.find((m) => m.name === blushName)?.type ?? -1) === PmxObject.Morph.Type.VertexMorph;
+    const blushSlides = !!blushName && morphType(blushName) === PmxObject.Morph.Type.VertexMorph;
 
     let visit: Visit | null = null;
     /** The face to let go of on the frame after a visit ends */
