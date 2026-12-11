@@ -186,8 +186,8 @@ export function toUsage(u: RawUsage | undefined, prev: TokenUsage = EMPTY_USAGE)
     };
 }
 
-/** Request fields that depend on the model */
-function modelOptions(model: ModelId): Record<string, unknown> {
+/** Request fields that depend on the model (the phone uses them too, when it talks to her while the Mac is away) */
+export function modelOptions(model: ModelId): Record<string, unknown> {
     switch (model) {
         case "claude-sonnet-5-5":
             // Thinking only between tool calls; with no tools that means none, so the first sentence comes fast

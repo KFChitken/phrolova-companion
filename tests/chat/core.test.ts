@@ -514,3 +514,61 @@ describe("folding into memory", () => {
         expect(readFileSync(join(t.dir, "聊天记录", "2026-12-06.jsonl"), "utf8")).toContain("今天好累");
     });
 });
+
+describe("talking on the phone while the Mac was away", () => {
+    it("gives the phone her prompt and the conversation, each message of yours cut to its time", async () => {
+        const t = setup({ replies: ["〔平静〕嗯。"] });
+        t.core.send("我出门了", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const p = t.core.offlinePack();
+        expect(p.system.map((b) => b.text).join("\n")).toContain("测试用的弗洛洛");
+        expect(p.history.map((m) => m.role)).toEqual(["user", "assistant"]);
+        expect(p.history[0]!.content).toBe(leanContent(p.history[0]!.content));
+        expect(p.history[0]!.content).toContain("我出门了");
+        expect(p.history[1]!.content).toBe("〔平静〕嗯。");
+    });
+
+    it("logs what was said there, goes on from it, and does what still makes sense of her tags", async () => {
+        const commands: { commands: LifeCommand[]; turnId: number }[] = [];
+        const t = setup({ replies: ["〔平静〕回来啦。"], life: { settings: DEFAULT_LIFE, commands } });
+        // 20:00 at the Mac; the phone's lines are from 19:00–19:10 the same evening
+        const ok = t.core.absorbOffline([
+            { id: "aaaaaaaa", t: new Date("2026-12-06T19:00:00").toISOString(), role: "user", text: "在吗" },
+            {
+                id: "bbbbbbbb",
+                t: new Date("2026-12-06T19:01:00").toISOString(),
+                role: "assistant",
+                text: "在。好，明天叫你。",
+                raw: "〔平静·提醒=2026-12-07 15:00 交作业〕在。〔平静·提醒=2026-12-06 18:00 早就过了〕〔平静·放歌=晴天·睡觉=00:30〕好，明天叫你。"
+            }
+        ]);
+        expect(ok).toBe(true);
+        const log = t.log();
+        expect(log.map((e) => [e.role, e.text, e.source, e.offline])).toEqual([
+            ["user", "在吗", "phone", true],
+            ["assistant", "在。好，明天叫你。", "phone", true]
+        ]);
+        // the reminder still ahead and the bedtime; not the past one, nor the song
+        expect(commands).toHaveLength(1);
+        expect(commands[0]!.commands.map((c) => c.kind)).toEqual(["remind", "bedtime"]);
+        // the next message goes on from there
+        t.core.send("我到家了", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const sent = t.provider.requests.at(-1)!.messages;
+        expect(sent.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+        expect(sent[0]!.content).toContain("在吗");
+        expect(sent[1]!.content).toContain("提醒=2026-12-07 15:00");
+    });
+
+    it("waits while she is replying, and puts lines from before her memory's last fold just after it", async () => {
+        const t = setup({ replies: ["〔平静〕好。"], delay: 30 });
+        t.core.send("等一下", "pet");
+        expect(t.core.absorbOffline([{ id: "cccccccc", t: new Date().toISOString(), role: "user", text: "x" }])).toBe(false);
+        await waitFor(() => t.ends().length === 1);
+        const upTo = vi.spyOn(t.memory, "consolidatedUpTo").mockReturnValue(new Date("2026-12-06T19:30:00").toISOString());
+        expect(t.core.absorbOffline([{ id: "dddddddd", t: new Date("2026-12-06T19:00:00").toISOString(), role: "user", text: "早先说的" }])).toBe(true);
+        upTo.mockRestore();
+        const line = t.log().find((e) => e.text === "早先说的")!;
+        expect(Date.parse(line.t)).toBeGreaterThan(Date.parse(new Date("2026-12-06T19:30:00").toISOString()));
+    });
+});
