@@ -98,6 +98,19 @@ test("on her model every face but 平静 moves something, and the drawn marks ar
     }
 });
 
+test("blushes: full on her original model (they only show so), softer on a fixed one that fades them in", () => {
+    const fixed = (n: string) => HERS.has(n) || n === "照れ線" || n === "照れ線2";
+    const original = (e: "羞笑" | "害羞" | "脸红") => faceWeights(EMOTION_FACES[e], hers).get("照れ");
+    const faded = (e: "羞笑" | "害羞" | "脸红") => faceWeights(EMOTION_FACES[e], fixed).get("照れ");
+    for (const e of ["羞笑", "害羞", "脸红"] as const) {
+        assert.equal(original(e), 1, e);
+        assert.ok(faded(e)! > 0.3 && faded(e)! < 1, `${e}: ${faded(e)}`);
+    }
+    assert.ok(faded("害羞")! < faded("羞笑")! && faded("羞笑")! < faded("脸红")!, "脸红 is the reddest");
+    assert.equal(faceWeights(EMOTION_FACES.脸红, fixed).get("照れ2"), 1, "and has the lines");
+    assert.equal(faceWeights(EMOTION_FACES.微笑, hers).get("照れ"), 0.25, "a smile's faint blush is not forced on");
+});
+
 test("a morph the blink drives is left to the blink", () => {
     const w = faceWeights(EMOTION_FACES.羞笑, hers, (n) => n === "笑い目");
     assert.equal(w.has("笑い目"), false);

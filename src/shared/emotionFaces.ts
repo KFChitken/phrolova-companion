@@ -16,6 +16,11 @@ export interface FaceMorph {
     /** Alternative names: the first the model has is used (or its 左 / 右 pair) */
     names: string[];
     weight: number;
+    /**
+     * A drawn mark that has to show: on a model that slides its marks into place (her original one) it is used at
+     * full weight, the only weight at which it shows; a fixed model fades it in by `weight`
+     */
+    mark?: boolean;
 }
 
 export interface Face {
@@ -63,7 +68,7 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
     羞笑: {
         morphs: [
             { names: SMILE_EYES, weight: 0.9 },
-            { names: BLUSH, weight: 1 },
+            { names: BLUSH, weight: 0.7, mark: true },
             { names: CORNERS_UP, weight: 0.55 },
             { names: SMILE_BROWS, weight: 0.45 },
             { names: TROUBLED, weight: 0.15 }
@@ -72,7 +77,7 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
     },
     害羞: {
         morphs: [
-            { names: BLUSH, weight: 1 },
+            { names: BLUSH, weight: 0.55, mark: true },
             { names: SMILE_BROWS, weight: 0.3 },
             { names: TROUBLED, weight: 0.25 },
             { names: CORNERS_UP, weight: 0.12 }
@@ -82,7 +87,7 @@ export const EMOTION_FACES: Record<Emotion, Face> = {
     // redder than shy, and she looks away
     脸红: {
         morphs: [
-            { names: BLUSH, weight: 1 },
+            { names: BLUSH, weight: 0.8, mark: true },
             { names: ["照れ2", "FaceRed"], weight: 1 },
             { names: TROUBLED, weight: 0.45 },
             { names: ["ん", "∧"], weight: 0.3 }
@@ -228,10 +233,20 @@ export function resolveMorph(names: readonly string[], has: (name: string) => bo
     return [];
 }
 
+/**
+ * Whether a model fades its drawn marks in by weight: her fixed models (「_表情修正」) do, and keep the old blush
+ * lines as 照れ線; her original slides them into place from inside her head
+ */
+export const marksFade = (has: (name: string) => boolean): boolean => has("照れ線");
+
 /** A face as morph name → weight on a model (the first entry for a morph wins) */
 export function faceWeights(face: Face, has: (name: string) => boolean, skip: (name: string) => boolean = () => false): Map<string, number> {
     const out = new Map<string, number>();
-    for (const m of face.morphs) for (const name of resolveMorph(m.names, has)) if (!skip(name) && !out.has(name)) out.set(name, m.weight);
+    const fade = marksFade(has);
+    for (const m of face.morphs) {
+        const weight = m.mark && !fade ? 1 : m.weight;
+        for (const name of resolveMorph(m.names, has)) if (!skip(name) && !out.has(name)) out.set(name, weight);
+    }
     return out;
 }
 
