@@ -1,0 +1,432 @@
+// Her own walk, made from her body: where each foot goes through a stride (the heel landing, the foot flat on the floor,
+// the heel lifting as she rolls over her toes, the foot flicking up behind her and swinging through to land again), how
+// her hips ride over a straight leg and sway, and the little her shoulders, head and arms do with it. Modelled on how
+// she walks in her game (Breeze's video, 2026-12-11: a long step on straight legs, the heel high at the push-off and the
+// foot flicking up after it, her feet on one line, her head rising and falling with each step, her arms quiet) and
+// worked out for her own legs and heels: no foot asks for more leg than she has, none goes into the floor, and a foot
+// on the floor stays where it landed. Nothing in it is taken from a game or another motion: scripts/make-walk.mjs
+// writes it out as a VMD for her walk folder, and the pet plays it like any walk that travels.
+import { type LegRest, type Quat, WALK_PACE } from "./walk.ts";
+
+type Vec3 = [number, number, number];
+
+/** An arm at rest: the shoulder joint (腕), the elbow, the wrist */
+export interface WalkArm {
+    side: "左" | "右";
+    arm: Vec3;
+    elbow: Vec3;
+    wrist?: Vec3;
+}
+/** What the walk is made for: her legs at rest, the pivot her hips turn about (下半身), her height, her arms, her bones */
+export interface WalkBody {
+    legs: readonly LegRest[];
+    pelvis: Vec3;
+    height: number;
+    arms: readonly WalkArm[];
+    bones: ReadonlySet<string>;
+}
+/** How she walks */
+export interface WalkDesign {
+    /** One step (heel to heel), as a share of her height */
+    step: number;
+    /** Seconds a step takes as she walks (the pet plays walks at WALK_PACE of their pace: made quicker to match) */
+    stepSec: number;
+    /** Share of a stride a foot is on the floor (more than half: both are, for a moment, at each step) */
+    stance: number;
+    /** Her legs reach at most this share of their length: near 1 walks on straight legs */
+    reach: number;
+    /** Her hips rise and fall with each step as her straight legs make them, but no more than this share of her height */
+    bob: number;
+    /** Where one leg takes over from the other, how quickly her hips turn from falling to rising (share of her height a
+     * frame, each frame): lower rounds the bottom of each step more (her knees giving more as a heel lands) */
+    bend: number;
+    /** 0: each foot lands under its hip; 1: both land on one line */
+    catwalk: number;
+    /** Degrees her heel has lifted (her foot turned over her toes) when her toes leave the floor */
+    heelLift: number;
+    /** Share of the stride (from its landing) at which her heel starts to lift */
+    heelFrom: number;
+    /** How the lift gathers pace toward the push-off (1 steady, higher: most of it at the end) */
+    heelEase: number;
+    /** Degrees her toes are up as her heel lands */
+    landToes: number;
+    /** How high her ankle rises behind her as the foot flicks up after the push-off: a share of her leg */
+    flick: number;
+    /** How far out her swinging foot passes the other (units, as a share of her leg) */
+    swingOut: number;
+    /** Degrees her hips turn with her steps (the forward leg's side forward) */
+    hipTurn: number;
+    /** Degrees her hips tilt down on the side of the swinging leg */
+    hipDrop: number;
+    /** How far her hips sway over the foot on the floor: a share of the width between her hip joints */
+    sway: number;
+    /** Degrees she leans back (upright, a little arched) */
+    lean: number;
+    /** Her arms: degrees down from level, forward, how far they swing either way, the elbows' bend */
+    armDown: number;
+    armForward: number;
+    armSwing: number;
+    elbow: number;
+}
+
+/**
+ * Her walk in her game, as measured from Breeze's video (2026-12-11): a step of about 0.35 of her height every 0.67 s,
+ * her head rising and falling about 2.7% of her height, straight legs, the heel high and the foot near upright at the
+ * push-off, feet landing on one line, hips swaying, arms near her hips and quiet.
+ */
+export const GAME_WALK: WalkDesign = {
+    step: 0.42,
+    stepSec: 0.67,
+    stance: 0.56,
+    reach: 0.99,
+    bob: 0.04,
+    bend: 0.004,
+    catwalk: 0.75,
+    heelLift: 42,
+    heelFrom: 0.38,
+    heelEase: 2,
+    landToes: 4,
+    flick: 0.2,
+    swingOut: 0.02,
+    hipTurn: 6,
+    hipDrop: 5,
+    sway: 0.11,
+    lean: 3,
+    armDown: 76,
+    armForward: 6,
+    armSwing: 4,
+    elbow: 20
+};
+
+/** A key for the VMD: a bone's offset from its rest place and its turn (x, y, z, w), MMD's space */
+export interface WalkKey {
+    bone: string;
+    frame: number;
+    pos?: Vec3;
+    rot?: Quat;
+}
+/** The walk made: its keys, how long a stride is (frames, 30 a second), how fast it travels as made, and how it came out */
+export interface MadeWalk {
+    keys: WalkKey[];
+    frames: number;
+    cycle: number;
+    /** Units a second as made (the pet plays it at WALK_PACE of this) */
+    speed: number;
+    report: {
+        /** One step, units */
+        step: number;
+        /** The most either leg reaches, as a share of it (her hips turned and tilted as they are) */
+        reach: number;
+        /** How far her hips rise and fall (units, and as a share of her height) */
+        bob: number;
+        bobShare: number;
+        /** The most a foot goes into the floor (units; 0 is on it) */
+        intoFloor: number;
+        /** Her ankle's most height above where it stands, behind her after the push-off (units) */
+        flick: number;
+    };
+}
+
+const DEG = Math.PI / 180;
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const len = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
+const axis = (x: number, y: number, z: number, deg: number): Quat => {
+    const s = Math.sin((deg * DEG) / 2);
+    return [x * s, y * s, z * s, Math.cos((deg * DEG) / 2)];
+};
+/** a then b's turn on top of it (Hamilton product b·a) */
+export function then(a: Quat, b: Quat): Quat {
+    return [
+        b[3] * a[0] + b[0] * a[3] + b[1] * a[2] - b[2] * a[1],
+        b[3] * a[1] - b[0] * a[2] + b[1] * a[3] + b[2] * a[0],
+        b[3] * a[2] + b[0] * a[1] - b[1] * a[0] + b[2] * a[3],
+        b[3] * a[3] - b[0] * a[0] - b[1] * a[1] - b[2] * a[2]
+    ];
+}
+/** Turn a vector by a quaternion */
+export function turn(q: Quat, v: Vec3): Vec3 {
+    const [x, y, z, w] = q;
+    const tx = 2 * (y * v[2] - z * v[1]);
+    const ty = 2 * (z * v[0] - x * v[2]);
+    const tz = 2 * (x * v[1] - y * v[0]);
+    return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+const smooth = (x: number): number => {
+    const t = Math.min(1, Math.max(0, x));
+    return t * t * (3 - 2 * t);
+};
+/** Cubic Hermite from p0 (slope m0) to p1 (slope m1) over 0–1 */
+const hermite = (p0: number, m0: number, p1: number, m1: number, w: number): number => {
+    const w2 = w * w;
+    const w3 = w2 * w;
+    return (2 * w3 - 3 * w2 + 1) * p0 + (w3 - 2 * w2 + w) * m0 + (-2 * w3 + 3 * w2) * p1 + (w3 - w2) * m1;
+};
+/** A lift that starts and ends level and is highest a third of the way */
+const early = (w: number): number => (729 / 16) * w * w * (1 - w) ** 4;
+
+/** Share of the stride her heel takes to roll down onto the sole after it lands */
+const LANDING = 0.04;
+
+/**
+ * How high her centre rides through a stride (`bound`: the most at each frame that her legs reach, a stride's frames):
+ * as high as her legs reach, except where one leg takes over from the other (a heel landing in front as the toes behind
+ * push off): there she can't turn from falling to rising at once, so that bottom is rounded off below the bound (her
+ * knees give a little as the heel takes her weight), turning at most `turn` units a frame each frame. Then smoothed a
+ * touch and kept under the bound. When that rises and falls more than `most`, its highest points come down.
+ */
+export function rideOver(bound: readonly number[], turn: number, most: number): (f: number) => number {
+    const N = bound.length;
+    const k = turn / 2;
+    const gap = (f: number, g: number): number => {
+        const d = Math.abs(f - g) % N;
+        return Math.min(d, N - d);
+    };
+    const eroded = bound.map((_, f) => Math.min(...bound.map((b, g) => b + k * gap(f, g) ** 2)));
+    const weights = [-2, -1, 0, 1, 2].map((d) => [d, Math.exp(-(d * d) / 2)] as const);
+    const total = weights.reduce((a, [, w]) => a + w, 0);
+    const smoothed = eroded.map((_, f) => weights.reduce((a, [d, w]) => a + w * eroded[(f + d + N) % N]!, 0) / total);
+    const over = Math.max(...smoothed.map((y, f) => y - bound[f]!));
+    const ride = smoothed.map((y) => y - Math.max(0, over));
+    const low = Math.min(...ride);
+    const high = Math.max(...ride);
+    const squeeze = high - low > most ? most / (high - low) : 1;
+    return (f: number): number => low + (ride[((Math.round(f) % N) + N) % N]! - low) * squeeze;
+}
+
+/** One foot at a point of its stride: its ankle (her own space, she stays at the origin facing -z) and its pitch (degrees, + toes up) */
+interface FootAt {
+    ankle: Vec3;
+    pitch: number;
+}
+
+/**
+ * Make her walk: `cycles` strides that travel forward (-z), each the same, ready to loop. Throws when her legs can't
+ * make the step asked for (shorter steps, or less reach to the toes, would).
+ */
+export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles = 5): MadeWalk {
+    const left = body.legs.find((l) => l.side === "左");
+    const right = body.legs.find((l) => l.side === "右");
+    if (!left || !right) throw new Error("no legs (左足/右足, ひざ, 足首) to walk on");
+    const stepFrames = Math.max(6, Math.round(design.stepSec * WALK_PACE * 30));
+    const N = stepFrames * 2;
+    const S = design.step * body.height;
+    /** Forward, units a frame */
+    const v = S / stepFrames;
+    const beta = design.stance;
+    const swingFrames = (1 - beta) * N;
+
+    // ---- one foot through its stride, in her own space (she stays put, the floor slides back under her) ----
+    /** How far her heel has lifted (degrees) at a point of the stride from `heelFrom` to the push-off: as designed */
+    const designedLift = (u: number): number => design.heelLift * Math.max(0, (u - design.heelFrom) / (beta - design.heelFrom)) ** design.heelEase;
+    const footPath = (leg: LegRest, landZ: number, heelLift: (u: number) => number = designedLift): ((u: number) => FootAt) => {
+        const sign = leg.side === "左" ? 1 : -1;
+        const toe: Vec3 = leg.toe ? sub(leg.toe, leg.ankle) : [0, -leg.ankle[1], -0.15 * leg.leg];
+        const floor = leg.ankle[1] + Math.min(0, toe[1]);
+        const heelDrop = leg.ankle[1] - floor;
+        const x = sign * Math.abs(leg.ankle[0]) * (1 - design.catwalk);
+        const out = design.swingOut * leg.leg;
+        const stance = (u: number): FootAt => {
+            const drift = v * N * u;
+            if (u < LANDING) {
+                // the heel landing, toes a little up, rolling down onto the sole (the heel stays where it landed)
+                const pitch = design.landToes * (1 - smooth(u / LANDING));
+                const heel: Vec3 = [x, floor, landZ + drift];
+                return { ankle: add(heel, turn(axis(1, 0, 0, pitch), [0, heelDrop, 0])), pitch };
+            }
+            if (u < design.heelFrom) return { ankle: [x, leg.ankle[1], landZ + drift], pitch: 0 };
+            // the heel lifting: the foot turns over its toes, which stay where they are
+            const pitch = -heelLift(u);
+            const toes: Vec3 = [x, leg.ankle[1] + toe[1], landZ + toe[2] + drift];
+            return { ankle: add(toes, turn(axis(1, 0, 0, pitch), [0, -toe[1], -toe[2]])), pitch };
+        };
+        // the swing carries on from the push-off and into the landing: both ends' slopes (per whole swing)
+        const d = 1e-3;
+        const off = stance(beta - 1e-9);
+        const land = stance(0);
+        const offV = sub(off.ankle, stance(beta - d).ankle).map((c) => (c / d) * (1 - beta)) as Vec3;
+        const landV = sub(stance(d).ankle, land.ankle).map((c) => (c / d) * (1 - beta)) as Vec3;
+        // (her foot keeps turning over as it leaves the floor, but only so far: half the push-off's pace carried on)
+        const offTurn = ((off.pitch - stance(beta - d).pitch) / d) * (1 - beta) * 0.5;
+        const swing = (w: number): FootAt => ({
+            ankle: [
+                x + sign * out * Math.sin(Math.PI * w) ** 2,
+                hermite(off.ankle[1], offV[1], land.ankle[1], landV[1], w) + design.flick * leg.leg * early(w),
+                hermite(off.ankle[2], offV[2], land.ankle[2], landV[2], w)
+            ],
+            pitch: hermite(off.pitch, offTurn, land.pitch, 0, w)
+        });
+        return (u: number): FootAt => {
+            const p = ((u % 1) + 1) % 1;
+            return p < beta ? stance(p) : swing((p - beta) / (1 - beta));
+        };
+    };
+
+    // ---- her hips: turning with the steps, tilting down on the swinging side, swaying over the foot on the floor ----
+    const hipWidth = Math.abs(left.hip[0] - right.hip[0]);
+    const yawAt = (u: number): number => design.hipTurn * Math.cos(2 * Math.PI * u);
+    const rollAt = (u: number): number => design.hipDrop * Math.cos(2 * Math.PI * (u - 0.2));
+    const swayAt = (u: number): number => design.sway * hipWidth * Math.cos(2 * Math.PI * (u - 0.25));
+    const pelvisTurn = (u: number): Quat => then(axis(0, 0, 1, rollAt(u)), axis(0, 1, 0, yawAt(u)));
+    /** A hip joint at a point of the stride, her centre raised by `y` (her own space): as her hips turn and tilt, and
+     * as the pet's stride fitting sees it (her hips' rest place, raised and swayed; shared/walk.ts fitStride) */
+    const hipAt = (leg: LegRest, u: number, y: number): Vec3 => add(add(body.pelvis, turn(pelvisTurn(u), sub(leg.hip, body.pelvis))), [swayAt(u), y, 0]);
+    const hipSeen = (leg: LegRest, u: number, y: number): Vec3 => [leg.hip[0] + swayAt(u), leg.hip[1] + y, leg.hip[2]];
+
+    // ---- where each foot lands, how high her centre rides, how far each heel lifts ----
+    // Her centre rises and falls with each step (highest as she passes over the foot on the floor, lowest as one leg
+    // takes over from the other), as high as her legs reach: one leg straight where they come closest, a knee giving
+    // a little elsewhere. Her strides sit where she rides highest (straightest legs)
+    const sides = [
+        { leg: left, phase: 0, landZ: 0 },
+        { leg: right, phase: 0.5, landZ: 0 }
+    ];
+    // (a hair under: the file keeps 32-bit numbers)
+    const R = (leg: LegRest): number => (design.reach - 0.001) * leg.leg;
+    const room = (a: Vec3, h: Vec3, r: number): number => {
+        const flat = (a[0] - h[0]) ** 2 + (a[2] - h[2]) ** 2;
+        // a foot farther than her leg reaches at any height: her centre would have to sink below the floor
+        return flat >= r * r ? -Infinity : a[1] + Math.sqrt(r * r - flat) - h[1];
+    };
+    /** With the strides `ahead` of where they'd be centred under her hips: how high her centre rides at each frame, and
+     * how high it rides at its lowest */
+    const rideAt = (ahead: number): { y: (f: number) => number; top: number } => {
+        for (const s of sides) s.landZ = s.leg.hip[2] - (v * N * beta) / 2 - ahead;
+        const loose = sides.map((s) => footPath(s.leg, s.landZ));
+        const bound: number[] = [];
+        for (let f = 0; f < N; f++) {
+            const u = f / N;
+            let most = Infinity;
+            sides.forEach((s, i) => {
+                // a foot off the floor holds her centre down at no point (it comes up toward her hip instead)
+                if ((u + s.phase) % 1 >= beta) return;
+                const a = loose[i]!(u + s.phase).ankle;
+                most = Math.min(most, room(a, hipAt(s.leg, u, 0), R(s.leg)), room(a, hipSeen(s.leg, u, 0), R(s.leg)));
+            });
+            bound.push(most);
+        }
+        if (!bound.every(Number.isFinite)) return { y: () => -Infinity, top: -Infinity };
+        const y = rideOver(bound, design.bend * body.height, design.bob * body.height);
+        let top = Infinity;
+        for (let f = 0; f < N; f++) top = Math.min(top, y(f));
+        return { y, top };
+    };
+    let lo = -left.leg / 2;
+    let hi = left.leg / 2;
+    for (let k = 0; k < 40; k++) {
+        const m1 = lo + (hi - lo) / 3;
+        const m2 = hi - (hi - lo) / 3;
+        if (rideAt(m1).top >= rideAt(m2).top) hi = m2;
+        else lo = m1;
+    }
+    const ride = rideAt((lo + hi) / 2);
+    if (!Number.isFinite(ride.top)) throw new Error(`a step of ${S.toFixed(2)} asks more of her legs than she has`);
+    let centreY = ride.y;
+    const paths = sides.map((s) => footPath(s.leg, s.landZ));
+    // where a foot on the floor still asks a little more of her leg, her centre that much lower; a swinging foot that
+    // would (just off the floor, still far behind her) comes up toward her hip instead: her knee bends as it flicks up
+    {
+        let under = 0;
+        for (let f = 0; f < N; f++) {
+            sides.forEach((s, i) => {
+                const own = (((f / N + s.phase) % 1) + 1) % 1;
+                if (own >= beta) return;
+                const a = paths[i]!(own).ankle;
+                const u = f / N;
+                under = Math.max(under, centreY(f) - room(a, hipAt(s.leg, u, 0), R(s.leg)), centreY(f) - room(a, hipSeen(s.leg, u, 0), R(s.leg)));
+            });
+        }
+        const riding = centreY;
+        centreY = (f: number): number => riding(f) - under;
+    }
+    const feet = sides.map((s, i) => {
+        const path = paths[i]!;
+        const r = R(s.leg) - 1e-4;
+        const at = (own: number, f: number): FootAt => {
+            const p = path(own);
+            const o = ((own % 1) + 1) % 1;
+            if (o < beta) return p;
+            const u = (((f % N) + N) % N) / N;
+            let ankle = p.ankle;
+            for (const hip of [hipAt(s.leg, u, centreY(f)), hipSeen(s.leg, u, centreY(f))]) {
+                const d = sub(ankle, hip);
+                const k = len(d);
+                if (k > r) ankle = add(hip, [(d[0] * r) / k, (d[1] * r) / k, (d[2] * r) / k]);
+            }
+            return { ankle, pitch: p.pitch };
+        };
+        return { leg: s.leg, phase: s.phase, at };
+    });
+
+    // ---- keys ----
+    const keys: WalkKey[] = [];
+    const has = (b: string): boolean => body.bones.has(b);
+    const frames = N * cycles;
+    let reachMost = 0;
+    let floorMost = 0;
+    let flickMost = 0;
+    let yLo = Infinity;
+    let yHi = -Infinity;
+    for (let f = 0; f <= frames; f++) {
+        const u = (f % N) / N;
+        const travel = -v * f;
+        const y = centreY(f % N);
+        yLo = Math.min(yLo, y);
+        yHi = Math.max(yHi, y);
+        const sway = swayAt(u);
+        if (has("センター")) keys.push({ bone: "センター", frame: f, pos: [sway, y, travel] });
+        if (has("下半身")) keys.push({ bone: "下半身", frame: f, rot: pelvisTurn(u) });
+        for (const ft of feet) {
+            const at = ft.at(u + ft.phase, f % N);
+            const name = `${ft.leg.side}足ＩＫ`;
+            const q = axis(1, 0, 0, at.pitch);
+            if (has(name)) keys.push({ bone: name, frame: f, pos: [at.ankle[0] - ft.leg.ankle[0], at.ankle[1] - ft.leg.ankle[1], at.ankle[2] - ft.leg.ankle[2] + travel], rot: q });
+            reachMost = Math.max(reachMost, len(sub(at.ankle, hipAt(ft.leg, u, y))) / ft.leg.leg);
+            if (ft.leg.toe) {
+                const floor = Math.min(ft.leg.toe[1], ft.leg.ankle[1]);
+                const toeAt = add(at.ankle, turn(q, sub(ft.leg.toe, ft.leg.ankle)));
+                const heelAt = add(at.ankle, turn(q, [0, ft.leg.toe[1] - ft.leg.ankle[1], 0]));
+                floorMost = Math.max(floorMost, floor - Math.min(toeAt[1], heelAt[1]));
+            }
+            flickMost = Math.max(flickMost, at.ankle[1] - ft.leg.ankle[1]);
+        }
+        // her upper body turns against her hips (a little), keeps her shoulders over her hips as they sway, leans back;
+        // her neck and head turn back so she looks ahead
+        const yaw = yawAt(u);
+        const roll = rollAt(u);
+        // a touch forward as each heel lands, back as she rides over the foot
+        const lift = -0.5 * Math.cos(4 * Math.PI * (u - 0.08));
+        const upperRoll = (Math.atan2(sway, 6) / DEG) * 0.8 - 0.4 * roll;
+        if (has("上半身")) keys.push({ bone: "上半身", frame: f, rot: then(then(axis(1, 0, 0, design.lean + lift), axis(0, 0, 1, upperRoll)), axis(0, 1, 0, -0.5 * yaw)) });
+        if (has("上半身2")) keys.push({ bone: "上半身2", frame: f, rot: axis(0, 1, 0, -0.2 * yaw) });
+        if (has("首")) keys.push({ bone: "首", frame: f, rot: then(then(axis(1, 0, 0, -0.6 * design.lean - lift), axis(0, 0, 1, -0.6 * upperRoll)), axis(0, 1, 0, 0.4 * yaw)) });
+        if (has("頭")) keys.push({ bone: "頭", frame: f, rot: axis(0, 1, 0, 0.3 * yaw) });
+        // arms near her hips, a little forward, swinging a little against the legs
+        for (const arm of body.arms) {
+            const sign = arm.side === "左" ? 1 : -1;
+            const swing = design.armSwing * Math.cos(2 * Math.PI * (u - 0.05)) * (arm.side === "左" ? -1 : 1);
+            const restDown = Math.atan2(arm.arm[1] - arm.elbow[1], sign * (arm.elbow[0] - arm.arm[0])) / DEG;
+            const lower = axis(0, 0, 1, -sign * (design.armDown - restDown));
+            const forward = axis(1, 0, 0, design.armForward + swing);
+            if (has(arm.side + "腕")) keys.push({ bone: arm.side + "腕", frame: f, rot: then(lower, forward) });
+            const elbowName = has(arm.side + "ひじ") ? arm.side + "ひじ" : null;
+            if (elbowName) {
+                const fore = arm.wrist ? sub(arm.wrist, arm.elbow) : ([sign, 0, 0] as Vec3);
+                const n = len(fore) || 1;
+                const f3: Vec3 = [fore[0] / n, fore[1] / n, fore[2] / n];
+                // the bend axis: forearm × forward (0, 0, -1)
+                const ax: Vec3 = [-f3[1], f3[0], 0];
+                const al = Math.hypot(ax[0], ax[1]) || 1;
+                const bend = design.elbow + (arm.side === "右" ? 3 : 0) + 0.6 * swing;
+                keys.push({ bone: elbowName, frame: f, rot: axis(ax[0] / al, ax[1] / al, 0, bend) });
+            }
+        }
+    }
+    return {
+        keys,
+        frames,
+        cycle: N,
+        speed: v * 30,
+        report: { step: S, reach: reachMost, bob: yHi - yLo, bobShare: (yHi - yLo) / body.height, intoFloor: floorMost, flick: flickMost }
+    };
+}
