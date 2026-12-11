@@ -196,8 +196,6 @@ export const FEEL_TABLE: Record<string, Weights> = {
     leave: { 平静: 60, 哀伤: 25, 微笑: 15 },
     /** (app) carried in through her door from the desktop */
     carried: { 平静: 30, 调侃: 25, 惊讶: 20, 微笑: 15, 不悦: 10 },
-    /** (app) carried in once you are close: now and then 暧昧 (never angry or down: the mood rows come first) */
-    "carried.亲近": { 平静: 20, 微笑: 20, 调侃: 20, 暧昧: 20, 惊讶: 10, 不悦: 10 },
     /** (app) she can't walk there */
     unreachable: { 平静: 100 },
     /** (app) in the shower, through the door */
@@ -367,8 +365,6 @@ export function rowFor(
         key = `bedtime.${need.zone}`;
     } else if (need.cat === "arrive" && need.zone === "shower") {
         key = "arrive.shower";
-    } else if (need.cat === "carried") {
-        key = stage === "亲近" ? "carried.亲近" : "carried";
     } else key = need.cat;
     const base = table[key] ?? FEEL_TABLE[key] ?? { 平静: 1 };
     const w: Weights = { ...base };
