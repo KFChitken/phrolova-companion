@@ -15,6 +15,7 @@ import {
     faceAt,
     faceMorphWeights,
     HAPPY_FACE,
+    WALK_SMILE,
     handsBehind,
     approachWalk,
     normalizeApproach,
@@ -191,8 +192,8 @@ test("the quiet wink: her left eye closes with a smile for a quarter second, the
     assert.ok(faceAt(cute, 0.76).wink > 0 && faceAt(cute, 0.76).wink < 1);
     assert.equal(faceAt(cute, 0.9).tilt, 8);
     assert.ok(faceAt(cute, 0.9).smile > 0.25);
-    // walking up: brows eased and the corners of her mouth up a touch, eyes on you
-    assert.deepEqual(faceAt(cute, -1), { ...REST_FACE, smile: 0.3, mouthUpL: 0.1, mouthUpR: 0.1 });
+    // walking up: the gentle smile of Breeze's picture, eyes on you
+    assert.deepEqual(faceAt(cute, -1), { ...REST_FACE, ...WALK_SMILE });
 });
 
 test("each scene eases between keys and never jumps", () => {
@@ -262,11 +263,14 @@ test("face channels find the official model's morphs, any width of kana", () => 
     const one = resolveFaceMorphs(["口角上げ"]);
     const w = faceMorphWeights({ ...REST_FACE, mouthUpL: 0.7, mouthUpR: 0.6 }, one);
     assert.equal(w.get("口角上げ"), 1);
-    // a blush is a patch slid onto her cheeks: off below 0.35, all of it from 0.6 (her happy face's .25 stays off)
-    const blush = (v: number) => faceMorphWeights({ ...REST_FACE, blush: v }, m).get("照れ")!;
-    assert.equal(blush(HAPPY_FACE.blush!), 0);
-    assert.equal(blush(0.7), 1);
-    assert.ok(blush(0.45) > 0 && blush(0.45) < 1);
+    // a blush slid onto her cheeks as a patch (her official model): off below 0.35, all of it from 0.6 (her happy
+    // face's .25 stays off); one that fades in (the fixed models' material morph) takes the weight as it is
+    const blush = (v: number, slides: boolean) => faceMorphWeights({ ...REST_FACE, blush: v }, m, slides).get("照れ")!;
+    assert.equal(blush(HAPPY_FACE.blush!, true), 0);
+    assert.equal(blush(0.7, true), 1);
+    assert.ok(blush(0.45, true) > 0 && blush(0.45, true) < 1);
+    assert.equal(blush(0.25, false), 0.25);
+    assert.equal(blush(0.7, false), 0.7);
     // channels at rest still write 0, so the morph is let go
     assert.equal(faceMorphWeights(REST_FACE, m).get("ウィンク"), 0);
 });
@@ -432,14 +436,18 @@ test("Breeze's notes on the second video: the sulk blushes, the smile narrows he
 });
 
 test("Breeze's notes on the third video: smiling up to you the brows are eased, and the smile's narrowed eyes show", () => {
-    // on the way: にこり (her brows, eased) and a little smile, not the wide eyes of before
+    // on the way (his picture from the game): brows eased (にこり), a closed-mouth smile even on both sides, the head
+    // a little to one side, and her eyes as they are (nothing narrows or widens them)
     for (const kind of ["cute", "greet", "smile"] as const) {
         const walking = faceAt(SCENES[kind], -1);
-        assert.ok(walking.smile >= 0.3 && walking.mouthUpL > 0 && walking.mouthUpR > 0, kind);
-        assert.equal(walking.wide, 0, kind);
+        assert.ok(walking.smile >= 0.5 && walking.mouthUpL >= 0.35 && walking.mouthUpL === walking.mouthUpR && walking.tilt > 0, kind);
+        for (const eye of ["wide", "eyeSmile", "squint", "halfEyes", "wink"] as const) assert.equal(walking[eye], 0, `${kind} ${eye}`);
+        // walking back too
+        const back = faceAt(SCENES[kind], SCENES[kind].leaveAt + 5);
+        assert.ok(back.smile >= 0.5 && back.mouthUpL >= 0.35 && back.squint === 0, `${kind} back`);
     }
-    // the smile doesn't drop back to a plain face when she gets there: the brows stay eased until it widens
-    for (let t = 0; t <= SCENES.smile.leaveAt; t += 0.05) assert.ok(faceAt(SCENES.smile, t).smile >= 0.35 - 1e-9, `smile at ${t.toFixed(2)} s`);
+    // getting there, the smile doesn't drop to a plain face before it grows
+    for (let t = 0; t <= SCENES.smile.leaveAt; t += 0.05) assert.ok(faceAt(SCENES.smile, t).smile >= 0.55 - 1e-9 && faceAt(SCENES.smile, t).mouthUpL >= 0.4 - 1e-9, `smile at ${t.toFixed(2)} s`);
     // at its fullest her eyes narrow with 笑い (笑い目 alone barely moved the lids), and her own blinking waits
     assert.ok(faceAt(SCENES.smile, 2).squint >= 0.4);
     assert.ok(blinkHeld(SCENES.smile, 2));

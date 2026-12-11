@@ -5,6 +5,7 @@
 // widens again, then turns back the way she faced. Her window holds the whole walk. The camera is set each frame from
 // the window she is really in, so she doesn't jump when it grows at the start or shrinks at the end.
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { PmxObject } from "babylon-mmd/esm/Loader/Parser/pmxObject";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
 import {
@@ -122,6 +123,11 @@ const WAVE_DEG = 12;
 const WAVE_HZ = 1.8;
 /** Her hands go behind her back over this long as she sets off (ms); back home they come down with her face */
 const BEHIND_IN_MS = 700;
+/**
+ * With her hands behind her back her shoulders stay still and her upper body sways this much less than the walk's own
+ * (Breeze: walking up hands behind, the shoulders swung too much)
+ */
+const BEHIND_UPPER_STILL = 0.6;
 /** Her fingers moving: from nearly straight to a little bent (the arm pose's finger amounts) */
 const FINGERS_OPEN = 2;
 const FINGERS_BENT = 10;
@@ -154,7 +160,11 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
     const rightArm: Arm | null = findArm(bones, "右");
     const leftArm: Arm | null = findArm(bones, "左");
     const upperArmTwist = bone("右腕捩");
+    const shoulders = [bone("右肩"), bone("左肩")];
     const morphs = resolveFaceMorphs(stage.morphNames);
+    // her blush slid into place by a vertex morph (switched on), or faded in by a material one (as it is)
+    const blushName = morphs.get("blush");
+    const blushSlides = !!blushName && (stage.model?.morph.morphs.find((m) => m.name === blushName)?.type ?? -1) === PmxObject.Morph.Type.VertexMorph;
 
     let visit: Visit | null = null;
     /** The face to let go of on the frame after a visit ends */
@@ -460,6 +470,14 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
                 ctx.rotate(neck, Quaternion.RotationYawPitchRoll(yaw * 0.4, pitch * 0.4, roll * 0.4));
                 ctx.rotate(head, Quaternion.RotationYawPitchRoll(yaw * 0.6, pitch * 0.6, roll * 0.6));
             }
+            // her hands behind her back: shoulders still and the upper body calmer than the walk has it (before the
+            // lean toward you, which goes on top)
+            const bw = behindWeight(v, now);
+            if (bw > 0.001) {
+                for (const s of shoulders) ctx.set(s, Quaternion.Identity(), bw);
+                ctx.set(upper, Quaternion.Identity(), bw * BEHIND_UPPER_STILL);
+                ctx.set(upper2, Quaternion.Identity(), bw * BEHIND_UPPER_STILL);
+            }
             if (f.lean) {
                 ctx.rotate(upper, Quaternion.RotationYawPitchRoll(0, -f.lean * DEG * 0.4, 0));
                 ctx.rotate(upper2, Quaternion.RotationYawPitchRoll(0, -f.lean * DEG * 0.6, 0));
@@ -469,7 +487,6 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
                 ctx.rotate(eyes, Quaternion.RotationYawPitchRoll(clamp(-yaw, -EYE_TURN_MAX, EYE_TURN_MAX) * f.gaze, clamp(-pitch, -EYE_PITCH_MAX, EYE_PITCH_MAX) * f.gaze, 0));
             }
             // her hands behind her back (the hello's hand comes out from there)
-            const bw = behindWeight(v, now);
             if (bw > 0.001) {
                 for (const b of behindPoses()) {
                     ctx.set(b.arm.arm, b.pose.arm, bw);
@@ -512,13 +529,13 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             if (!v) {
                 if (!releaseFace) return null;
                 releaseFace = false;
-                return { weights: faceMorphWeights(REST_FACE, morphs), holdBlink: false };
+                return { weights: faceMorphWeights(REST_FACE, morphs, blushSlides), holdBlink: false };
             }
             const now = performance.now();
             const f = faceNow(v, now);
             // …and while her eyes are narrowed in a smile (a blink on top of 笑い would push the lid through)
             const held = (v.phase === "there" && blinkHeld(v.scene, (now - v.arrived) / 1000)) || f.squint > 0.05;
-            return { weights: faceMorphWeights(f, morphs as ReadonlyMap<FaceChannel, string>), holdBlink: held };
+            return { weights: faceMorphWeights(f, morphs as ReadonlyMap<FaceChannel, string>, blushSlides), holdBlink: held };
         },
         poked(): void {
             const v = visit;

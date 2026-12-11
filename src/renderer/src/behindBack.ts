@@ -12,14 +12,17 @@ import type { HandRest } from "./hello";
 /**
  * Where her wrist goes, in shares of her arm's length from the shoulder: in toward the middle of her back, down to
  * the top of her bottom (the elbow bends about 40°), and back behind her past her skirt. The left hand a little
- * further back, so it rests over the right. On her model: wrists at y 12.2 (hips 11.8), 2.3 behind her middle.
+ * further back, so it rests over the right. On her model: wrists at y 12.2 (hips 11.8), 2.2 behind her middle.
  */
-export const BEHIND_AT = { inward: 0.18, down: 0.88, back: 0.27 };
+export const BEHIND_AT = { inward: 0.18, down: 0.88, back: 0.25 };
 const LEFT_OVER = 0.02;
-/** …the elbow back and a little out (about 8° from hanging straight on her), clear of the hair down her back */
+/**
+ * …the elbow out to the side more than back, so the upper arm hangs near her side (on her: 19° back, 10° out) and the
+ * forearm does the reaching: her shoulders aren't drawn back (Breeze: the shoulders went back too far)
+ */
 const POLE_OUT = 1;
-const POLE_DOWN = -0.2;
-const POLE_BACK = 0.6;
+const POLE_DOWN = -0.1;
+const POLE_BACK = 0.2;
 const AWAY = new Vector3(0, 0, 1);
 const DEG = Math.PI / 180;
 

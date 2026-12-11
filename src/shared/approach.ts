@@ -402,19 +402,25 @@ export interface ApproachScene {
     gesture?: "wave" | "curtsy";
 }
 
+/**
+ * Walking up to you pleased: a gentle closed-mouth smile with eased brows and her head a little to one side, her eyes
+ * as they are (Breeze's picture from the game, 2026-12-11: 「真的？」). For the three pleased visits on the way there
+ * and back.
+ */
+export const WALK_SMILE: Readonly<Partial<FaceState>> = { smile: 0.55, mouthUpL: 0.4, mouthUpR: 0.4, tilt: 3 };
+
 export const SCENES: Record<ApproachKind, ApproachScene> = {
     cute: {
         kind: "cute",
-        // brows eased and a touch of a smile on the way (Breeze: smiling up to you, the brows soft too)
-        walkFace: { smile: 0.3, mouthUpL: 0.1, mouthUpR: 0.1 },
+        walkFace: { ...WALK_SMILE },
         keys: [
-            { at: 0, tilt: 0, smile: 0.3, mouthUpL: 0.1 },
-            { at: 0.7, tilt: 8, smile: 0.35, mouthUpL: 0.5, wink: 0, browDownL: 0 },
+            { at: 0, tilt: 3, smile: 0.55, mouthUpL: 0.4 },
+            { at: 0.7, tilt: 8, smile: 0.55, mouthUpL: 0.5, wink: 0, browDownL: 0 },
             { at: 0.82, wink: 1, browDownL: 0.3 },
             { at: 1.07, wink: 1, browDownL: 0.3 },
             { at: 1.27, wink: 0, browDownL: 0 },
-            { at: 1.3, tilt: 8, smile: 0.35, eyeSmile: 0 },
-            { at: 1.3, mouthUpR: 0.1 },
+            { at: 1.3, tilt: 8, smile: 0.55, eyeSmile: 0 },
+            { at: 1.3, mouthUpR: 0.4 },
             { at: 1.8, tilt: 4, smile: 0.6, eyeSmile: 0.3, mouthUpL: 0.65, mouthUpR: 0.5 }
         ],
         leaveAt: 2.7,
@@ -424,10 +430,10 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
     },
     greet: {
         kind: "greet",
-        walkFace: { smile: 0.35, mouthUpL: 0.15, mouthUpR: 0.15 },
+        walkFace: { ...WALK_SMILE },
         keys: [
-            { at: 0, browUp: 0, hand: 0, nod: 0 },
-            { at: 0.5, browUp: 0.35, hand: 0, smile: 0.35, mouthUpL: 0.15, mouthUpR: 0.15 },
+            { at: 0, browUp: 0, hand: 0, nod: 0, tilt: 3 },
+            { at: 0.5, browUp: 0.35, hand: 0, smile: 0.55, mouthUpL: 0.4, mouthUpR: 0.4, tilt: 0 },
             { at: 0.9, nod: 0, wave: 0 },
             { at: 1.0, hand: 1, smile: 0.6, eyeSmile: 0.3, wave: 1, mouthUpL: 0.45, mouthUpR: 0.45 },
             { at: 1.2, nod: 6 },
@@ -444,14 +450,14 @@ export const SCENES: Record<ApproachKind, ApproachScene> = {
     },
     smile: {
         kind: "smile",
-        // she comes up already gentle (brows eased, a little smile), looks at you, then smiles with her eyes narrowed
-        walkFace: { smile: 0.35, mouthUpL: 0.15, mouthUpR: 0.15 },
+        // she comes up already smiling gently, looks at you, then smiles with her eyes narrowed
+        walkFace: { ...WALK_SMILE },
         keys: [
-            { at: 0, lean: 0, tilt: 0 },
+            { at: 0, lean: 0, tilt: 3 },
             { at: 0.6, lean: 8, tilt: 5, blink: 0 },
             { at: 0.7, blink: 1 },
             { at: 0.85, blink: 0 },
-            { at: 1.0, smile: 0.35, eyeSmile: 0, squint: 0, blush: 0, mouthUpL: 0.15, mouthUpR: 0.15 },
+            { at: 1.0, smile: 0.55, eyeSmile: 0, squint: 0, blush: 0, mouthUpL: 0.4, mouthUpR: 0.4 },
             { at: 1.8, smile: 0.65, eyeSmile: 0.65, squint: 0.45, mouthUpL: 0.55, mouthUpR: 0.55, blush: 0.25, lean: 8, tilt: 5, nod: 0 },
             { at: 2.4, lean: 0, tilt: 0 },
             { at: 2.7, nod: 5 },
@@ -618,9 +624,11 @@ export function resolveFaceMorphs(morphNames: readonly string[]): Map<FaceChanne
 }
 
 /**
- * A blush is a patch kept out of sight that the morph slides onto her cheeks (her official model: 照れ moves 8
- * vertices 1.1 units; FaceRed a whole patch), so a part of it leaves the patch inside her head: 0.7 barely showed.
- * The channel is a switch with a short slide instead: nothing below BLUSH_FROM, all of it from BLUSH_FULL.
+ * A blush that is a vertex morph is mostly a patch kept out of sight that the morph slides onto her cheeks (her
+ * official model: 照れ moves 8 vertices 1.1 units; FaceRed a whole patch), so a part of it leaves the patch inside her
+ * head: 0.7 barely showed. For such a blush the channel is a switch with a short slide: nothing below BLUSH_FROM, all
+ * of it from BLUSH_FULL. A blush that fades in (a material morph: the fixed models make 照れ one) takes the weight as
+ * it is, so 0.25 is a faint pink there.
  */
 export const BLUSH_FROM = 0.35;
 export const BLUSH_FULL = 0.6;
@@ -629,11 +637,14 @@ export function blushWeight(v: number): number {
     return u * u * (3 - 2 * u);
 }
 
-/** Morph weights for a face (channels sharing a morph add up, capped at 1) */
-export function faceMorphWeights(face: FaceState, morphs: ReadonlyMap<FaceChannel, string>): Map<string, number> {
+/**
+ * Morph weights for a face (channels sharing a morph add up, capped at 1). `blushSlides`: the model's blush morph is a
+ * patch slid into place (a vertex morph), so it is switched (blushWeight) rather than faded.
+ */
+export function faceMorphWeights(face: FaceState, morphs: ReadonlyMap<FaceChannel, string>, blushSlides = false): Map<string, number> {
     const out = new Map<string, number>();
     for (const [ch, name] of morphs) {
-        const v = ch === "blush" ? blushWeight(face[ch]) : face[ch];
+        const v = ch === "blush" && blushSlides ? blushWeight(face[ch]) : face[ch];
         if (!(v > 0)) {
             if (!out.has(name)) out.set(name, 0);
             continue;

@@ -141,7 +141,10 @@ describe("her hands behind her back", () => {
             const bend = (Math.acos(Vector3.Dot(upper, fore)) * 180) / Math.PI;
             expect(bend).toBeGreaterThan(25);
             expect(bend).toBeLessThan(60);
-            expect(p.elbowAt.z).toBeGreaterThan(p.arm.S.z + 0.8);
+            // the upper arm hangs near her side: back from straight down no more than about 20°
+            const upperBack = (Math.atan2(p.elbowAt.z - p.arm.S.z, p.arm.S.y - p.elbowAt.y) * 180) / Math.PI;
+            expect(upperBack).toBeGreaterThan(5);
+            expect(upperBack).toBeLessThan(22);
             expect(Math.abs(p.elbowAt.x)).toBeGreaterThan(Math.abs(p.arm.S.x));
             expect(Math.abs(p.elbowAt.x) - Math.abs(p.arm.S.x)).toBeLessThan(0.6);
         }
