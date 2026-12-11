@@ -121,6 +121,10 @@ export interface LifeFeature {
     mood: () => MoodView | null;
     /** Touched where she said not to, a third time: she is put out (see LifeEngine.offended) */
     offended: () => void;
+    /** Whether she may offer to put music on now (see ActionKeeper.canAskMusic) */
+    canAskMusic: () => Promise<boolean>;
+    /** She asked whether you want music (a pre-made line) */
+    askedMusic: () => void;
     /** Her avatar and signature (the phone shows them too) */
     profile: () => ProfileView;
     /** Calls back when her avatar or signature changed; returns the unsubscribe */
@@ -564,6 +568,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         changed: broadcast,
         logEvent: host.logEvent,
         log: (m) => console.log(m),
+        onHerSong: (event) => void host.preset?.({ kind: "music", event }),
         ...(host.fakeWeb ? { pollMs: 50, checkMs: 50 } : {})
     });
 
@@ -776,6 +781,8 @@ export function setupLife(host: LifeHost): LifeFeature {
         moodText: () => engine.moodText(new Date()),
         mood: () => engine.moodView(new Date()),
         offended: () => engine.offended(new Date()),
+        canAskMusic: () => actions.canAskMusic(),
+        askedMusic: () => actions.askedMusic(),
         profile: () => avatar.view(),
         onProfile: (l) => {
             profileListeners.add(l);
