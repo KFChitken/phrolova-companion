@@ -51,7 +51,10 @@ const VOICE_ACTIVE_MS = 10 * 60_000;
 
 /** How long a sentence stays up when there is no voice */
 export function readingTime(text: string): number {
-    return Math.min(7000, Math.max(1500, 900 + 160 * Array.from(text).length));
+    // an English line (「她说的语言」 English) is read by words: about 0.35 s a word, as 160 ms a character is for Chinese
+    const english = !/[\u3040-\u30ff\u3400-\u9fff]/.test(text) && /[A-Za-z]/.test(text);
+    const units = english ? (text.match(/[A-Za-z0-9]+(?:'[A-Za-z]+)?/g) ?? []).length * 2.2 : Array.from(text).length;
+    return Math.min(7000, Math.max(1500, 900 + 160 * units));
 }
 
 export function setupChatUi(els: {

@@ -236,6 +236,7 @@ export function setupChat(host: ChatHost): ChatFeature {
             const usable = fake || (process.platform === "darwin" && app.isPackaged && claudeAllowed(active()));
             return usable || !life.actions.computer ? life : { ...life, actions: { ...life.actions, computer: false } };
         },
+        language: () => host.getConfig().voice.language,
         lifeContext: (cue, viaPhone, talk) => life?.context(cue, viaPhone, talk) ?? [],
         hearing: (text, voice, source) => hearing.hear(text, voice, source, host.getConfig().voice.hearTone),
         listened: () => life?.listened() ?? [],

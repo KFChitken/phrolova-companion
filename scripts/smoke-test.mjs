@@ -2449,6 +2449,72 @@ try {
     await hearWin.waitForFunction(() => document.getElementById("vp-status")?.textContent === "还没录", null, { timeout: 5000 }).catch(() => undefined);
     check(!existsSync(vpFile) && (await voiceHooks("return h.voiceStatus()"))?.voiceprint === null, "deleting the voiceprint removes it");
 
+    // 「她说的语言」 English (Rae Lim's voice): the service restarts in English, her rules ask her to speak English,
+    // and an English reply is spoken and shown sentence by sentence. Then back to Chinese
+    const voiceHealth = async () => {
+        const ep = (await voiceHooks("return h.voiceStatus()"))?.endpoint;
+        if (!ep) return null;
+        return fetch(`${ep.url}/health`, { headers: { "X-Voice-Token": ep.token } })
+            .then((r) => r.json())
+            .catch(() => null);
+    };
+    const waitForLanguage = async (language) => {
+        let health = null;
+        for (let i = 0; i < 240; i++) {
+            vs = await voiceHooks("return h.voiceStatus()");
+            health = vs?.state === "ready" ? await voiceHealth() : null;
+            if (health?.language === language || vs?.state === "error") break;
+            await sleep(500);
+        }
+        return health;
+    };
+    check(
+        (await hearWin.locator("#voice-language").inputValue()) === "zh" && (await hearWin.locator("#voice-language option").count()) === 2,
+        "she speaks Chinese by default, and the settings offer English"
+    );
+    await hearWin.locator("#voice-language").selectOption("en");
+    await sleep(400);
+    check(readConfig().voice?.language === "en", "switching her language to English is saved");
+    let langHealth = await waitForLanguage("en");
+    check(vs?.state === "ready" && langHealth?.language === "en", `the voice service comes back speaking English (${vs?.state}, ${langHealth?.language})`);
+    check(JSON.stringify(await voiceHooks("return h.menuLabels()")).includes("English（Rae Lim）"), "the 声音 menu offers her two languages");
+    await run.pet.waitForFunction(() => window.__phrolova.voice.ready, null, { timeout: 10_000 });
+    await voiceHooks(`h.chat.script(["〔微笑·点头〕Welcome back. You took your time, didn't you?"])`);
+    const enBefore = (await voiceHooks("return h.chat.requests()")).length;
+    await run.app.evaluate(({ BrowserWindow }) => {
+        BrowserWindow.getAllWindows().find((w) => w.getTitle() === "弗洛洛")?.webContents.send("chat:open-input");
+    });
+    await run.pet.waitForSelector("#chat-input.show", { timeout: 5000 });
+    await run.pet.locator("#chat-text").fill("我回来了");
+    await run.pet.locator("#chat-text").press("Enter");
+    const enReply = await run.pet.evaluate(async () => {
+        const p = window.__phrolova;
+        const bubbleEl = document.getElementById("bubble");
+        const seen = new Set();
+        let mouthMax = 0;
+        let spoke = false;
+        const t0 = performance.now();
+        while (performance.now() - t0 < 20_000) {
+            await new Promise((r) => setTimeout(r, 40));
+            if (bubbleEl.classList.contains("show")) seen.add(bubbleEl.textContent);
+            mouthMax = Math.max(mouthMax, ...Object.values(p.mouth.weights));
+            if (p.voice.speaking) spoke = true;
+            if (spoke && !p.voice.speaking && !p.chatUi.talking()) break;
+        }
+        return { seen: [...seen], mouthMax, spoke };
+    });
+    const enReq = (await voiceHooks("return h.chat.requests()")).slice(enBefore).at(-1);
+    check(!!enReq?.system[0].text.includes("用英文说话") && !enReq.system[0].text.includes("- 用中文，只写她说出口的话。"), "in English her rules ask her to speak English");
+    check(
+        enReply.spoke && enReply.seen.includes("Welcome back.") && enReply.seen.includes("You took your time, didn't you?") && enReply.mouthMax > 0.1,
+        `her English reply is spoken sentence by sentence, mouth moving (${enReply.seen.join(" / ")}; mouth ${enReply.mouthMax.toFixed(2)})`
+    );
+    await hearWin.locator("#voice-language").selectOption("zh");
+    await sleep(400);
+    langHealth = await waitForLanguage("zh");
+    check(readConfig().voice?.language === "zh" && vs?.state === "ready" && langHealth?.language === "zh", `switched back, she speaks Chinese again (${vs?.state}, ${langHealth?.language})`);
+    await run.pet.waitForFunction(() => window.__phrolova.voice.ready, null, { timeout: 10_000 });
+
     // her pre-made lines: recordings made through the (fake) voice service, real clicks on her
     await presetsSmoke({ run, check, sleep, userData, configPath, shots });
 

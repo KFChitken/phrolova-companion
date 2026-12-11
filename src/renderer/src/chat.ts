@@ -21,7 +21,7 @@ import {
     SPEND_PURPOSES
 } from "../../shared/chat";
 import { fileKind } from "../../shared/sense";
-import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, type VoiceStatus } from "../../shared/voice";
+import { LISTEN_PAUSES, STT_BUILT_IN_WORDS, STT_WORDS_MAX, VOICE_LANGUAGES, type VoiceStatus } from "../../shared/voice";
 import type { PresetGenerate, PresetStatus } from "../../shared/presets";
 import { acceleratorFrom, prettyHotkey } from "./hotkey";
 import type { ProfileView, SeenLink } from "../../shared/life";
@@ -619,6 +619,13 @@ function setupSettings(): void {
         const msg = $("listen-hotkey-msg");
         msg.className = "msgline " + (s.listenHotkeyOk === false ? "warn" : "dim");
         msg.textContent = s.listenHotkeyOk === false ? "开口说话的快捷键被别的软件占用了，换一个吧。" : "";
+        voiceLanguage.value = s.settings.language;
+        $("voice-language-note").textContent =
+            s.settings.language === "en" && (s.state === "installing" || s.state === "not-installed")
+                ? s.state === "installing"
+                    ? "（正在下载英文声音……）"
+                    : "（英文声音还没下载）"
+                : "";
         listenEnd.value = s.settings.listenEnd;
         $("listen-end-note").textContent =
             s.settings.listenEnd === "press"
@@ -646,6 +653,11 @@ function setupSettings(): void {
         wordsTimer = window.setTimeout(saveWords, 800);
     });
     sttWords.addEventListener("change", saveWords);
+    const voiceLanguage = $<HTMLSelectElement>("voice-language");
+    for (const l of VOICE_LANGUAGES) voiceLanguage.append(new Option(l.label, l.value));
+    voiceLanguage.addEventListener("change", () => {
+        void voice.setSettings({ language: voiceLanguage.value === "en" ? "en" : "zh" }).then(renderListen);
+    });
     const listenEnd = $<HTMLSelectElement>("listen-end");
     const listenPause = $<HTMLSelectElement>("listen-pause");
     for (const sec of LISTEN_PAUSES) listenPause.append(new Option(`${sec} 秒`, String(sec)));

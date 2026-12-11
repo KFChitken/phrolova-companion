@@ -1,9 +1,10 @@
 """Download and describe the files the voice needs.
 
-The voice model is Richopera's community Phrolova model. Its license (Richopera
-Voice Model License v2.0) allows personal, non-commercial local use and forbids
-redistributing the weights, so they are fetched onto this machine only and never
-committed or bundled.
+The voice models are Richopera's community Phrolova models: Chinese (voice actor 张琦)
+and English (voice actor Rae Lim). Their license (Richopera Voice Model License v2.0)
+allows personal, non-commercial local use and forbids redistributing the weights, so
+they are fetched onto this machine only and never committed or bundled. Audio made
+with them and shared must credit the voice actor and "Voice model trained by: Richopera".
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .paths import Layout
+from .paths import LANGUAGES, Layout
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ class RefClip:
     text: str  # exact transcript of the kept part; GPT-SoVITS conditions on it
     start: float | None = None  # keep only [start, end) seconds of the source line
     end: float | None = None
+    sha256: str | None = None  # of the downloaded source, when it may be replaced by another recording
+    convert: bool = False  # not a WAV (or stereo): decode it, average the channels, save 24-bit WAV
 
 
 # Official character voice lines from the Kuro BBS game wiki (dry, 48 kHz, 24-bit), one per
@@ -77,6 +80,73 @@ REFERENCE_CLIPS: tuple[RefClip, ...] = (
 )
 
 
+# Her English voice: the same lines from the game's English dub (Rae Lim), as the Wuthering Waves
+# Fandom wiki hosts them (the Kuro BBS wiki has no English voice lines for her yet). Stereo Ogg
+# Vorbis, 48 kHz: averaged to mono and cut where the trial on the Mac cut them (2026-12-11; the cuts
+# sit in silences and were checked with speech recognition). Fandom serves the newest upload of a
+# file, so the download is checked against the one the cuts were made on. The English dub pauses
+# longer between sentences; 不悦 takes only the first sentence of 「About Scar」, because the
+# two-sentence clip (with a 1.3 s pause) made her drop the start of lines.
+_FANDOM = "https://static.wikia.nocookie.net/wutheringwaves/images/"
+REFERENCE_CLIPS_EN: tuple[RefClip, ...] = (
+    RefClip("平静", "calm.wav", _FANDOM + "5/56/Phrolova_Trouble.ogg/revision/latest?cb=20260725163334",
+            "After enough failures, the sting fades, and with it, the burden of worry.", start=0.03, end=6.75,
+            sha256="96eb02ad036877b27686c5248e3d938fbe80a776dd5df9292b48d7722fa32055", convert=True),
+    RefClip("微笑", "smile.wav", _FANDOM + "d/dc/Phrolova_Join_Team_II.ogg/revision/latest?cb=20260725162553",
+            "See? I haven't lost my touch.", start=0.0, end=None,
+            sha256="347f54ccb8abff3aaffa1a49a88753e9f39c76a9b1a7089648ea0b7b19b92f0e", convert=True),
+    RefClip("轻笑", "chuckle.wav",
+            _FANDOM + "9/98/Phrolova_About_the_Grand_Architect.ogg/revision/latest?cb=20260724162907",
+            "Heh, given all this, isn't it comforting to openly acknowledge that he and I are both using each "
+            "other for our own ends?", start=8.25, end=None,
+            sha256="7ab3856d803878a6a96a845a718275d8498ccb2005d0dc146491890ca0286c6e", convert=True),
+    RefClip("害羞", "shy.wav", _FANDOM + "e/e5/Phrolova_Thoughts_V.ogg/revision/latest?cb=20260725163329",
+            "I've said it all now... Don't overthink it. These words have been waiting to be spoken for a long "
+            "time.", start=0.09, end=9.81,
+            sha256="491ff63f09a12f703c6fbcbe9cdbe95336331b64f3702690fda56b11b5f63a03", convert=True),
+    RefClip("不悦", "displeased.wav", _FANDOM + "f/fa/Phrolova_About_Scar.ogg/revision/latest?cb=20260725161703",
+            "Madmen who don't play by the rules lack elegance.", start=0.0, end=3.63,
+            sha256="20d5f568619bdd802a9dbd9fcdcacd80eb16e40633d196f3bf8c0e108ec9bb5a", convert=True),
+    RefClip("惊讶", "surprised.wav", _FANDOM + "e/ea/Phrolova_Birthday_Wishes.ogg/revision/latest?cb=20260725161748",
+            "Your birthday? Today, you say? Oh.", start=0.03, end=4.83,
+            sha256="ff1bf100ba1410cbf85b0e60fd8d96771b406bcae7f8ab8028b42c749b4a5399", convert=True),
+    RefClip("哀伤", "sad.wav", _FANDOM + "8/84/Phrolova_Ascension_I.ogg/revision/latest?cb=20260725161708",
+            "The warm yet bittersweet first movement is hidden in the dark night, alone and forlorn.",
+            start=0.0, end=7.07,
+            sha256="2e2cd4ba8554f6ff3fe82298e70ee4f75455980927d373e58a04e02ed5428991", convert=True),
+    RefClip("思考", "thinking.wav", _FANDOM + "b/b5/Phrolova_Favorite_Food.ogg/revision/latest?cb=20260725161844",
+            "The taste of redcurrants... the only thing that has left an impression on me.", start=0.01, end=5.69,
+            sha256="7d19fac44d3ba7c5cdc59937e9f9fb3e1b8854624b3d94ee72e21d3b3bfc892c", convert=True),
+)
+
+
+@dataclass(frozen=True)
+class VoiceSpec:
+    """One of her voices: where its weights come from and which clips set its emotions."""
+
+    language: str  # "zh" | "en"
+    repo: str
+    gpt: str  # file names inside the repository
+    sovits: str
+    clips: tuple[RefClip, ...]
+
+
+# Rae Lim, 733 lines (47 min 50 s) of the English dub. Epoch 15 GPT and epoch 8 SoVITS, as the model
+# card recommends; they passed 44 of 60 test lines read back by speech recognition, most misses
+# being the recogniser's (contractions, numbers, "Breeze").
+VOICE_REPO_EN = "Richopera/phrolova-en-gpt-sovits-v2proplus"
+VOICE_GPT_EN = "弗洛洛英pro-e15.ckpt"
+VOICE_SOVITS_EN = "弗洛洛英pro_e8_s1472.pth"
+
+
+def voice_spec(language: str) -> VoiceSpec:
+    if language == "zh":
+        return VoiceSpec("zh", VOICE_REPO, VOICE_GPT, VOICE_SOVITS, REFERENCE_CLIPS)
+    if language == "en":
+        return VoiceSpec("en", VOICE_REPO_EN, VOICE_GPT_EN, VOICE_SOVITS_EN, REFERENCE_CLIPS_EN)
+    raise ValueError(f"no voice for language {language!r} (have {', '.join(LANGUAGES)})")
+
+
 @dataclass(frozen=True)
 class Installed:
     """What `setup` put on disk, as absolute paths."""
@@ -84,6 +154,7 @@ class Installed:
     gpt: Path
     sovits: Path
     refs: dict[str, tuple[Path, str]]  # emotion -> (clip, transcript)
+    language: str = "zh"
 
     def ref_for(self, emotion: str | None) -> tuple[Path, str]:
         if emotion and emotion in self.refs:
@@ -96,10 +167,10 @@ class Installed:
         return self.refs[DEFAULT_EMOTION][0]
 
 
-def load_installed(layout: Layout) -> Installed | None:
-    """Read installed.json; None if setup has not finished or files went missing."""
+def load_installed(layout: Layout, language: str = "zh") -> Installed | None:
+    """Read installed.json (installed-en.json …); None if setup has not finished or files went missing."""
     try:
-        data = json.loads(layout.installed.read_text(encoding="utf-8"))
+        data = json.loads(layout.installed_for(language).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if data.get("version") != INSTALLED_VERSION:
@@ -114,24 +185,28 @@ def load_installed(layout: Layout) -> Installed | None:
         return None
     if not all(p.is_file() for p, _ in refs.values()):
         return None
-    return Installed(gpt=gpt, sovits=sovits, refs=refs)
+    return Installed(gpt=gpt, sovits=sovits, refs=refs, language=language)
 
 
-def write_installed(layout: Layout, gpt: Path, sovits: Path, refs: dict[str, RefClip]) -> None:
+def write_installed(layout: Layout, gpt: Path, sovits: Path, refs: dict[str, RefClip], language: str = "zh") -> None:
+    refs_dir = layout.refs_for(language).relative_to(layout.root).as_posix()
     data = {
         "version": INSTALLED_VERSION,
-        "voiceRepo": VOICE_REPO,
+        "language": language,
+        "voiceRepo": voice_spec(language).repo,
         "gpt": gpt.relative_to(layout.root).as_posix(),
         "sovits": sovits.relative_to(layout.root).as_posix(),
-        "refs": {e: {"file": f"refs/{c.file}", "text": c.text} for e, c in refs.items()},
+        "refs": {e: {"file": f"{refs_dir}/{c.file}", "text": c.text} for e, c in refs.items()},
     }
-    _atomic_write(layout.installed, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+    _atomic_write(layout.installed_for(language), json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
-def fetch_voice_model(layout: Layout, downloader: Callable[..., str] | None = None) -> tuple[Path, Path]:
-    """Download Phrolova's GPT and SoVITS weights unless they are already there."""
-    dest = layout.voice_models
-    wanted = [dest / VOICE_GPT, dest / VOICE_SOVITS]
+def fetch_voice_model(layout: Layout, downloader: Callable[..., str] | None = None,
+                      language: str = "zh") -> tuple[Path, Path]:
+    """Download Phrolova's GPT and SoVITS weights (for that language) unless they are already there."""
+    spec = voice_spec(language)
+    dest = layout.voice_models_for(language)
+    wanted = [dest / spec.gpt, dest / spec.sovits]
     if all(p.is_file() and p.stat().st_size > 0 for p in wanted):
         log.info("voice model already present in %s", dest)
         return wanted[0], wanted[1]
@@ -145,21 +220,22 @@ def fetch_voice_model(layout: Layout, downloader: Callable[..., str] | None = No
     for endpoint in HF_ENDPOINTS:
         try:
             paths = [
-                Path(downloader(VOICE_REPO, name, local_dir=dest, endpoint=endpoint))
-                for name in (VOICE_GPT, VOICE_SOVITS)
+                Path(downloader(spec.repo, name, local_dir=dest, endpoint=endpoint))
+                for name in (spec.gpt, spec.sovits)
             ]
             return paths[0], paths[1]
         except Exception as err:  # network or mirror failure: try the next endpoint
             log.warning("download from %s failed: %s", endpoint or "huggingface.co", err)
             last_err = err
-    raise RuntimeError(f"could not download {VOICE_REPO}: {last_err}")
+    raise RuntimeError(f"could not download {spec.repo}: {last_err}")
 
 
 def fetch_reference_clips(
     layout: Layout,
     get: Callable[..., object] | None = None,
-    clips: tuple[RefClip, ...] = REFERENCE_CLIPS,
+    clips: tuple[RefClip, ...] | None = None,
     strict: bool = True,
+    language: str = "zh",
 ) -> dict[str, RefClip]:
     """Download (and cut) the reference clips that are not on disk yet.
 
@@ -171,16 +247,24 @@ def fetch_reference_clips(
 
         get = requests.get
 
-    layout.refs.mkdir(parents=True, exist_ok=True)
+    if clips is None:
+        clips = voice_spec(language).clips
+    refs_dir = layout.refs_for(language)
+    refs_dir.mkdir(parents=True, exist_ok=True)
     done: dict[str, RefClip] = {}
     for clip in clips:
-        path = layout.refs / clip.file
+        path = refs_dir / clip.file
         if not (path.is_file() and path.stat().st_size > 0):
             try:
                 log.info("downloading reference clip for %s: %s", clip.emotion, clip.url)
                 data = _download(get, clip.url)
-                if clip.start is not None or clip.end is not None:
-                    data = cut_wav(data, clip.start, clip.end)
+                if clip.sha256 is not None:
+                    import hashlib
+
+                    if hashlib.sha256(data).hexdigest() != clip.sha256:
+                        raise ValueError("the source recording changed since the clip was cut from it")
+                if clip.convert or clip.start is not None or clip.end is not None:
+                    data = cut_wav(data, clip.start, clip.end, mono=clip.convert)
                 _atomic_write(path, data)
             except Exception as err:
                 if strict:
@@ -204,20 +288,28 @@ def _download(get: Callable[..., object], url: str, tries: int = 3) -> bytes:
     raise AssertionError("unreachable")
 
 
-def cut_wav(data: bytes, start: float | None, end: float | None) -> bytes:
-    """Keep [start, end) seconds of a WAV file, same sample rate and sample format."""
+def cut_wav(data: bytes, start: float | None, end: float | None, mono: bool = False) -> bytes:
+    """Keep [start, end) seconds of an audio file as WAV, same sample rate.
+
+    A WAV keeps its sample format; anything else (Ogg Vorbis) becomes 24-bit. mono=True averages
+    the channels.
+    """
     import io
 
     import soundfile as sf
 
     with sf.SoundFile(io.BytesIO(data)) as f:
         rate, subtype = f.samplerate, f.subtype
+        if f.format != "WAV" or not subtype.startswith(("PCM_", "FLOAT", "DOUBLE")):
+            subtype = "PCM_24"
         first = int(round((start or 0.0) * rate))
         last = f.frames if end is None else min(f.frames, int(round(end * rate)))
         if last - first < rate // 2:
             raise ValueError(f"cut {start}-{end} s leaves less than half a second")
         f.seek(first)
         audio = f.read(last - first, always_2d=True)
+    if mono and audio.shape[1] > 1:
+        audio = audio.mean(axis=1, keepdims=True)
     out = io.BytesIO()
     sf.write(out, audio, rate, subtype=subtype, format="WAV")
     return out.getvalue()
@@ -230,19 +322,22 @@ def refresh_reference_clips(layout: Layout, installed: Installed) -> Installed:
     one cannot be fetched, the old one stays in use.
     """
 
-    def current(clip: RefClip) -> bool:
-        return installed.refs.get(clip.emotion) == (layout.refs / clip.file, clip.text)
+    language = installed.language
+    refs_dir = layout.refs_for(language)
 
-    wanted = tuple(c for c in REFERENCE_CLIPS if not current(c))
+    def current(clip: RefClip) -> bool:
+        return installed.refs.get(clip.emotion) == (refs_dir / clip.file, clip.text)
+
+    wanted = tuple(c for c in voice_spec(language).clips if not current(c))
     if not wanted:
         return installed
-    got = fetch_reference_clips(layout, clips=wanted, strict=False)
+    got = fetch_reference_clips(layout, clips=wanted, strict=False, language=language)
     if not got:
         return installed
     refs = {e: RefClip(e, path.name, "", text) for e, (path, text) in installed.refs.items()}
     refs.update(got)
-    write_installed(layout, installed.gpt, installed.sovits, refs)
-    return load_installed(layout) or installed
+    write_installed(layout, installed.gpt, installed.sovits, refs, language)
+    return load_installed(layout, language) or installed
 
 
 def fetch_base_models(layout: Layout, device: str, bert: bool) -> None:

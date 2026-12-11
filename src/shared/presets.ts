@@ -58,6 +58,8 @@ export interface PresetLine {
     press?: boolean;
     /** One of the lines the app had before the library */
     legacy?: boolean;
+    /** The language it is in (「她说的语言」); zh when not given */
+    lang?: "zh" | "en";
 }
 
 /** What just happened (sent by the window she is in) */

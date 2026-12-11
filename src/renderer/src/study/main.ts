@@ -812,7 +812,10 @@ async function boot(): Promise<void> {
     // ---------- talking ----------
     const voice = new VoicePlayer();
     reportSpeaking(voice, (on) => api.voice.speaking(on));
+    /** The language she speaks (「她说的语言」): her own Chinese lines here are not said while it is English */
+    let speaksEnglish = false;
     const applyVoice = (status: VoiceStatus): void => {
+        speaksEnglish = status.settings.language === "en";
         voice.setVolume(status.settings.volume);
         voice.setEndpoint(status.state === "ready" && status.settings.enabled ? (status.endpoint ?? null) : null);
     };
@@ -864,7 +867,7 @@ async function boot(): Promise<void> {
     });
     /** Her own lines in bed (no recordings for these yet): said in her voice as she says them */
     function speak(text: string): void {
-        if (!present || mini || chatUi.talking()) return;
+        if (!present || mini || chatUi.talking() || speaksEnglish) return;
         lookAtYou(2500 + text.length * 180);
         const ok = voice.speak(text, {
             onProgress: (end) => chatUi.sayPart(text.slice(0, revealedLength(text, end)), null),
