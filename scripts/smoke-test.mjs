@@ -1345,10 +1345,15 @@ try {
     await sleep(300);
     check(readConfig().life?.bedtime?.enabled === true, "turning bedtime on is saved to config.json");
     await rights.locator("#bed-level").selectOption("strict");
-    await rights.locator("#bed-weekday").fill("23:45");
-    await rights.locator("#bed-weekday").dispatchEvent("change");
-    await sleep(400);
-    check(readConfig().life?.bedtime?.level === "strict" && readConfig().life?.bedtime?.weekday === "23:45", "the level and the bedtime are saved");
+    // the weekend time too, so that tonight's bedtime is 23:45 whatever day the test runs on (Friday and Saturday nights,
+    // i.e. Friday noon to Sunday noon, use the weekend time; which night is which is covered by the unit tests)
+    for (const id of ["#bed-weekday", "#bed-weekend"]) {
+        await rights.locator(id).fill("23:45");
+        await rights.locator(id).dispatchEvent("change");
+    }
+    for (let i = 0; i < 30 && readConfig().life?.bedtime?.weekend !== "23:45"; i++) await sleep(100);
+    const savedBed = readConfig().life?.bedtime;
+    check(savedBed?.level === "strict" && savedBed?.weekday === "23:45" && savedBed?.weekend === "23:45", "the level and the bedtime are saved");
     check((await rights.locator("#bed-level-note").innerText()).includes("关掉显示器"), "the level's note says what it does");
     const lifeMenu = JSON.stringify(await mainHooks("return h.menuLabels()"));
     check(lifeMenu.includes("专注陪伴") && lifeMenu.includes("今晚别管我") && lifeMenu.includes("她的权利…"), `the menu has focus time, 今晚别管我 and her rights (${lifeMenu.slice(0, 200)}…)`);
