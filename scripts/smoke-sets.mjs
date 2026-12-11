@@ -29,6 +29,10 @@ export async function setsSmoke(t, ws, { click, sleep, dancerVmd }) {
                 pieces: w.sets.pieces.map((p) => ({ file: p.member.file, kind: p.member.kind, pos: p.member.pos, hold: p.member.hold, loaded: !!p.root, motion: p.motion?.name ?? null })),
                 ground: w.scene.ground.isEnabled(),
                 grid: w.scene.grid.isEnabled(),
+                // what the floor would be with no stage, by the light settings (earlier parts of the smoke may have
+                // turned the background see-through)
+                floor: (w.settings.light.floor ?? true) && w.settings.light.background !== "transparent",
+                gridOn: w.settings.light.floor ?? true,
                 chips: document.querySelectorAll(".set-chip").length,
                 toast: document.getElementById("toast").textContent
             };
@@ -181,7 +185,9 @@ export async function setsSmoke(t, ws, { click, sleep, dancerVmd }) {
     await sleep(800);
     await ws.locator("#lib-name").fill("带舞台");
     await click(ws.locator("#lib-save-btn"));
-    await sleep(2500);
+    // its picture is slow to take with the stage and software drawing: wait for the card
+    await ws.locator('.lib-item[data-name="带舞台"]').waitFor({ state: "visible", timeout: 60_000 });
+    await sleep(500);
     const json = join(workshopDir, "组合", "带舞台.json");
     const saved = existsSync(json) ? JSON.parse(readFileSync(json, "utf8")) : null;
     check(
@@ -205,7 +211,10 @@ export async function setsSmoke(t, ws, { click, sleep, dancerVmd }) {
     await off();
     await sleep(800);
     s = await state();
-    check(s.pieces.length === 0 && s.chips === 0 && s.ground && s.grid, "taking them off with × brings the floor and grid back");
+    check(
+        s.pieces.length === 0 && s.chips === 0 && s.ground === s.floor && s.grid === s.gridOn,
+        `taking them off with × brings the floor and grid back (${s.pieces.length} left, ground ${s.ground}/${s.floor}, grid ${s.grid}/${s.gridOn})`
+    );
     await click(ws.locator('.lib-item[data-name="带舞台"]'));
     await ws.waitForFunction(() => window.__workshop.sets.pieces.length === 2 && window.__workshop.sets.pieces.every((p) => p.root) && window.__workshop.sets.pieces[0].motion, null, { timeout: 90_000 });
     await sleep(1500);

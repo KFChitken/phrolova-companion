@@ -1497,7 +1497,7 @@ export class Library {
         let skipped: string[] = [];
         let note = "";
         if (kind === "combo") {
-            const r = await this.deps.combos.save(typed, !!confirmed, await this.thumbnail());
+            const r = await this.deps.combos.save(typed, !!confirmed, () => this.thumbnail());
             if ("note" in r) note = r.note;
             result = r;
         } else if (kind === "preset") {

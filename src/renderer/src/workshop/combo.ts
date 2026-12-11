@@ -124,9 +124,14 @@ export class Combos {
     }
 
     /** 存组合 */
-    async save(typed: string, overwrite: boolean, thumb?: Uint8Array): Promise<{ name: string; note: string } | { error: string }> {
+    /**
+     * The stage as it is now is what is saved: the picture (slow to take with a big stage, or with software drawing) is
+     * taken after, so nothing changed in the meantime gets in.
+     */
+    async save(typed: string, overwrite: boolean, picture?: () => Promise<Uint8Array | undefined>): Promise<{ name: string; note: string } | { error: string }> {
         const d = this.draft();
         if (!d) return { error: "台上还没有人" };
+        const thumb = picture ? await picture() : undefined;
         const r = await this.deps.api.saveCombo(typed, d.combo, d.own, { ...(thumb ? { thumb } : {}), overwrite });
         if ("error" in r) return r;
         const notes: string[] = [];
