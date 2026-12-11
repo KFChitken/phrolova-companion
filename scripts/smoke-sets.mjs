@@ -99,9 +99,14 @@ export async function setsSmoke(t, ws, { click, sleep, dancerVmd }) {
     await sleep(500);
 
     // ---- its chip: 地上 / 右手 ----
+    // a piece just put on the stage is picked; Esc lets go of it first
+    const tools = ws.locator("#set-tools");
+    check(await tools.isVisible(), "a piece just put on the stage shows what can be done with it");
+    await ws.keyboard.press("Escape");
+    await sleep(400);
+    check(!(await tools.isVisible()), "Esc lets go of it");
     await click(ws.locator(".set-chip", { hasText: "话筒" }));
     await sleep(500);
-    const tools = ws.locator("#set-tools");
     check((await tools.isVisible()) && (await tools.innerText()).includes("话筒"), "clicking its chip shows what can be done with it");
     await click(tools.locator("button", { hasText: "地上" }));
     await sleep(800);
