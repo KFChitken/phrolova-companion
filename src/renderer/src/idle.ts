@@ -39,7 +39,7 @@ import {
     travelPath,
     WANDER_LIMIT
 } from "../../shared/idle";
-import { walkPace } from "../../shared/walk";
+import { walkCycle, walkPace } from "../../shared/walk";
 import { armRotations } from "./armPose";
 import { makeConducting } from "./conduct";
 import { walkSpeed } from "./home/clipInfo";
@@ -415,13 +415,18 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         const raw = await loadVmd(stage, "walk", path);
         if (!raw) return null;
         const clip: IdleClip = { id: "walk", name: "走路", kind: "walk", path, music: null, night: false, loop: true };
-        // her pace from the feet as the motion has them (before anything is kept in place)
-        const pace = walkPace(walkSpeed(raw));
+        // a walk that walks off across the floor (most MMD walks): one steady stride of it, looped in place, at the
+        // pace it travels; a walk in place (Mixamo): all of it, at the pace its feet slide back. Measured before
+        // anything is kept in place
+        const cycle = rootWander(raw.movableBoneTracks) > WANDER_LIMIT * body ? walkCycle(raw.movableBoneTracks) : null;
+        const pace = walkPace(cycle ? cycle.unitsPerSec : walkSpeed(raw));
         const animation = prepare(raw, clip);
         if (mixer.has("walk") && showing !== "walk") mixer.remove("walk");
-        if (!mixer.has("walk")) mixer.addAnimation("walk", animation, true);
+        if (!mixer.has("walk")) mixer.addAnimation("walk", animation, true, cycle ?? undefined);
         walkStep = { path, ...pace };
-        console.info(`[待机] 走路：${path}（每秒 ${walkStep.unitsPerSec.toFixed(1)}，速度 ${walkStep.rate.toFixed(2)} 倍）`);
+        console.info(
+            `[待机] 走路：${path}（${cycle ? `往前走的动作，取第 ${cycle.from}–${cycle.to} 帧原地循环，` : ""}每秒 ${walkStep.unitsPerSec.toFixed(1)}，速度 ${walkStep.rate.toFixed(2)} 倍）`
+        );
         return walkStep;
     };
 

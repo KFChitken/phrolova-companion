@@ -479,7 +479,7 @@ export interface PositionTrack {
 }
 
 /** Where a track puts a bone sideways at a frame (straight lines between keys) */
-function sideAt(t: PositionTrack, frame: number): [number, number] {
+export function sideAt(t: PositionTrack, frame: number): [number, number] {
     const f = t.frameNumbers;
     const n = f.length;
     if (!n) return [0, 0];

@@ -15,6 +15,7 @@ import {
     otherSide,
     STROLL_EVERY,
     StrollClock,
+    walkCycle,
     type StrollEnv,
     strollTarget,
     WALK_SPEED,
@@ -223,4 +224,39 @@ test("step aside: the mouse busy behind her for 2 s (not on her, not at the edge
     assert.equal(fired, 0);
     run(6000, (i) => ({ x: 150 + (i % 7), y: 300 }));
     assert.equal(fired, 1);
+});
+
+test("a walk that walks off (MMD): one steady stride from its middle, looped in place, at the pace it travels", () => {
+    const P = 32;
+    const v = 0.4; // units a frame: 12 a second
+    // setting off with a short stride, three steady ones, stopping with a short one
+    const strikes = [0, 20, 20 + P, 20 + 2 * P, 20 + 3 * P, 20 + 3 * P + 24];
+    const last = strikes[strikes.length - 1]!;
+    const make = (travel: boolean) => {
+        const frames: number[] = [];
+        const foot: number[] = [];
+        const centre: number[] = [];
+        for (let f = 0; f <= last; f += 2) {
+            frames.push(f);
+            let k = 0;
+            while (k + 2 < strikes.length && strikes[k + 1]! <= f) k++;
+            const u = (f - strikes[k]!) / (strikes[k + 1]! - strikes[k]!);
+            // on the floor the first half of the stride, lifted and swung forward the second
+            const y = u < 0.5 ? 0 : Math.sin((u - 0.5) * 2 * Math.PI) * 2;
+            foot.push(0, y, travel ? -v * strikes[k]! - (u < 0.5 ? 0 : (u - 0.5) * 2 * v * (strikes[k + 1]! - strikes[k]!)) : 0);
+            centre.push(0, 0, travel ? -v * f : 0);
+        }
+        return [
+            { name: "左足ＩＫ", frameNumbers: frames, positions: foot },
+            { name: "センター", frameNumbers: frames, positions: centre }
+        ];
+    };
+    const c = walkCycle(make(true));
+    assert.ok(c, "a cycle is found");
+    // the stride nearest the middle (52–84), give or take a key
+    assert.ok(Math.abs(c.from - (20 + P)) <= 4 && Math.abs(c.to - (20 + 2 * P)) <= 4, `${c.from}–${c.to}`);
+    assert.ok(Math.abs(c.unitsPerSec - 12) < 0.6, `${c.unitsPerSec}`);
+    // a walk in place (it doesn't travel) and a motion without feet are not cut
+    assert.equal(walkCycle(make(false)), null);
+    assert.equal(walkCycle([{ name: "センター", frameNumbers: [0, 30], positions: [0, 0, 0, 0, 0, -10] }]), null);
 });

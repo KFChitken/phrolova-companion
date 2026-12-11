@@ -1,8 +1,9 @@
 // A short screen recording of her walking on the desktop (macOS), for seeing what the walking looks like on a real
 // screen with her real model and walking motion.
-//   node scripts/walk-video.mjs <her .pmx> <走路.vmd> <out .mov> [--seconds 95]
+//   node scripts/walk-video.mjs <her .pmx> <走路.vmd> <out .mov> [--seconds 95] [--short]
 // She walks to the other side and back to her spot, strolls twice, steps aside from a (pretend) mouse behind her and
-// back, walks to the middle of the screen as at bedtime, and goes back to her spot.
+// back, walks to the middle of the screen as at bedtime, and goes back to her spot. --short: only to the other side
+// and back (for comparing walking motions; give --seconds to match, about 25).
 // Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched); if her own
 // app is running, both of her are on the screen. Records the main screen with `screencapture -v`, which needs Screen
 // Recording permission for the app the command runs in (System Settings → 隐私与安全性 → 录屏与系统录音).
@@ -20,6 +21,9 @@ if (process.platform !== "darwin") {
 const args = process.argv.slice(2);
 const at = args.indexOf("--seconds");
 const seconds = at >= 0 ? Number(args.splice(at, 2)[1]) || 95 : 95;
+const shortAt = args.indexOf("--short");
+const short = shortAt >= 0;
+if (short) args.splice(shortAt, 1);
 const [model, walkVmd, out] = args.map((a) => resolve(a));
 if (!model || !walkVmd || !out || !existsSync(model) || !existsSync(walkVmd)) {
     console.error("usage: node scripts/walk-video.mjs <her .pmx> <走路.vmd> <out .mov> [--seconds 95]");
@@ -51,6 +55,10 @@ const app = await electron.launch({
 let recorder = null;
 try {
     const pet = await app.firstWindow();
+    // which walking motion she uses, and how (one stride of a walk that walks off, the pace)
+    pet.on("console", (m) => {
+        if (m.text().includes("[待机] 走路")) console.log(m.text());
+    });
     await pet.waitForFunction(() => !!window.__phrolova?.stage?.model, null, { timeout: 90_000 });
     const h = (fn, a) => app.evaluate((_e, [body, arg]) => new Function("h", "a", body)(globalThis.__phrolovaMain, arg), [fn, a]);
     const walking = async () => !!(await h("return h.walk.state()"))?.walking;
@@ -74,7 +82,10 @@ try {
     await h("h.walk.set(a)", { stroll: "off" });
     await sleep(2500);
 
-    recorder = spawn("screencapture", ["-v", "-V", String(seconds), "-x", "-C", out], { stdio: "inherit" });
+    // --short: only the strip along the bottom of the screen where she walks (smaller files to compare)
+    const box = await h("return h.state()");
+    const strip = short ? ["-R", [box.workArea.x, Math.max(0, box.bounds.y - 20), box.workArea.width, box.workArea.y + box.workArea.height - Math.max(0, box.bounds.y - 20)].map(Math.round).join(",")] : [];
+    recorder = spawn("screencapture", ["-v", "-V", String(seconds), "-x", "-C", ...strip, out], { stdio: "inherit" });
     let recorderCode = null;
     const recorded = new Promise((r) => recorder.on("exit", (code) => r((recorderCode = code ?? -1))));
     const t0 = Date.now();
@@ -89,27 +100,28 @@ try {
     await walked("to the other side");
     await h("return h.walk.menuClick(false, '回自己的位置')");
     await walked("back to her spot");
+    if (!short) {
+        await h("h.walk.set(a)", { stroll: "often" });
+        void h("return h.walk.stroll(false)");
+        await walked("a stroll");
+        void h("return h.walk.stroll(true)");
+        await walked("a longer stroll");
+        await h("h.walk.set(a)", { stroll: "off" });
 
-    await h("h.walk.set(a)", { stroll: "often" });
-    void h("return h.walk.stroll(false)");
-    await walked("a stroll");
-    void h("return h.walk.stroll(true)");
-    await walked("a longer stroll");
-    await h("h.walk.set(a)", { stroll: "off" });
+        // the mouse (pretend) behind her, beside her waist: she steps aside, and back once it has gone
+        const st = await h("return h.state()");
+        await h("h.setFakeCursor(a)", { x: st.bounds.x + Math.round(st.bounds.width * 0.15), y: st.bounds.y + Math.round(st.bounds.height * 0.55) });
+        void h("return h.walk.aside()");
+        await walked("stepping aside", 1500);
+        await h("h.setFakeCursor(a)", { x: st.workArea.x + 5, y: st.workArea.y + 5 });
+        // she waits until the mouse has been gone a while (8 s) before going back
+        await walked("back after the mouse has gone", 1800, 12_000);
 
-    // the mouse (pretend) behind her, beside her waist: she steps aside, and back once it has gone
-    const st = await h("return h.state()");
-    await h("h.setFakeCursor(a)", { x: st.bounds.x + Math.round(st.bounds.width * 0.15), y: st.bounds.y + Math.round(st.bounds.height * 0.55) });
-    void h("return h.walk.aside()");
-    await walked("stepping aside", 1500);
-    await h("h.setFakeCursor(a)", { x: st.workArea.x + 5, y: st.workArea.y + 5 });
-    // she waits until the mouse has been gone a while (8 s) before going back
-    await walked("back after the mouse has gone", 1800, 12_000);
-
-    await h("h.walk.comeOver()");
-    await walked("to the middle, as at bedtime");
-    await h("return h.walk.menuClick(false, '回自己的位置')");
-    await walked("back to her spot");
+        await h("h.walk.comeOver()");
+        await walked("to the middle, as at bedtime");
+        await h("return h.walk.menuClick(false, '回自己的位置')");
+        await walked("back to her spot");
+    }
 
     const left = seconds * 1000 - (Date.now() - t0);
     if (left < 0) console.log(`the recording ended ${Math.round(-left / 1000)} s before the walking did: try --seconds ${Math.ceil((Date.now() - t0) / 1000) + 5}`);

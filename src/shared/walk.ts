@@ -3,7 +3,7 @@
 // own spot now and then, steps aside when the mouse is busy behind her, and walks over or away when asked from the
 // menus. Pure (no Electron, no Babylon), so the tests can drive it: the settings, when she strolls, where she goes.
 // .ts extensions: the Node test runner loads these files directly
-import { CLOCK_GAP_MS, isNight } from "./idle.ts";
+import { CENTER_BONES, CLOCK_GAP_MS, isNight, type PositionTrack, ROOT_BONES, sideAt } from "./idle.ts";
 
 /** How often she strolls on her own */
 export type StrollPace = "off" | "sometimes" | "often";
@@ -44,7 +44,7 @@ export const WALK_YAW = 75;
 /** Seconds to reach full pace from standing, and to stop from it */
 export const WALK_EASE_SEC = 0.3;
 /** Her pace (scene units a second) when the walking motion cannot tell, and the range it is kept in */
-export const WALK_SPEED = { fallback: 13, min: 10, max: 17 };
+export const WALK_SPEED = { fallback: 13, min: 6, max: 17 };
 /** Of the walking motion's own pace: a little slower, unhurried (the motion is slowed to match, so no feet slide) */
 export const WALK_PACE = 0.8;
 
@@ -53,6 +53,54 @@ export function walkPace(clipSpeed: number | null): { unitsPerSec: number; rate:
     if (!clipSpeed || !(clipSpeed > 0)) return { unitsPerSec: WALK_SPEED.fallback, rate: 1 };
     const unitsPerSec = Math.max(WALK_SPEED.min, Math.min(WALK_SPEED.max, clipSpeed * WALK_PACE));
     return { unitsPerSec, rate: unitsPerSec / clipSpeed };
+}
+
+/** A stride cycle is this long at least / at most (frames, 30 a second) */
+const CYCLE_FRAMES = { min: 12, max: 100 };
+
+/**
+ * A walking motion that walks off across the floor (most MMD walks do; a looping one from Mixamo stays in place):
+ * one stride cycle from its steady middle, to loop in place, and how fast it travels then (units a second). The
+ * cycle runs from one strike of the left foot to the next; the first and last strides (setting off, stopping) are
+ * left out when there are others. Null when it doesn't look like a walk (no foot IK, fewer than two strides).
+ */
+export function walkCycle(tracks: readonly PositionTrack[]): { from: number; to: number; unitsPerSec: number } | null {
+    const foot = tracks.find((t) => t.name === "左足ＩＫ") ?? tracks.find((t) => t.name === "右足ＩＫ");
+    if (!foot || foot.frameNumbers.length < 4) return null;
+    const n = foot.frameNumbers.length;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < n; i++) {
+        lo = Math.min(lo, foot.positions[i * 3 + 1]!);
+        hi = Math.max(hi, foot.positions[i * 3 + 1]!);
+    }
+    if (!(hi - lo > 0.1)) return null;
+    // the foot comes down: from its lifted part to its lowest quarter
+    const low = lo + (hi - lo) * 0.25;
+    const strikes: number[] = [];
+    for (let i = 1; i < n; i++) if (foot.positions[i * 3 + 1]! <= low && foot.positions[(i - 1) * 3 + 1]! > low) strikes.push(foot.frameNumbers[i]!);
+    const cycles: [number, number][] = [];
+    for (let i = 1; i < strikes.length; i++) {
+        const len = strikes[i]! - strikes[i - 1]!;
+        if (len >= CYCLE_FRAMES.min && len <= CYCLE_FRAMES.max) cycles.push([strikes[i - 1]!, strikes[i]!]);
+    }
+    if (!cycles.length) return null;
+    // the steady part: without the first and last stride when there are more, then the one nearest the middle
+    const steady = cycles.length > 2 ? cycles.slice(1, -1) : cycles;
+    const mid = (foot.frameNumbers[0]! + foot.frameNumbers[n - 1]!) / 2;
+    const [from, to] = steady.reduce((a, b) => (Math.abs((b[0] + b[1]) / 2 - mid) < Math.abs((a[0] + a[1]) / 2 - mid) ? b : a));
+    // how far her whole body travels over it (the root and the centre together)
+    const moving = tracks.filter((t) => ROOT_BONES.includes(t.name) || CENTER_BONES.includes(t.name));
+    let dx = 0;
+    let dz = 0;
+    for (const t of moving) {
+        const [x0, z0] = sideAt(t, from);
+        const [x1, z1] = sideAt(t, to);
+        dx += x1 - x0;
+        dz += z1 - z0;
+    }
+    const unitsPerSec = (Math.hypot(dx, dz) / (to - from)) * 30;
+    return unitsPerSec > 1 ? { from, to, unitsPerSec } : null;
 }
 
 /**
