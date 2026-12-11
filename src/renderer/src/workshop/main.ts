@@ -12,6 +12,7 @@ import { groupByGame, groupTitle } from "../../../shared/wardrobe";
 import { newCastMember, type WorkshopState } from "../../../shared/workshop";
 import { armRotations } from "../armPose";
 import { type Actor, Cast, type FileMotion } from "./cast";
+import { setupBlushCard } from "./blushCard";
 import { Combos } from "./combo";
 import { PoseEditor } from "./editor";
 import { PoseGizmo } from "./gizmo";
@@ -506,6 +507,17 @@ async function start(): Promise<void> {
 
     modelSelect.addEventListener("change", () => void openModel(modelSelect.value));
     $("manage-models").addEventListener("click", () => api.manageModels());
+    setupBlushCard({
+        refresh: api.refreshBlush,
+        set: api.setBlush,
+        onProgress: api.onBlushProgress,
+        open: (path) => void openModel(path),
+        // her model again, with or without the blush (pose and spot stay)
+        reload: async (paths) => {
+            for (const a of [...cast.actors]) if (a.rig && (!paths || paths.includes(a.member.path))) await cast.setModel(a, a.member.path);
+            panels?.rebuild();
+        }
+    });
     $("open-other").addEventListener("click", async () => {
         const r = await api.pickModel();
         if (!r) return;

@@ -54,7 +54,7 @@ import type { RecoverSummary } from "./workshopRecover";
 import { bundleCompanions, bundleOf, bundleParts, couldBeBundle, importProject, makeFolder, markFolder, moveInto, scanProject } from "./workshopBundle";
 import { copySetIn, findSetsFor, modelsIn, moveSetKind, setEntry, setFolderOf, setPicture, setThumbFile, type SetAdded } from "./workshopSets";
 import { SET_EXTS, type SetKind } from "../shared/sets";
-import type { AttachReply } from "../shared/workshop";
+import type { AttachReply, BlushModelReport } from "../shared/workshop";
 
 /** 「导入 MMD 项目」 done: the new folder of 动作, files copied, stage / prop models in 场景道具, models not copied */
 export type ImportDone = { folder: string; copied: number; models: number; failed: string[] };
@@ -69,6 +69,12 @@ export interface WorkshopDeps {
     placeOf: (m: ModelEntry) => ModelPlace;
     /** Opens the 「管理模型」 window */
     manageModels: (near: BrowserWindow | null) => void;
+    /** Natural blushing (main/blush.ts): every model again, what each got, on / off for one model */
+    blush: {
+        refresh: (progress: (done: number, total: number) => void) => Promise<BlushModelReport[]>;
+        list: () => BlushModelReport[];
+        set: (path: string, on: boolean) => void;
+    };
     preload: string;
     loadPage: (win: BrowserWindow, page: string, hash: string) => void;
 }
@@ -353,6 +359,24 @@ export function setupWorkshop(deps: WorkshopDeps): Workshop {
         return { path, models: models() };
     });
     ipcMain.on("workshop:manage-models", () => deps.manageModels(win));
+    /** 「刷新脸红」: every wardrobe model through the blush adapter again, progress on the way */
+    let blushBusy: Promise<BlushModelReport[]> | null = null;
+    ipcMain.handle("workshop:blush-refresh", () => {
+        blushBusy ??= deps.blush
+            .refresh((done, total) => {
+                if (win && !win.isDestroyed()) win.webContents.send("workshop:blush-progress", done, total);
+            })
+            .finally(() => {
+                blushBusy = null;
+            });
+        return blushBusy;
+    });
+    ipcMain.handle("workshop:blush-list", () => deps.blush.list());
+    ipcMain.handle("workshop:blush-set", (_e, path: unknown, on: unknown) => {
+        if (typeof path !== "string" || typeof on !== "boolean") return deps.blush.list();
+        deps.blush.set(path, on);
+        return deps.blush.list();
+    });
     ipcMain.handle("workshop:import", async (): Promise<WorkshopFile | null> => {
         const r = await openDialog({
             title: "打开 MMD 姿势或动作",

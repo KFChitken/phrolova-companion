@@ -190,6 +190,23 @@
       .tweak-banner .row button { flex: 1; }
       #toast button { margin-left: 10px; padding: 1px 9px; white-space: nowrap; border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 5px; background: none; color: #fff; font-size: 12px; }
       #toast button:hover { background: rgba(255, 255, 255, 0.15); }
+      #blush-card { position: absolute; top: 10px; right: 10px; width: min(380px, 70%); max-height: calc(100% - 20px); overflow-y: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18); font-size: 12px; line-height: 1.45; z-index: 5; }
+      #blush-card .head { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+      #blush-card .head span { flex: 1; }
+      #blush-card .head button { border: 0; background: none; padding: 0 4px; color: var(--dim); font-size: 15px; line-height: 1; }
+      #blush-card .tip { margin-top: 4px; color: var(--dim); font-size: 11.5px; }
+      #blush-card .row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+      #blush-card .row .sum { flex: 1; }
+      #blush-card ul { list-style: none; margin: 6px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+      #blush-card li { display: flex; align-items: flex-start; gap: 6px; padding: 3px 2px; border-top: 1px solid var(--line); }
+      #blush-card li input { margin-top: 4px; }
+      #blush-card li .what { flex: 1; min-width: 0; }
+      #blush-card li .name { width: 100%; border: 0; background: none; padding: 1px 3px; border-radius: 5px; text-align: left; display: flex; gap: 6px; align-items: baseline; white-space: normal; overflow-wrap: anywhere; }
+      #blush-card li .name:hover { background: var(--accent-soft); }
+      #blush-card li .name span:first-child { flex: 1; }
+      #blush-card .tag { font-size: 11px; white-space: nowrap; }
+      #blush-card .tag.ok { color: var(--ok); } #blush-card .tag.warn { color: var(--warn); } #blush-card .tag.dim { color: var(--dim); }
+      #blush-card .detail { color: var(--dim); font-size: 11px; padding: 0 3px; }
       #busy { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: 14px; pointer-events: none; }
       #view-hint { position: absolute; left: 10px; bottom: 8px; color: rgba(255, 255, 255, 0.55); font-size: 11px; pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
 
@@ -309,6 +326,7 @@
         <select id="model-select" title="衣柜里的模型（桌宠和工坊共用），按游戏和角色分组"></select>
         <button id="open-other" title="选一个 PMX 加进衣柜（桌宠和工坊都能用），放到台上">添加模型…</button>
         <button id="manage-models" title="所有模型按游戏和角色列出来：多选删除、改归类">管理…</button>
+        <button id="blush-refresh" title="衣柜里所有模型重新走一遍自然脸红：自带红晕的改成开多少红多少，没有的补上；列出每套的结果">刷新脸红</button>
         <span class="sep"></span>
         <button id="undo" class="icon" title="撤销（⌘Z）">↶</button>
         <button id="redo" class="icon" title="重做（⇧⌘Z）">↷</button>
@@ -362,6 +380,7 @@
         <div id="view-hint">左键拖：转镜头 · 右键或两指拖：平移 · 滚轮或捏合：缩放 · 双击她：以那里为中心</div>
         <div id="busy">正在加载…</div>
         <div id="toast"></div>
+        <div id="blush-card" hidden></div>
       </main>
 
       <aside id="panel">

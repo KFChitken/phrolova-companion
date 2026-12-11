@@ -59,6 +59,8 @@ import { type RunLog, startRunLog } from "./runLog";
 import { QuitGuard } from "./quitting";
 import { WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
+import { type BlushService, createBlushService } from "./blush";
+import type { BlushModelReport } from "../shared/workshop";
 import { readModelInfo, scanModels } from "./modelScan";
 import { setupModelsWindow, type ModelsWindow } from "./modelsWindow";
 import { displayName, gameChoices, groupByGame, type ModelPlace, type ModelsWindowState, placeOf } from "../shared/wardrobe";
@@ -104,6 +106,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
         // the defaults (auto, mid) are not stored
         if (!isChestMode(clean.chest) || clean.chest === "auto") delete clean.chest;
         if (!isChestStrength(clean.chestStrength) || clean.chestStrength === "mid") delete clean.chestStrength;
+        if (clean.blush !== false) delete clean.blush;
         modelSettings[path] = clean;
     }
     const modelExtents: Record<string, ModelExtent> = {};
@@ -433,6 +436,48 @@ function allowedRoots(): string[] {
     ];
 }
 
+// ---------- natural blushing (see main/blush.ts) ----------
+
+let blushService: BlushService | null = null;
+/** Every wardrobe model gets a blush that fades in (her own made to fade, or a painted one), unless turned off for it */
+function blush(): BlushService {
+    blushService ??= createBlushService({
+        reportFile: join(app.getPath("userData"), "blush.json"),
+        isOff: (path) => Object.entries(config.modelSettings).some(([p, s]) => s.blush === false && resolve(p) === path),
+        log: (line) => runLog?.write(line)
+    });
+    return blushService;
+}
+
+/** 「刷新脸红」 in the workshop: every wardrobe model again; the pet (and her home) put hers on again */
+async function refreshBlush(progress: (done: number, total: number) => void): Promise<BlushModelReport[]> {
+    const list = await blush().refresh(config.models.map((m) => ({ path: m.path, name: m.name })), progress);
+    reloadPet();
+    return list;
+}
+
+/** What each wardrobe model got, as last worked out (models never loaded since have no line yet) */
+function blushList(): BlushModelReport[] {
+    const reports = blush().reports();
+    return config.models.flatMap((m) => {
+        const r = reports[resolve(m.path)];
+        const off = config.modelSettings[m.path]?.blush === false;
+        return r ? [{ path: m.path, name: m.name, ...r, off }] : [];
+    });
+}
+
+/** Turns natural blushing on or off for one model; the pet puts the model on again if she wears it */
+function setBlush(path: string, on: boolean): void {
+    if (!config.models.some((m) => m.path === path)) return;
+    const own: ModelSettings = { ...(config.modelSettings[path] ?? {}) };
+    if (on) delete own.blush;
+    else own.blush = false;
+    config.modelSettings[path] = own;
+    pruneModelSettings();
+    saveConfig();
+    if (path === config.currentModel) reloadPet();
+}
+
 function registerLocalProtocol(): void {
     protocol.handle("mmd-local", async (request) => {
         const url = new URL(request.url);
@@ -440,8 +485,17 @@ function registerLocalProtocol(): void {
         if (process.platform === "win32") filePath = filePath.replace(/^\//, "");
         filePath = resolve(filePath);
         const ok = allowedRoots().some((root) => filePath === root || filePath.startsWith(root + sep));
-        if (!ok || !existsSync(filePath)) {
+        if (!ok) return new Response("not found", { status: 404 });
+        // the textures of the blush painted on a model: made here, not in the model's folder
+        const blushPng = blush().texture(filePath);
+        if (blushPng) return new Response(new Uint8Array(blushPng), { headers: { "Content-Type": "image/png" } });
+        if (!existsSync(filePath)) {
             return new Response("not found", { status: 404 });
+        }
+        // a wardrobe model: the copy with natural blushing (her file stays as it is)
+        if (config.models.some((m) => resolve(m.path) === filePath)) {
+            const adapted = blush().modelBytes(filePath);
+            if (adapted) return new Response(new Uint8Array(adapted), { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } });
         }
         // videos (the study's moving backgrounds, a video she watches) are read in parts, so they can loop and seek;
         // the page that watches a video reads its pictures and sound, which a browser allows only with this header
@@ -2217,6 +2271,7 @@ app.whenReady().then(() => {
         addModels: addModelFiles,
         placeOf: placeFor,
         manageModels: (near) => modelsWin?.open(near),
+        blush: { refresh: refreshBlush, list: blushList, set: setBlush },
         preload: join(here, "../preload/index.cjs"),
         loadPage
     });

@@ -1,6 +1,7 @@
 // Parts of a model that can be hidden, and which model folders are safe to move to the Trash.
 // Pure functions (no Electron / Babylon imports) so they can be unit-tested with plain Node.
 
+import { isBlushOrTearMorph } from "./faceOverlay.ts";
 import { outfitChoice, outfitMorphs, readOutfitChoice, type OutfitChoice, type OutfitWardrobe } from "./outfits.ts";
 
 /** A switch built into the model, such as a material change or a grouped outfit change */
@@ -91,6 +92,8 @@ export function findPartSwitches(morphs: readonly MorphInfo[], parts: readonly s
     for (const i of order) {
         const m = morphs[i];
         if (!m || (wardrobe.length && m.category === 0 && !explicit.has(i))) continue;
+        // blushing and tears fade a material in too, but they are her expressions, not something she wears
+        if (isBlushOrTearMorph(m.name) && !explicit.has(i)) continue;
         let indices = direct[i];
         if (!indices && m.type === GROUP_MORPH && m.indices && m.indices.length > 0) {
             const used = Array.from(m.indices).filter((_, k) => (m.ratios?.[k] ?? 1) > 0);

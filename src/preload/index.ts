@@ -38,7 +38,7 @@ import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
 import type { ProjectImport, ProjectScan } from "../shared/bundle";
-import type { AttachReply, LibraryKind, LibraryListing, RecoverReport, SavedTweak, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
+import type { AttachReply, BlushModelReport, LibraryKind, LibraryListing, RecoverReport, SavedTweak, StageCompanion, WorkshopSettings, WorkshopState } from "../shared/workshop";
 import type { SetKind } from "../shared/sets";
 import type { SetAdded } from "../main/workshopSets";
 import type { ImportDone } from "../main/workshop";
@@ -294,6 +294,16 @@ const workshop = {
     pickModel: (): Promise<{ path: string; models: WorkshopState["models"] } | null> => ipcRenderer.invoke("workshop:pick-model"),
     /** 「管理…」: the 管理模型 window (delete several, put under a game / character) */
     manageModels: (): void => ipcRenderer.send("workshop:manage-models"),
+    /** 「刷新脸红」: every wardrobe model through natural blushing again; resolves to what each got */
+    refreshBlush: (): Promise<BlushModelReport[]> => ipcRenderer.invoke("workshop:blush-refresh"),
+    /** What each wardrobe model got, as last worked out */
+    blushList: (): Promise<BlushModelReport[]> => ipcRenderer.invoke("workshop:blush-list"),
+    /** Natural blushing on or off for one model; resolves to the list again */
+    setBlush: (path: string, on: boolean): Promise<BlushModelReport[]> => ipcRenderer.invoke("workshop:blush-set", path, on),
+    /** Progress of 「刷新脸红」 */
+    onBlushProgress: (cb: (done: number, total: number) => void): void => {
+        ipcRenderer.on("workshop:blush-progress", (_e, done: number, total: number) => cb(done, total));
+    },
     /** Open a .vpd / .vmd from anywhere */
     importFile: (): Promise<WorkshopFile | null> => ipcRenderer.invoke("workshop:import"),
     /** The bytes of a file that came with a motion (its camera, face file or music), or of picked music */
