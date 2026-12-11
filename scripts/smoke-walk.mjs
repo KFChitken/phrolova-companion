@@ -2,7 +2,8 @@
 // idle folder's 走路 folder.
 //   asked to walk: she turns mostly sideways, her walking motion plays, the window moves at her pace along the bottom
 //   of the screen and the scene feels it (hair and skirt), she stops on the spot, turns back the way she faced, and
-//   that turn is not saved; the lane keeps her middle inside the screen
+//   that turn is not saved; how far she swings out walking is remembered (room for a skirt) and her window is as
+//   wide as before once she stands; the lane keeps her middle inside the screen
 //   stopped: a click on her (halt), and being hidden, stop her where she is
 //   her own spot: where she was put down; the 「走动」 menu sends her to the other side and back to it
 //   strolls: due, they wait for a pause, not in a meeting, not at night, not with a full-screen app in front; a
@@ -96,6 +97,14 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, work, 
         check(near(await degrees(), 10, 2), `then turns back the way she faced (${(await degrees()).toFixed(1)}°)`);
         check(near(readConfig().rotation, 10, 0.5), `turning to walk is not saved as the way she faces (${readConfig().rotation})`);
         check((await p("return p.idle.debug.playing()")) !== "walk", "and stands again");
+        // how far she swings out while walking is learned, for room for her skirt next time (this test model has no
+        // skirt, so it is about as far as standing and her window does not grow)
+        await waitFor(async () => readConfig().walkReach?.[legs] > 0, 5000);
+        const reach = readConfig().walkReach?.[legs];
+        const standing = readConfig().modelExtents?.[legs]?.radius;
+        check(reach > 0 && standing > 0 && reach < standing * 2, `how far she swings out walking is remembered (${reach} vs ${standing} standing)`);
+        await sleep(2500);
+        check((await state()).bounds.width === w, `her window is as wide as before the walk (${(await state()).bounds.width} vs ${w})`);
 
         // ---- the lane keeps her middle inside the screen ----
         await h("return h.walk.to(a)", -5000);
