@@ -1,6 +1,7 @@
 // Types shared by the chat core (main process), the pet window, the chat windows, and later the voice
 // and "home" features. Everything here is plain data so it can cross IPC.
 import type { HeardVoice, SpeakerVerdict } from "./listen.ts";
+import type { RoomView } from "./roomAbout.ts";
 
 /** The emotions Claude may tag a sentence with; each maps to facial morphs on her (shared/emotionFaces.ts) */
 export const EMOTIONS = [
@@ -55,6 +56,8 @@ export interface SendMeta {
 export interface ChatContext {
     place: string | null;
     furniture: string[] | null;
+    /** In one of her rendered rooms: what is in it, what she does there (shared/roomAbout.ts) */
+    room?: RoomView | null;
 }
 
 /** Voice playback progress, reported by the voice feature and re-broadcast to every window */

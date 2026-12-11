@@ -22,6 +22,10 @@
 //       turns back and doesn't save that turn; a click or hiding stops her; her spot and the 「走动」 menu; strolls wait
 //       for a pause, not in meetings, at night or behind a full-screen app; she steps aside for a busy mouse and comes
 //       back; on a window's top she stays on it or hops down to go further; bedtime; 「她会走动」 on the rights page
+//  9e. walking up to you (scripts/smoke-approach.mjs): 「过来一点」 grows her window once without her jumping, the view
+//       closes in around her eyes as far as planned while her 走近 walk plays, a wink, back home turned the way she
+//       was with her window as before; a stare brings her eyes to the eye line, legs out of the window; hiding ends
+//       a visit at once; on a window's top she does it where she is
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -72,6 +76,7 @@ import { askedSince, isFold, withoutFolds } from "./smoke-requests.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
 import { walkSmoke } from "./smoke-walk.mjs";
+import { approachSmoke } from "./smoke-approach.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
@@ -674,6 +679,11 @@ try {
 
     // ---------- walking on the desktop ----------
     await walkSmoke({ launch, check, sleep, near, configPath, readConfig, work, idleDir, makeTestModel, makeHomeMotions, shots });
+    rmSync(idleDir, { recursive: true, force: true });
+    mkdirSync(idleDir, { recursive: true });
+
+    // ---------- walking up to you ----------
+    await approachSmoke({ launch, check, sleep, near, configPath, work, idleDir, makeTestModel, makeHomeMotions, shots });
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 

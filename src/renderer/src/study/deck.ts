@@ -1,20 +1,28 @@
-// What moves in the roof terrace's view, drawn live over its rendered picture: the town's lights coming on as it
-// gets dark (each group its own rendered picture, added to the room's), the lighthouse's beam going round and its
-// flash when it points your way, gulls over the bay by day, and rain falling in front of her when it rains.
+// What moves in the roof terrace's view, drawn live over (and into) its rendered pictures: the sea's ripples
+// travelling and the light on it breaking up, the town's lights coming on one by one as it gets dark and each
+// shimmering on its own, the lantern's flame wavering, the stars twinkling, the lighthouse's beam going round in the
+// haze and its flash when it points your way, gulls over the bay by day, and rain falling in front of her when it
+// rains. The pictures are drawn by deckPicture.ts's layers with deckGlsl.ts's shaders; the numbers are living.ts's.
 import "@babylonjs/core/Layers/layerSceneComponent";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { Layer } from "@babylonjs/core/Layers/layer";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
+import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
 
-import { cameraPose, plateUv, type StudyView, type V3 } from "../../../shared/study";
+import { BEACON_MARK, BEAM_GAP, beaconAt, beamBearing, farBlur, flameAt, isFlame, isSoft, lampFlash, LIGHTHOUSE_MARK, mapLights, markOf, SEA_MARK, seaLook, sightOf, sightUv } from "../../../shared/living";
+import type { SkyPhase } from "../../../shared/sky";
+import type { StudyScene, StudyView } from "../../../shared/study";
 import { toLocalUrl } from "../stage";
+import { LivingLayer, type LivingView, type LivingWants, pixelsOf, type SeaNow, warmLiving } from "./deckPicture";
 
-/** The lighthouse: one turn in this many seconds, two beams this far apart (a double flash) */
-const TURN_SECONDS = 12;
-const BEAM_GAP = 0.42;
+/** How much each window's light shimmers, and the bright points of the street lamps */
+const SHIMMER = 0.4;
+const LAMP_SHIMMER = 0.3;
+/** At most this many lights pictures are kept cut into their lights (as big as the picture each) */
+const KEEP_CUT = 8;
 
 export interface DeckState {
     view: StudyView;
@@ -25,6 +33,10 @@ export interface DeckState {
     rain: number;
     /** The wind's push (stirs the rain's slant) */
     wind: number;
+    /** The sky: what time of day it is, how high the sun stands (degrees), how hard the wind blows (metres a second) */
+    phase: SkyPhase;
+    elevation: number;
+    windSpeed: number;
 }
 
 export interface DeckFx {
@@ -32,12 +44,27 @@ export interface DeckFx {
     showLights(files: string[], ms: number): void;
     fit(scale: [number, number], offset: [number, number]): void;
     update(dt: number, state: DeckState): void;
+    /** The layer to draw one of the room's pictures with, so that it moves (null: a plain one will do) */
+    plateLayer(name: string, file: string): Layer | null;
+    /** A lantern's flame now: how much brighter than its steady light, round 0 (each lantern, by its number, has its own) */
+    flame(lantern?: number): number;
     /** Tests: what is drawn now */
-    readonly debug: { lights: (string | null)[]; levels: number[]; flare: number; gulls: number; drops: number };
+    readonly debug: {
+        lights: (string | null)[];
+        levels: number[];
+        flare: number;
+        gulls: number;
+        drops: number;
+        /**
+         * The living picture: layers of each kind, lights pictures cut into their lights, pictures of the room that
+         * have the lantern's share of their light, each view's blur, the sea, whether all are drawn with their shaders
+         */
+        living: { plates: number; lights: number; beams: number; cut: number; share: number; blur: Record<string, number>; sea: SeaNow; shaders: boolean };
+    };
 }
 
 interface Lit {
-    layer: Layer;
+    layer: LivingLayer;
     file: string;
     /** How far faded in (0..1), and which way it is going */
     k: number;
@@ -47,7 +74,20 @@ interface Lit {
 
 const rand = (a: number, b: number): number => a + Math.random() * (b - a);
 
-export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): DeckFx {
+/** A picture's rows the other way up (the room's pictures are loaded bottom row first) */
+function flipRows(data: Uint8Array, width: number, height: number): void {
+    const row = width * 4;
+    const keep = new Uint8Array(row);
+    for (let y = 0; y < height >> 1; y++) {
+        const a = y * row;
+        const b = (height - 1 - y) * row;
+        keep.set(data.subarray(a, a + row));
+        data.copyWithin(a, b, b + row);
+        data.set(keep, b);
+    }
+}
+
+export function createDeckFx(scene: Scene, dir: string, room: Pick<StudyScene, "views" | "anchors">): DeckFx {
     const url = (file: string): string => toLocalUrl(dir.replace(/[\\/]+$/, "") + "/" + file);
     let scale: [number, number] = [1, 1];
     let offset: [number, number] = [0, 0];
@@ -58,6 +98,85 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
         t.uOffset = offset[0];
         t.vOffset = offset[1];
     };
+    const clamp = (t: Texture): void => {
+        t.wrapU = Texture.CLAMP_ADDRESSMODE;
+        t.wrapV = Texture.CLAMP_ADDRESSMODE;
+    };
+
+    // ---------- the room's marks, the sea, and what each view's pictures share ----------
+    const seaMark = markOf(room, SEA_MARK);
+    const lighthouse = markOf(room, LIGHTHOUSE_MARK);
+    const beacon = markOf(room, BEACON_MARK);
+    // (a room that does not say where its sea is keeps it as still as it was rendered)
+    const sea: SeaNow = { time: 0, level: seaMark?.[2] ?? 0, wobble: seaMark ? 1 : 0, speed: 1, glint: 0, run: [0, 1], rough: 1 };
+    let time = 0;
+
+    /** Heavier work on a picture's pixels, one picture at a time with a breath in between (her frames go on) */
+    let jobs: Promise<void> = Promise.resolve();
+    const later = (job: () => Promise<void>): void => {
+        jobs = jobs
+            .then(job)
+            .catch((err: unknown) => console.warn("deck: a picture could not be read", err))
+            .then(() => new Promise<void>((r) => window.setTimeout(r, 50)));
+    };
+
+    const anyLights = room.views.some((v) => v.plates.some((p) => p.lights?.length));
+    const wantsFor = (soft: boolean): LivingWants[] => {
+        const wants: LivingWants[] = [];
+        for (const mask of soft ? [true] : [true, false]) {
+            wants.push({ kind: "picture", mask, soft }, { kind: "picture", mask, soft, share: true });
+            if (anyLights) wants.push({ kind: "lights", mask, soft });
+            if (anyLights && !soft) wants.push({ kind: "lights", mask, soft, ids: true });
+            if (lighthouse) wants.push({ kind: "beam", mask, soft });
+        }
+        return wants;
+    };
+    let warmedSoft = false;
+
+    const fileView = new Map<string, StudyView>();
+    for (const v of room.views) {
+        for (const p of v.plates) {
+            fileView.set(p.file, v);
+            for (const f of p.lights ?? []) fileView.set(f, v);
+        }
+    }
+    const seen = new Map<string, LivingView>();
+    const seenOf = (v: StudyView): LivingView => {
+        const have = seen.get(v.id);
+        if (have) return have;
+        const made: LivingView = { sight: sightOf(v), mask: null, blur: 0 };
+        seen.set(v.id, made);
+        if (v.mask) {
+            const src = url(v.mask);
+            const t: Texture = new Texture(src, scene, {
+                noMipmap: false,
+                invertY: true,
+                samplingMode: Texture.TRILINEAR_SAMPLINGMODE,
+                onLoad: () => {
+                    made.mask = t;
+                }
+            });
+            clamp(t);
+            // how far out of focus its far things are, from the same picture
+            later(async () => {
+                const p = await pixelsOf(src);
+                if (!p) return;
+                made.blur = farBlur(p.data, p.width, p.height);
+                if (isSoft(made.blur, v.width) && !warmedSoft) {
+                    warmedSoft = true;
+                    warmLiving(scene, wantsFor(true));
+                }
+            });
+        }
+        return made;
+    };
+    // every view's at once: a cut to another view finds its picture of what is where loaded, its shaders compiled
+    warmLiving(scene, wantsFor(false));
+    for (const v of room.views) seenOf(v);
+
+    // ---------- the room's own pictures: drawn so that their sea moves, their stars twinkle, the lantern wavers ----------
+    const plates: LivingLayer[] = [];
+    const shares = new Map<string, Texture>();
 
     // ---------- the town's lights: a layer per group, added to the picture ----------
     const groups: Lit[][] = [[], [], []];
@@ -70,8 +189,67 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
         l.isEnabled = false;
         return l;
     };
+    const addLiving = (name: string, kind: "lights" | "beam"): LivingLayer => {
+        const l = new LivingLayer(name, scene, kind, sea);
+        l.alphaBlendingMode = Constants.ALPHA_ADD;
+        l.color = new Color4(1, 1, 1, 0);
+        l.isEnabled = false;
+        return l;
+    };
+
+    /** Lights pictures cut into their lights (the windows: each one's own number, for the shader), the last few used */
+    interface Cut {
+        tex: RawTexture | null;
+        used: number;
+        waiting: LivingLayer[];
+    }
+    const cuts = new Map<string, Cut>();
+    let uses = 0;
+    const shown = (l: LivingLayer): boolean => groups.some((list) => list.some((o) => o.layer === l));
+    const trimCuts = (): void => {
+        if (cuts.size <= KEEP_CUT) return;
+        const inUse = new Set(groups.flat().map((o) => o.layer.ids));
+        const idle = [...cuts.entries()].filter(([, c]) => c.tex && !inUse.has(c.tex)).sort((a, b) => a[1].used - b[1].used);
+        while (cuts.size > KEEP_CUT && idle.length) {
+            const [file, c] = idle.shift()!;
+            c.tex?.dispose();
+            cuts.delete(file);
+        }
+    };
+    const cutLights = (file: string, layer: LivingLayer): void => {
+        const have = cuts.get(file);
+        if (have) {
+            have.used = ++uses;
+            if (have.tex) layer.ids = have.tex;
+            else have.waiting.push(layer);
+            return;
+        }
+        const cut: Cut = { tex: null, used: ++uses, waiting: [layer] };
+        cuts.set(file, cut);
+        later(async () => {
+            // (a view whose far things are out of focus: its lights run into one another, and are left whole. By
+            // now it is known: every view's picture of what is where was read before this)
+            const of = layer.view;
+            const p = of && isSoft(of.blur, of.sight.size[0]) ? null : await pixelsOf(url(file));
+            if (!p) {
+                cuts.delete(file);
+                return;
+            }
+            const map = mapLights(p.data, p.width, p.height, 4);
+            flipRows(map.data, p.width, p.height);
+            const tex = RawTexture.CreateRGBATexture(map.data, p.width, p.height, scene, false, false, Texture.NEAREST_SAMPLINGMODE);
+            clamp(tex);
+            cut.tex = tex;
+            for (const l of cut.waiting) if (shown(l)) l.ids = tex;
+            cut.waiting = [];
+            trimCuts();
+        });
+    };
+
     const load = (g: number, file: string, ms: number): void => {
-        const layer = addLayer(`deck-lights-${g}`, Constants.ALPHA_ADD);
+        const layer = addLiving(`deck-lights-${g}`, "lights");
+        const of = fileView.get(file);
+        layer.view = of ? seenOf(of) : null;
         const tex = new Texture(url(file), scene, {
             noMipmap: false,
             invertY: true,
@@ -86,18 +264,37 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
                 for (const o of groups[g]!) o.dir = -1;
                 groups[g]!.push({ layer, file, k: ms <= 0 ? 1 : 0, dir: 1, ms });
                 if (ms <= 0) for (const o of groups[g]!) if (o.dir < 0) o.k = 0;
+                // the windows (the first group is the street lamps and what they light: it stays whole)
+                if (g > 0) cutLights(file, layer);
             },
             onError: () => layer.dispose()
         });
     };
 
-    // ---------- what is drawn: the lighthouse (added light), gulls (over the picture), rain (in front of her) ----------
-    const W = 640;
-    const H = 360;
-    const glowTex = new DynamicTexture("deck-glow", { width: W, height: H }, scene, false);
-    glowTex.hasAlpha = true;
-    const glow = addLayer("deck-glow", Constants.ALPHA_ADD);
-    glow.texture = glowTex;
+    // ---------- the lighthouse: its beams in the haze, its lamp's flash, its light on the water (one per view shown) ----------
+    interface Beam {
+        layer: LivingLayer;
+        view: string;
+        k: number;
+        dir: 1 | -1;
+        ms: number;
+    }
+    const beams: Beam[] = [];
+    let fadeMs = 0;
+    const beamFor = (view: StudyView): void => {
+        if (!lighthouse || beams.some((b) => b.dir > 0 && b.view === view.id)) return;
+        for (const b of beams) b.dir = -1;
+        const layer = addLiving("deck-beam", "beam");
+        // (no picture of its own: this one only carries the window's fit)
+        const fit = RawTexture.CreateRGBATexture(new Uint8Array(4), 1, 1, scene, false, false, Texture.NEAREST_SAMPLINGMODE);
+        layer.texture = fit;
+        fitTex(fit);
+        layer.view = seenOf(view);
+        layer.setLamp(lighthouse, sightUv(layer.view.sight, lighthouse));
+        beams.push({ layer, view: view.id, k: fadeMs <= 0 || !beams.length ? 1 : 0, dir: 1, ms: Math.max(1, fadeMs) });
+    };
+
+    // ---------- what is drawn on a canvas: gulls (over the picture), rain (in front of her) ----------
     const birdTex = new DynamicTexture("deck-birds", { width: 960, height: 540 }, scene, false);
     birdTex.hasAlpha = true;
     const birds = addLayer("deck-birds", Constants.ALPHA_COMBINE);
@@ -106,16 +303,12 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
     rainTex.hasAlpha = true;
     const rainLayer = addLayer("deck-rain", Constants.ALPHA_COMBINE, false);
     rainLayer.texture = rainTex;
-    for (const t of [glowTex, birdTex, rainTex]) {
-        t.wrapU = Texture.CLAMP_ADDRESSMODE;
-        t.wrapV = Texture.CLAMP_ADDRESSMODE;
-    }
+    for (const t of [birdTex, rainTex]) clamp(t);
 
-    let time = 0;
     let drawn = 0;
     let flare = 0;
     /** Whether each canvas had anything on it last time (an empty one is not sent to the GPU again) */
-    const had = { glow: false, birds: false, rain: false };
+    const had = { birds: false, rain: false };
     interface Gull {
         u: number;
         v: number;
@@ -133,71 +326,6 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
         len: number;
     }
     const drops: Drop[] = [];
-
-    /** Where a point is on a canvas of this size (null: behind the camera) */
-    const onCanvas = (view: StudyView, p: V3, w: number, h: number): [number, number] | null => {
-        const uv = plateUv(view, p);
-        return uv ? [uv[0] * w, (1 - uv[1]) * h] : null;
-    };
-
-    const drawGlow = (s: DeckState): void => {
-        const g = glowTex.getContext() as CanvasRenderingContext2D;
-        g.clearRect(0, 0, W, H);
-        const lamps = s.lights[0];
-        flare = 0;
-        if (!lighthouse || lamps < 0.02) return;
-        const at = onCanvas(s.view, lighthouse, W, H);
-        if (!at) return;
-        const cam = cameraPose(s.view.camera).pos;
-        const tx = cam[0] - lighthouse[0];
-        const tz = cam[2] - lighthouse[2];
-        const tl = Math.hypot(tx, tz) || 1;
-        const turn = (time / TURN_SECONDS) * Math.PI * 2;
-        let sharp = 0;
-        let soft = 0;
-        g.globalCompositeOperation = "lighter";
-        for (const a of [turn, turn + BEAM_GAP]) {
-            const dx = Math.cos(a);
-            const dz = Math.sin(a);
-            const facing = Math.max(0, (dx * tx + dz * tz) / tl);
-            sharp += facing ** 90;
-            soft += facing ** 6;
-            // the beam in the haze: from the lamp out, as far as it stays in front of the camera
-            let reach = 2600 * 12.5;
-            let far: [number, number] | null = null;
-            let side: [number, number] | null = null;
-            for (let i = 0; i < 6 && !far; i++, reach /= 2) {
-                const end: V3 = [lighthouse[0] + dx * reach, lighthouse[1] - 30, lighthouse[2] + dz * reach];
-                far = onCanvas(s.view, end, W, H);
-                side = far ? onCanvas(s.view, [end[0] - dz * reach * 0.05, end[1], end[2] + dx * reach * 0.05], W, H) : null;
-            }
-            if (!far || !side) continue;
-            const strength = 0.1 * lamps * (1 - 0.7 * facing);
-            const grad = g.createLinearGradient(at[0], at[1], far[0], far[1]);
-            grad.addColorStop(0, `rgba(255,236,200,${strength})`);
-            grad.addColorStop(1, "rgba(255,236,200,0)");
-            g.fillStyle = grad;
-            const ox = side[0] - far[0];
-            const oy = side[1] - far[1];
-            g.beginPath();
-            g.moveTo(at[0], at[1]);
-            g.lineTo(far[0] + ox, far[1] + oy);
-            g.lineTo(far[0] - ox, far[1] - oy);
-            g.closePath();
-            g.fill();
-        }
-        flare = Math.min(1.5, sharp + 0.12 * soft) * lamps;
-        const r = 2 + 12 * flare + 3 * lamps;
-        const halo = g.createRadialGradient(at[0], at[1], 0, at[0], at[1], r);
-        halo.addColorStop(0, `rgba(255,244,220,${Math.min(1, 0.5 * lamps + flare)})`);
-        halo.addColorStop(0.25, `rgba(255,226,170,${Math.min(1, 0.25 * lamps + 0.6 * flare)})`);
-        halo.addColorStop(1, "rgba(255,210,150,0)");
-        g.fillStyle = halo;
-        g.beginPath();
-        g.arc(at[0], at[1], r, 0, Math.PI * 2);
-        g.fill();
-        g.globalCompositeOperation = "source-over";
-    };
 
     const drawBirds = (s: DeckState, dt: number): void => {
         const g = birdTex.getContext() as CanvasRenderingContext2D;
@@ -257,7 +385,7 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
 
     const keepOrder = (): void => {
         // the picture's own layers are added as it changes: the lights and the gulls go over it, the rain last
-        const mine = [...groups.flat().map((x) => x.layer), glow, birds, rainLayer];
+        const mine = [...groups.flat().map((x) => x.layer), ...beams.map((b) => b.layer), birds, rainLayer];
         for (const l of mine) {
             const i = scene.layers.indexOf(l);
             if (i >= 0) scene.layers.splice(i, 1);
@@ -267,9 +395,54 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
 
     return {
         get debug() {
-            return { lights: [...wanted], levels: [...levels], flare, gulls: gulls.length, drops: drops.length };
+            const blur: Record<string, number> = {};
+            for (const [id, v] of seen) blur[id] = v.blur;
+            return {
+                lights: [...wanted],
+                levels: [...levels],
+                flare,
+                gulls: gulls.length,
+                drops: drops.length,
+                living: {
+                    plates: plates.length,
+                    lights: groups.flat().length,
+                    beams: beams.length,
+                    cut: groups.flat().filter((o) => o.layer.ids).length,
+                    share: plates.filter((l) => l.share?.isReady()).length,
+                    blur,
+                    sea: { ...sea },
+                    shaders: [...plates, ...groups.flat().map((o) => o.layer), ...beams.map((b) => b.layer)].every((l) => l.alive)
+                }
+            };
+        },
+        plateLayer(name, file) {
+            const of = fileView.get(file);
+            if (!of) return null;
+            const layer = new LivingLayer(name, scene, "picture", sea);
+            layer.view = seenOf(of);
+            const plate = of.plates.find((p) => p.file === file);
+            // what the lantern lights wavers with its flame: the picture of how much of the light is its own
+            if (plate?.share && isFlame(plate.shareLight)) {
+                let t = shares.get(plate.share);
+                if (!t) {
+                    t = new Texture(url(plate.share), scene, { noMipmap: true, invertY: true, samplingMode: Texture.BILINEAR_SAMPLINGMODE });
+                    clamp(t);
+                    shares.set(plate.share, t);
+                }
+                layer.share = t;
+            }
+            plates.push(layer);
+            layer.onDisposeObservable.add(() => {
+                const i = plates.indexOf(layer);
+                if (i >= 0) plates.splice(i, 1);
+            });
+            return layer;
+        },
+        flame(lantern = 0) {
+            return flameAt(time + lantern * 37.7);
         },
         showLights(files, ms) {
+            fadeMs = ms;
             for (let g = 0; g < 3; g++) {
                 const file = files[g] ?? null;
                 if (file === wanted[g]) continue;
@@ -283,10 +456,22 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
             scale = s;
             offset = o;
             for (const list of groups) for (const x of list) fitTex(x.layer.texture as Texture | null);
-            for (const t of [glowTex, birdTex, rainTex]) fitTex(t);
+            for (const b of beams) fitTex(b.layer.texture as Texture | null);
+            for (const t of [birdTex, rainTex]) fitTex(t);
         },
         update(dt, s) {
             time += dt;
+            // (the shaders count in single precision: their clock starts again every four hours)
+            sea.time = time % 14400;
+            const look = seaLook(s.phase, s.elevation, s.rain > 0.5, s.windSpeed);
+            sea.run = look.run;
+            sea.rough = look.rough;
+            sea.glint = seaMark ? look.glint : 0;
+            for (const l of plates) {
+                l.life[0] = look.stars;
+                l.life[1] = l.share ? flameAt(time) : 0;
+                l.life[2] = seaMark ? 1 : 0;
+            }
             levels = [...s.lights];
             for (let g = 0; g < 3; g++) {
                 const list = groups[g]!;
@@ -299,23 +484,49 @@ export function createDeckFx(scene: Scene, dir: string, lighthouse: V3 | null): 
                         list.splice(i, 1);
                         continue;
                     }
-                    o.layer.color.a = o.k * levels[g]!;
-                    o.layer.isEnabled = o.layer.color.a > 0.002;
+                    // how far the group is on is the shader's: the windows come on one by one, not all dimly at once
+                    // (a machine that cannot compile it: the whole group at once, as rendered)
+                    const l = o.layer;
+                    l.color.a = l.plain ? o.k * levels[g]! : o.k;
+                    l.isEnabled = o.k * levels[g]! > 0.002;
+                    l.lights[0] = levels[g]!;
+                    l.lights[1] = SHIMMER;
+                    l.lights[2] = g > 0 ? 1 : 0;
+                    l.lights[3] = g > 0 ? 0 : LAMP_SHIMMER;
+                    // the harbour light goes out and comes on again (it is in the lamps' picture)
+                    const at = g === 0 && beacon && l.view ? sightUv(l.view.sight, beacon) : null;
+                    l.blink[0] = at ? at[0] : -9;
+                    l.blink[1] = at ? 0.03 : 0.01;
+                    l.blink[2] = at ? beaconAt(time) : 1;
                 }
+            }
+            // the lighthouse, as this view sees it (a cut to another view fades the one into the other)
+            const lamps = s.lights[0];
+            if (lighthouse && lamps > 0.02) beamFor(s.view);
+            const bearing = beamBearing(time);
+            flare = 0;
+            for (let i = beams.length - 1; i >= 0; i--) {
+                const b = beams[i]!;
+                b.k = Math.max(0, Math.min(1, b.k + (b.dir * dt * 1000) / b.ms));
+                if ((b.dir < 0 && b.k <= 0) || lamps <= 0.02) {
+                    b.layer.dispose();
+                    beams.splice(i, 1);
+                    continue;
+                }
+                const l = b.layer;
+                l.color.a = b.k;
+                l.isEnabled = b.k * lamps > 0.002;
+                l.beam[0] = bearing;
+                l.beam[1] = BEAM_GAP;
+                l.beam[2] = look.haze;
+                l.beam[3] = lamps;
+                if (b.dir > 0 && lighthouse && l.view) flare = Math.min(1.5, lampFlash(bearing, lighthouse, l.view.sight.pos)) * lamps;
             }
             // the drawn things at 30 frames a second at most
             drawn += dt;
             if (drawn >= 1 / 31) {
                 const step = drawn;
                 drawn = 0;
-                const glowing = !!lighthouse && s.lights[0] > 0.02;
-                if (glowing || had.glow) {
-                    drawGlow(s);
-                    glowTex.update();
-                }
-                had.glow = glowing;
-                glow.isEnabled = glowing;
-                glow.color.a = 1;
                 const flying = gulls.length > 0 || s.gulls > 0;
                 if (flying || had.birds) {
                     drawBirds(s, step);

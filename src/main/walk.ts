@@ -9,6 +9,7 @@
 import { type BrowserWindow, ipcMain, type MenuItemConstructorOptions, powerMonitor } from "electron";
 
 import type { AppConfig } from "../shared/config";
+import type { Doing } from "../shared/doings";
 import type { Rect } from "../shared/geometry";
 import { isNight } from "../shared/idle";
 import {
@@ -84,10 +85,31 @@ export interface WalkHost {
     show: () => void;
     /** A line in her chat log, for her memory */
     logEvent: (text: string) => void;
+    /** She got where she walked to: into her little book of what she did (shared/doings.ts) */
+    noteDoing?: (d: Omit<Doing, "t">) => void;
 }
 
 /** Why she walks (in the log) */
 export type WalkWhy = "stroll" | "aside" | "back" | "come" | "other" | "spot" | "bedtime" | "test" | "seek" | "talk" | "called" | "mood" | "off" | "poked" | "away";
+/**
+ * What she did, for her little book, once she got there (her own walks; walking back to her spot, and the tests, are
+ * not worth telling: the walk that took her away was)
+ */
+export const WALK_DONE: Partial<Record<WalkWhy, string>> = {
+    stroll: "随便走了走",
+    aside: "给对方的鼠标让了让地方",
+    come: "走到了对方的鼠标旁边",
+    other: "按对方的意思走到了屏幕另一头",
+    spot: "按对方的意思回到了自己的位置",
+    bedtime: "走到屏幕中间去催对方睡觉",
+    seek: "走到对方的鼠标旁边，想让对方注意到你",
+    talk: "开口前走到了对方身边",
+    called: "听见对方叫你，走近了一点",
+    mood: "心里不痛快，走到了离对方远的那一头",
+    off: "心里不痛快，走出了屏幕",
+    poked: "被戳烦了，往旁边躲了两步",
+    away: "照你自己说的，走开了一点"
+};
 /** Getting out of your way, or away from your poking: her quick walk */
 const HURRIED: ReadonlySet<WalkWhy> = new Set(["aside", "poked"]);
 const STYLE_LOG: Record<WalkStyle, string> = { default: "平常走", fast: "快走", happy: "开心地走", near: "走近" };
@@ -307,6 +329,8 @@ export function setupWalk(host: WalkHost): WalkFeature {
             c.x = c.target;
             host.move(c.x, py);
             log(`${c.why}：到了 ${c.target}`);
+            const done = WALK_DONE[c.why];
+            if (done) host.noteDoing?.({ text: done, group: "在桌面上" });
             return finish(true, "到了");
         }
         c.x += c.dir * d;

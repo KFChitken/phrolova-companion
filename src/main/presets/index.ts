@@ -9,6 +9,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { AppConfig } from "../../shared/config";
+import type { Doing } from "../../shared/doings";
 import type { MoodView } from "../../shared/life";
 import {
     BACK_AFTER_MS,
@@ -24,7 +25,7 @@ import {
     type RelStage
 } from "../../shared/presets";
 import type { ProactiveCue } from "../chat/prompt";
-import { PresetBrain, presetFileSize, STEM } from "./brain";
+import { doingOf, PresetBrain, presetFileSize, STEM } from "./brain";
 import { PRESET_LINES } from "./lines";
 import { broadcast as broadcastAll } from "../broadcast";
 
@@ -51,6 +52,8 @@ export interface PresetsHost {
     /** When you last talked to her (epoch ms), or null */
     lastChat: () => number | null;
     logEvent: (text: string) => void;
+    /** A line she said: into her little book of what she did (shared/doings.ts) */
+    noteDoing?: (d: Omit<Doing, "t">) => void;
     dayOf: (t: number) => string;
     /** Whether she may offer to put music on now (「她能动手的」 lets her play music after asking you, nothing plays,
      *  no meeting or call, she hasn't played any herself today); absent: never */
@@ -268,7 +271,11 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
             const reaction = brain.react(req);
             reactions.push({ n: ++reacted, what: req, reaction });
             if (reactions.length > 50) reactions.shift();
-            if (reaction.kind === "line") lastLineAt = Date.now();
+            if (reaction.kind === "line") {
+                lastLineAt = Date.now();
+                const done = doingOf(req.what, reaction.text);
+                if (done) host.noteDoing?.(done);
+            }
             return reaction;
         } catch (err) {
             console.warn("[预设语音] 出错：", err);

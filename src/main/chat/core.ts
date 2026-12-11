@@ -15,6 +15,7 @@ import {
     type SendMeta,
     withPicture
 } from "../../shared/chat";
+import { asksAboutRoom, roomDetail, roomShort, validRoom } from "../../shared/roomAbout";
 import type { HeardVoice } from "../../shared/listen";
 import { type LifeCommand, type LifeSettings, localDate, type SeenLink } from "../../shared/life";
 import { consolidate, type ConsolidationExtras } from "./consolidate";
@@ -65,6 +66,13 @@ export interface CoreDeps {
     touches?: () => string[];
     /** The touches since her memory was last reorganised, in words, for her diary */
     touchSummary?: () => string;
+    /**
+     * What she did by herself (walked about, said a pre-made line, what she did in her rooms …) since her last reply
+     * (`since`, ISO; null: none yet), and earlier today in a line, for the <context> block (shared/doings.ts)
+     */
+    doings?: (since: string | null) => string[];
+    /** Everything she did since her memory was last reorganised, a line each, for her diary */
+    doingsDiary?: () => string;
     /**
      * You are with her on her terrace as the sun goes down (`evening`), and when the sunsets you watched together
      * there went down (ms, oldest first)
@@ -160,7 +168,9 @@ export class ChatCore {
     private history: ChatMessage[] = [];
     private turnSeq = 0;
     private current: Turn | null = null;
-    private context: ChatContext = { place: null, furniture: null };
+    private context: ChatContext = { place: null, furniture: null, room: null };
+    /** The room whose whole picture she was last given in a message you wrote (kind + name) */
+    private roomToldFor: string | null = null;
     private pokes = 0;
     private wasInterrupted = false;
     /** Entries of her past already put in a recent message's context */
@@ -247,7 +257,11 @@ export class ChatCore {
 
     /** Where she is in "home" (null = not at home) */
     setContext(ctx: ChatContext | null): void {
-        this.context = ctx ? { place: ctx.place ?? null, furniture: ctx.furniture ? [...ctx.furniture] : null } : { place: null, furniture: null };
+        this.context = ctx
+            ? { place: ctx.place ?? null, furniture: ctx.furniture ? [...ctx.furniture] : null, room: validRoom(ctx.room) }
+            : { place: null, furniture: null, room: null };
+        // out of her rooms: the next room she is in is told whole again
+        if (!this.context.room) this.roomToldFor = null;
     }
 
     /** Voice playback progress; re-broadcast to every window */
@@ -397,7 +411,13 @@ export class ChatCore {
         } catch (err) {
             this.deps.log?.(`[记忆] 读被碰的次数出错：${(err as Error).message}`);
         }
-        const done = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened, mood, abort.signal, touches)
+        let doings = "";
+        try {
+            doings = this.deps.doingsDiary?.() ?? "";
+        } catch (err) {
+            this.deps.log?.(`[记忆] 读她做过的事出错：${(err as Error).message}`);
+        }
+        const done = consolidate(this.deps.memory, provider, model, this.deps.signature?.() ?? null, listened, mood, abort.signal, touches, doings)
             .then((result) => {
                 if (result) {
                     this.deps.ledger.charge("memory", model, result.usage);
@@ -795,8 +815,10 @@ export class ChatCore {
             teased: this.teasedRecently(),
             life: [
                 ...this.lifeLines(cue, source === "phone" || source === "call", text ? { text, lastReply } : null),
+                ...this.roomLines(text),
                 ...this.togetherLines(),
                 ...this.sunsetLines(recentDays),
+                ...this.doingLines(),
                 ...this.touchLines(),
                 ...extraLines
             ],
@@ -805,6 +827,32 @@ export class ChatCore {
         this.pokes = 0;
         this.wasInterrupted = false;
         return ctx;
+    }
+
+    /**
+     * In one of her rooms: what is in it in a line, every message; the whole picture (where things are, what she does
+     * there, what you wrote for her) the first time you write to her there and whenever you name something in it
+     */
+    private roomLines(text: string): string[] {
+        const room = this.context.room;
+        if (!room) return [];
+        const key = `${room.kind}|${room.name}|${room.note}`;
+        const whole = key !== this.roomToldFor || asksAboutRoom(room, text);
+        // told in her answer to you (a turn she starts and then keeps quiet in is forgotten)
+        if (whole && text) this.roomToldFor = key;
+        const short = roomShort(room);
+        return whole ? roomDetail(room) : short ? [short] : [];
+    }
+
+    /** What she did by herself since her last reply (the time it was written), and earlier today */
+    private doingLines(): string[] {
+        try {
+            const last = [...this.history].reverse().find((m) => m.role === "assistant");
+            return this.deps.doings?.(last ? (this.bornAt.get(last) ?? null) : null) ?? [];
+        } catch (err) {
+            this.deps.log?.(`[对话] 读她做过的事出错：${(err as Error).message}`);
+            return [];
+        }
     }
 
     private touchLines(): string[] {
