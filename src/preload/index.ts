@@ -33,6 +33,7 @@ import type { DoorsView } from "../shared/doors";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { CalledEvent, WakeConfig, WakeResult } from "../shared/wake";
+import type { WalkStyle } from "../shared/walk";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
@@ -132,10 +133,11 @@ const life = {
         return () => ipcRenderer.off("life:status", listener);
     },
     setSettings: (
-        patch: Partial<Omit<LifeSettings, "bedtime" | "outings" | "actions">> & {
+        patch: Partial<Omit<LifeSettings, "bedtime" | "outings" | "actions" | "walk">> & {
             bedtime?: Partial<LifeSettings["bedtime"]>;
             outings?: Partial<LifeSettings["outings"]>;
             actions?: Partial<LifeSettings["actions"]>;
+            walk?: Partial<LifeSettings["walk"]>;
         }
     ): Promise<LifeStatus> => ipcRenderer.invoke("life:set-settings", patch),
     /** Forget 「我们听过的歌」 */
@@ -486,8 +488,26 @@ const api = {
         ipcRenderer.on("pet:air", (_e, on: boolean) => cb(on));
     },
     /** She landed: how fast, on a window or the bottom of the screen, and why she fell */
-    onLand: (cb: (speed: number, where: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" }) => void): void => {
-        ipcRenderer.on("pet:land", (_e, speed: number, where?: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" }) => cb(speed, where ?? { on: "ground", cause: "settle" }));
+    onLand: (cb: (speed: number, where: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" | "hop" }) => void): void => {
+        ipcRenderer.on("pet:land", (_e, speed: number, where?: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" | "hop" }) => cb(speed, where ?? { on: "ground", cause: "settle" }));
+    },
+    /** Walking on the desktop (main/walk.ts moves the window): turn and step, and answer with her pace (px/s; 0 = not now) */
+    walk: {
+        onStart: (cb: (w: { id: number; dir: 1 | -1; asked: boolean; style?: WalkStyle }) => void): void => {
+            ipcRenderer.on("walk:start", (_e, w: { id: number; dir: 1 | -1; asked: boolean; style?: WalkStyle }) => cb(w));
+        },
+        onStop: (cb: () => void): void => {
+            ipcRenderer.on("walk:stop", () => cb());
+        },
+        ready: (id: number, pxPerSec: number): void => ipcRenderer.send("walk:ready", id, pxPerSec),
+        /** Walking or turning round: her window makes room for her skirt swinging out (and gives it back) */
+        room: (on: boolean): void => ipcRenderer.send("walk:room", on),
+        /** How far her skirt and hair swung out from her turning axis (scene units), for the room next time */
+        reach: (r: number): void => ipcRenderer.send("walk:reach", r),
+        /** The mouse is busy behind her */
+        aside: (): void => ipcRenderer.send("walk:aside"),
+        /** You clicked her or opened the input bar: she stops where she is */
+        halt: (): void => ipcRenderer.send("walk:halt")
     },
     /**
      * `quiet`: she went home, so she fades out without a goodbye line. `door`: you carried her to one of her doors

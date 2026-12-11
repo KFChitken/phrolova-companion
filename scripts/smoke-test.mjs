@@ -18,6 +18,10 @@
 //       reply, a dance that would walk out of the window kept in place with its song and room for her arms, conducting
 //       on her own only when you are away and it isn't quiet, not the moment the Mac wakes, looking at the mouse only
 //       when it comes near
+//  9d. walking on the desktop (scripts/smoke-walk.mjs): asked to walk she turns sideways and steps at her own pace,
+//       turns back and doesn't save that turn; a click or hiding stops her; her spot and the 「走动」 menu; strolls wait
+//       for a pause, not in meetings, at night or behind a full-screen app; she steps aside for a busy mouse and comes
+//       back; on a window's top she stays on it or hops down to go further; bedtime; 「她会走动」 on the rights page
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -66,6 +70,7 @@ import { makeTestPiano, makeTestRoom } from "./make-test-room.mjs";
 import { makeHomeMotions, makeIdleMotions, makeTestVmd } from "./make-test-vmd.mjs";
 import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
+import { walkSmoke } from "./smoke-walk.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
@@ -635,6 +640,11 @@ try {
     }
     await run.app.close();
     // the other tests: an empty idle folder again
+    rmSync(idleDir, { recursive: true, force: true });
+    mkdirSync(idleDir, { recursive: true });
+
+    // ---------- walking on the desktop ----------
+    await walkSmoke({ launch, check, sleep, near, configPath, work, idleDir, makeTestModel, makeHomeMotions, shots });
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 
