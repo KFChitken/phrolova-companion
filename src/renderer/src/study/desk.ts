@@ -59,6 +59,11 @@ export interface HandPose {
      * her space; the wrist turns to whatever that takes after the arm is placed
      */
     aim?: HandAim;
+    /**
+     * A point her hand rests against (her chin, in her space), as much as `w`: if her forearm would go into her
+     * chest, the hand first turns about it (its wrist forward, away from her), the elbow staying where it hangs
+     */
+    pivot?: { at: Vector3; w: number };
 }
 
 export interface HandAim {
@@ -67,6 +72,12 @@ export interface HandAim {
     w: number;
 }
 
+const mixPivot = (a: HandPose["pivot"], b: HandPose["pivot"], t: number): HandPose["pivot"] => {
+    if (!a && !b) return undefined;
+    if (!a) return { at: b!.at, w: b!.w * t };
+    if (!b) return { at: a.at, w: a.w * (1 - t) };
+    return { at: mixV(a.at, b.at, t), w: lerp(a.w, b.w, t) };
+};
 const mixAim = (a: HandAim | undefined, b: HandAim | undefined, t: number): HandAim | undefined => {
     if (!a && !b) return undefined;
     if (!a) return { ...b!, w: b!.w * t };
@@ -166,7 +177,8 @@ export const mixHand = (a: HandPose, b: HandPose, t: number): HandPose => ({
     curl: mixCurl(a.curl, b.curl, t),
     thumbOpp: lerp(a.thumbOpp ?? 0, b.thumbOpp ?? 0, t),
     profile: mixProfile(a.profile, b.profile, t),
-    aim: mixAim(a.aim, b.aim, t)
+    aim: mixAim(a.aim, b.aim, t),
+    pivot: mixPivot(a.pivot, b.pivot, t)
 });
 export function mixPose(a: DeskPose, b: DeskPose, t: number): DeskPose {
     if (t <= 0) return a;
@@ -334,6 +346,8 @@ export interface DeskPoser {
         gaze?: { pitch: number; yaw: number; face: number };
         /** How far each arm is from her chest (its skin to her chest's, rest space; Infinity: no chest found) */
         chestGap: Record<"R" | "L", number>;
+        /** How far each hand is turned about the point it rests on (her chin) to keep off her chest, radians */
+        pivotTurn: Record<"R" | "L", number>;
     };
 }
 
@@ -537,6 +551,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
      * elbow stays in front of her chest (her forearm resting by it) and only leaves it as far as stops it squashing
      */
     const CHEST_ROOM = 0.03;
+    /** Her upper arm may rest against the side of her chest: only further in than this does her elbow swing */
+    const UPPER_ROOM = -0.05;
     /** How far round an elbow may swing to keep off her chest (radians each way) */
     const CHEST_SWING = 1.8;
     const swing = { R: 0, L: 0 };
@@ -557,7 +573,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const gap = (psi: number): { chest: number; desk: number; back: number } => {
             const E = elbowAt(arm, target, turned(psi));
             const W = target;
-            const chest = Math.min(chestGap(arm.S, E, flesh.a), chestGap(E, W, flesh.b));
+            const chest = Math.min(chestGap(arm.S, E, flesh.a) - (UPPER_ROOM - CHEST_ROOM) * scale, chestGap(E, W, flesh.b));
             const at = posed(E, bend);
             // she faces -z: how far back toward her body the elbow is
             return { chest, desk: at.y - deskY, back: at.z };
@@ -586,6 +602,43 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         swing[side] += (want - swing[side]) * Math.min(1, dt / 0.25);
         poser.debug.chestGap[side] = gap(swing[side]).chest;
         return turned(swing[side]);
+    };
+
+    /** How far round the point it rests on (her chin) a hand may turn, its wrist forward, to keep her forearm off her chest */
+    const PIVOT_TURN = 0.8;
+    const pivotTurn = { R: 0, L: 0 };
+    /**
+     * For a hand resting on `pivot` (rest space, as much as `w`) with its wrist at `target`: if her forearm would go
+     * into her chest with the elbow where it hangs (`pole`), the hand turned about the pivot, its wrist forward (away
+     * from her), as little as clears it (at most PIVOT_TURN × w); eased from frame to frame. The turn (rest space,
+     * about the pivot), or null. Her elbow stays where it is; it only swings (offChest) if this is not enough.
+     */
+    const turnOffChest = (side: "R" | "L", arm: Arm, target: Vector3, pivot: Vector3, w: number, pole: Vector3, dt: number): Quaternion | null => {
+        let want = 0;
+        const u = target.subtract(pivot);
+        const axis = Vector3.Cross(u, FORWARD);
+        if (chestSkin && w > 1e-3 && axis.lengthSquared() > 1e-8) {
+            axis.normalize();
+            const flesh = chestSkin.flesh[side];
+            const room = CHEST_ROOM * scale;
+            const fore = (th: number): number => {
+                const W = th === 0 ? target : pivot.add(u.rotateByQuaternionToRef(Quaternion.RotationAxis(axis, th), new Vector3()));
+                return chestGap(elbowAt(arm, W, pole), W, flesh.b);
+            };
+            if (fore(0) < room) {
+                const most = PIVOT_TURN * Math.min(1, w);
+                want = most;
+                for (let k = 1; k <= 16; k++) {
+                    if (fore((k / 16) * most) >= room) {
+                        want = (k / 16) * most;
+                        break;
+                    }
+                }
+            }
+        }
+        pivotTurn[side] += (want - pivotTurn[side]) * Math.min(1, dt / 0.25);
+        if (pivotTurn[side] < 1e-4 || axis.lengthSquared() < 1e-8) return null;
+        return Quaternion.RotationAxis(axis.normalize(), pivotTurn[side]);
     };
 
     // her shoulders: they come up a little as she breathes in (and in a stretch); her arms are solved below them
@@ -1582,7 +1635,13 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const chin = chinNow() ?? posed(chinRest, bendOf(p), true);
         poser.debug.chin = chin;
         // her loose fist under her jaw, a little to its side: the backs of her curled fingers under it
-        const hand: HandPose = { at: chin.add(V(sign * 0.1 * s, -1.08 * s, 0.02 * s)), pole: V(sign * 0.25, -1, -0.45), wrist: V(0.9, sign * 0.15, sign * 0.2), curl: SHAPE.chin };
+        const hand: HandPose = {
+            at: chin.add(V(sign * 0.1 * s, -1.08 * s, 0.02 * s)),
+            pole: V(sign * 0.25, -1, -0.45),
+            wrist: V(0.9, sign * 0.15, sign * 0.2),
+            curl: SHAPE.chin,
+            pivot: { at: chin.clone(), w: 1 }
+        };
         if (side === "R") p.R = mixHand(p.R, hand, k);
         else p.L = mixHand(p.L, hand, k);
     };
@@ -1909,17 +1968,28 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             if (!arm) continue;
             const lift = shoulderTurn(side, p.shoulder);
             if (lift) ctx.set(shoulderBones[side], lift);
-            const target = unposed(h.at, bend, side, lift);
+            const asked = unposed(h.at, bend, side, lift);
+            // a hand on her chin turns about it before her elbow would have to swing off her chest
+            let target = asked;
+            let turn: Quaternion | null = null;
+            if (h.pivot) {
+                const pivot = unposed(h.pivot.at, bend, side, lift);
+                turn = turnOffChest(side, arm, asked, pivot, h.pivot.w, h.pole, ctx.dt);
+                if (turn) target = pivot.add(asked.subtract(pivot).rotateByQuaternionToRef(turn, new Vector3()));
+            } else pivotTurn[side] = 0;
             const sol = reach(arm, target, offChest(side, arm, target, h.pole, bend, ctx.dt));
             poser.debug.reachable[side] = Vector3.Distance(target, arm.S) / armLen;
+            poser.debug.pivotTurn[side] = pivotTurn[side];
             ctx.set(arm.arm, sol.arm);
             ctx.set(arm.elbow, sol.elbow);
             let wrist = wristTurn(side, h, sol, bend, lift);
-            if (Math.abs(swing[side]) > 1e-3 && (!h.aim || h.aim.w < 1)) {
-                // her elbow swung round off her chest: her hand keeps the turn it had (the backs of her fingers stay
-                // under her chin), its wrist bending for the forearm's new way
-                const sol0 = reach(arm, target, h.pole);
-                const whole = sol0.arm.multiply(sol0.elbow).multiply(wristTurn(side, h, sol0, bend, lift));
+            if ((turn || Math.abs(swing[side]) > 1e-3) && (!h.aim || h.aim.w < 1)) {
+                // her hand turned about her chin, or her elbow swung round off her chest: her hand keeps the turn it
+                // had (and takes the turn about her chin), so the backs of her fingers stay under her chin; its wrist
+                // bends for the forearm's new way
+                const sol0 = reach(arm, asked, h.pole);
+                let whole = sol0.arm.multiply(sol0.elbow).multiply(wristTurn(side, h, sol0, bend, lift));
+                if (turn) whole = turn.multiply(whole);
                 wrist = Quaternion.Inverse(sol.arm.multiply(sol.elbow)).multiply(whole);
             }
             ctx.set(wrists[side], wrist);
@@ -1964,7 +2034,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             corner: undefined as Vector3 | undefined,
             chin: undefined as Vector3 | undefined,
             gaze: undefined as { pitch: number; yaw: number; face: number } | undefined,
-            chestGap: { R: Infinity, L: Infinity }
+            chestGap: { R: Infinity, L: Infinity },
+            pivotTurn: { R: 0, L: 0 }
         },
         can(a: DeskActivity): boolean {
             if (a === "tea") return !!places.cup;
