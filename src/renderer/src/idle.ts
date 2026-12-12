@@ -462,7 +462,9 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         let animation = prepare(raw, clip);
         // her steps fitted to her legs (in heels her back foot would hang off the floor at the push-off); shorter
         // steps walk slower, so the feet still don't slide
-        const stride = fitStride(animation.movableBoneTracks, legs, cycle);
+        // (a walk made for her keys how her knees bend: it plays as made while it asks no more than her legs)
+        const kneesKeyed = legs.every((l) => [...animation.boneTracks, ...animation.movableBoneTracks].some((t) => t.name === `${l.side}ひざ` && t.frameNumbers.length > 1));
+        const stride = fitStride(animation.movableBoneTracks, legs, cycle, { kneesKeyed });
         if (stride) animation = withStride(animation, stride);
         const pace = walkPace((madeSpeed ?? stride?.sweep ?? 0) * (stride?.scale ?? 1) || null);
         if (mixer.has(name) && showing !== name) mixer.remove(name);
