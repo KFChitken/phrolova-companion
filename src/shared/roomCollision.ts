@@ -1,5 +1,6 @@
-// Her hair and clothes against the room's furniture (her bed): the model's own physics knows only her body. A few
-// boxes of the room are added to the physics as fixed bodies, in a collision group her loose parts collide with.
+// Her hair and clothes against the room's furniture (her bed, the seat she sits on): the model's own physics knows
+// only her body. A few boxes of the room are added to the physics as fixed bodies, in a collision group her loose
+// parts collide with.
 
 /** A rigid body of the model, as the PMX file has it */
 export interface CollisionBody {
@@ -30,3 +31,9 @@ export function looseCollisionGroup(bodies: readonly CollisionBody[]): number {
 
 /** Names of a room's stand-ins that her hair and clothes rest on: the bed (mattress, head- and footboard) and its pillow */
 export const isRestingProxy = (name: string): boolean => /^(bed|pillow)(_|\d|$)/i.test(name.replace(/\.\d+$/, ""));
+
+/**
+ * Names of the stand-ins of what she sits on: the study's chair (its seat and back), the terrace's bench, the dressing
+ * table's stool. Her skirt and its sash rest on the seat (under her, or over its edge) instead of hanging through it
+ */
+export const isSeatProxy = (name: string): boolean => /^_?(chair_seat|chair_back|bench_seat|bench_back|stool|seat)(_?\d+)?$/i.test(name.replace(/\.\d+$/, ""));
