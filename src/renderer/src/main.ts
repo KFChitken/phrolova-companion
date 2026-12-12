@@ -497,7 +497,7 @@ function setupHideShow(stage: Stage | null): void {
             }, 450);
         }, quiet ? 0 : 900);
     });
-    api.onShow(({ awayMs }) => {
+    api.onShow(({ awayMs, fromHome }) => {
         if (stage) {
             stage.engine.stopRenderLoop();
             stage.engine.runRenderLoop(() => stage.scene.render());
@@ -513,7 +513,8 @@ function setupHideShow(stage: Stage | null): void {
             document.body.style.transformOrigin = "";
         }
         document.body.classList.remove("faded");
-        window.setTimeout(() => react({ kind: "show", awayMs }), 300);
+        // out of her home with you: she has just seen you off there (or follows you to this desktop), so not 「终于想起我了」
+        if (!fromHome) window.setTimeout(() => react({ kind: "show", awayMs }), 300);
     });
 }
 

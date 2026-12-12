@@ -214,15 +214,27 @@ export function washActivities(kit: StandKit, P: WashPlaces): Record<WashActivit
         const along = V(0.35, 0.85, 0.2).normalize();
         const palm = flatten(V(0.75, -0.1, 0.65), along);
         kit.place(p, "R", R(tips.subtract(along.scale(1.2 * LR)), along, palm, [0.3, 0.22, 0.28, 0.4, 0.5], V(-1, -0.6, 0.3)), k);
-        // her left hand smoothing the long hair down her left side, once she is done with her fringe
+        // her left hand smoothing the hair on the left side of her head, once she is done with her fringe: palm flat on
+        // it at her temple, back over her ear and down behind it to her nape, fingers pointing back the way it goes (as
+        // a hand goes over the side and back of one's head: elbow out to the side and forward, the wrist nearly
+        // straight); then off her hair and back up to her temple for the next stroke
         const sm = span(t, 4, 5, T - 3.5, T - 2.5);
         const c = Math.max(0, t - 5) % 3;
-        const down = c < 2.2 ? ease(c / 2.2) : 1 - ease((c - 2.2) / 0.8);
+        const stroking = c < 2.2;
+        const u = stroking ? ease(c / 2.2) : 1 - ease((c - 2.2) / 0.8);
         const head = kit.posed(kit.rest.head, b, true);
-        const hair = Vector3.Lerp(head.add(V(1.1 * s, 0.2 * s, 0.1 * s)), head.add(V(1.25 * s, -2.6 * s, -0.4 * s)), down);
-        const lAlong = V(0.1, -0.9, -0.3).normalize();
-        const lPalm = flatten(V(-1, 0, 0.1), lAlong);
-        kit.place(p, "L", L_(kit.wristAt("L", hair, lAlong, lPalm), lAlong, lPalm, SHAPE.relaxed, V(1, -0.3, 0.6)), sm);
+        const temple = head.add(V(1.15 * s, 1.75 * s, -0.25 * s));
+        const ear = head.add(V(1.3 * s, 0.7 * s, 0.45 * s));
+        const nape = head.add(V(1.0 * s, -0.55 * s, 1.05 * s));
+        const hair = temple
+            .scale((1 - u) ** 2)
+            .add(ear.scale(2 * u * (1 - u)))
+            .add(nape.scale(u * u))
+            // on the way back up, off her hair
+            .add(V(stroking ? 0 : 0.6 * s * Math.sin(Math.PI * u), 0, 0));
+        const lAlong = Vector3.Lerp(V(-0.2, 0.15, 1), V(-0.25, -0.6, 0.75), u).normalize();
+        const lPalm = flatten(V(-1, 0, 0.15), lAlong);
+        kit.place(p, "L", L_(kit.wristAt("L", hair, lAlong, lPalm), lAlong, lPalm, [0.15, 0.12, 0.15, 0.2, 0.26], V(1, -0.1, -0.6)), sm);
         return p;
     };
 

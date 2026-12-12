@@ -1274,7 +1274,11 @@ function hidePet(quiet = false, how: { away?: boolean; door?: Point } = {}): voi
     hideTimer = setTimeout(tuckPetAway, quiet || away ? 1000 : 2500);
 }
 
-function showPet(): void {
+/**
+ * `how.fromHome`: she comes out of her home with you (you went out with her, or swiped to another desktop and she
+ * followed you): not called back after being put away, so no line about how long she was gone
+ */
+function showPet(how: { fromHome?: boolean } = {}): void {
     // quitting: she has left (her name, the Dock icon or the shortcut must not bring her back)
     if (quitGuard.started) return;
     // she is at home (or stays home while you are on another desktop, or studies at her desk): go to her there
@@ -1291,7 +1295,7 @@ function showPet(): void {
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = null;
     bringPetBack();
-    pet.webContents.send("pet:show", { awayMs: hiddenAt ? Date.now() - hiddenAt : 0 });
+    pet.webContents.send("pet:show", { awayMs: hiddenAt ? Date.now() - hiddenAt : 0, fromHome: !!how.fromHome });
     // the window she stood on may have moved or closed meanwhile
     void settle();
     // she had walked off the screen: back to her spot
@@ -2237,6 +2241,9 @@ app.whenReady().then(() => {
         showPet,
         // at home she is not hidden: she can still speak first there
         isHidden: () => hidden && !home?.isPresent(),
+        // … but the pet itself is away, and its bubble with it
+        petAway: () => hidden,
+        withHer: () => !!home?.isPresent() && !screenLocked,
         getInputWindow: () => (home?.isPresent() ? home.window() : null),
         comeOver,
         voice: () => {
@@ -2291,7 +2298,7 @@ app.whenReady().then(() => {
         getConfig: () => config,
         saveConfig,
         hidePet: () => hidePet(true),
-        showPet,
+        showPet: () => showPet({ fromHome: true }),
         petBounds: () => (pet && !pet.isDestroyed() ? pet.getBounds() : null),
         wardrobeMenu,
         isHers,

@@ -36,6 +36,11 @@ export interface HomeSettings {
     musicFolder: string | null;
     /** The study: her corner window while you study on another desktop (on, where it was put) */
     studyCorner: boolean;
+    /**
+     * Her rendered rooms (study, bedroom, washroom, terrace): swiping to another desktop when not studying shows her
+     * in the corner window too, staying in her room, instead of her coming along as the desktop pet
+     */
+    cornerAway: boolean;
     studyCornerBounds: CornerBounds | null;
     /** The study's sounds: the room's own (rain, the clock…), hers (pen, pages, cup) and your music, 0..1 each */
     studySounds: StudySoundLevels;
@@ -117,6 +122,7 @@ export const DEFAULT_HOME: HomeSettings = {
     motionFolder: null,
     musicFolder: null,
     studyCorner: true,
+    cornerAway: true,
     studyCornerBounds: null,
     studySounds: DEFAULT_STUDY_SOUNDS,
     studyMusicFolder: null,
@@ -161,6 +167,7 @@ export function normalizeHome(raw: unknown): HomeSettings {
         motionFolder: str(r["motionFolder"]),
         musicFolder: str(r["musicFolder"]),
         studyCorner: r["studyCorner"] !== false,
+        cornerAway: r["cornerAway"] !== false,
         studyCornerBounds: cornerBounds(r["studyCornerBounds"]),
         studySounds: soundLevels(r["studySounds"]),
         studyMusicFolder: str(r["studyMusicFolder"]),
@@ -232,6 +239,9 @@ function mixLevels(v: unknown): Record<string, number> {
 }
 
 /** The corner window: 4:3, from small to about a quarter of a laptop screen */
+/** Going out: how long her goodbye may take before the room fades anyway (the main process closes it after 15 s) */
+export const LEAVE_LINE_MS = 9000;
+
 export const CORNER_SIZE: [number, number] = [320, 240];
 export const CORNER_MIN: [number, number] = [200, 150];
 export const CORNER_MAX: [number, number] = [720, 540];

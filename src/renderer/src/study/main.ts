@@ -15,7 +15,7 @@ import type { CompanionApi } from "../../../preload/index";
 import { armPoseFor, chestFor } from "../../../shared/config";
 import type { Action, Emotion } from "../../../shared/chat";
 import { EMPTY_STUDY_RECORD, type LifeStatus, type StudyRecord, studiedText } from "../../../shared/life";
-import { actionAllowed, audioName, METERS_TO_MMD, type HomeSettings, type StudySoundLevels } from "../../../shared/home";
+import { actionAllowed, audioName, LEAVE_LINE_MS, METERS_TO_MMD, type HomeSettings, type StudySoundLevels } from "../../../shared/home";
 import {
     activityInfo,
     activitySeconds,
@@ -1937,6 +1937,11 @@ async function boot(): Promise<void> {
                 show();
             });
     }
+    const cornerAwayBox = $<HTMLInputElement>("set-corner-away");
+    cornerAwayBox.checked = home.cornerAway;
+    cornerAwayBox.addEventListener("change", async () => {
+        home = await api.home.setSettings({ cornerAway: cornerAwayBox.checked });
+    });
     // the sliders' brass fill up to the knob (the track is drawn by the page's style, from --fill)
     const paintRange = (el: HTMLInputElement): void => {
         const min = Number(el.min || 0);
@@ -2217,21 +2222,25 @@ async function boot(): Promise<void> {
         void showView(next, 900);
         toast(next.name);
     });
-    function goOut(): void {
+    /** You go out: she sees you off, and the room fades once she has said her goodbye (not cut off half way) */
+    async function goOut(): Promise<void> {
         if (leaving) return;
         leaving = true;
         toggleSettings(false);
         toggleMixer(false);
-        react({ kind: "leave", zone: eveningZone(false) === "deck_golden" ? "deck_golden" : scene.kind });
+        const said = present && !mini ? (lookAtYou(3500), presets.react({ kind: "leave", zone: eveningZone(false) === "deck_golden" ? "deck_golden" : scene.kind })) : null;
         sound.setParts({ room: false, her: false }, 1400);
         water?.setOn(false);
-        window.setTimeout(() => {
-            fade.classList.add("on");
-            api.chat.setContext(null);
-            window.setTimeout(() => api.home.left(), 650);
-        }, 900);
+        const started = performance.now();
+        await said?.catch(() => null);
+        await presets.finished(LEAVE_LINE_MS);
+        // a moment after her last word (and never sooner than the room's sounds take to go)
+        await new Promise((r) => window.setTimeout(r, Math.max(350, 900 - (performance.now() - started))));
+        fade.classList.add("on");
+        api.chat.setContext(null);
+        window.setTimeout(() => api.home.left(), 650);
     }
-    $("btn-out").addEventListener("click", goOut);
+    $("btn-out").addEventListener("click", () => void goOut());
     $("btn-wardrobe").addEventListener("click", () => api.home.menu("wardrobe"));
     $("btn-rooms").addEventListener("click", () => api.home.menu("rooms"));
     // she picks her room herself: you invite her somewhere instead
@@ -2247,18 +2256,20 @@ async function boot(): Promise<void> {
         if (timerPick.classList.contains("show")) togglePick(false);
         else if (panel.classList.contains("show")) toggleSettings(false);
         else if (mixer.classList.contains("show")) toggleMixer(false);
-        else goOut();
+        else void goOut();
     });
-    api.home.onLeave(goOut);
+    api.home.onLeave(() => void goOut());
     api.home.onPause((info) => {
         present = false;
         staying = info.staying;
         water?.setOn(false);
         backdrop.setPlaying(false);
-        // studying while you are away: the room's sounds and your music go on (her own are in the corner window)
-        sound.setParts({ room: staying, her: false }, staying ? 800 : 1500);
+        // studying while you are away: the room's sounds and your music go on (her own are in the corner window);
+        // only watching her in the corner window, the room is quiet
+        sound.setParts({ room: info.studying, her: false }, info.studying ? 800 : 1500);
         if (staying) {
-            // studying together while you are away: she gets on with her own work at her desk
+            // studying together while you are away (or you see her in the corner window): she gets on with her own
+            // work at her desk
             const work = ((deck ? ["read", "tea"] : ["write", "read"]) as DeskActivity[]).filter((a) => canDo(a));
             if (work.length && !(work as readonly RoomActivity[]).includes(doing)) startActivity(work[Math.random() < 0.6 ? 0 : work.length - 1]!, 300);
             updateContext(true);
@@ -2275,7 +2286,11 @@ async function boot(): Promise<void> {
         updateContext(true);
         api.home.studyActivity(doing);
         reportSky();
-        window.setTimeout(() => arrive(carried), 900);
+        // back from another desktop: she has seen you a moment ago, so no welcome again, only a look up at you;
+        // carried in through the room's door from the desktop, she says so; in the shower she still answers through
+        // the door (that you are to wait outside is not a welcome)
+        if (carried || spot === "shower") window.setTimeout(() => arrive(carried), 900);
+        else if (doing !== "sleep") lookAtYou(2500);
     });
     // the pet changed clothes (or her render style or physics): the room has her change too, when it follows the pet
     api.home.onReloadModel(() => changeClothes());

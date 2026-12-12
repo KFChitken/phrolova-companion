@@ -18,8 +18,8 @@
 //   menu bar calls her back
 //   her walks: the usual one, the quick one while she is put out (her mood's tone), the happy one while pleased
 //   the rights page has 「她会走动」, saved to the config
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { askedSince } from "./smoke-requests.mjs";
 
 export async function walkSmoke({ launch, check, sleep, near, configPath, readConfig, work, idleDir, makeTestModel, makeHomeMotions, shots }) {
@@ -51,12 +51,22 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, readCo
     };
     // standing, turned back, and her window has given back the room for her skirt (its x is hers again)
     const standStill = () => waitFor(async () => !(await walkState()).walking && !(await p("return p.walker.turning || p.walker.roomOn")), 15_000);
+    // when a check fails: what she was doing, and her last walks with why she set off (the app's log)
+    const whatHappened = (label) => tellWhatHappened(label).catch((e) => console.log(`        [${label}] (could not tell: ${e})`));
+    const tellWhatHappened = async (label) => {
+        const log = join(dirname(configPath), "logs", "main.log");
+        const walks = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((l) => l.includes("[走动]")).slice(-12) : [];
+        const her = await p("return { playing: p.idle.debug.playing(), acting: !!p.idle.acting, talking: !!p.chatUi.talking(), turnedAway: !!p.turnedAway(), approach: !!p.approacher?.active, turning: !!p.walker.turning, roomOn: !!p.walker.roomOn }");
+        console.log(`        [${label}] walk ${JSON.stringify(await walkState())}; her ${JSON.stringify(her)}\n` + walks.map((l) => `        ${l}`).join("\n"));
+    };
     try {
         // she has landed at the bottom of the screen and nothing else is going on
         await waitFor(async () => (await h("return h.walk.perch()")) === "ground", 10_000);
         await h("h.walk.set(a)", { stroll: "off" });
         await h("h.walk.setEnv(a)", { idleSec: 30, quiet: false, hour: 15, fullScreen: false });
-        await h("h.idle.set(a)", { look: "never" });
+        // nor does she start a dance or conducting of her own mid-test: that makes her busy (no stepping aside) and her
+        // stage moves her window. When she may is decided on the real clock, not the test's hour
+        await h("h.idle.set(a)", { look: "never", big: "manual" });
         await sleep(1500);
         const idleState = await h("return h.idle.state()");
         check(typeof idleState?.walk === "string" && idleState.walk.endsWith("走路.vmd"), `her walking motion is found in the 走路 folder (${idleState?.walk})`);
@@ -128,7 +138,9 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, readCo
         check((await walking) === false, "a click on her stops her where she is");
         const stoppedAt = (await state()).bounds.x;
         await sleep(500);
-        check((await state()).bounds.x === stoppedAt && !(await walkState()).walking, "and she stays there");
+        const stayed = (await state()).bounds.x === stoppedAt && !(await walkState()).walking;
+        if (!stayed) await whatHappened("stays there");
+        check(stayed, `and she stays there (x ${stoppedAt} → ${(await state()).bounds.x})`);
         await standStill();
         walking = h("return h.walk.to(a)", area.x + area.width);
         await waitFor(async () => (await walkState()).phase === "moving", 3000, 50);
@@ -216,6 +228,7 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, readCo
             await sleep(100);
         }
         const stepped = await waitFor(async () => (await walkState()).walking, 1500, 50);
+        if (!stepped) await whatHappened("step aside");
         check(stepped, "the mouse busy behind her for two seconds: she steps aside");
         await standStill();
         st = await state();

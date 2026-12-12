@@ -190,10 +190,22 @@ export async function doorsSmoke({ launch, check, sleep, configPath, writeFileSy
     await hooks("h.home.open()");
     await waitFor(async () => (await homeState())?.open, 20_000);
     await sleep(4000);
+    // not studying, away on another desktop: she stays in her room and you see her in the corner window
     await hooks("h.home.away()");
     await sleep(2500);
     st = await state();
-    check(!st.hidden && (await homeState()).room === bedPath, "away on another desktop: she follows you out as the pet");
+    let hs0 = await homeState();
+    check(st.hidden && hs0.corner && !!hs0.mini && !hs0.present, `away on another desktop: she stays home, in the corner window, not the pet (corner ${hs0.corner}, mini ${!!hs0.mini}, pet hidden ${st.hidden})`);
+    await hooks("h.home.back()");
+    await sleep(1500);
+    hs0 = await homeState();
+    check(hs0.present && !hs0.corner && !hs0.mini, "back: the corner window goes");
+    // with that off (设置), she follows you out as the pet, as before
+    await hooks("h.home.setHome(a)", { cornerAway: false });
+    await hooks("h.home.away()");
+    await sleep(2500);
+    st = await state();
+    check(!st.hidden && (await homeState()).room === bedPath, "the corner window off, away on another desktop: she follows you out as the pet");
     const a = st.bounds;
     const low2 = { x: a.x + Math.round(a.width / 2), y: a.y + Math.round(a.height * 0.45) - 200 };
     await carry(low2);
