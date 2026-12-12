@@ -45,6 +45,8 @@ export interface PresetVoice {
     play: (what: Happening, r: Reaction) => Promise<void>;
     /** A pre-made line is being said right now */
     speaking: () => boolean;
+    /** Resolves once the line being said now has been said (at once when none is), or after `maxMs` anyway */
+    finished: (maxMs: number) => Promise<void>;
 }
 
 export function attachPresets(h: PresetHost): PresetVoice {
@@ -143,5 +145,15 @@ export function attachPresets(h: PresetHost): PresetVoice {
         play(r, rec);
     }
 
-    return { react, play: perform, speaking: () => saying > 0 };
+    const finished = (maxMs: number): Promise<void> =>
+        new Promise((done) => {
+            const until = performance.now() + maxMs;
+            const check = (): void => {
+                if (!saying || performance.now() >= until) done();
+                else window.setTimeout(check, 100);
+            };
+            check();
+        });
+
+    return { react, play: perform, speaking: () => saying > 0, finished };
 }

@@ -14,6 +14,7 @@ import {
     approachSpots,
     forward,
     type HomeSettings,
+    LEAVE_LINE_MS,
     musicFor,
     type Lighting,
     pickAutonomous,
@@ -519,22 +520,28 @@ async function boot(): Promise<void> {
         layoutMode.toggle(false);
         settings.toggle(false);
         playMusic(false);
-        void presets.react({ kind: "leave" });
+        const said = presets.react({ kind: "leave" }).catch(() => null);
         const door = layout.door;
         const spot = door ? (nav?.closest(door.pos, 10) ?? door.pos) : null;
-        const finish = (): void => {
+        // at the door (or straight away without one): the room fades once she has finished seeing you off
+        let finishing = false;
+        const finish = async (): Promise<void> => {
+            if (finishing) return;
+            finishing = true;
+            await said;
+            await presets.finished(LEAVE_LINE_MS);
             fade.classList.add("on");
             api.chat.setContext(null);
             window.setTimeout(() => api.home.left(), 650);
         };
-        if (!spot) return void window.setTimeout(finish, 900);
+        if (!spot) return void window.setTimeout(() => void finish(), 900);
         her.goTo({ type: "spot", pos: spot, yaw: null, tag: "out" });
         // she can't get there (or takes too long): go anyway
-        const giveUp = window.setTimeout(finish, 9000);
+        const giveUp = window.setTimeout(() => void finish(), 9000);
         her.onEvent((e) => {
             if ((e.type === "arrived" && e.goal.type === "spot" && e.goal.tag === "out") || e.type === "unreachable") {
                 window.clearTimeout(giveUp);
-                finish();
+                void finish();
             }
         });
     }
@@ -550,8 +557,9 @@ async function boot(): Promise<void> {
         fade.classList.remove("on");
         walkIn();
         updateContext(true);
-        // carried in through her door from the desktop: she says so, instead of welcoming you
-        window.setTimeout(() => void presets.react({ kind: carried ? "carried" : "arrive" }), 900);
+        // back from another desktop: she has seen you a moment ago, no welcome again; carried in through her door from
+        // the desktop, she says so
+        if (carried) window.setTimeout(() => void presets.react({ kind: "carried" }), 900);
     });
     // the pet changed clothes (or her render style or physics): the room has her change too, when it follows the pet
     api.home.onReloadModel(() => changeClothes());

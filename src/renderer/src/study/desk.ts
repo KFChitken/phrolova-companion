@@ -38,6 +38,8 @@ export const SHAPE: Record<"relaxed" | "flat" | "pen" | "cup" | "book" | "fist" 
     chin: [0.3, 0.6, 0.68, 0.74, 0.8],
     laced: [0.3, 0.5, 0.55, 0.6, 0.6]
 };
+/** Holding a book by its side: fingers curled round behind its back cover, the thumb over onto the page */
+const BOOK_HOLD: Curl = [0.3, 0.42, 0.46, 0.5, 0.55];
 
 // ---------- poses ----------
 export interface HandPose {
@@ -1150,8 +1152,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         };
     };
 
-    // her book, open: on the desk her hand comes down on its edge; held up, her hands are behind its lower corners,
-    // her thumbs round its sides on the pages
+    // her book, open: on the desk her hand comes down on its edge; held up in front of her chest, her hands grip its
+    // two sides, her thumbs round onto the pages
     const bookW = places.bookShape?.w ?? 3.2 * s;
     const bookH = places.bookShape?.h ?? 2.4 * s;
     const bookT = places.bookShape?.t ?? 0.25 * s;
@@ -1160,7 +1162,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         return a.x < 0 ? a.scale(-1) : a.clone();
     })();
     /** How far a held book is turned up toward her face from lying flat */
-    const BOOK_UP = (62 * Math.PI) / 180;
+    const BOOK_UP = (50 * Math.PI) / 180;
     const bookHeld = frameRotation(UP, V(0, Math.cos(BOOK_UP), Math.sin(BOOK_UP)), bookAcross, V(1, 0, 0));
     const bookFrame = (lift: number): { turn: Quaternion; x: Vector3; y: Vector3; n: Vector3 } => {
         const turn = Quaternion.Slerp(Quaternion.Identity(), bookHeld, lift);
@@ -1168,17 +1170,36 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const n = UP.rotateByQuaternionToRef(turn, new Vector3());
         return { turn, x, n, y: Vector3.Cross(n, x) };
     };
-    /** Her left hand on the book's left side or her right on its right: `lift` 0 on its edge on the desk, 1 holding it up */
+    /**
+     * Her left hand on the book's left side or her right on its right: `lift` 0 on its edge on the desk, 1 holding it
+     * up. Held up, each hand grips its side a little below the middle, as one holds a book open in front of oneself:
+     * the edge in the crook between thumb and fingers, the palm beside it turned in toward the spine, the fingers
+     * curled round behind the back cover, the thumb over onto the page's margin; the wrist below and outside the
+     * book, the forearm coming up from a lowered elbow (not the palm flat behind the book, propping it up)
+     */
     const bookHand = (hand: "R" | "L", at: Vector3, f: ReturnType<typeof bookFrame>, lift: number): HandPose => {
         const side = hand === "L" ? 1 : -1;
         const L = handLength(hand);
-        // palm: down onto the page's edge, then round the side, then behind the book
-        const palm = f.x.scale(-side * lerp(0.7, 0.55, lift)).add(f.n.scale(lerp(-0.7, 0.85, lift))).normalize();
-        const along = flatten(f.y.add(f.x.scale(-side * 0.3 * lift)), palm);
+        // palm: down onto the page's edge on the desk; held up, beside the side turned in to the spine and a little to
+        // the back cover
+        const palm = f.x.scale(-side * lerp(0.7, 0.8, lift)).add(f.n.scale(lerp(-0.7, 0.55, lift))).normalize();
+        // fingers: along the edge on the desk; held up, up its side and a little in and back
+        const along = flatten(f.y.add(f.x.scale(-side * 0.25 * lift)).add(f.n.scale(-0.2 * lift)), palm);
         const onTop = at.add(f.x.scale(side * (bookW / 2 - 0.5 * L))).add(f.n.scale(bookT / 2));
-        const behind = at.add(f.x.scale(side * (bookW / 2 - 0.42 * L))).subtract(f.n.scale(bookT / 2)).subtract(f.y.scale(bookH * 0.22));
-        const contact = Vector3.Lerp(onTop, behind, lift).add(f.x.scale(side * Math.sin(Math.PI * clamp(lift, 0, 1)) * 0.6 * L));
-        return { at: wristAt(hand, contact, along, palm), pole: V(side, -1.3, 0.2), wrist: V(0, 0, 0), curl: SHAPE.book, aim: { along, palm, w: 1 } };
+        // where the palm meets the book: its outer edge, a little below the middle, just behind the pages
+        const grip = at
+            .add(f.x.scale(side * (bookW / 2 + 0.02 * L)))
+            .subtract(f.n.scale(bookT / 2 + 0.06 * L))
+            .subtract(f.y.scale(bookH * 0.18));
+        const contact = Vector3.Lerp(onTop, grip, lift).add(f.x.scale(side * Math.sin(Math.PI * clamp(lift, 0, 1)) * 0.6 * L));
+        return {
+            at: wristAt(hand, contact, along, palm),
+            pole: V(side, -1.6, 0.3),
+            wrist: V(0, 0, 0),
+            curl: mixCurl(SHAPE.book, BOOK_HOLD, lift),
+            thumbOpp: 0.5 * lift,
+            aim: { along, palm, w: 1 }
+        };
     };
     const penHome = places.pen ?? D.add(V(-2.4 * s, 0.05 * s, 1.2 * s));
 
@@ -1415,8 +1436,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         p.lean2 = lerp(p.lean2, lerp(-0.05, 0.02, back), lift);
         p.head = mixV(p.head, V(lerp(-0.3, -0.24, back), 0.04 * Math.sin(t * 0.9), 0.04), lift);
         p.neck = mixV(p.neck, V(-0.1, 0, 0), lift);
-        // held up in front of her, below her eyes, turned up toward her face; sitting back, a little lower and nearer
-        const heldAt = posed(eyes, bendOf(p), true).add(V(0, lerp(-3.1, -3.4, back) * s, lerp(-3.3, -3.0, back) * s));
+        // held in front of her chest, turned up toward her face; sitting back, a little lower and nearer
+        const heldAt = posed(eyes, bendOf(p), true).add(V(0, lerp(-4.2, -4.5, back) * s, lerp(-3.1, -2.8, back) * s));
         const bookAt = Vector3.Lerp(bookHome, heldAt, lift);
         const f = bookFrame(lift);
         const reachL = seg(t, 0, 1.3) * (1 - seg(t, T - 1.4, T));

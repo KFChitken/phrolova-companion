@@ -104,4 +104,29 @@ describe("ProactiveScheduler", () => {
         expect(f.startup(base("2026-12-06T10:00:00", 0, { quiet: true }))).toBeNull();
         expect(f.tick(base("2026-12-06T11:00:00", 5, { quiet: true }))).toBeNull();
     });
+    it("time in her home with her is not time away, however still you sit there, nor is coming out of it", () => {
+        const s = new ProactiveScheduler();
+        s.startup(base("2026-12-06T10:00:00", 0, { enabled: false }));
+        // in her home from 10:01, reading on paper: the computer untouched for 50 minutes
+        for (let m = 1; m <= 50; m++) {
+            const at = new Date(new Date("2026-12-06T10:00:00").getTime() + m * 60_000).toISOString();
+            expect(s.tick(base(at, (m - 1) * 60, { withHer: true }))).toBeNull();
+        }
+        expect(s.takeReturn()).toBeNull();
+        // out of her home to the desktop: not coming back
+        expect(s.tick(base("2026-12-06T10:51:00", 5))).toBeNull();
+        expect(s.takeReturn()).toBeNull();
+    });
+
+    it("away from her home (the screen locked, the computer asleep) is still away", () => {
+        const s = new ProactiveScheduler();
+        s.startup(base("2026-12-06T10:00:00", 0, { enabled: false }));
+        expect(s.tick(base("2026-12-06T10:01:00", 5, { withHer: true }))).toBeNull();
+        // the screen locked for 40 minutes: not with her
+        expect(s.tick(base("2026-12-06T10:20:00", 19 * 60))).toBeNull();
+        expect(s.tick(base("2026-12-06T10:41:00", 5, { withHer: true }))).toEqual({ reason: "return", awayMs: 40 * 60_000 - 5000 });
+        // asleep with her home open: no ticks for an hour, so not time with her
+        expect(s.tick(base("2026-12-06T11:42:00", 5, { withHer: true, enabled: false }))).toBeNull();
+        expect(s.takeReturn()).toBe(61 * 60_000);
+    });
 });

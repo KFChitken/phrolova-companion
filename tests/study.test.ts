@@ -579,15 +579,19 @@ test("the corner window and the study's sounds are remembered; nonsense is put r
     const { normalizeHome, DEFAULT_STUDY_SOUNDS } = await import("../src/shared/home.ts");
     const d = normalizeHome({});
     assert.equal(d.studyCorner, true);
+    assert.equal(d.cornerAway, true);
     assert.equal(d.studyCornerBounds, null);
     assert.deepEqual(d.studySounds, DEFAULT_STUDY_SOUNDS);
     const h = normalizeHome({
         studyCorner: false,
+        cornerAway: false,
         studyCornerBounds: { x: 1200.4, y: 700, width: 5000, height: 100 },
         studySounds: { on: false, room: 3, her: -1, music: 0.2, musicOn: false },
         studyMusicFolder: "/Users/x/Music/lofi"
     });
     assert.equal(h.studyCorner, false);
+    assert.equal(h.cornerAway, false);
+    assert.equal(normalizeHome({ cornerAway: "no" }).cornerAway, true);
     assert.deepEqual(h.studyCornerBounds, { x: 1200, y: 700, width: 720, height: 150 });
     assert.deepEqual(h.studySounds, { on: false, room: 1, her: 0, music: 0.2, musicOn: false, mix: {} });
     assert.equal(h.studyMusicFolder, "/Users/x/Music/lofi");
