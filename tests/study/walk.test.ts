@@ -10,13 +10,16 @@ import { closestAlong, clipPose, createWalker, leadIn, PACE, pointAlong, spun, t
 
 const U = 12.5;
 
-/** A walk in place, one second a loop: each foot on the ground sliding back 4 units over half of it, then up and forward */
-function testWalk(drift = 0): MmdAnimation {
+/**
+ * A walk in place, one second a loop: each foot on the ground sliding back 4 units over half of it, then up (`lift`
+ * units) and forward
+ */
+function testWalk(drift = 0, lift = 1): MmdAnimation {
     const frames: number[] = [];
     const foot = (shift: number): number[][] =>
         frames.map((f) => {
             const t = ((f + shift) % 30) / 30;
-            return t < 0.5 ? [0, 0, -2 + 8 * t] : [0, 1, 2 - 8 * (t - 0.5)];
+            return t < 0.5 ? [0, 0, -2 + 8 * t] : [0, lift, 2 - 8 * (t - 0.5)];
         });
     for (let f = 0; f <= 30; f += 2) frames.push(f);
     const track = (name: string, positions: number[][]) => ({
@@ -239,6 +242,57 @@ describe("the walker", () => {
         moved.clear();
         walker.apply(ctx);
         expect(moved.size).toBe(0);
+    });
+
+    test("as she settles, a foot still coming down (just off the floor) is put down where it is and stepped, not slid", () => {
+        const rested = (name: string, x: number) => ({ name, linkedBone: { getAbsoluteInverseBindMatrix: () => Matrix.Translation(-x, 0, 0) } });
+        const stage = { model: { runtimeBones: [bone("センター"), rested("左足ＩＫ", 1), rested("右足ＩＫ", -1), bone("上半身")] } } as unknown as Stage;
+        const rest = new Map([
+            ["左足ＩＫ", 1],
+            ["右足ＩＫ", -1]
+        ]);
+        const moved = new Map<string, Vector3>();
+        const ctx = { dt: 1 / 30, rotate: () => {}, rotateAfter: () => {}, set: () => {}, move: (b: { name: string } | null, v: Vector3) => b && moved.set(b.name, v.clone()) } as unknown as PoseContext;
+        // her swinging foot only ever just off the floor (as one coming in to land is), and ways of many lengths: on
+        // the shorter ones the last step's pace cannot always bring her there halfway through a step, so some end with
+        // that foot well off where she stands
+        let slid = 0;
+        let putDown = 0;
+        for (let k = 0; k <= 20; k++) {
+            const walker = createWalker(stage, testWalk(0, 0.2), U);
+            walker.start([new Vector3(0, 0, 0), new Vector3(0, 0, -(0.3 + 0.05 * k) * U)], 0, 0);
+            const last = new Map<string, { at: Vector3; y: number }>();
+            const along = new Map<string, number>();
+            const coming = new Map<string, "low" | "down" | "stepped">();
+            let fading = false;
+            for (let t = 0; walker.walking && t < 20; t += 1 / 30) {
+                walker.update(1 / 30);
+                moved.clear();
+                walker.apply(ctx);
+                const began: boolean = !fading && walker.weight < 1;
+                fading ||= began;
+                for (const [name, x] of rest) {
+                    const m = moved.get(name) ?? Vector3.Zero();
+                    const [dx, dz] = spun(x + m.x, m.z, walker.yaw);
+                    const at = new Vector3(walker.position.x + dx, 0, walker.position.z + dz);
+                    const was = last.get(name);
+                    last.set(name, { at, y: m.y });
+                    if (!fading) continue;
+                    // as the walk fades: how far it goes along the floor while on it or all but (under 1 cm up)
+                    if (was && !began && was.y < 0.1 && m.y < 0.1) along.set(name, (along.get(name) ?? 0) + Vector3.Distance(at, was.at));
+                    // one off the floor as it began to fade, well off where she stands: down onto it, then stepped
+                    if (began && m.y > 1e-3 && Math.hypot(at.x - (walker.position.x + x), at.z - walker.position.z) > 0.05 * U) coming.set(name, "low");
+                    if (coming.get(name) === "low" && m.y < 0.02) coming.set(name, "down");
+                    if (coming.get(name) === "down" && m.y > 0.02 * U) coming.set(name, "stepped");
+                }
+            }
+            expect(walker.walking).toBe(false);
+            slid = Math.max(slid, ...along.values());
+            putDown += [...coming.values()].filter((c) => c === "stepped").length;
+        }
+        // (one beside where it is to be, within 3 cm, may just fade in: no more than that)
+        expect(putDown).toBeGreaterThan(0);
+        expect(slid).toBeLessThan(0.03 * U);
     });
 
     test("a motion's pose at a frame: rotations slerped and positions lerped between its keys", () => {

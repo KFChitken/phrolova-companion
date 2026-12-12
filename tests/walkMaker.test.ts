@@ -268,12 +268,31 @@ test("her own walk swings her arms loosely: by her hips, the elbow bending more 
     assert.ok(!makeWalk(flat, { ...GAME_WALK, step: 0.38 }).keys.some((k) => /腕|ひじ|手首|指|肩/.test(k.bone)));
 });
 
-test("her walk in her rooms: made with shorter steps, her legs as straight as on the desktop, played as made", () => {
+/** The most her swinging knee bends and her thighs come forward over a stride (degrees, from the walk's keys) */
+function swingOf(walk: MadeWalk): { knee: number; thigh: number } {
+    let knee = 0;
+    let thigh = 0;
+    for (const k of walk.keys) {
+        if (!k.rot) continue;
+        const [x, y, z, w] = k.rot;
+        if (k.bone.endsWith("ひざ")) knee = Math.max(knee, (2 * Math.acos(Math.min(1, Math.abs(w))) * 180) / Math.PI);
+        if (k.bone === "左足" || k.bone === "右足") thigh = Math.max(thigh, (Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * 180) / Math.PI);
+    }
+    return { knee, thigh };
+}
+
+test("her walk in her rooms: an indoor step, the leg kept low, her legs as straight as on the desktop, played as made", () => {
     const desk = makeWalk(her);
     const room = makeWalk(her, ROOM_WALK);
-    // the study's small steps (at most 0.8 of her walk's own), at the same pace of steps
-    assert.ok(Math.abs(room.report.step - 0.8 * GAME_WALK.step * her.height) < 1e-9, `step ${room.report.step}`);
-    assert.equal(room.cycle, desk.cycle);
+    // an indoor step (Breeze, 2026-12-12: not the desktop's stride outdoors), a little slower
+    assert.ok(Math.abs(room.report.step - ROOM_WALK.step * her.height) < 1e-9, `step ${room.report.step}`);
+    assert.ok(room.report.step < 0.65 * desk.report.step, `step ${room.report.step.toFixed(2)} against ${desk.report.step.toFixed(2)}`);
+    assert.ok(room.cycle > desk.cycle, `a stride ${room.cycle} frames against ${desk.cycle}`);
+    // the leg kept low: the heel hardly flicks up behind her, the knee comes forward and up and bends much less
+    assert.ok(room.report.flick < 0.4 * desk.report.flick, `ankle up ${room.report.flick.toFixed(2)} against ${desk.report.flick.toFixed(2)}`);
+    const [inRoom, onDesk] = [swingOf(room), swingOf(desk)];
+    assert.ok(inRoom.knee < onDesk.knee - 25 && inRoom.knee < 60, `swinging knee ${inRoom.knee.toFixed(1)}° against ${onDesk.knee.toFixed(1)}°`);
+    assert.ok(inRoom.thigh < onDesk.thigh - 10 && inRoom.thigh < 30, `thigh forward ${inRoom.thigh.toFixed(1)}° against ${onDesk.thigh.toFixed(1)}°`);
     // made for those steps: her legs about as straight on the floor as in her long ones, her hips riding up and down less
     assert.ok(room.report.stanceKnee < desk.report.stanceKnee + 1, `knees bent up to ${room.report.stanceKnee.toFixed(1)}° (desktop ${desk.report.stanceKnee.toFixed(1)}°)`);
     assert.ok(room.report.bob < desk.report.bob, `hips ${room.report.bob.toFixed(2)} against ${desk.report.bob.toFixed(2)}`);

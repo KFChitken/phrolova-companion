@@ -302,6 +302,8 @@ export function createWalker(stage: Stage, motion: MmdAnimation | WalkMotion, un
     const landed: ({ shown: Vector3; made: Vector3 } | null)[] = [null, null];
     /** Feet she stands on as the walk fades, kept where they are and then stepped to where she stands, in turn */
     let toStep: number[] = [];
+    /** Of those, one that was still coming down (just off the floor): put down where it is as the walk fades */
+    const putDown = [false, false];
     /** Where she was as the walk began to fade (she goes on to her spot as it does: those feet kept where they were) */
     const fadeFrom = Vector3.Zero();
     const heldYaw: (number | null)[] = [null, null];
@@ -350,11 +352,15 @@ export function createWalker(stage: Stage, motion: MmdAnimation | WalkMotion, un
      * Each foot's share of the walk now (0 to 1) and how far it is lifted (units): as the walk itself, but one she
      * stood on as it faded stays put till her own turn to step, then comes up and over to where she stands
      */
-    const footShare = (i: number): { share: number; up: number } => {
+    const footShare = (i: number): { share: number; turned: number; up: number; down: number } => {
         const k = toStep.indexOf(i);
-        if (settling < 0 || k < 0) return { share: weight, up: 0 };
+        if (settling < 0 || k < 0) return { share: weight, turned: weight, up: 0, down: 0 };
         const t = Math.max(0, Math.min(1, (settling - SETTLE - k * STEP_TIME) / STEP_TIME));
-        return { share: 1 - t * t * (3 - 2 * t), up: STEP_UP * Math.sin(Math.PI * t) };
+        const share = 1 - t * t * (3 - 2 * t);
+        // (one still coming down: down onto the floor, flat, as the walk fades)
+        const f = putDown[i] ? Math.min(1, settling / SETTLE) : 0;
+        const down = f * f * (3 - 2 * f);
+        return { share, turned: share * (1 - down), up: STEP_UP * Math.sin(Math.PI * t), down };
     };
     /** From a foot's ankle to the ball of it, as the foot is turned now (as the motion turns it, and `twist` round) */
     const toeFrom = (i: number): Vector3 => {
@@ -523,11 +529,17 @@ export function createWalker(stage: Stage, motion: MmdAnimation | WalkMotion, un
                     off.copyFrom(position).subtractInPlace(endOf());
                     off.y = 0;
                     fadeFrom.copyFrom(position);
-                    // a foot she stands on well off where it is to be: it stays put as the walk fades (no sliding it
-                    // over the floor), then steps there; the farther first
+                    // a foot she stands on (or all but: coming down, just off the floor) well off where it is to be: it
+                    // stays put as the walk fades (no sliding it over the floor), then steps there; the farther first
+                    const low = (i: number): boolean => {
+                        // (its heel or its toes)
+                        const y = poseAt(from + phase).move.get(FEET[i]!)?.y ?? Infinity;
+                        return Math.min(y, y + toeFrom(i).y - toes[i]!.y) < STEP_UP;
+                    };
                     toStep = [0, 1]
-                        .filter((i) => held[i] && Math.hypot(...placed(i)) > NEAR)
+                        .filter((i) => (held[i] || low(i)) && Math.hypot(...placed(i)) > NEAR)
                         .sort((a, b) => Math.hypot(...placed(b)) - Math.hypot(...placed(a)));
+                    for (const i of [0, 1]) putDown[i] = toStep.includes(i) && !held[i];
                 } else {
                     yaw += Math.sign(rest) * Math.min(Math.abs(rest), turnStep(Math.abs(rest), dt));
                     holdFeet(true, dt);
@@ -569,7 +581,7 @@ export function createWalker(stage: Stage, motion: MmdAnimation | WalkMotion, un
             for (const [name, q] of pose.rot) {
                 const b = bones.get(name);
                 const i = FEET.indexOf(name as (typeof FEET)[number]);
-                const w = i >= 0 ? feet[i]!.share : weight;
+                const w = i >= 0 ? feet[i]!.turned : weight;
                 // a foot held on the floor faces the way it was put down
                 if (b && w > 1e-3) ctx.set(b, i >= 0 && twist[i] ? Quaternion.RotationAxis(Vector3.Up(), twist[i]!).multiply(q) : q, w);
             }
@@ -585,10 +597,11 @@ export function createWalker(stage: Stage, motion: MmdAnimation | WalkMotion, un
                 }
                 v.addInPlace(shift[i]!);
                 if (settling >= 0 && toStep.includes(i)) {
-                    // (kept where it was in the room as she goes on the last bit to her spot)
+                    // (kept where it was in the room as she goes on the last bit to her spot; one coming down put down)
                     const [x, z] = spun(fadeFrom.x - position.x, fadeFrom.z - position.z, -yaw);
                     v.x += x;
                     v.z += z;
+                    v.y *= 1 - feet[i]!.down;
                 }
                 v.scaleInPlace(feet[i]!.share);
                 v.y += feet[i]!.up;

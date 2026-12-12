@@ -9,7 +9,7 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 
-import { CLIP_NAMES, type ClipName, postureOf, type ResolvedPoint, type Vec3 } from "../../../shared/home";
+import { CLIP_NAMES, type ClipName, METERS_TO_MMD, postureOf, type ResolvedPoint, type Vec3 } from "../../../shared/home";
 import { Activity, type ActivityEvent, defaultDuration, type Goal } from "../../../shared/homeActivity";
 import { createArmPoser } from "../armPose";
 import { attachBehavior, type Behavior } from "../behavior";
@@ -18,6 +18,7 @@ import { centreAt, lowestCentre, walkSpeed } from "./clipInfo";
 import { Mixer } from "./mixer";
 import { createPoser, type PoseAmounts, type Poser } from "./poses";
 import { ownRoomWalk } from "../roomWalk";
+import { PACE } from "../study/walk";
 import type { Stage } from "../stage";
 
 const DEG = Math.PI / 180;
@@ -144,10 +145,16 @@ export async function createHer(stage: Stage, opts: HerOptions): Promise<Her> {
     };
 
     // ---- what her motion files do with her body ----
-    // a walk's own pace: she walks a little slower than it, and the clip runs at her speed (no sliding feet)
+    // a walk's own pace: she walks a little slower than it, and the clip runs at her speed (no sliding feet). Her own
+    // walk, with a room's small steps, at the study's unhurried stroll (study/walk.ts PACE): kept as quick as a walking
+    // motion file's, its small steps would patter
     const walkAnim = mixer.animation("walk");
     const clipWalkSpeed = ownWalkSpeed ?? ((walkAnim && walkSpeed(walkAnim)) || null);
-    const herWalkSpeed = clipWalkSpeed ? Math.max(10, Math.min(17, clipWalkSpeed * 0.8)) : 13;
+    const herWalkSpeed = ownWalkSpeed
+        ? Math.max(PACE.min * METERS_TO_MMD, Math.min(PACE.max * METERS_TO_MMD, ownWalkSpeed * PACE.of))
+        : clipWalkSpeed
+          ? Math.max(10, Math.min(17, clipWalkSpeed * 0.8))
+          : 13;
     // sitting down with a motion file: her hips move back from where she stood onto the seat
     const startOffset = (clip: string | null): Vec3 => {
         const a = clip ? mixer.animation(clip) : null;

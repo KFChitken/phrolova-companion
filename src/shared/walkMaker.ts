@@ -128,15 +128,18 @@ export const GAME_WALK: WalkDesign = {
 };
 
 /**
- * Her walk in her rooms (the study, the walk-around home): the same walk with shorter steps, as the study kept them
- * (Breeze, 2026-12-11, of her walk in the study: 「走的慢些步子小些」: at most 0.8 of the walk's own), and her heel
- * lifting less at the push-off, as it does in a shorter step. Made with these steps rather than shortened afterwards,
- * her legs stay as straight as in the long ones (her knees bent at most some 15° on the floor, as on the desktop): a
- * walk shortened after it is made puts each foot nearer under her hips, which still ride as high as the long steps made
- * them, so her knees bend (some 30° as each heel lands); and a heel lifted as high as in a long step, with the foot that
- * much nearer under her, bends the knee over it (26°).
+ * Her walk in her rooms (the study, the walk-around home): an indoor step, not her stride outdoors (Breeze, 2026-12-12:
+ * 「步子可以迈小点嘛，膝盖抬低点嘛，变成一个室内迈步的大小」). Steps of 0.24 of her height (some 40 cm, where the
+ * desktop walk's 0.4 is a stride down a street), a little slower (0.8 s a step), and the leg behind her kept low: the
+ * heel lifts less at the push-off and the foot hardly flicks up behind her, so her knee comes forward and up only a
+ * little as the leg swings through (her thigh at most some 25° forward, the swinging knee bent at most some 55°, the
+ * foot at most some 9 cm off the floor; in the long stride 37°, 86° and 21 cm).
+ * Made with these steps rather than shortened afterwards, her legs stay as straight as in the long ones (her knees bent
+ * at most some 15° on the floor, as on the desktop): a walk shortened after it is made puts each foot nearer under her
+ * hips, which still ride as high as the long steps made them, so her knees bend; and a heel lifted as high as in a long
+ * step, with the foot that much nearer under her, bends the knee over it (some 23° at heelLift 15, 15° at 10).
  */
-export const ROOM_WALK: WalkDesign = { ...GAME_WALK, step: GAME_WALK.step * 0.8, heelLift: 20 };
+export const ROOM_WALK: WalkDesign = { ...GAME_WALK, step: 0.24, stepSec: 0.8, heelLift: 10, flick: 0.06 };
 
 /**
  * What the walk is made for, from a model's bones at rest (name and place, MMD's space): her legs (足, ひざ, 足首 and
