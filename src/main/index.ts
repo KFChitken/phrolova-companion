@@ -45,6 +45,8 @@ import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, planTrash, type TrashPlan } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
+import type { RoomActivity } from "../shared/study";
+import type { PlaceNow } from "../shared/whereabouts";
 import { DOOR_CLOSE_MS, DOOR_ENTER_MS, type Point } from "../shared/doors";
 import { normalizeIdle } from "../shared/idle";
 import { type LifeNotice, normalizeLife } from "../shared/life";
@@ -2306,7 +2308,8 @@ app.whenReady().then(() => {
         noteDoing: (d) => chat?.noteDoing(d),
         focusing: () => !!chat?.life.focusing(),
         walkFile: () => idle?.walk() ?? null,
-        sunsets: () => chat?.sunsets() ?? []
+        sunsets: () => chat?.sunsets() ?? [],
+        mood: () => chat?.life.mood() ?? null
     });
     doors = setupDoors({
         rooms: () => home?.doors() ?? [],
@@ -2589,6 +2592,14 @@ function exposeForTests(): void {
             setHome: (patch: Partial<AppConfig["home"]>) => {
                 config.home = normalizeHome({ ...config.home, ...patch });
                 saveConfig();
+            },
+            /** Where she is at home (PHROLOVA_HER_PLACE=1): her pick now, moving on, invitations, a pretend clock */
+            place: {
+                pick: () => home?.test.pick() ?? null,
+                mayGo: () => home?.test.mayGo() ?? null,
+                awayFor: (ms: number) => home?.test.awayFor(ms),
+                invite: (path: string, activity: RoomActivity | null) => home?.test.invite(path, activity),
+                at: (over: Partial<PlaceNow> | null) => home?.test.placeAt(over)
             }
         },
         /** The doors to her rooms while you carry her: where they are, which one the cursor is over */

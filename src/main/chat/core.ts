@@ -15,7 +15,7 @@ import {
     type SendMeta,
     withPicture
 } from "../../shared/chat";
-import { asksAboutRoom, roomCanDo, roomDetail, roomShort, validRoom } from "../../shared/roomAbout";
+import { asksAboutRoom, elsewhereLine, roomCanDo, roomDetail, roomShort, validElsewhere, validRoom } from "../../shared/roomAbout";
 import type { HeardVoice } from "../../shared/listen";
 import { type LifeCommand, type LifeSettings, localDate, type SeenLink } from "../../shared/life";
 import { consolidate, type ConsolidationExtras } from "./consolidate";
@@ -141,6 +141,8 @@ interface Sentence {
     action: Action | null;
     /** What she asked the program to do in her room with it (「做=…」) */
     doIt?: string;
+    /** Another of her rooms she goes to with it (「去=…」) */
+    goRoom?: string;
 }
 
 interface Turn {
@@ -170,7 +172,7 @@ export class ChatCore {
     private history: ChatMessage[] = [];
     private turnSeq = 0;
     private current: Turn | null = null;
-    private context: ChatContext = { place: null, furniture: null, room: null };
+    private context: ChatContext = { place: null, furniture: null, room: null, elsewhere: null };
     /** The room whose whole picture she was last given in a message you wrote (kind + name) */
     private roomToldFor: string | null = null;
     private pokes = 0;
@@ -260,8 +262,8 @@ export class ChatCore {
     /** Where she is in "home" (null = not at home) */
     setContext(ctx: ChatContext | null): void {
         this.context = ctx
-            ? { place: ctx.place ?? null, furniture: ctx.furniture ? [...ctx.furniture] : null, room: validRoom(ctx.room) }
-            : { place: null, furniture: null, room: null };
+            ? { place: ctx.place ?? null, furniture: ctx.furniture ? [...ctx.furniture] : null, room: validRoom(ctx.room), elsewhere: validElsewhere(ctx.elsewhere) }
+            : { place: null, furniture: null, room: null, elsewhere: null };
         // out of her rooms: the next room she is in is told whole again
         if (!this.context.room) this.roomToldFor = null;
     }
@@ -532,11 +534,11 @@ export class ChatCore {
         }
 
         const splitter = new SentenceSplitter();
-        let carry: { emotion: Emotion | null; action: Action | null; goTo: string | null; doIt: string | null } = { emotion: null, action: null, goTo: null, doIt: null };
+        let carry: { emotion: Emotion | null; action: Action | null; goTo: string | null; doIt: string | null; goRoom: string | null } = { emotion: null, action: null, goTo: null, doIt: null, goRoom: null };
         let silent = false;
         const handle = (raw: string): void => {
             if (turn.aborted) return;
-            const p = parseSentence(raw, this.context.furniture, this.now(), this.context.room?.canDo ?? null);
+            const p = parseSentence(raw, this.context.furniture, this.now(), this.context.room?.canDo ?? null, this.context.elsewhere ?? null);
             if (p.commands.length) {
                 try {
                     this.deps.onCommands?.(p.commands, turn.id);
@@ -547,19 +549,22 @@ export class ChatCore {
             if (!p.display) {
                 // A tag on its own: it applies to the next sentence
                 if (p.silent) silent = true;
-                carry = { emotion: p.emotion ?? carry.emotion, action: p.action ?? carry.action, goTo: p.goTo ?? carry.goTo, doIt: p.doIt ?? carry.doIt };
+                carry = { emotion: p.emotion ?? carry.emotion, action: p.action ?? carry.action, goTo: p.goTo ?? carry.goTo, doIt: p.doIt ?? carry.doIt, goRoom: p.goRoom ?? carry.goRoom };
                 return;
             }
             const prev = turn.sentences[turn.sentences.length - 1];
             const emotion = p.emotion ?? carry.emotion ?? prev?.emotion ?? "平静";
             const action = p.action ?? carry.action;
             const goTo = p.goTo ?? carry.goTo;
-            // one thing to do a reply: the first she names
-            const doIt = turn.sentences.some((x) => x.doIt) ? null : (p.doIt ?? carry.doIt);
-            carry = { emotion: null, action: null, goTo: null, doIt: null };
-            const s: Sentence = { raw, display: p.display, speak: toSpeakText(p.display), emotion, action, ...(doIt ? { doIt } : {}) };
+            // one thing to do a reply, one room to go to: the first she names (what she does there goes with it)
+            const wantsRoom = p.goRoom ?? carry.goRoom;
+            const goRoom = wantsRoom && !turn.sentences.some((x) => x.goRoom) ? wantsRoom : null;
+            // (what to do in a room she already said she goes to is not something to do here)
+            const doIt = turn.sentences.some((x) => x.doIt) || (wantsRoom && !goRoom) ? null : (p.doIt ?? carry.doIt);
+            carry = { emotion: null, action: null, goTo: null, doIt: null, goRoom: null };
+            const s: Sentence = { raw, display: p.display, speak: toSpeakText(p.display), emotion, action, ...(doIt ? { doIt } : {}), ...(goRoom ? { goRoom } : {}) };
             turn.sentences.push(s);
-            emit({ type: "sentence", turnId: turn.id, index: turn.sentences.length - 1, display: s.display, speak: s.speak, emotion, action, goTo, doIt });
+            emit({ type: "sentence", turnId: turn.id, index: turn.sentences.length - 1, display: s.display, speak: s.speak, emotion, action, goTo, doIt, goRoom });
             if (p.shared && turn.links.length === 0) {
                 const link = this.takeShare();
                 if (link) {
@@ -660,7 +665,8 @@ export class ChatCore {
             emotion: s.emotion,
             action: null,
             goTo: null,
-            doIt: null
+            doIt: null,
+            goRoom: null
         });
     }
 
@@ -821,6 +827,7 @@ export class ChatCore {
             life: [
                 ...this.lifeLines(cue, source === "phone" || source === "call", text ? { text, lastReply } : null),
                 ...this.roomLines(text),
+                ...this.elsewhereLines(),
                 ...this.togetherLines(),
                 ...this.sunsetLines(recentDays),
                 ...this.doingLines(),
@@ -846,6 +853,12 @@ export class ChatCore {
         // told in her answer to you (a turn she starts and then keeps quiet in is forgotten)
         if (whole && text) this.roomToldFor = key;
         return whole ? roomDetail(room) : [roomShort(room), roomCanDo(room)].filter(Boolean);
+    }
+
+    /** Her other rooms, where she might go (when she picks where she is herself), every message */
+    private elsewhereLines(): string[] {
+        const line = elsewhereLine(this.context.elsewhere ?? []);
+        return line ? [line] : [];
     }
 
     /** What she did by herself since her last reply (the time it was written), and earlier today */

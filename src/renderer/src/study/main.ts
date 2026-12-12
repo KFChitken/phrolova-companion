@@ -89,6 +89,8 @@ import { setupEars } from "../voice/ears";
 import { attachMouth } from "../voice/mouth";
 import { reportSpeaking, VoicePlayer } from "../voice/player";
 import { attachPresets } from "../voice/presets";
+import { attachWhereabouts } from "../whereabouts";
+import { isMoveFreq } from "../../../shared/whereabouts";
 import { TouchBody, zoneAt } from "../touch";
 import { BUSY_ACTIVITIES, type EveningZone, type Happening, type HeldItem } from "../../../shared/presets";
 import { EVENING_BOTTOM, EVENING_TOP, SUNSET_ELEVATION } from "../../../shared/sunset";
@@ -186,7 +188,10 @@ async function boot(): Promise<void> {
     // ---------- the room: picture, camera, stand-ins ----------
     // a bedroom late at night: she is in bed already (awake, waiting up for you), else at her desk
     const hour0 = new Date().getHours();
-    const startInBed = scene.kind === "bedroom" && !mini && !!anchorOf(scene, "bed") && (hour0 >= 22 || hour0 < 6);
+    /** How she came to be here (she picks her room herself): what she came for, and whether she says hello */
+    const arrival = mini ? null : state.arrival;
+    const asked = arrival?.start ?? null;
+    const startInBed = scene.kind === "bedroom" && !mini && !!anchorOf(scene, "bed") && (asked ? isBedActivity(asked) : hour0 >= 22 || hour0 < 6);
     // a washroom has no seat: she stands at its basin (the mark where she stands takes the seat's place)
     const washroom = scene.kind === "washroom" && !!anchorOf(scene, "sink");
     const homeAnchor: StudyAnchor = washroom ? anchorOf(scene, "sink")! : anchorOf(scene, "seat")!;
@@ -804,6 +809,8 @@ async function boot(): Promise<void> {
         const pointing = doing === "point" && railPlaces?.target ? `；她正指着${railPlaces.target.name}给对方看` : "";
         return `（${[SKY_PHASE_WORDS[sky.phase], w].filter(Boolean).join("，")}；眼前：${seen}${pointing}）`;
     };
+    /** Her other rooms, for the chat (she may go there: 「去=…」) */
+    const elsewhereCtx = state.elsewhere.length ? state.elsewhere.map((e) => ({ label: e.label, canDo: e.canDo })) : null;
     /** What is in this room and what she does here, for the chat (shared/roomAbout.ts) */
     const roomView = (): RoomView => ({
         kind: scene.kind,
@@ -824,7 +831,7 @@ async function boot(): Promise<void> {
         const place = studyPlaceText(scene.name, doing, clock.mode, scene.kind) + skyWords();
         if (!force && place === lastContext) return;
         lastContext = place;
-        if (present || staying) api.chat.setContext({ place, furniture: washFurniture, room: roomView() });
+        if (present || staying) api.chat.setContext({ place, furniture: washFurniture, room: roomView(), elsewhere: elsewhereCtx });
     };
     /** When she last went into the shower (performance.now()) */
     let lastShower = -Infinity;
@@ -1108,13 +1115,23 @@ async function boot(): Promise<void> {
             });
         } else moveTo(to, then);
     };
+    // at the end of something she did she may move on to another room (shared/whereabouts.ts); else the next thing here
     const nextActivity = (): void => {
-        startActivity(pickActivity<RoomActivity>(new Date().getHours(), clock.mode, recent, canDo, Math.random, scene.kind));
+        const pick = (): void => startActivity(pickActivity<RoomActivity>(new Date().getHours(), clock.mode, recent, canDo, Math.random, scene.kind));
+        if (place) place.next(pick);
+        else pick();
     };
-    if (startInBed && bedPlace) begin("lie", 60 + Math.random() * 60);
-    else if (washroom && stand) begin(mirrorMeshes.length ? "tidy" : "wash", 18 + Math.random() * 10);
-    else if (deck && stand) begin("gaze", 40 + Math.random() * 40);
-    else begin("write", 40 + Math.random() * 60);
+    /** What she came here for, when the room has it but she does not start where it is done: once the room is up */
+    let firstThing: RoomActivity | null = null;
+    const askedHere = asked && roomActivityNames(scene.kind).includes(asked) && canDoAsked(asked) ? asked : null;
+    if (askedHere && spotOf(askedHere) === startSpot && (startSpot !== "bed" || !!bedPlace)) begin(askedHere, activitySeconds(askedHere));
+    else {
+        if (startInBed && bedPlace) begin("lie", 60 + Math.random() * 60);
+        else if (washroom && stand) begin(mirrorMeshes.length ? "tidy" : "wash", 18 + Math.random() * 10);
+        else if (deck && stand) begin("gaze", 40 + Math.random() * 40);
+        else begin("write", 40 + Math.random() * 60);
+        firstThing = askedHere;
+    }
     poser.update(0);
     bed?.update(0);
     if (stand) {
@@ -1182,6 +1199,39 @@ async function boot(): Promise<void> {
         tilt: () => behavior.poke(),
         turnAway: () => actor.doAction("别过脸")
     });
+    // ---------- her other rooms: she moves on by herself, you invite her (shared/whereabouts.ts) ----------
+    const place = state.herPlace
+        ? attachWhereabouts({
+              api,
+              elsewhere: state.elsewhere,
+              on: state.herPlace,
+              presets,
+              voice,
+              talking: () => chatUi.talking(),
+              fade,
+              free: () => present && !mini && !staying && !leaving && clock.mode === "free" && doing !== "sleep" && spot !== "shower" && !moving && !walkingTo,
+              inShower: () => spot === "shower",
+              asleep: () => doing === "sleep",
+              busy: () => spot === "shower" || (BUSY_ACTIVITIES[doing] ?? 0) >= 0.5,
+              focusing: () => clock.mode === "focus",
+              kind: scene.kind,
+              doHere: (label) => {
+                  const a = roomActivityNames(scene.kind).find((x) => activityInfo(x, scene.kind).label === label);
+                  if (!a || a === doing || moving || walkingTo || !canDoAsked(a)) return false;
+                  startActivity(a);
+                  return true;
+              },
+              lookAtYou,
+              goingDark: () => {
+                  sound.setParts({ room: false, her: false }, 900);
+                  water?.setOn(false);
+              },
+              stayed: () => {
+                  sound.setParts({ room: true, her: true }, 900);
+                  water?.setOn(present);
+              }
+          })
+        : null;
     // ---------- the sun going down (her terrace) ----------
     // The page tells the main process the sky it shows; there it is matched with you looking at it, and the moment the
     // sun goes into the sea with you there comes back here for her to say a word (shared/sunset.ts)
@@ -1232,6 +1282,7 @@ async function boot(): Promise<void> {
         react({ kind: "arrive", zone: spot === "bed" ? "bed" : spot === "shower" ? "shower" : (eveningZone(true) ?? scene.kind) });
     };
     api.chat.onEvent((e) => {
+        place?.chat(e);
         if (e.type === "start") voice.stop();
         if (e.type === "user") {
             noteInput();
@@ -1251,7 +1302,7 @@ async function boot(): Promise<void> {
         }
         // she said she will go and do something here now (「做=…」, by its name in what she is told she does here):
         // once she has said it, if the room lets her just now
-        if (e.type === "sentence" && e.doIt && present && !mini && !staying) {
+        if (e.type === "sentence" && e.doIt && !e.goRoom && present && !mini && !staying) {
             const a = roomActivityNames(scene.kind).find((x) => activityInfo(x, scene.kind).label === e.doIt);
             if (a && a !== doing && canDoAsked(a)) {
                 window.setTimeout(() => {
@@ -1857,6 +1908,35 @@ async function boot(): Promise<void> {
     cornerBox.addEventListener("change", async () => {
         home = await api.home.setSettings({ studyCorner: cornerBox.checked });
     });
+    // where she is at home: she picks her room herself (off = the old way), how often she moves, whether she comes here
+    {
+        const herBox = $<HTMLInputElement>("set-her-place");
+        const more = $("her-place-more");
+        const visitBox = $<HTMLInputElement>("set-her-visits");
+        const moves = Array.from(document.querySelectorAll<HTMLButtonElement>("#her-moves-seg button"));
+        const show = (): void => {
+            herBox.checked = home.herChooses;
+            more.hidden = !home.herChooses;
+            visitBox.checked = home.visits[state.room.path] ?? true;
+            moves.forEach((b) => b.classList.toggle("on", b.dataset["moves"] === home.herMoves));
+        };
+        show();
+        herBox.addEventListener("change", async () => {
+            home = await api.home.setSettings({ herChooses: herBox.checked });
+            show();
+        });
+        visitBox.addEventListener("change", async () => {
+            home = await api.home.setSettings({ visits: { ...home.visits, [state.room.path]: visitBox.checked } });
+            show();
+        });
+        for (const b of moves)
+            b.addEventListener("click", async () => {
+                const v = b.dataset["moves"];
+                if (!isMoveFreq(v)) return;
+                home = await api.home.setSettings({ herMoves: v });
+                show();
+            });
+    }
     const cornerAwayBox = $<HTMLInputElement>("set-corner-away");
     cornerAwayBox.checked = home.cornerAway;
     cornerAwayBox.addEventListener("change", async () => {
@@ -2163,6 +2243,11 @@ async function boot(): Promise<void> {
     $("btn-out").addEventListener("click", () => void goOut());
     $("btn-wardrobe").addEventListener("click", () => api.home.menu("wardrobe"));
     $("btn-rooms").addEventListener("click", () => api.home.menu("rooms"));
+    // she picks her room herself: you invite her somewhere instead
+    if (state.herPlace) {
+        $("btn-rooms").textContent = "邀请她去…";
+        $("btn-rooms").title = "请她去别的房间、做点什么（她可以不去）";
+    }
     window.addEventListener("keydown", (e) => {
         noteInput();
         // the corner window has no way out but its buttons
@@ -2458,7 +2543,15 @@ async function boot(): Promise<void> {
     tickClock();
     updateContext(true);
     window.setTimeout(() => loading.classList.add("done"), 300);
-    window.setTimeout(() => arrive(state.carried), 1200);
+    // she went here herself or because you asked (you followed her), or you were away a while: no hello
+    const quietArrival = arrival?.via === "self" || arrival?.via === "invite" || arrival?.via === "back";
+    if (!quietArrival) window.setTimeout(() => arrive(state.carried), 1200);
+    if (firstThing) {
+        const a = firstThing;
+        window.setTimeout(() => {
+            if (doing !== a && !moving && !walkingTo && !leaving && canDoAsked(a)) startActivity(a);
+        }, 700);
+    }
 
     if (api.debug) {
         (window as unknown as { __study: unknown }).__study = {
@@ -2530,6 +2623,26 @@ async function boot(): Promise<void> {
             },
             spot: () => spot,
             doing: () => doing,
+            /** She picks her room herself: how she came here, and whether she is on her way out */
+            arrival,
+            place: () => ({ busy: place?.busy() ?? false }),
+            /** Tests: as at the end of something she did (she may move on to another room) */
+            placeNext: () => place?.next(() => {}),
+            /** Tests: what keeps her where she is just now */
+            placeHeld: () => ({
+                present,
+                mini,
+                staying,
+                leaving,
+                clock: clock.mode,
+                doing,
+                spot,
+                moving,
+                walking: !!walkingTo,
+                talking: chatUi.talking(),
+                speaking: voice.speaking,
+                saying: presets.speaking()
+            }),
             moving: () => moving,
             // the study: getting up from her desk and walking over
             walker,

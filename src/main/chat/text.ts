@@ -90,7 +90,12 @@ export interface ParsedSentence {
     emotion: Emotion | null;
     action: Action | null;
     goTo: string | null;
-    /** Something she does in the room she is in, by its name in the room's list (〔微笑·做=拉小提琴〕), or null */
+    /** Another of her rooms she goes to, by what she calls it in her list (〔微笑·去=观景台〕), or null */
+    goRoom: string | null;
+    /**
+     * Something she does in the room she is in, by its name in the room's list (〔微笑·做=拉小提琴〕), or null; going
+     * to another room, what she does there (by its name in that room's list)
+     */
     doIt: string | null;
     /** True when the reply asks to stay silent (〔静默〕) */
     silent: boolean;
@@ -251,13 +256,23 @@ export function matchDoing(value: string, canDo: readonly string[] | null): stri
 
 /**
  * Reads every tag in a sentence; the first emotion / action / destination / thing to do found wins. `canDo`: what
- * she can do in the room she is in (its names), for 「做=…」
+ * she can do in the room she is in (its names), for 「做=…」. `places`: her other rooms (what she calls them, what
+ * she does in each), for 「去=…」 (furniture first) and what she does there
  */
-export function parseSentence(raw: string, furniture: readonly string[] | null, now: Date = new Date(), canDo: readonly string[] | null = null): ParsedSentence {
+export function parseSentence(
+    raw: string,
+    furniture: readonly string[] | null,
+    now: Date = new Date(),
+    canDo: readonly string[] | null = null,
+    places: readonly { label: string; canDo: readonly string[] }[] | null = null
+): ParsedSentence {
     let emotion: Emotion | null = null;
     let action: Action | null = null;
     let goTo: string | null = null;
+    let goRoom: string | null = null;
     let doIt: string | null = null;
+    let saidGo: string | null = null;
+    let saidDo: string | null = null;
     let silent = false;
     let teased = false;
     let shared = false;
@@ -296,18 +311,22 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
                     if (c) commands.push(c);
                 } else if (!emotion && isEmotion(p)) emotion = p;
                 else if (!action && isAction(p)) action = p;
-                else if (!goTo && /^去[=＝:：]/.test(p)) {
-                    const place = p.slice(2).trim();
-                    if (furniture?.includes(place)) goTo = place;
-                } else if (!doIt && /^做[=＝:：]/.test(p)) doIt = matchDoing(p.slice(2), canDo);
+                else if (saidGo === null && /^去[=＝:：]/.test(p)) saidGo = p.slice(2).trim();
+                else if (saidDo === null && /^做[=＝:：]/.test(p)) saidDo = p.slice(2);
             }
             return "";
         })
         .replace(/\s+/g, " ")
         .trim();
+    // a piece of furniture here, else another of her rooms (and what she does there)
+    if (saidGo !== null) {
+        if (furniture?.includes(saidGo)) goTo = saidGo;
+        else goRoom = matchDoing(saidGo, places?.map((x) => x.label) ?? null);
+    }
+    if (saidDo !== null) doIt = matchDoing(saidDo, goRoom ? (places?.find((x) => x.label === goRoom)?.canDo ?? null) : canDo);
     // a mood takes the face of the sentence she set it in
     for (const c of commands) if (c.kind === "mood" && !c.face) c.face = emotion;
-    return { display: sawTag ? display : raw.trim(), emotion, action, goTo, doIt, silent, teased, shared, commands };
+    return { display: sawTag ? display : raw.trim(), emotion, action, goTo, goRoom, doIt, silent, teased, shared, commands };
 }
 
 /** Replies (raw, with tags) in which she was teasing */

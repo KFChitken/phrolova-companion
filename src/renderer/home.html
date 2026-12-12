@@ -221,6 +221,11 @@
         <div class="row"><label><input type="checkbox" id="her-autonomy" /> 你不操作时她自己走动</label></div>
         <div class="row">隔 <input type="number" id="her-minutes" min="1" max="60" /> 分钟没操作就去找点事做</div>
         <div class="row"><label><input type="checkbox" id="her-follow" /> 划到别的桌面时她跟你出门</label></div>
+        <h4>她在家待哪儿</h4>
+        <div class="row"><label><input type="checkbox" id="her-place" /> 她自己挑在哪个房间待着（你可以邀请她去别处，她可以不去）</label></div>
+        <div class="row" id="her-moves-row">自己换地方 <button data-moves="rare">少</button><button data-moves="normal">平常</button><button data-moves="often">常</button></div>
+        <div class="row" id="her-visits-row"><label><input type="checkbox" id="her-visits" /> 她会自己来这个房间</label></div>
+        <div class="note">关掉就和以前一样：进家是你上次选的房间，「换房间」直接换过去。</div>
         <h4>她的动作文件</h4>
         <div class="row"><button id="her-motions">选择动作文件夹…</button></div>
         <div class="note" id="her-motions-status"></div>
