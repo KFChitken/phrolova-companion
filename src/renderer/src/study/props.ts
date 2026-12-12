@@ -8,6 +8,7 @@
 // Lying where it rests, a thing can be lit by the room instead of by her lamps (a room that measured the light there:
 // a roof terrace's cup and notebook beside a rendered tea set under a lantern), and then keeps a little light off the
 // table round itself (room.ts draws that on the stand-ins); in her hand it is lit as she is.
+// When she turns a page of her book, page.ts draws the page going over (it moves with the book).
 import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { MaterialDefines } from "@babylonjs/core/Materials/materialDefines";
@@ -26,6 +27,7 @@ import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 import { flowerOfDay, THING_NEAR, THING_WHITE, type ThingLight, toHerSpace, type V3 } from "../../../shared/study";
 import type { Stage } from "../stage";
 import { type DeskPoser, frameRotation } from "./desk";
+import { type Leaf, makeLeaf, measureLeaf } from "./page";
 
 export type PropName = "pen" | "cup" | "book" | "comb" | "brush";
 /** The names a prop may have in the room file (object names in Blender) */
@@ -54,6 +56,8 @@ export interface Prop {
     cup?: { r: number; h: number; handle: Vector3 | null; reach: number };
     /** Book: its size across its pages (w), along its spine (h) and thickness (t); `across` is level (world) */
     book?: { w: number; h: number; t: number; across: Vector3 };
+    /** Book: the page she turns (one of `meshes`: it moves with the book) */
+    leaf?: Leaf;
     /**
      * Pen (its axis then points to its tip): its radius where she holds it (a tenth to a quarter of the way up from
      * its tip) and of its barrel, and the way its clip sticks out (world, square to the axis), if it has one
@@ -196,7 +200,16 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
             m.material.useGLTFLightFalloff = false;
         }
     }
-    return { name, node, meshes, pivot, axis, length, made, cup, book, pen, comb };
+    // the page she turns: drawn in the book's paper (its lightest material, as lit as above), hidden until she turns one
+    let leaf: Leaf | undefined;
+    if (name === "book" && book && meshes[0]) {
+        const paper = meshes
+            .map((m) => m.material)
+            .filter((m): m is PBRMaterial => m instanceof PBRMaterial)
+            .sort((a, b) => b.albedoColor.r + b.albedoColor.g + b.albedoColor.b - (a.albedoColor.r + a.albedoColor.g + a.albedoColor.b))[0];
+        leaf = makeLeaf(meshes[0].getScene(), measureLeaf(points, centre, book.across, book.w, book.h), paper ?? null, meshes[0]);
+    }
+    return { name, node, meshes: leaf ? [...meshes, leaf.mesh] : meshes, pivot, axis, length, made, cup, book, leaf, pen, comb };
 }
 
 /**
@@ -606,9 +619,19 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
     };
 
     const ident = Matrix.Identity();
+    /** The page turns from her right-hand half to her left (+1: the half on the book's measured `across`); its pinched corner is the near one */
+    const leafWay: { from: 1 | -1; near: 1 | -1 } = { from: 1, near: 1 };
     return {
         props,
         herSpace(origin, yawDeg) {
+            const leaf = props.get("book")?.leaf;
+            if (leaf) {
+                const a = toHerSpace([0, 0, 0], yawDeg, [leaf.shape.across.x, 0, leaf.shape.across.z]);
+                const b = toHerSpace([0, 0, 0], yawDeg, [leaf.shape.along.x, 0, leaf.shape.along.z]);
+                // her left is +X in her space, and she is on the +Z side of what is in front of her
+                leafWay.from = a[0] > 0 ? -1 : 1;
+                leafWay.near = b[2] > 0 ? 1 : -1;
+            }
             const out: Partial<Record<PropName, Vector3>> = {};
             for (const [name, p] of props) {
                 const h = toHerSpace(origin, yawDeg, [p.pivot.x, p.pivot.y, p.pivot.z]);
@@ -640,6 +663,7 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                     const p = props.get(name);
                     if (p) place(p, ident);
                 }
+                props.get("book")?.leaf?.set(null, 1, 1);
                 lightThings(dt);
                 return;
             }
@@ -650,6 +674,7 @@ export function attachProps(stage: Stage, poser: () => DeskPoser | null, list: P
                 held[name] += Math.sign(want[name] - held[name]) * Math.min(Math.abs(want[name] - held[name]), dt / 0.3);
                 const p = props.get(name);
                 if (!p) continue;
+                if (name === "book") p.leaf?.set(held.book >= 1 ? pose.leaf : null, leafWay.from, leafWay.near);
                 if (held[name] <= 0) {
                     place(p, ident);
                     continue;

@@ -356,10 +356,10 @@ async function boot(): Promise<void> {
         return message(`她的模型读不了：<br />${String(err)}`);
     }
     const herParts = attachParts(stage, state.wear.parts);
-    // her hair and clothes rest on her bed instead of hanging through it
-    if (scene.kind === "bedroom") {
-        const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes);
-        if (api.debug) console.info(`[书房] 床上 ${n} 块碰撞体（第 ${stage.looseGroup} 组）`);
+    // her hair and clothes rest on her bed and on her seat (chair, bench, stool) instead of hanging through them
+    {
+        const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes, scene.floor * U);
+        if (api.debug) console.info(`[书房] 床和座位 ${n} 块碰撞体（第 ${stage.looseGroup} 组）`);
     }
     if (config.renderStyle === "snowbreak") {
         try {
