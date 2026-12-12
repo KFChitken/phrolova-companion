@@ -81,6 +81,7 @@ import { walkSmoke } from "./smoke-walk.mjs";
 import { approachSmoke } from "./smoke-approach.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, studyUpSmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
+import { whereaboutsSmoke } from "./smoke-whereabouts.mjs";
 import { roomWearSmoke } from "./smoke-wear.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
@@ -3034,6 +3035,8 @@ try {
     console.log("a sunset on her terrace");
     await sunsetSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
     await doorsSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work });
+    console.log("she picks where she is at home");
+    await whereaboutsSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
 
     // ---------- the workshop ----------
     console.log("workshop");
