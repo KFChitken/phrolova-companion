@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { keepInPlace, pinFollowers } from "../src/shared/idle.ts";
 import { fitStride, footHeights, KEYED_KNEES_REACH, type LegRest, WALK_PACE, walkCycle, type WalkTrack } from "../src/shared/walk.ts";
-import { GAME_WALK, makeWalk, type MadeWalk, then, turn, type WalkBody, type WalkLeg } from "../src/shared/walkMaker.ts";
+import { compose, GAME_WALK, makeWalk, type MadeWalk, ROOM_WALK, turn, type WalkBody, type WalkLeg, walkBodyOf } from "../src/shared/walkMaker.ts";
 
 type V = [number, number, number];
 // her body as measured on her model: hip joints, knees a little forward, ankles behind and below them in high heels
@@ -185,9 +185,9 @@ test("her own walk keys her legs: hip, knee and ankle turned to put her foot whe
             const foot = key(made, `${leg.side}足首`, f).rot!;
             // down the leg from her centre: 下半身 → 足 → ひざ → 足首 (each turn on top of its parent's)
             const hip = turn(p, leg.hip.map((v, k) => v - pelvis[k]!) as V).map((v, k) => v + pelvis[k]! + c[k]!) as V;
-            const w1 = then(thigh, p);
-            const w2 = then(knee, w1);
-            const w3 = then(foot, w2);
+            const w1 = compose(thigh, p);
+            const w2 = compose(knee, w1);
+            const w3 = compose(foot, w2);
             const kneeAt = turn(w1, leg.knee!.map((v, k) => v - leg.hip[k]!) as V).map((v, k) => v + hip[k]!) as V;
             const ankleAt = turn(w2, leg.ankle.map((v, k) => v - leg.knee![k]!) as V).map((v, k) => v + kneeAt[k]!) as V;
             const toeAt = turn(w3, leg.toe!.map((v, k) => v - leg.ankle[k]!) as V).map((v, k) => v + ankleAt[k]!) as V;
@@ -225,11 +225,11 @@ test("her own walk swings her arms loosely: by her hips, the elbow bending more 
         const rows: { f: number; ahead: number; upper: number; fore: number; hand: number; bend: number }[] = [];
         for (let f = N; f < 2 * N; f++) {
             // down her arm from her waist: 上半身 → 上半身2 → 肩 → 腕 → ひじ → 手首 (each turn on top of its parent's)
-            const qu = then(key(made, "上半身2", f).rot!, key(made, "上半身", f).rot!);
-            const qs = then(key(made, side + "肩", f).rot!, qu);
-            const qa = then(key(made, side + "腕", f).rot!, qs);
-            const qe = then(key(made, side + "ひじ", f).rot!, qa);
-            const qw = then(key(made, side + "手首", f).rot!, qe);
+            const qu = compose(key(made, "上半身2", f).rot!, key(made, "上半身", f).rot!);
+            const qs = compose(key(made, side + "肩", f).rot!, qu);
+            const qa = compose(key(made, side + "腕", f).rot!, qs);
+            const qe = compose(key(made, side + "ひじ", f).rot!, qa);
+            const qw = compose(key(made, side + "手首", f).rot!, qe);
             const sh = mirror(shoulder, side);
             const S = add(add(upperBody, turn(qu, sub(sh, upperBody))), turn(qs, sub(arm.arm, sh)));
             const E = add(S, turn(qa, sub(arm.elbow, arm.arm)));
@@ -266,4 +266,54 @@ test("her own walk swings her arms loosely: by her hips, the elbow bending more 
     }
     // a body without arms gets none
     assert.ok(!makeWalk(flat, { ...GAME_WALK, step: 0.38 }).keys.some((k) => /腕|ひじ|手首|指|肩/.test(k.bone)));
+});
+
+test("her walk in her rooms: made with shorter steps, her legs as straight as on the desktop, played as made", () => {
+    const desk = makeWalk(her);
+    const room = makeWalk(her, ROOM_WALK);
+    // the study's small steps (at most 0.8 of her walk's own), at the same pace of steps
+    assert.ok(Math.abs(room.report.step - 0.8 * GAME_WALK.step * her.height) < 1e-9, `step ${room.report.step}`);
+    assert.equal(room.cycle, desk.cycle);
+    // made for those steps: her legs about as straight on the floor as in her long ones, her hips riding up and down less
+    assert.ok(room.report.stanceKnee < desk.report.stanceKnee + 1, `knees bent up to ${room.report.stanceKnee.toFixed(1)}° (desktop ${desk.report.stanceKnee.toFixed(1)}°)`);
+    assert.ok(room.report.bob < desk.report.bob, `hips ${room.report.bob.toFixed(2)} against ${desk.report.bob.toFixed(2)}`);
+    assert.ok(room.report.reach <= ROOM_WALK.reach + 1e-6 && room.report.intoFloor < 1e-6);
+    // the same heel at the push-off would bend her knee over a foot that much nearer under her
+    const sameHeel = makeWalk(her, { ...ROOM_WALK, heelLift: GAME_WALK.heelLift });
+    assert.ok(sameHeel.report.stanceKnee > room.report.stanceKnee + 5, `${sameHeel.report.stanceKnee.toFixed(1)}° with the desktop's heel`);
+    // kept in place and fitted as the rooms fit it (no shortening on top): her steps and hips as made
+    const tracks = tracksOf(room);
+    const cycle = walkCycle(tracks)!;
+    assert.equal(cycle.to - cycle.from, room.cycle);
+    keepInPlace(tracks, pinFollowers([{ name: "全ての親", parent: null }, { name: "センター", parent: "全ての親" }, { name: "左足ＩＫ", parent: "全ての親" }, { name: "右足ＩＫ", parent: "全ての親" }], new Set(tracks.map((t) => t.name))));
+    const fit = fitStride(tracks, herLegs, cycle, { cap: 1, kneesKeyed: true });
+    assert.ok(fit && fit.scale === 1 && fit.drop === 0, `fitted ×${fit?.scale}, hips lower ${fit?.drop}`);
+});
+
+test("her body for her walk, from a model's bones at rest: legs, arms, the pivot of her hips, her height", () => {
+    const bones: { name: string; pos: number[] }[] = [
+        { name: "センター", pos: [0, 10.565, 0.13] },
+        { name: "下半身", pos: [...her.pelvis] },
+        { name: "両目", pos: [0, 22, -1] },
+        { name: "頭先", pos: [0, 20.9, 0] }
+    ];
+    for (const leg of herLegs) bones.push(...(["足", "ひざ", "足首", "つま先"] as const).map((b, i) => ({ name: leg.side + b, pos: [...[leg.hip, leg.knee!, leg.ankle, leg.toe!][i]!] })));
+    for (const arm of her.arms) bones.push({ name: arm.side + "腕", pos: [...arm.arm] }, { name: arm.side + "ひじ", pos: [...arm.elbow] }, { name: arm.side + "手首", pos: [...arm.wrist!] });
+    const body = walkBodyOf(bones)!;
+    assert.ok(body, "a body");
+    assert.equal(body.height, 20.9);
+    assert.deepEqual(body.pelvis, her.pelvis);
+    for (const leg of herLegs) {
+        const got = body.legs.find((l) => l.side === leg.side)!;
+        assert.deepEqual([got.hip, got.knee, got.ankle, got.toe], [leg.hip, leg.knee, leg.ankle, leg.toe]);
+        assert.ok(Math.abs(got.leg - leg.leg) < 0.01, `${leg.side} leg ${got.leg}`);
+    }
+    assert.deepEqual(body.arms.map((a) => [a.side, a.arm, a.elbow, a.wrist]), her.arms.map((a) => [a.side, a.arm, a.elbow, a.wrist]));
+    // made for it, the walk is the one made for her (her leg lengths above are rounded)
+    const a = makeWalk(body, ROOM_WALK).report;
+    const b = makeWalk({ ...her, bones: body.bones }, ROOM_WALK).report;
+    for (const k of ["step", "reach", "bob", "flick", "stanceKnee"] as const) assert.ok(Math.abs(a[k] - b[k]) < 0.05, `${k}: ${a[k]} against ${b[k]}`);
+    // no 頭先: the highest bone but the eyes'; one leg short: no body
+    assert.equal(walkBodyOf(bones.filter((b) => b.name !== "頭先"))!.height, 17.113);
+    assert.equal(walkBodyOf(bones.filter((b) => b.name !== "右ひざ")), null);
 });

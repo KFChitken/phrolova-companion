@@ -127,6 +127,40 @@ export const GAME_WALK: WalkDesign = {
     fingers: 32
 };
 
+/**
+ * Her walk in her rooms (the study, the walk-around home): the same walk with shorter steps, as the study kept them
+ * (Breeze, 2026-12-11, of her walk in the study: 「走的慢些步子小些」: at most 0.8 of the walk's own), and her heel
+ * lifting less at the push-off, as it does in a shorter step. Made with these steps rather than shortened afterwards,
+ * her legs stay as straight as in the long ones (her knees bent at most some 15° on the floor, as on the desktop): a
+ * walk shortened after it is made puts each foot nearer under her hips, which still ride as high as the long steps made
+ * them, so her knees bend (some 30° as each heel lands); and a heel lifted as high as in a long step, with the foot that
+ * much nearer under her, bends the knee over it (26°).
+ */
+export const ROOM_WALK: WalkDesign = { ...GAME_WALK, step: GAME_WALK.step * 0.8, heelLift: 20 };
+
+/**
+ * What the walk is made for, from a model's bones at rest (name and place, MMD's space): her legs (足, ひざ, 足首 and
+ * つま先 when there), her arms (腕, ひじ, 手首), the pivot her hips turn about (下半身, else センター) and her height (the top
+ * of her head: 頭先 when the model has it; most keep no bone above it but eye controls). Null without both legs.
+ */
+export function walkBodyOf(bones: readonly { name: string; pos: readonly number[] }[]): WalkBody | null {
+    const byName = new Map(bones.map((b) => [b.name, [b.pos[0] ?? 0, b.pos[1] ?? 0, b.pos[2] ?? 0] as Vec3]));
+    const at = (name: string): Vec3 | undefined => byName.get(name);
+    const legs = (["左", "右"] as const).flatMap((side): WalkLeg[] => {
+        const [hip, knee, ankle, toe] = ["足", "ひざ", "足首", "つま先"].map((n) => at(side + n));
+        if (!hip || !knee || !ankle) return [];
+        return [{ side, hip, knee, ankle, ...(toe ? { toe } : {}), leg: len(sub(hip, knee)) + len(sub(knee, ankle)) }];
+    });
+    if (legs.length < 2) return null;
+    const arms = (["左", "右"] as const).flatMap((side): WalkArm[] => {
+        const [arm, elbow, wrist] = [at(side + "腕"), at(side + "ひじ") ?? at(side + "肘"), at(side + "手首")];
+        return arm && elbow ? [{ side, arm, elbow, ...(wrist ? { wrist } : {}) }] : [];
+    });
+    const height = at("頭先")?.[1] ?? Math.max(...bones.filter((b) => !/目/.test(b.name)).map((b) => b.pos[1] ?? 0));
+    const pelvis = at("下半身") ?? at("センター") ?? ([0, legs[0]!.hip[1], 0] as Vec3);
+    return { legs, pelvis, height, arms, bones: new Set(bones.map((b) => b.name)) };
+}
+
 /** A key for the VMD: a bone's offset from its rest place and its turn (x, y, z, w), MMD's space */
 export interface WalkKey {
     bone: string;
@@ -178,8 +212,9 @@ const axis = (x: number, y: number, z: number, deg: number): Quat => {
     const s = Math.sin((deg * DEG) / 2);
     return [x * s, y * s, z * s, Math.cos((deg * DEG) / 2)];
 };
-/** a then b's turn on top of it (Hamilton product b·a) */
-export function then(a: Quat, b: Quat): Quat {
+/** a, then b's turn on top of it (Hamilton product b·a). (Not named `then`: a module that exports a `then` is taken for a
+ * promise when it is imported with import(), which then never settles) */
+export function compose(a: Quat, b: Quat): Quat {
     return [
         b[3] * a[0] + b[0] * a[3] + b[1] * a[2] - b[2] * a[1],
         b[3] * a[1] - b[0] * a[2] + b[1] * a[3] + b[2] * a[0],
@@ -247,10 +282,10 @@ export function bendLeg(leg: LegRest & { knee: Vec3 }, pelvis: Quat, hip: Vec3, 
     const reaching = add(r1, turn(knee, r2));
     // the leg carried round as her hips turn, then swung to point at the ankle
     const swing = arc(turn(pelvis, reaching), sub(ankle, hip));
-    const thighWorld = then(pelvis, swing);
-    const thigh = then(thighWorld, conj(pelvis));
-    const shinWorld = then(knee, thighWorld);
-    const foot = then(axis(1, 0, 0, pitch), conj(shinWorld));
+    const thighWorld = compose(pelvis, swing);
+    const thigh = compose(thighWorld, conj(pelvis));
+    const shinWorld = compose(knee, thighWorld);
+    const foot = compose(axis(1, 0, 0, pitch), conj(shinWorld));
     const bend = Math.acos(Math.max(-1, Math.min(1, dot(r1, turn(knee, r2)) / (len(r1) * len(r2))))) / DEG;
     return { thigh, knee, foot, bend };
 }
@@ -357,7 +392,7 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
     const yawAt = (u: number): number => design.hipTurn * Math.cos(2 * Math.PI * u);
     const rollAt = (u: number): number => design.hipDrop * Math.cos(2 * Math.PI * (u - 0.2));
     const swayAt = (u: number): number => design.sway * hipWidth * Math.cos(2 * Math.PI * (u - 0.25));
-    const pelvisTurn = (u: number): Quat => then(axis(0, 0, 1, rollAt(u)), axis(0, 1, 0, yawAt(u)));
+    const pelvisTurn = (u: number): Quat => compose(axis(0, 0, 1, rollAt(u)), axis(0, 1, 0, yawAt(u)));
     /** A hip joint at a point of the stride, her centre raised by `y` (her own space): as her hips turn and tilt, and
      * as the pet's stride fitting sees it (her hips' rest place, raised and swayed; shared/walk.ts fitStride) */
     const hipAt = (leg: LegRest, u: number, y: number): Vec3 => add(add(body.pelvis, turn(pelvisTurn(u), sub(leg.hip, body.pelvis))), [swayAt(u), y, 0]);
@@ -498,9 +533,9 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
         // a touch forward as each heel lands, back as she rides over the foot
         const lift = -0.5 * Math.cos(4 * Math.PI * (u - 0.08));
         const upperRoll = (Math.atan2(sway, 6) / DEG) * 0.8 - 0.4 * roll;
-        if (has("上半身")) keys.push({ bone: "上半身", frame: f, rot: then(then(axis(1, 0, 0, design.lean + lift), axis(0, 0, 1, upperRoll)), axis(0, 1, 0, -0.5 * yaw)) });
+        if (has("上半身")) keys.push({ bone: "上半身", frame: f, rot: compose(compose(axis(1, 0, 0, design.lean + lift), axis(0, 0, 1, upperRoll)), axis(0, 1, 0, -0.5 * yaw)) });
         if (has("上半身2")) keys.push({ bone: "上半身2", frame: f, rot: axis(0, 1, 0, -0.2 * yaw) });
-        if (has("首")) keys.push({ bone: "首", frame: f, rot: then(then(axis(1, 0, 0, -0.6 * design.lean - lift), axis(0, 0, 1, -0.6 * upperRoll)), axis(0, 1, 0, 0.4 * yaw)) });
+        if (has("首")) keys.push({ bone: "首", frame: f, rot: compose(compose(axis(1, 0, 0, -0.6 * design.lean - lift), axis(0, 0, 1, -0.6 * upperRoll)), axis(0, 1, 0, 0.4 * yaw)) });
         if (has("頭")) keys.push({ bone: "頭", frame: f, rot: axis(0, 1, 0, 0.3 * yaw) });
         // her arms hang by her hips and swing against her legs, loosely: her elbows bend more as they swing forward
         // and the forearm follows the upper arm a little late; her hands hang, dragging behind and swinging on after
@@ -515,7 +550,7 @@ export function makeWalk(body: WalkBody, design: WalkDesign = GAME_WALK, cycles 
             const restDown = Math.atan2(arm.arm[1] - arm.elbow[1], sign * (arm.elbow[0] - arm.arm[0])) / DEG;
             const lower = axis(0, 0, 1, -sign * (design.armDown - restDown));
             const forward = axis(1, 0, 0, design.armForward + design.armSwing * swing);
-            if (has(arm.side + "腕")) keys.push({ bone: arm.side + "腕", frame: f, rot: then(lower, forward) });
+            if (has(arm.side + "腕")) keys.push({ bone: arm.side + "腕", frame: f, rot: compose(lower, forward) });
             // the elbow and wrist bend about the forearm × forward (0, 0, -1): + swings the forearm and hand forward
             const fore = arm.wrist ? sub(arm.wrist, arm.elbow) : ([sign, 0, 0] as Vec3);
             const al = Math.hypot(fore[0], fore[1]) || 1;

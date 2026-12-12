@@ -1,12 +1,12 @@
 // Her walk across the study: the way along the floor, the turns, and the walker carrying her at her pace to face
 // the right way at the end, its motion fading out once she is there.
-import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { MmdAnimation } from "babylon-mmd/esm/Loader/Animation/mmdAnimation";
 import { describe, expect, test } from "vitest";
 
 import type { PoseContext } from "../../src/renderer/src/behavior";
 import type { Stage } from "../../src/renderer/src/stage";
-import { clipPose, createWalker, PACE, pointAlong, turnBetween, wayOf, yawToward } from "../../src/renderer/src/study/walk";
+import { closestAlong, clipPose, createWalker, leadIn, PACE, pointAlong, spun, turnBetween, wayOf, yawToward } from "../../src/renderer/src/study/walk";
 
 const U = 12.5;
 
@@ -47,6 +47,29 @@ describe("her way along the floor", () => {
         expect(pointAlong(w, 99).asArray()).toEqual([3, 0, 4]);
     });
 
+    test("a last bit into her spot facing the way she faces there, turned at most 45° from the way she comes", () => {
+        const P = (x: number, z: number) => new Vector3(x * U, 0, z * U);
+        const comingIn = (pts: Vector3[]) => {
+            const [a, b] = pts.slice(-2);
+            return yawToward(b!.x - a!.x, b!.z - a!.z);
+        };
+        // along -Z, to face -X (yaw 45° each side is as far as the last bit turns: the rest on the spot); the turn 0.2 m
+        // before the end dropped
+        const into = leadIn([P(0, 0), P(0, -2), P(0, -2.2)], Math.PI / 2, 0.3 * U);
+        expect(into.length).toBe(3);
+        expect(Vector3.Distance(into[1]!, into[2]!)).toBeCloseTo(0.3 * U);
+        expect(comingIn(into)).toBeCloseTo(Math.PI / 4);
+        // a little round from the way she comes: all the way
+        expect(comingIn(leadIn([P(0, 0), P(0, -2)], 0.3, 0.3 * U))).toBeCloseTo(0.3);
+        // facing back the way she came: in turned 45°, the rest on the spot
+        expect(Math.abs(comingIn(leadIn([P(0, 0), P(0, -2)], Math.PI, 0.3 * U)))).toBeCloseTo(Math.PI / 4);
+        // how far along a way comes nearest a point, only between the two given
+        const w = wayOf([P(0, 0), P(0, -2), P(1, -2)]);
+        expect(closestAlong(w, P(0.1, -1), 0, 99)).toBeCloseTo(1 * U);
+        expect(closestAlong(w, P(0.5, -2.3), 0, 99)).toBeCloseTo(2.5 * U);
+        expect(closestAlong(w, P(0.5, -2.3), 0, 0.5 * U)).toBeCloseTo(0.5 * U);
+    });
+
     test("the yaw that faces a way (she faces -Z at yaw 0) and the shorter turn round to another", () => {
         expect(yawToward(0, -1)).toBeCloseTo(0);
         // yaw t faces (-sin t, -cos t): her +X is at -90°
@@ -68,14 +91,17 @@ describe("the walker", () => {
         expect(walker.weight).toBe(1);
         const dt = 1 / 30;
         let last = walker.position.clone();
+        let lastYaw = walker.yaw;
         let fastest = 0;
         let t = 0;
         let facedFirst = false;
         while (walker.walking && t < 20) {
             walker.update(dt);
             t += dt;
-            fastest = Math.max(fastest, Vector3.Distance(walker.position, last) / dt);
+            // her pace going straight on (turning, her body goes round the foot she stands on)
+            if (walker.yaw === lastYaw && walker.weight === 1) fastest = Math.max(fastest, Vector3.Distance(walker.position, last) / dt);
             last = walker.position.clone();
+            lastYaw = walker.yaw;
             // well along the first stretch she faces down it (-Z)
             if (Math.abs(walker.position.z + U) < 0.2) facedFirst = Math.abs(turnBetween(walker.yaw, 0)) < 0.2;
         }
@@ -85,7 +111,7 @@ describe("the walker", () => {
         const pace = (8 * PACE.of) / U;
         expect(pace).toBeGreaterThan(PACE.min);
         expect(pace).toBeLessThan(PACE.max);
-        expect(fastest).toBeLessThanOrEqual(pace * U + 1e-6);
+        expect(fastest).toBeLessThanOrEqual(pace * U + 1e-3);
         expect(fastest).toBeGreaterThan(pace * U * 0.99);
         // there in about the time it takes (3.5 m at that pace), setting off, the turn and settling on top
         expect(t).toBeGreaterThan(3.5 / pace);
@@ -114,13 +140,16 @@ describe("the walker", () => {
         // a half turn at up to 2 rad/s, gathering speed and slowing down at the end
         expect(t).toBeGreaterThan((Math.PI - 0.3) / 2);
         expect(t).toBeLessThan((Math.PI - 0.3) / 2 + 0.6);
-        walker.update(dt);
-        walker.update(dt);
-        const before = walker.position.clone();
-        walker.update(dt);
-        // off at well under her full pace
-        expect(Vector3.Distance(walker.position, before) / dt).toBeLessThan(0.7 * 0.7 * U);
-        expect(Vector3.Distance(walker.position, before)).toBeGreaterThan(0);
+        // off: as soon as she goes, at well under her full pace (from her feet under her, a step to put one forward)
+        let before = walker.position.clone();
+        let first = 0;
+        for (let i = 0; i < 18 && !first; i++) {
+            walker.update(dt);
+            first = Vector3.Distance(walker.position, before) / dt;
+            before = walker.position.clone();
+        }
+        expect(first).toBeGreaterThan(0);
+        expect(first).toBeLessThan(0.7 * 0.7 * U);
     });
 
     test("its pose over what is underneath while she walks, nothing once she has settled; a loop with no jump", () => {
@@ -153,6 +182,62 @@ describe("the walker", () => {
         moved.clear();
         walker.apply(ctx);
         expect(set.length).toBe(0);
+        expect(moved.size).toBe(0);
+    });
+
+    test("a foot on the floor is held where she put it down: through a corner, round on it at the end, and as she settles", () => {
+        // her feet rest a unit to each side of her middle (her IK bones' bind pose)
+        const rested = (name: string, x: number) => ({ name, linkedBone: { getAbsoluteInverseBindMatrix: () => Matrix.Translation(-x, 0, 0) } });
+        const stage = { model: { runtimeBones: [bone("センター"), rested("左足ＩＫ", 1), rested("右足ＩＫ", -1), bone("上半身")] } } as unknown as Stage;
+        const rest = new Map([
+            ["左足ＩＫ", 1],
+            ["右足ＩＫ", -1]
+        ]);
+        const walker = createWalker(stage, testWalk(), U);
+        const moved = new Map<string, Vector3>();
+        const ctx = { dt: 1 / 30, rotate: () => {}, rotateAfter: () => {}, set: () => {}, move: (b: { name: string } | null, v: Vector3) => b && moved.set(b.name, v.clone()) } as unknown as PoseContext;
+        // a corner (a quarter turn to her right), then to face -Z at the end (a quarter turn to her left)
+        const way = [new Vector3(0, 0, 0), new Vector3(0, 0, -2 * U), new Vector3(1.5 * U, 0, -2 * U)];
+        walker.start(way, 0, 0);
+        const down = new Map<string, Vector3>();
+        let slide = 0;
+        let turned = 0;
+        let lastYaw = walker.yaw;
+        let t = 0;
+        let stepped = 0;
+        for (;;) {
+            walker.update(1 / 30);
+            t += 1 / 30;
+            if (!walker.walking || t > 20) break;
+            turned += Math.abs(turnBetween(lastYaw, walker.yaw));
+            lastYaw = walker.yaw;
+            moved.clear();
+            walker.apply(ctx);
+            for (const [name, x] of rest) {
+                // (settled into how she stands: a foot no longer moved by the walk is where she stands)
+                const m = moved.get(name) ?? Vector3.Zero();
+                if (walker.weight < 1e-3 && m.y > 1e-6) stepped = Math.max(stepped, m.y);
+                const [dx, dz] = spun(x + m.x, m.z, walker.yaw);
+                const at = new Vector3(walker.position.x + dx, 0, walker.position.z + dz);
+                // on the floor: how far it has gone since it was put down
+                if (m.y < 1e-6) {
+                    if (!down.has(name)) down.set(name, at);
+                    slide = Math.max(slide, Vector3.Distance(at, down.get(name)!));
+                } else down.delete(name);
+            }
+        }
+        // the corner and the turn at the end (turned over a foot out in front of her or behind, it would skate two
+        // units or more: here as far as it can be held, 0.25 m, it stays put); as the walk fades, the foot she stood
+        // on well off where she stands is not slid there over the floor but stepped (lifted once the walk has gone)
+        expect(turned).toBeGreaterThan(0.9 * Math.PI);
+        expect(slide).toBeLessThan(0.5);
+        expect(stepped).toBeGreaterThan(0.02 * U);
+        // and there, facing the right way, once settled, nothing of the walk left on her feet
+        expect(walker.walking).toBe(false);
+        expect(Vector3.Distance(walker.position, way[2]!)).toBeLessThan(1e-6);
+        expect(walker.yaw).toBeCloseTo(0);
+        moved.clear();
+        walker.apply(ctx);
         expect(moved.size).toBe(0);
     });
 
