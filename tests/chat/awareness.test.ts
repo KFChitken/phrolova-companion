@@ -114,12 +114,14 @@ describe("the room she is in", () => {
         t.core.send("我来了", "home");
         await waitFor(() => t.ends() === 1);
         expect(t.lastSent()).toContain("四柱床的床头靠着后墙");
-        expect(t.lastSent()).toContain("你在这里会自己做的事：改谱子、梳头");
+        expect(t.lastSent()).toContain("你在这里会做的事：改谱子、梳头");
         t.core.send("今天好累", "home");
         await waitFor(() => t.ends() === 2);
         expect(t.lastSent()).toContain("「弗洛洛的卧室」里有：四柱床");
         expect(t.lastSent()).toContain("梳妆台上一小瓶满天星");
         expect(t.lastSent()).not.toContain("四柱床的床头靠着后墙");
+        // what she does here, by the names 「做=…」 takes, with every message
+        expect(t.lastSent()).toContain("你在这里会做的事：改谱子、梳头（平时由程序安排；想现在就去做，在标签里写「做=名字」）。");
         t.core.send("梳妆台上那瓶白花是什么？", "home");
         await waitFor(() => t.ends() === 3);
         expect(t.lastSent()).toContain("现在插的是满天星");

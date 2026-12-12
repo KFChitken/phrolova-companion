@@ -56,6 +56,7 @@ describe("parseSentence", () => {
             emotion: "微笑",
             action: "点头",
             goTo: null,
+            doIt: null,
             silent: false,
             teased: false,
             shared: false,
@@ -94,6 +95,20 @@ describe("parseSentence", () => {
         expect(parseSentence("〔平静·去=钢琴〕我去弹一会儿。", ["钢琴", "沙发"]).goTo).toBe("钢琴");
         expect(parseSentence("〔平静·去=阳台〕我去吹吹风。", ["钢琴"]).goTo).toBeNull();
         expect(parseSentence("〔平静·去=钢琴〕我去弹一会儿。", null).goTo).toBeNull();
+    });
+
+    it("reads 「做=…」 as one of the things she does in the room she is in", () => {
+        const study = ["写谱子", "看书", "看窗外", "去窗边", "换唱片", "拉小提琴"];
+        expect(parseSentence("〔微笑·做=拉小提琴〕那就拉一段。", null, new Date(), study)).toMatchObject({ display: "那就拉一段。", emotion: "微笑", doIt: "拉小提琴" });
+        // near enough: one name holds the other, and only one does
+        expect(parseSentence("〔平静·做=小提琴〕好。", null, new Date(), study).doIt).toBe("拉小提琴");
+        expect(parseSentence("〔平静·做＝去窗边看看〕嗯。", null, new Date(), study).doIt).toBe("去窗边");
+        expect(parseSentence("〔平静·做=窗〕嗯。", null, new Date(), study).doIt).toBeNull();
+        // not in this room, or no room
+        expect(parseSentence("〔平静·做=躺着发呆〕嗯。", null, new Date(), study).doIt).toBeNull();
+        expect(parseSentence("〔平静·做=拉小提琴〕嗯。", null).doIt).toBeNull();
+        // the tag goes away either way
+        expect(parseSentence("〔平静·做=飞〕嗯。", null, new Date(), study).display).toBe("嗯。");
     });
 
     it("ignores unknown words but keeps known ones", () => {

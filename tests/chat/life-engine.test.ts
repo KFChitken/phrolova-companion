@@ -34,7 +34,7 @@ function setup(opts: { settings?: Partial<LifeSettings>; bedtime?: Partial<LifeS
         engine: null as unknown as LifeEngine,
         /** Her reply to a turn: a sentence, then the end */
         reply(turnId: number, text: string, reason: "done" | "silent" | "error" | "interrupted" = "done") {
-            if (text) t.engine.onChatEvent({ type: "sentence", turnId, index: 0, display: text, speak: text, emotion: "平静", action: null, goTo: null });
+            if (text) t.engine.onChatEvent({ type: "sentence", turnId, index: 0, display: text, speak: text, emotion: "平静", action: null, goTo: null, doIt: null });
             t.engine.onChatEvent({ type: "end", turnId, reason });
         },
         tick(at: string, idleSec = 5, extra: { meeting?: boolean; busy?: boolean } = {}) {

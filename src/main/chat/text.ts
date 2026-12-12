@@ -90,6 +90,8 @@ export interface ParsedSentence {
     emotion: Emotion | null;
     action: Action | null;
     goTo: string | null;
+    /** Something she does in the room she is in, by its name in the room's list (〔微笑·做=拉小提琴〕), or null */
+    doIt: string | null;
     /** True when the reply asks to stay silent (〔静默〕) */
     silent: boolean;
     /** She is teasing or laughing at you (〔轻笑·吐槽〕), counted so she doesn't do it every time */
@@ -235,11 +237,27 @@ function readCommand(key: string, value: string, now: Date): LifeCommand | null 
     return null;
 }
 
-/** Reads every tag in a sentence; the first emotion / action / destination found wins */
-export function parseSentence(raw: string, furniture: readonly string[] | null, now: Date = new Date()): ParsedSentence {
+/**
+ * 「做=…」: the name in the room's list it means. Exact, or one that holds the other (「做=小提琴」 → 拉小提琴,
+ * 「做=去窗边看看」 → 去窗边); null when none or more than one does
+ */
+export function matchDoing(value: string, canDo: readonly string[] | null): string | null {
+    const v = value.trim();
+    if (!v || !canDo?.length) return null;
+    if (canDo.includes(v)) return v;
+    const near = canDo.filter((n) => v.includes(n) || (v.length >= 2 && n.includes(v)));
+    return near.length === 1 ? near[0]! : null;
+}
+
+/**
+ * Reads every tag in a sentence; the first emotion / action / destination / thing to do found wins. `canDo`: what
+ * she can do in the room she is in (its names), for 「做=…」
+ */
+export function parseSentence(raw: string, furniture: readonly string[] | null, now: Date = new Date(), canDo: readonly string[] | null = null): ParsedSentence {
     let emotion: Emotion | null = null;
     let action: Action | null = null;
     let goTo: string | null = null;
+    let doIt: string | null = null;
     let silent = false;
     let teased = false;
     let shared = false;
@@ -255,7 +273,7 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
                 else parts.push(...segment.split(/[、,，\s]+/).map((p) => p.trim()).filter(Boolean));
             }
             // Square brackets are also ordinary punctuation: only treat them as a tag if every part is known
-            const known = parts.filter((p) => isEmotion(p) || isAction(p) || FLAGS.has(p) || /^去[=＝:：]/.test(p) || KEYED.test(p));
+            const known = parts.filter((p) => isEmotion(p) || isAction(p) || FLAGS.has(p) || /^[去做][=＝:：]/.test(p) || KEYED.test(p));
             if (known.length === 0 || (long === undefined && known.length !== parts.length)) return whole;
             sawTag = true;
             for (const p of parts) {
@@ -281,7 +299,7 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
                 else if (!goTo && /^去[=＝:：]/.test(p)) {
                     const place = p.slice(2).trim();
                     if (furniture?.includes(place)) goTo = place;
-                }
+                } else if (!doIt && /^做[=＝:：]/.test(p)) doIt = matchDoing(p.slice(2), canDo);
             }
             return "";
         })
@@ -289,7 +307,7 @@ export function parseSentence(raw: string, furniture: readonly string[] | null, 
         .trim();
     // a mood takes the face of the sentence she set it in
     for (const c of commands) if (c.kind === "mood" && !c.face) c.face = emotion;
-    return { display: sawTag ? display : raw.trim(), emotion, action, goTo, silent, teased, shared, commands };
+    return { display: sawTag ? display : raw.trim(), emotion, action, goTo, doIt, silent, teased, shared, commands };
 }
 
 /** Replies (raw, with tags) in which she was teasing */

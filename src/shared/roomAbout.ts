@@ -225,6 +225,14 @@ export function roomShort(v: RoomView): string {
     return `「${roomLabel(v)}」里有：${shorts.join("、")}。`;
 }
 
+/**
+ * What she does in this room, by the names 「做=…」 takes (with every message while she is in it: the names have
+ * to be at hand when she decides to go and do one)
+ */
+export function roomCanDo(v: Pick<RoomView, "canDo">): string {
+    return v.canDo.length ? `你在这里会做的事：${v.canDo.join("、")}（平时由程序安排；想现在就去做，在标签里写「做=名字」）。` : "";
+}
+
 /** The whole picture: where everything is, what she does here, and what you wrote for her */
 export function roomDetail(v: RoomView): string[] {
     const about = ROOM_ABOUT[v.kind];
@@ -236,7 +244,8 @@ export function roomDetail(v: RoomView): string[] {
         const ours = v.things === null || about.names.includes(v.name);
         lines.push(`「${roomLabel(v)}」的样子（你家里真有的，都可以自然地提起）：${ours ? about.layout : ""}${more.join("；")}。`);
     }
-    if (v.canDo.length) lines.push(`你在这里会自己做的事：${v.canDo.join("、")}（什么时候做由程序安排；你在聊天里说要去做，画面里不会马上照做）。`);
+    const can = roomCanDo(v);
+    if (can) lines.push(can);
     const note = v.note.trim();
     if (note) lines.push(`对方写给你的、关于这个房间的话：${note}`);
     return lines;
