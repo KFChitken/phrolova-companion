@@ -551,6 +551,11 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
      * elbow stays in front of her chest (her forearm resting by it) and only leaves it as far as stops it squashing
      */
     const CHEST_ROOM = 0.03;
+    /**
+     * A point of an arm (its rest space: the arm is solved below its shoulder's turn) in her body's rest space, where
+     * her chest's skin is measured
+     */
+    const inBody = (side: "R" | "L", shoulder: Quaternion | null) => (v: Vector3): Vector3 => (shoulder && shoulderJoint[side] ? turnAbout(v, shoulderJoint[side]!, shoulder) : v);
     /** Her upper arm may rest against the side of her chest: only further in than this does her elbow swing */
     const UPPER_ROOM = -0.05;
     /** How far round an elbow may swing to keep off her chest (radians each way) */
@@ -561,8 +566,9 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
      * line from shoulder to hand as little as clears it (its elbow above the desk, and never further back toward her:
      * the other way round tucks it under her chest); eased from frame to frame
      */
-    const offChest = (side: "R" | "L", arm: Arm, target: Vector3, pole: Vector3, bend: Bend, dt: number): Vector3 => {
+    const offChest = (side: "R" | "L", arm: Arm, target: Vector3, pole: Vector3, bend: Bend, dt: number, shoulder: Quaternion | null): Vector3 => {
         if (!chestSkin) return pole;
+        const body = inBody(side, shoulder);
         const flesh = chestSkin.flesh[side];
         const room = CHEST_ROOM * scale;
         const axis = target.subtract(arm.S);
@@ -573,8 +579,8 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const gap = (psi: number): { chest: number; desk: number; back: number } => {
             const E = elbowAt(arm, target, turned(psi));
             const W = target;
-            const chest = Math.min(chestGap(arm.S, E, flesh.a) - (UPPER_ROOM - CHEST_ROOM) * scale, chestGap(E, W, flesh.b));
-            const at = posed(E, bend);
+            const chest = Math.min(chestGap(body(arm.S), body(E), flesh.a) - (UPPER_ROOM - CHEST_ROOM) * scale, chestGap(body(E), body(W), flesh.b));
+            const at = posed(body(E), bend);
             // she faces -z: how far back toward her body the elbow is
             return { chest, desk: at.y - deskY, back: at.z };
         };
@@ -604,56 +610,77 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         return turned(swing[side]);
     };
 
-    /** How far round the point it rests on (her chin) a hand may turn, its wrist forward, to keep her forearm off her chest */
-    const PIVOT_TURN = 0.8;
+    /** How far round the point it rests on (her chin) a hand may turn, to keep her forearm off her chest (radians) */
+    const PIVOT_TURN = 1.1;
+    /**
+     * Which way it turns, from "wrist forward" (away from her) toward "wrist out to her side" (radians). Straight
+     * forward, her wrist moves on while her elbow below barely follows, so the wrist bends back by about the whole
+     * turn; a little out to her side, her forearm leans in toward her chin with it. Much more puts her forearm across
+     * the middle of her chest, which then pushes it aside.
+     */
+    const PIVOT_OUT = 0.3;
+    /**
+     * How far round her shoulder comes while her chin is on that hand (radians, at the shoulder joint): leaning on an
+     * elbow brings it forward, and with it her elbow, so her forearm leans back toward her chin and her wrist bends
+     * less (on her: some 35° instead of 57°, about as much as with no turn at all)
+     */
+    const CHIN_SHOULDER = 0.5;
     const pivotTurn = { R: 0, L: 0 };
     /**
      * For a hand resting on `pivot` (rest space, as much as `w`) with its wrist at `target`: if her forearm would go
-     * into her chest with the elbow where it hangs (`pole`), the hand turned about the pivot, its wrist forward (away
-     * from her), as little as clears it (at most PIVOT_TURN × w); eased from frame to frame. The turn (rest space,
-     * about the pivot), or null. Her elbow stays where it is; it only swings (offChest) if this is not enough.
+     * into her chest with the elbow where it hangs (`pole`), the hand turned about the pivot (its wrist forward and out
+     * to her side, PIVOT_OUT) as little as clears it (at most PIVOT_TURN × w); eased from frame to frame. The turn
+     * (rest space, about the pivot), or null. Her elbow only swings (offChest) if this is not enough.
      */
-    const turnOffChest = (side: "R" | "L", arm: Arm, target: Vector3, pivot: Vector3, w: number, pole: Vector3, dt: number): Quaternion | null => {
+    const turnOffChest = (side: "R" | "L", target: Vector3, pivot: Vector3, w: number, dt: number, armAt: (W: Vector3) => { E: Vector3; W: Vector3 }): Quaternion | null => {
         let want = 0;
         const u = target.subtract(pivot);
-        const axis = Vector3.Cross(u, FORWARD);
-        if (chestSkin && w > 1e-3 && axis.lengthSquared() > 1e-8) {
-            axis.normalize();
+        const forward = Vector3.Cross(u, FORWARD);
+        let axis: Vector3 | null = null;
+        if (forward.lengthSquared() > 1e-8) {
+            forward.normalize();
+            // turning about `forward` moves the wrist forward; about `across`, to her right (-x): out for her right hand
+            const across = Vector3.Cross(forward, u).normalize();
+            axis = forward.scale(Math.cos(PIVOT_OUT)).add(across.scale((side === "L" ? -1 : 1) * Math.sin(PIVOT_OUT))).normalize();
+        }
+        if (chestSkin && axis && w > 1e-3) {
             const flesh = chestSkin.flesh[side];
-            const room = CHEST_ROOM * scale;
+            // her forearm's rigid body off her chest's skin: on some models it is fatter than the skin (hers: 0.42
+            // against 0.30), and it is the body that pushes her chest's physics aside
+            const room = Math.max(CHEST_ROOM * scale, (stage.forearmBodies?.[side] ?? 0) - flesh.b);
             const fore = (th: number): number => {
-                const W = th === 0 ? target : pivot.add(u.rotateByQuaternionToRef(Quaternion.RotationAxis(axis, th), new Vector3()));
-                return chestGap(elbowAt(arm, W, pole), W, flesh.b);
+                const at = armAt(th === 0 ? target : pivot.add(u.rotateByQuaternionToRef(Quaternion.RotationAxis(axis!, th), new Vector3())));
+                return chestGap(at.E, at.W, flesh.b);
             };
             if (fore(0) < room) {
                 const most = PIVOT_TURN * Math.min(1, w);
                 want = most;
-                for (let k = 1; k <= 16; k++) {
-                    if (fore((k / 16) * most) >= room) {
-                        want = (k / 16) * most;
+                for (let k = 1; k <= 18; k++) {
+                    if (fore((k / 18) * most) >= room) {
+                        want = (k / 18) * most;
                         break;
                     }
                 }
             }
         }
         pivotTurn[side] += (want - pivotTurn[side]) * Math.min(1, dt / 0.25);
-        if (pivotTurn[side] < 1e-4 || axis.lengthSquared() < 1e-8) return null;
-        return Quaternion.RotationAxis(axis.normalize(), pivotTurn[side]);
+        if (pivotTurn[side] < 1e-4 || !axis) return null;
+        return Quaternion.RotationAxis(axis, pivotTurn[side]);
     };
 
     // her shoulders: they come up a little as she breathes in (and in a stretch); her arms are solved below them
     const shoulderBones = { R: find("右肩"), L: find("左肩") };
     const shoulderJoint = { R: restPos(shoulderBones.R), L: restPos(shoulderBones.L) };
-    /** The shoulder's turn that lifts the top of its arm by about `lift` radians, or null */
-    const shoulderTurn = (side: "R" | "L", lift: number): Quaternion | null => {
+    /** The shoulder's turn that lifts the top of its arm by about `lift` radians (and brings it `forward` radians round), or null */
+    const shoulderTurn = (side: "R" | "L", lift: number, forward = 0): Quaternion | null => {
         const arm = arms[side];
         const P = shoulderJoint[side];
-        if (!arm || !P || !shoulderBones[side] || Math.abs(lift) < 1e-5) return null;
+        if (!arm || !P || !shoulderBones[side] || (Math.abs(lift) < 1e-5 && Math.abs(forward) < 1e-5)) return null;
         const d = arm.S.subtract(P);
         const len = d.length();
         if (len < 1e-4) return null;
         const q = new Quaternion();
-        Quaternion.FromUnitVectorsToRef(d.scale(1 / len), d.add(V(0, Math.tan(lift) * len, 0)).normalize(), q);
+        Quaternion.FromUnitVectorsToRef(d.scale(1 / len), d.add(V(0, Math.tan(lift) * len, -Math.tan(forward) * len)).normalize(), q);
         return q;
     };
 
@@ -1966,30 +1993,45 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             const arm = arms[side];
             const h = p[side];
             if (!arm) continue;
-            const lift = shoulderTurn(side, p.shoulder);
+            // her chin on this hand: its shoulder comes round a little, as leaning on that elbow does (her hand stays
+            // as it rests on her chin: everything about the hand is worked out without it, in `rest`)
+            const round = h.pivot ? CHIN_SHOULDER * h.pivot.w : 0;
+            const rest = shoulderTurn(side, p.shoulder);
+            const lift = round ? shoulderTurn(side, p.shoulder, round) : rest;
             if (lift) ctx.set(shoulderBones[side], lift);
-            const asked = unposed(h.at, bend, side, lift);
+            // from the arm's rest space without the shoulder come round to the one with it (the arm is solved there)
+            const shift = round && lift ? Quaternion.Inverse(lift).multiply(rest ?? Quaternion.Identity()) : null;
+            const toArm = (v: Vector3): Vector3 => (shift ? turnAbout(v, shoulderJoint[side]!, shift) : v);
+            const asked = unposed(h.at, bend, side, rest);
             // a hand on her chin turns about it before her elbow would have to swing off her chest
             let target = asked;
             let turn: Quaternion | null = null;
             if (h.pivot) {
-                const pivot = unposed(h.pivot.at, bend, side, lift);
-                turn = turnOffChest(side, arm, asked, pivot, h.pivot.w, h.pole, ctx.dt);
+                const pivot = unposed(h.pivot.at, bend, side, rest);
+                const body = inBody(side, lift);
+                // her elbow and wrist in her body's rest space for a wrist put at `W`
+                const armAt = (W: Vector3): { E: Vector3; W: Vector3 } => {
+                    const w = toArm(W);
+                    return { E: body(elbowAt(arm, w, h.pole)), W: body(w) };
+                };
+                turn = turnOffChest(side, asked, pivot, h.pivot.w, ctx.dt, armAt);
                 if (turn) target = pivot.add(asked.subtract(pivot).rotateByQuaternionToRef(turn, new Vector3()));
             } else pivotTurn[side] = 0;
-            const sol = reach(arm, target, offChest(side, arm, target, h.pole, bend, ctx.dt));
-            poser.debug.reachable[side] = Vector3.Distance(target, arm.S) / armLen;
+            const reachTo = toArm(target);
+            const sol = reach(arm, reachTo, offChest(side, arm, reachTo, h.pole, bend, ctx.dt, lift));
+            poser.debug.reachable[side] = Vector3.Distance(reachTo, arm.S) / armLen;
             poser.debug.pivotTurn[side] = pivotTurn[side];
             ctx.set(arm.arm, sol.arm);
             ctx.set(arm.elbow, sol.elbow);
             let wrist = wristTurn(side, h, sol, bend, lift);
-            if ((turn || Math.abs(swing[side]) > 1e-3) && (!h.aim || h.aim.w < 1)) {
-                // her hand turned about her chin, or her elbow swung round off her chest: her hand keeps the turn it
-                // had (and takes the turn about her chin), so the backs of her fingers stay under her chin; its wrist
-                // bends for the forearm's new way
+            if ((turn || shift || Math.abs(swing[side]) > 1e-3) && (!h.aim || h.aim.w < 1)) {
+                // her hand turned about her chin, her shoulder came round, or her elbow swung round off her chest:
+                // her hand keeps the turn it had (and takes the turn about her chin), so the backs of her fingers stay
+                // under her chin; its wrist bends for the forearm's new way
                 const sol0 = reach(arm, asked, h.pole);
-                let whole = sol0.arm.multiply(sol0.elbow).multiply(wristTurn(side, h, sol0, bend, lift));
+                let whole = sol0.arm.multiply(sol0.elbow).multiply(wristTurn(side, h, sol0, bend, rest));
                 if (turn) whole = turn.multiply(whole);
+                if (shift) whole = shift.multiply(whole);
                 wrist = Quaternion.Inverse(sol.arm.multiply(sol.elbow)).multiply(whole);
             }
             ctx.set(wrists[side], wrist);

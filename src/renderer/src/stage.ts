@@ -78,6 +78,8 @@ export interface Stage {
     looseGroup: number;
     /** Each of her materials' PMX flags (which shadows it takes part in, its edge), as the model was loaded */
     materialFlags: Map<unknown, number>;
+    /** How thick her forearms' rigid bodies are (null: none), read before createMmdModel trims the metadata */
+    forearmBodies?: Record<"R" | "L", number | null>;
 }
 
 export interface StageOptions {
@@ -190,6 +192,7 @@ export async function loadModel(
     console.info(`[弗洛洛] 胸部：${stage.chest.why}`);
     recordParts(stage, mesh);
     stage.looseGroup = looseCollisionGroup(mesh.metadata.rigidBodies);
+    stage.forearmBodies = forearmBodies(mesh.metadata);
     const needsStrands = mesh.metadata.rigidBodies.length === 0;
     const model = stage.runtime.createMmdModel(mesh, {
         materialProxyConstructor: MmdStandardMaterialProxy,
@@ -208,6 +211,17 @@ export async function loadModel(
     // 方便在开发者工具里查看这个模型实际用的骨骼和表情名
     console.info("[弗洛洛] 骨骼:", model.runtimeBones.map((b) => b.name).join(", "));
     console.info("[弗洛洛] 表情:", stage.morphNames.join(", "));
+}
+
+/** The radius of each forearm's own rigid body (a sphere or capsule that follows the elbow bone), null where it has none */
+function forearmBodies(metadata: MmdMesh["metadata"]): Record<"R" | "L", number | null> {
+    const radius = (side: "左" | "右"): number | null => {
+        const i = metadata.bones.findIndex((b) => b.name === side + "ひじ" || b.name === side + "肘");
+        if (i < 0) return null;
+        const body = metadata.rigidBodies.find((b) => b.boneIndex === i && b.physicsMode === 0 && (b.shapeType === 0 || b.shapeType === 2));
+        return body ? body.shapeSize[0]! : null;
+    };
+    return { R: radius("右"), L: radius("左") };
 }
 
 /**
