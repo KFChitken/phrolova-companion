@@ -49,8 +49,42 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, readCo
         }
         return !!(await test());
     };
-    // standing, turned back, and her window has given back the room for her skirt (its x is hers again)
-    const standStill = () => waitFor(async () => !(await walkState()).walking && !(await p("return p.walker.turning || p.walker.roomOn")), 15_000);
+    // Her picture as she stands now, for reading its pixels (p.onHer): the canvas has her window's size, and she has
+    // been drawn at it a few frames running without turning or the scene following the window any more. Her window
+    // gives back the room for her skirt a moment after p.walker.roomOn goes false, and for a frame or two after it
+    // shrinks the canvas still holds the wider picture, so p.onHer reads the wrong place in it; and her turn back and
+    // the scene catching up with the window go by frames, while p.walker.turning ends on the clock. A spot "beside
+    // her" found too early can be on her arm once she is drawn as she stands, and the mouse there never counts as
+    // behind her (smoke ⑲)
+    const drawnAsIs = async () => {
+        await waitFor(async () => {
+            const width = (await state()).bounds?.width;
+            return p(
+                "const e = p.stage.engine, k = e.getHardwareScalingLevel(); return innerWidth === a && Math.abs(e.getRenderWidth() * k - innerWidth) <= 1 && Math.abs(e.getRenderHeight() * k - innerHeight) <= 1",
+                width
+            );
+        }, 5000, 50);
+        await p(`return new Promise((resolve) => {
+            const after = p.stage.scene.onAfterRenderObservable;
+            const mover = p.stage.scene.getTransformNodeByName("mover");
+            let last = null;
+            let still = 0;
+            const o = after.add(() => {
+                const now = [p.motion.yaw, mover.position.x, mover.position.y];
+                still = last && now.every((v, i) => Math.abs(v - last[i]) < 1e-3) ? still + 1 : 0;
+                last = now;
+                if (still >= 2) (after.remove(o), resolve(true));
+            });
+            setTimeout(() => (after.remove(o), resolve(false)), 3000);
+        })`);
+    };
+    // standing, turned back, her window has given back the room for her skirt (its x is hers again), and she is drawn
+    // as she stands now
+    const standStill = async () => {
+        const still = await waitFor(async () => !(await walkState()).walking && !(await p("return p.walker.turning || p.walker.roomOn")), 15_000);
+        await drawnAsIs();
+        return still;
+    };
     // when a check fails: what she was doing, and her last walks with why she set off (the app's log)
     const whatHappened = (label) => tellWhatHappened(label).catch((e) => console.log(`        [${label}] (could not tell: ${e})`));
     const tellWhatHappened = async (label) => {
@@ -136,11 +170,16 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, readCo
         await sleep(400);
         await p("p.walker.halt()");
         check((await walking) === false, "a click on her stops her where she is");
-        const stoppedAt = (await state()).bounds.x;
+        // where she is: her window's middle. Its x alone moves when the window grows or gives back the room for her
+        // skirt about her middle (it grows again when she swings out further than she has so far), and she has not
+        // moved then
+        const middle = (b) => b.x + b.width / 2;
+        const stoppedAt = (await state()).bounds;
         await sleep(500);
-        const stayed = (await state()).bounds.x === stoppedAt && !(await walkState()).walking;
+        const nowAt = (await state()).bounds;
+        const stayed = Math.abs(middle(nowAt) - middle(stoppedAt)) <= 1 && !(await walkState()).walking;
         if (!stayed) await whatHappened("stays there");
-        check(stayed, `and she stays there (x ${stoppedAt} → ${(await state()).bounds.x})`);
+        check(stayed, `and she stays there (middle ${middle(stoppedAt)} → ${middle(nowAt)}, window ${stoppedAt.width} → ${nowAt.width} wide)`);
         await standStill();
         walking = h("return h.walk.to(a)", area.x + area.width);
         await waitFor(async () => (await walkState()).phase === "moving", 3000, 50);
@@ -210,6 +249,8 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, readCo
         await standStill();
 
         // ---- stepping aside: the mouse busy in her window, but not on her ----
+        // looked for in her picture as she stands now (not one left from her wider window: see drawnAsIs)
+        await drawnAsIs();
         st = await state();
         // a spot in the middle part of her window that is not on her (beside her waist, or between her arm and body)
         const spotOff = await p(`
@@ -228,7 +269,11 @@ export async function walkSmoke({ launch, check, sleep, near, configPath, readCo
             await sleep(100);
         }
         const stepped = await waitFor(async () => (await walkState()).walking, 1500, 50);
-        if (!stepped) await whatHappened("step aside");
+        if (!stepped) {
+            await whatHappened("step aside");
+            const seen = await p("const e = p.stage.engine; return { onHer: p.onHer(a.x, a.y), inner: [innerWidth, innerHeight], drawn: [e.getRenderWidth(), e.getRenderHeight()] }", spotOff ?? { x: 0, y: 0 });
+            console.log(`        [step aside] the spot ${JSON.stringify(spotOff)} now: ${JSON.stringify(seen)}; her window then ${JSON.stringify(st.bounds)}, now ${JSON.stringify((await state()).bounds)}`);
+        }
         check(stepped, "the mouse busy behind her for two seconds: she steps aside");
         await standStill();
         st = await state();
