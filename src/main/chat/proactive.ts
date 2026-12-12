@@ -30,7 +30,15 @@ export interface ProactiveInput {
     shareReady?: boolean;
     /** A new song or video has been on for a while, and you let her bring such things up (「她能看到的」) */
     sense?: { what: string } | null;
+    /**
+     * You are in her home with her (its desktop in front of you, the screen not locked): time there is time with her,
+     * however still you sit (reading, studying on paper, watching her), so neither it nor going out of it is coming back
+     */
+    withHer?: boolean;
 }
+
+/** Ticks further apart than this: the computer slept in between (or the app was stopped), so that was no time with her */
+const TICK_GAP_MS = 3 * 60_000;
 
 export type ProactiveDecision = Extract<ProactiveCue, { reason: "startup" | "return" | "late_night" | "share" | "sense" }>;
 
@@ -40,6 +48,8 @@ export class ProactiveScheduler {
     private lateNightDay: string | null = null;
     private lastFiredAt = -Infinity;
     private returned: number | null = null;
+    /** When the last tick saw you in her home with her (null: it did not) */
+    private withHerAt: number | null = null;
 
     private allowed(i: ProactiveInput): boolean {
         return i.enabled && !i.busy && !i.quiet && i.now.getTime() - this.lastFiredAt >= MIN_SPACING_MS;
@@ -80,9 +90,14 @@ export class ProactiveScheduler {
         const prev = this.lastInputAt;
         this.lastInputAt = inputAt;
         const active = i.idleSec < ACTIVE_IDLE_SEC;
+        // in her home with her since the last tick (not just come back to it, the computer not asleep in between):
+        // you were with her all along, so the time counts as yours with her, not as time away
+        const stayed = !!i.withHer && this.withHerAt !== null && now - this.withHerAt < TICK_GAP_MS;
+        this.withHerAt = i.withHer ? now : null;
+        if (stayed) this.lastInputAt = Math.max(inputAt, now);
 
         // Back after a long break (also covers the computer sleeping, when no ticks ran)
-        if (active && prev !== null && inputAt - prev >= SHARE_AWAY_MS) {
+        if (!stayed && active && prev !== null && inputAt - prev >= SHARE_AWAY_MS) {
             const awayMs = inputAt - prev;
             this.returned = awayMs;
             if (awayMs >= AWAY_MS && this.allowed(i)) return this.fire(i, { reason: "return", awayMs });

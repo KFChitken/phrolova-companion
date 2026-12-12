@@ -192,8 +192,8 @@ export interface HomeFeature {
     dispose: () => void;
 }
 
-/** Seconds the home waits for her to walk out of the door before it closes anyway */
-const LEAVE_TIMEOUT_MS = 12_000;
+/** How long the home waits for her to see you off (her goodbye said, or her walk out of the door) before it closes anyway */
+const LEAVE_TIMEOUT_MS = 15_000;
 /** Carried in through a door: the room's page has this long to start (or the home to come back) and say so */
 const CARRIED_FRESH_MS = 15_000;
 
@@ -550,6 +550,11 @@ export function setupHome(host: HomeHost): HomeFeature {
     let visitsOver = false;
     /** You left the study (another desktop) while studying: she stayed at her desk, and the time still counts */
     let stayedToStudy = false;
+    /**
+     * You left one of her rendered rooms (another desktop) when not studying: she stays in it and you see her in the
+     * corner window (「平时划走也用角落小窗」), instead of her coming along as the desktop pet
+     */
+    let cornerAway = false;
     // tests shorten the wait before a visit counts
     const visitMinMs = Number(process.env["PHROLOVA_STUDY_VISIT_MS"]) || VISIT_MIN_MS;
     /** This visit's evening (on her terrace only): the sun going down while you are there */
@@ -697,6 +702,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             if (win === w) win = null;
             present = false;
             stayedToStudy = false;
+            cornerAway = false;
             switchOnReturn = false;
             closeMini();
             if (leaving) clearTimeout(leaving);
@@ -791,23 +797,42 @@ export function setupHome(host: HomeHost): HomeFeature {
     /** Focus time in the study: she stays at her desk instead of following you out */
     const studying = (): boolean => isStudy(currentRoom()) && !!host.focusing?.();
 
+    /** Not studying, away from one of her rendered rooms: she stays there, in the corner window (when that is on) */
+    const cornerWhenAway = (): boolean => home().cornerAway && !miniDismissed && isStudy(currentRoom());
+
+    /** The home window's page: you are away; she stays in her room (studying, or seen in the corner window) or not */
+    function sendPause(): void {
+        win?.webContents.send("home:pause", { staying: stayedToStudy || cornerAway, studying: stayedToStudy });
+    }
+
     function away(): void {
         if (!win || !present) return;
         present = false;
         stayedToStudy = studying();
-        win.webContents.send("home:pause", { staying: stayedToStudy });
+        cornerAway = !stayedToStudy && cornerWhenAway();
+        if (stayedToStudy || cornerAway) openMini();
+        // the corner window did not open: she comes along as before
+        if (cornerAway && !mini) cornerAway = false;
+        sendPause();
         syncVisit();
-        if (home().followOut && !stayedToStudy) host.showPet();
-        if (stayedToStudy) openMini();
+        if (!stayedToStudy && !cornerAway && home().followOut) host.showPet();
     }
 
     function focusChanged(): void {
-        if (stayedToStudy && !studying() && win && !win.isDestroyed() && !present && !leaving) {
-            // the studying is over while you are away: now she follows you out, as she does otherwise
-            stayedToStudy = false;
-            closeMini();
-            win.webContents.send("home:pause", { staying: false });
-            if (home().followOut) host.showPet();
+        if (win && !win.isDestroyed() && !present && !leaving) {
+            if (stayedToStudy && !studying()) {
+                // the studying is over while you are away: she stays in her corner window, or follows you out
+                stayedToStudy = false;
+                cornerAway = cornerWhenAway() && !!mini;
+                if (!cornerAway) closeMini();
+                sendPause();
+                if (!cornerAway && home().followOut) host.showPet();
+            } else if (cornerAway && studying()) {
+                // focus time started while you watch her in the corner window: now you study together
+                cornerAway = false;
+                stayedToStudy = true;
+                sendPause();
+            }
         }
         syncVisit();
     }
@@ -816,6 +841,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!win || present) return;
         present = true;
         stayedToStudy = false;
+        cornerAway = false;
         miniDismissed = false;
         closeMini();
         host.hidePet();
@@ -853,7 +879,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     }
 
     function openMini(): void {
-        if (mini || miniDismissed || !home().studyCorner || !isStudy(currentRoom())) return;
+        if (mini || miniDismissed || !(stayedToStudy ? home().studyCorner : home().cornerAway) || !isStudy(currentRoom())) return;
         const b = cornerBounds();
         const w = new BrowserWindow({
             ...b,
@@ -1033,6 +1059,12 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!fromMini(e)) return;
         miniDismissed = true;
         closeMini();
+        // not studying: closing her corner window, she comes out to you as the desktop pet (as without it)
+        if (cornerAway && win && !win.isDestroyed() && !present) {
+            cornerAway = false;
+            sendPause();
+            if (home().followOut) host.showPet();
+        }
     });
     // what she is doing in her room (at her desk, in bed), for the visit's summary in her memory
     ipcMain.on("home:study-activity", (e, a: unknown) => {
@@ -1216,7 +1248,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             visitsOver = true;
             endVisit();
         },
-        keepsHer: () => !!win && !win.isDestroyed() && (present || !home().followOut || stayedToStudy),
+        keepsHer: () => !!win && !win.isDestroyed() && (present || !home().followOut || stayedToStudy || cornerAway),
         atSunset: () => {
             const w = sunset;
             return !!w && present && w.elevation !== null && !w.rising && w.elevation <= EVENING_TOP && w.elevation >= EVENING_BOTTOM;
@@ -1235,6 +1267,7 @@ export function setupHome(host: HomeHost): HomeFeature {
                 visit: visit ? { name: visit.name, logged: visit.logged, away: visit.since === null, doing: visit.current?.activity ?? null } : null,
                 sunset: sunset ? { ...sunset } : null,
                 stayed: stayedToStudy,
+                corner: cornerAway,
                 mini: mini && !mini.isDestroyed() ? { bounds: mini.getBounds(), visible: mini.isVisible(), onTop: mini.isAlwaysOnTop() } : null
             }),
             layoutPath: layoutFile,

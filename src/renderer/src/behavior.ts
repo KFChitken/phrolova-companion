@@ -283,6 +283,125 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     let closedAmount = 0;
     const lookPos = new Vector3();
     const lookInv = new Matrix();
+    // Her head and eyes on what she looks at. The turn worked out below is as if she stood straight; bent over (her
+    // forearms on a balustrade, her chin in her hand) her neck and head turn about tilted axes and land well off it
+    // (about 17° above you, leaning on the terrace's coping). So, each frame, where her head really points (as last
+    // drawn) is measured and its miss taken up a little at a time (`aim`). Her eyes are put right the same way, by what
+    // you see: her irises (the vertices her eye bones carry) against where they sit in her eyes looking straight ahead,
+    // as seen from where she looks (`eyeAim`, on her eyes only). Turning her eye bones by the turn that should be enough
+    // leaves her irises up and aside in her eyes on her own model (the bones' pivots are not where her eyeballs are)
+    const aim = { yaw: 0, pitch: 0 };
+    const eyeAim = { yaw: 0, pitch: 0 };
+    /** How much of her head's miss her look takes up each frame */
+    const AIM_GAIN = 0.03;
+    /** How much of her eyes' miss is taken up each frame */
+    const EYE_GAIN = 0.08;
+    const HEAD_AHEAD = new Vector3(0, 0, -1);
+    const aimMat = new Matrix();
+    const aimTmp = new Vector3();
+    /** Where her head points, measured: yaw (her left negative) and pitch (up positive), in her body's frame */
+    const headPoints = (): { yaw: number; pitch: number } | null => {
+        if (!bones.head) return null;
+        bones.head.getWorldMatrixToRef(aimMat);
+        Vector3.TransformNormalToRef(HEAD_AHEAD, aimMat, aimTmp);
+        return { yaw: -Math.atan2(aimTmp.x, -aimTmp.z), pitch: Math.atan2(aimTmp.y, Math.hypot(aimTmp.x, aimTmp.z)) };
+    };
+    // each eye: the middle of what its bone carries (iris, pupil, highlight) at rest, how far that is from the bone, and
+    // the middle of its white (a material named for it, when the model has one: seen from the side, an iris centred in
+    // the white is one looking at you; without it, where the iris sits at rest)
+    const WHITE = /白目|白眼|eye ?white|sclera/i;
+    const whites = ((): Vector3[] => {
+        const out: Vector3[] = [];
+        for (const mesh of stage.mesh ? [stage.mesh, ...stage.mesh.getChildMeshes()] : []) {
+            if (!WHITE.test(mesh.name) && !WHITE.test(mesh.material?.name ?? "")) continue;
+            const pos = mesh.getVerticesData("position");
+            if (!pos) continue;
+            for (let v = 0; v < pos.length / 3; v++) out.push(new Vector3(pos[v * 3]!, pos[v * 3 + 1]!, pos[v * 3 + 2]!));
+        }
+        return out;
+    })();
+    const irises = ((): { eye: IMmdRuntimeBone; rest: Vector3; reach: number; white: Vector3 }[] => {
+        const head = bones.head;
+        if (!head || !stage.mesh) return [];
+        const out: { eye: IMmdRuntimeBone; rest: Vector3; reach: number; white: Vector3 }[] = [];
+        const midX = head.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation().x;
+        for (const name of ["左目", "右目"]) {
+            const eye = model.runtimeBones.find((b) => b.name === name);
+            if (!eye) continue;
+            const sum = new Vector3();
+            let n = 0;
+            for (const mesh of [stage.mesh, ...stage.mesh.getChildMeshes()]) {
+                const sk = mesh.skeleton;
+                const pos = mesh.getVerticesData("position");
+                const idx = mesh.getVerticesData("matricesIndices");
+                const wt = mesh.getVerticesData("matricesWeights");
+                if (!sk || !pos || !idx || !wt) continue;
+                const at = sk.bones.findIndex((b) => b === eye.linkedBone);
+                if (at < 0) continue;
+                for (let v = 0; v < pos.length / 3; v++) {
+                    for (let j = 0; j < 4; j++) {
+                        if (idx[v * 4 + j] === at && wt[v * 4 + j]! >= 0.9) {
+                            sum.addInPlaceFromFloats(pos[v * 3]!, pos[v * 3 + 1]!, pos[v * 3 + 2]!);
+                            n++;
+                        }
+                    }
+                }
+            }
+            if (n < 8) continue;
+            const rest = sum.scale(1 / n);
+            const pivot = eye.linkedBone.getAbsoluteInverseBindMatrix().clone().invert().getTranslation();
+            const reach = Vector3.Distance(rest, pivot);
+            // its white: the white's vertices on its side of her face, near it
+            const near = whites.filter((w) => Math.sign(w.x - midX) === Math.sign(rest.x - midX) && Vector3.Distance(w, rest) < Math.max(reach * 6, 1.2 * modelScale));
+            const white = near.length >= 4 ? near.reduce((a, w) => a.addInPlace(w), new Vector3()).scaleInPlace(1 / near.length) : rest;
+            if (reach > 1e-3) out.push({ eye, rest, reach, white });
+        }
+        return out;
+    })();
+    const skinMat = new Matrix();
+    const irisNow = new Vector3();
+    const irisHome = new Vector3();
+    const toIris = new Vector3();
+    const miss = new Vector3();
+    const side = new Vector3();
+    const upward = new Vector3();
+    /** Where `rest` goes carried by `bone` alone, in her body's frame */
+    const carried = (bone: IMmdRuntimeBone, rest: Vector3, out: Vector3): void => {
+        bone.getWorldMatrixToRef(aimMat);
+        bone.linkedBone.getAbsoluteInverseBindMatrix().multiplyToRef(aimMat, skinMat);
+        Vector3.TransformCoordinatesToRef(rest, skinMat, out);
+    };
+    /**
+     * Her eyes' miss, seen from `from` (her body's frame): the turn of her eyes (yaw toward her right, pitch up) that
+     * would bring her irises to the middle of her eyes as seen from there; null without irises
+     */
+    const eyesMiss = (from: Vector3): { yaw: number; pitch: number } | null => {
+        if (!irises.length || !bones.head) return null;
+        let yaw = 0;
+        let pitch = 0;
+        for (const i of irises) {
+            carried(i.eye, i.rest, irisNow);
+            carried(bones.head, i.white, irisHome);
+            irisNow.subtractToRef(from, toIris).normalize();
+            // what is off, square to your line of sight; her eyes turned right / up move it along `side` / `upward`
+            irisHome.subtractToRef(irisNow, miss);
+            miss.subtractInPlace(toIris.scale(Vector3.Dot(miss, toIris)));
+            Vector3.CrossToRef(Vector3.UpReadOnly, toIris.negate(), side).normalize();
+            Vector3.CrossToRef(toIris.negate(), side, upward).normalize();
+            side.subtractInPlace(toIris.scale(Vector3.Dot(side, toIris)));
+            upward.subtractInPlace(toIris.scale(Vector3.Dot(upward, toIris)));
+            const ss = Vector3.Dot(side, side);
+            const su = Vector3.Dot(side, upward);
+            const uu = Vector3.Dot(upward, upward);
+            const det = ss * uu - su * su;
+            if (det < 1e-6) return null;
+            const bs = Vector3.Dot(side, miss) / i.reach;
+            const bu = Vector3.Dot(upward, miss) / i.reach;
+            yaw += (uu * bs - su * bu) / det;
+            pitch += (ss * bu - su * bs) / det;
+        }
+        return { yaw: yaw / irises.length, pitch: pitch / irises.length };
+    };
 
     /** Carried, falling and landing: arms lift, knees bend */
     function motionPose(): void {
@@ -333,8 +452,35 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
                 // she faces -Z: a target on +X (her left) = negative yaw, above = positive pitch
                 const rel = -Math.atan2(dx, -dz);
                 const away = Math.abs(rel) > 1.9;
-                targetYaw = away ? 0 : clamp(rel, -0.7, 0.7);
-                targetPitch = away ? 0 : clamp(Math.atan2(dy, Math.hypot(dx, dz)) * 0.8, -0.35, 0.4);
+                const wantYaw = clamp(rel, -0.7, 0.7);
+                const wantPitch = clamp(Math.atan2(dy, Math.hypot(dx, dz)) * 0.8, -0.35, 0.4);
+                // the misses, taken up (not while a nod, a shake or a tilt moves her head on purpose); what an emotion
+                // does with her eyes (looking aside, down) stays
+                const settled = !away && actionT < 0 && pokeT < 0;
+                const head = settled ? headPoints() : null;
+                if (head) {
+                    const missYaw = wantYaw - head.yaw;
+                    aim.yaw = clamp(aim.yaw + Math.atan2(Math.sin(missYaw), Math.cos(missYaw)) * AIM_GAIN, -0.5, 0.5);
+                    aim.pitch = clamp(aim.pitch + (wantPitch - head.pitch) * AIM_GAIN, -0.5, 0.5);
+                } else if (away) {
+                    aim.yaw *= 0.95;
+                    aim.pitch *= 0.95;
+                }
+                const eyes = settled ? eyesMiss(lookPos) : null;
+                if (eyes) {
+                    eyeAim.yaw = clamp(eyeAim.yaw + (eyes.yaw + glance.yaw) * EYE_GAIN, -0.35, 0.35);
+                    eyeAim.pitch = clamp(eyeAim.pitch + (eyes.pitch + glance.pitch) * EYE_GAIN, -0.35, 0.35);
+                } else if (away) {
+                    eyeAim.yaw *= 0.9;
+                    eyeAim.pitch *= 0.9;
+                }
+                targetYaw = away ? 0 : clamp(wantYaw + aim.yaw, -0.95, 0.95);
+                targetPitch = away ? 0 : clamp(wantPitch + aim.pitch, -0.6, 0.6);
+            } else {
+                aim.yaw *= 0.95;
+                aim.pitch *= 0.95;
+                eyeAim.yaw *= 0.9;
+                eyeAim.pitch *= 0.9;
             }
         } else if (bones.head) {
             bones.head.getWorldTranslationToRef(headPos);
@@ -406,7 +552,7 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         const awayPitch = away * 0.08;
         apply(bones.neck, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.4 + shake * 0.3 + awayYaw * 0.4, lookPitch * 0.4 + nod * 0.3 + awayPitch * 0.4, 0, tmpQ).clone());
         apply(bones.head, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.6 + shake * 0.7 + awayYaw * 0.6, lookPitch * 0.6 + nod * 0.7 + awayPitch * 0.6, tilt - away * awaySide * 0.05, tmpQ).clone());
-        apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.35 + awayYaw * 0.3 + glance.yaw, lookPitch * 0.35 + glance.pitch, 0, tmpQ).clone());
+        apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.35 + awayYaw * 0.3 + glance.yaw + eyeAim.yaw, lookPitch * 0.35 + glance.pitch + eyeAim.pitch, 0, tmpQ).clone());
 
         // ---- 呼吸和轻微摇摆 ----
         const breath = Math.sin(t * 1.6) * 0.012;
