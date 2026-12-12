@@ -530,14 +530,18 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         for (let i = 0; i < p.length; i += 3) min = Math.min(min, segDist(p[i]!, p[i + 1]!, p[i + 2]!, A, B));
         return min - r;
     };
-    /** How much room an arm wants between itself and her chest (its skin, a little more: her chest moves as she breathes) */
-    const CHEST_ROOM = 0.12;
+    /**
+     * How much room an arm wants between itself and her chest's skin: just off it, so with her chin in her hand the
+     * elbow stays in front of her chest (her forearm resting by it) and only leaves it as far as stops it squashing
+     */
+    const CHEST_ROOM = 0.03;
     /** How far round an elbow may swing to keep off her chest (radians each way) */
     const CHEST_SWING = 1.8;
     const swing = { R: 0, L: 0 };
     /**
      * The pole to solve an arm with: `pole`, or, when that puts the arm into her chest, the same turned round the
-     * line from shoulder to hand as little as clears it (its elbow above the desk); eased from frame to frame
+     * line from shoulder to hand as little as clears it (its elbow above the desk, and never further back toward her:
+     * the other way round tucks it under her chest); eased from frame to frame
      */
     const offChest = (side: "R" | "L", arm: Arm, target: Vector3, pole: Vector3, bend: Bend, dt: number): Vector3 => {
         if (!chestSkin) return pole;
@@ -548,11 +552,13 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         axis.normalize();
         const turned = (psi: number): Vector3 => (psi === 0 ? pole : pole.rotateByQuaternionToRef(Quaternion.RotationAxis(axis, psi), new Vector3()));
         const deskY = places.desk.y + flesh.b;
-        const gap = (psi: number): { chest: number; desk: number } => {
+        const gap = (psi: number): { chest: number; desk: number; back: number } => {
             const E = elbowAt(arm, target, turned(psi));
             const W = target;
             const chest = Math.min(chestGap(arm.S, E, flesh.a), chestGap(E, W, flesh.b));
-            return { chest, desk: posed(E, bend).y - deskY };
+            const at = posed(E, bend);
+            // she faces -z: how far back toward her body the elbow is
+            return { chest, desk: at.y - deskY, back: at.z };
         };
         let want = 0;
         const here = gap(0);
@@ -564,12 +570,13 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
                 for (const sgn of [1, -1]) {
                     const psi = sgn * (k / 36) * CHEST_SWING;
                     const g = gap(psi);
-                    if (g.chest >= room && g.desk >= 0) {
+                    if (g.desk < 0 || g.back > here.back) continue;
+                    if (g.chest >= room) {
                         best = { psi, chest: g.chest };
                         found = true;
                         break;
                     }
-                    if (g.chest > best.chest && g.desk >= 0) best = { psi, chest: g.chest };
+                    if (g.chest > best.chest) best = { psi, chest: g.chest };
                 }
             }
             want = best.psi;
