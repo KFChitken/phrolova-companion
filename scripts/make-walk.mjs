@@ -4,7 +4,7 @@
 // --set changes the design (GAME_WALK in shared/walkMaker.ts), e.g. --set step=0.32 --set heelLift=35
 import { readFileSync } from "node:fs";
 import { readPmxBones } from "../src/shared/pmxBones.ts";
-import { GAME_WALK, makeWalk } from "../src/shared/walkMaker.ts";
+import { GAME_WALK, makeWalk, walkBodyOf } from "../src/shared/walkMaker.ts";
 import { makeTestVmd } from "./make-test-vmd.mjs";
 
 const args = process.argv.slice(2);
@@ -24,22 +24,13 @@ if (!pmxPath || !outPath) {
 }
 
 const bones = readPmxBones(new Uint8Array(readFileSync(pmxPath)));
-const byName = new Map(bones.map((b) => [b.name, b]));
-const at = (name) => byName.get(name)?.pos;
-const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-const legs = ["左", "右"].flatMap((side) => {
-    const [hip, knee, ankle, toe] = ["足", "ひざ", "足首", "つま先"].map((n) => at(side + n));
-    if (!hip || !knee || !ankle) return [];
-    return [{ side, hip, knee, ankle, ...(toe ? { toe } : {}), leg: dist(hip, knee) + dist(knee, ankle) }];
-});
-const arms = ["左", "右"].flatMap((side) => {
-    const [arm, elbow, wrist] = [at(side + "腕"), at(side + "ひじ") ?? at(side + "肘"), at(side + "手首")];
-    return arm && elbow ? [{ side, arm, elbow, ...(wrist ? { wrist } : {}) }] : [];
-});
-// her height: the top of her head (頭先 when the model has it; most models keep no bone above it but eye controls)
-const height = at("頭先")?.[1] ?? Math.max(...bones.filter((b) => !/目/.test(b.name)).map((b) => b.pos[1]));
-const pelvis = at("下半身") ?? at("センター") ?? [0, legs[0]?.hip[1] ?? 10, 0];
-const made = makeWalk({ legs, pelvis, height, arms, bones: new Set(bones.map((b) => b.name)) }, design);
+const body = walkBodyOf(bones);
+if (!body) {
+    console.error(`${pmxPath}: no legs (左足/右足, ひざ, 足首) to walk on`);
+    process.exit(1);
+}
+const { legs, height } = body;
+const made = makeWalk(body, design);
 makeTestVmd(outPath, made.keys);
 const r = made.report;
 console.log(

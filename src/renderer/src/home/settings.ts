@@ -1,6 +1,7 @@
 // The home's settings panel (设置): lighting (presets and sliders, saved with the room), picture quality, and what
 // she does (walking about on her own, following you out, her motion files, piano pieces).
 import { CLIP_NAMES, type ClipName, type HomeSettings, LIGHT_PRESETS, LIGHT_SLIDERS, type Lighting, musicFor, presetLighting } from "../../../shared/home";
+import { isMoveFreq } from "../../../shared/whereabouts";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -27,6 +28,8 @@ export interface SettingsHost {
     setHome: (patch: Partial<HomeSettings>) => Promise<void>;
     clips: () => Partial<Record<ClipName, string>>;
     music: () => string[];
+    /** This room's file (her coming here by herself is set per room) */
+    roomPath: () => string;
     /** Her motion folder changed: reload to pick the files up */
     reload: () => void;
 }
@@ -113,6 +116,17 @@ export function setupSettings(host: SettingsHost): SettingsPanel {
     $<HTMLInputElement>("her-autonomy").addEventListener("change", (e) => void host.setHome({ autonomy: (e.target as HTMLInputElement).checked }));
     $<HTMLInputElement>("her-minutes").addEventListener("change", (e) => void host.setHome({ autonomyMinutes: Number((e.target as HTMLInputElement).value) }));
     $<HTMLInputElement>("her-follow").addEventListener("change", (e) => void host.setHome({ followOut: (e.target as HTMLInputElement).checked }));
+    // where she is at home: she picks her room herself (off = the old way), how often she moves, whether she comes here
+    $<HTMLInputElement>("her-place").addEventListener("change", (e) => void host.setHome({ herChooses: (e.target as HTMLInputElement).checked }));
+    for (const b of Array.from($("her-moves-row").querySelectorAll<HTMLButtonElement>("button")))
+        b.addEventListener("click", () => {
+            const v = b.dataset["moves"];
+            if (isMoveFreq(v)) void host.setHome({ herMoves: v });
+        });
+    $<HTMLInputElement>("her-visits").addEventListener("change", (e) => {
+        const on = (e.target as HTMLInputElement).checked;
+        void host.setHome({ visits: { ...host.home().visits, [host.roomPath()]: on } });
+    });
     $("her-motions").addEventListener("click", async () => {
         if (await window.companion.home.pick("motion-folder")) host.reload();
     });
@@ -141,6 +155,12 @@ export function setupSettings(host: SettingsHost): SettingsPanel {
         $<HTMLInputElement>("her-autonomy").checked = h.autonomy;
         $<HTMLInputElement>("her-minutes").value = String(h.autonomyMinutes);
         $<HTMLInputElement>("her-follow").checked = h.followOut;
+        $<HTMLInputElement>("her-place").checked = h.herChooses;
+        $("her-moves-row").hidden = !h.herChooses;
+        $("her-visits-row").hidden = !h.herChooses;
+        for (const b of Array.from($("her-moves-row").querySelectorAll<HTMLButtonElement>("button"))) b.classList.toggle("on", b.dataset["moves"] === h.herMoves);
+        // this room (walked about in, not one of the rendered ones) is not one she comes to unless you tick it
+        $<HTMLInputElement>("her-visits").checked = h.visits[host.roomPath()] ?? false;
         const clips = host.clips();
         const found = CLIP_NAMES.filter((c) => clips[c]).map((c) => CLIP_LABELS[c]);
         const missing = CLIP_NAMES.filter((c) => !clips[c]).map((c) => CLIP_LABELS[c]);

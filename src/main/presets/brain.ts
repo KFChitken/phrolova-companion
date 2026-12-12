@@ -575,6 +575,12 @@ export function doingOf(what: Happening, text: string): Omit<Doing, "t"> | null 
                 return `指着${what.name}给对方看时`;
             case "drag":
                 return "被对方拎着时";
+            case "going":
+                return "自己去别的房间前";
+            case "invite_yes":
+                return "对方请你去别处，你答应时";
+            case "invite_no":
+                return "对方请你去别处，你没去时";
             default:
                 return saidWhy(what) ? `${saidWhy(what)!.split("：")[0]}，` : "";
         }

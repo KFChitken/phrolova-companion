@@ -56,6 +56,7 @@ describe("parseSentence", () => {
             emotion: "微笑",
             action: "点头",
             goTo: null,
+            goRoom: null,
             doIt: null,
             silent: false,
             teased: false,
@@ -109,6 +110,30 @@ describe("parseSentence", () => {
         expect(parseSentence("〔平静·做=拉小提琴〕嗯。", null).doIt).toBeNull();
         // the tag goes away either way
         expect(parseSentence("〔平静·做=飞〕嗯。", null, new Date(), study).display).toBe("嗯。");
+    });
+
+    it("reads 「去=…」 as another of her rooms, and 「做=…」 with it as what she does there", () => {
+        const study = ["写谱子", "看书", "拉小提琴"];
+        const places = [
+            { label: "卧室", canDo: ["躺着发呆", "睡觉", "梳头"] },
+            { label: "观景台", canDo: ["远眺", "看星星", "喝茶"] }
+        ];
+        expect(parseSentence("〔微笑·去=观景台·做=看星星〕好，去看看。", null, new Date(), study, places)).toMatchObject({
+            display: "好，去看看。",
+            goRoom: "观景台",
+            doIt: "看星星",
+            goTo: null
+        });
+        // near enough, as 做=; what she does is looked up in that room, not this one
+        expect(parseSentence("〔平静·去=去观景台吧·做=星星〕嗯。", null, new Date(), study, places)).toMatchObject({ goRoom: "观景台", doIt: "看星星" });
+        expect(parseSentence("〔平静·去=卧室·做=拉小提琴〕嗯。", null, new Date(), study, places)).toMatchObject({ goRoom: "卧室", doIt: null });
+        // no such room: neither (and 做= stays with the room she is in)
+        expect(parseSentence("〔平静·去=阁楼〕嗯。", null, new Date(), study, places).goRoom).toBeNull();
+        expect(parseSentence("〔平静·做=拉小提琴〕嗯。", null, new Date(), study, places)).toMatchObject({ goRoom: null, doIt: "拉小提琴" });
+        // furniture in the room she walks round comes first
+        expect(parseSentence("〔平静·去=钢琴〕嗯。", ["钢琴"], new Date(), null, [{ label: "钢琴", canDo: [] }])).toMatchObject({ goTo: "钢琴", goRoom: null });
+        // no other rooms listed: nothing
+        expect(parseSentence("〔平静·去=观景台〕嗯。", null, new Date(), study).goRoom).toBeNull();
     });
 
     it("ignores unknown words but keeps known ones", () => {

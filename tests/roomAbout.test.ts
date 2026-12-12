@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { asksAboutRoom, namedBy, ROOM_ABOUT, roomCanDo, roomDetail, roomShort, roomThings, type RoomView, thingsIn, validRoom } from "../src/shared/roomAbout.ts";
+import { asksAboutRoom, elsewhereLine, namedBy, ROOM_ABOUT, roomCanDo, roomDetail, roomShort, roomThings, type RoomView, thingsIn, validElsewhere, validRoom } from "../src/shared/roomAbout.ts";
 import { normalizeStudyPrefs, parseStudy, type RoomKind } from "../src/shared/study.ts";
 
 const SCRIPTS: Record<RoomKind, string> = {
@@ -160,4 +160,18 @@ test("a room file's list of things, and the note you wrote, are read", () => {
     assert.equal(older.scene.things, undefined);
     assert.equal(normalizeStudyPrefs({ aboutNote: "y".repeat(400) }).aboutNote.length, 300);
     assert.equal(normalizeStudyPrefs({}).aboutNote, "");
+});
+
+test("her other rooms: kept as names and what she does there, told in one line", () => {
+    assert.equal(validElsewhere(null), null);
+    assert.equal(validElsewhere([]), null);
+    const list = validElsewhere([{ label: " 卧室 ", canDo: ["躺着发呆", 3, "睡觉"] }, { label: "卧室", canDo: [] }, { label: "" }, "x", { label: "观景台", canDo: null }]);
+    assert.deepEqual(list, [
+        { label: "卧室", canDo: ["躺着发呆", "睡觉"] },
+        { label: "观景台", canDo: [] }
+    ]);
+    const line = elsewhereLine(list!);
+    assert.match(line, /^家里别的地方：卧室（躺着发呆、睡觉）；观景台。/);
+    assert.match(line, /「去=地方」/);
+    assert.equal(elsewhereLine([]), "");
 });

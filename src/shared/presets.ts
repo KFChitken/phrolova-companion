@@ -126,7 +126,16 @@ export type Happening =
     /** On the terrace, pointing something out across the bay (灯塔, 钟楼, 教堂, 港口, 灯桩) */
     | { kind: "sight"; name: string; dark: boolean }
     /** On the terrace, the sun just went into the sea with you there */
-    | { kind: "sunset"; zone: SunsetZone };
+    | { kind: "sunset"; zone: SunsetZone }
+    /**
+     * She is off to another of her rooms by herself, you there (shared/whereabouts.ts): why (sunset, shower, bedtime …)
+     * and where to (study, bedroom, deck, washroom, walk); her line goes by why, else by where to
+     */
+    | { kind: "going"; zone: string; to: string }
+    /** You invited her somewhere and the chat could not answer for her: she goes (zone: where to, here, or shower = once she is out) … */
+    | { kind: "invite_yes"; zone: string }
+    /** … or not (zone: asleep, busy, mood, again, any) */
+    | { kind: "invite_no"; zone: string };
 
 export interface ReactRequest {
     place: PresetPlace;
@@ -228,7 +237,13 @@ export const FEEL_TABLE: Record<string, Weights> = {
     bed_poke: { 平静: 40, 不悦: 30, 轻笑: 15, 微笑: 15 },
     woken: { 平静: 70, 不悦: 15, 微笑: 15 },
     sight: { 平静: 70, 微笑: 30 },
-    sunset: { 平静: 50, 微笑: 35, 害羞: 15 }
+    sunset: { 平静: 50, 微笑: 35, 害羞: 15 },
+    /** (app) off to another room by herself */
+    going: { 平静: 60, 微笑: 25, 思考: 15 },
+    /** (app) you invited her somewhere: yes … */
+    invite_yes: { 平静: 40, 微笑: 40, 调侃: 20 },
+    /** (app) … no */
+    invite_no: { 平静: 45, 不悦: 25, 思考: 20, 调侃: 10 }
 };
 
 /** 部位微调: a pat on the head and holding hands are more often shy or smiling; a poke on the cheek more often not welcome */
@@ -623,6 +638,11 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
             const fallback = zoneFallback("sunset", what.zone);
             return { cat: "sunset", zone: what.zone, touch: false, ...(fallback ? { fallback } : {}) };
         }
+        case "going":
+            return { cat: "going", zone: what.zone, touch: false, ...(what.to !== what.zone ? { fallback: what.to } : {}) };
+        case "invite_yes":
+        case "invite_no":
+            return { cat: what.kind, zone: what.zone, touch: false };
         case "back":
             return { cat: "back", zone: backZone(what.awayMs), touch: false };
         case "bedtime":
@@ -767,7 +787,7 @@ export const PRESET_GROUPS: { label: string; cats: string[] }[] = [
     { label: "藏起和叫回", cats: ["hide", "show"] },
     { label: "换衣服", cats: ["outfit"] },
     { label: "见面和你回来", cats: ["greet", "back"] },
-    { label: "她的家和房间", cats: ["arrive", "carried", "leave", "unreachable", "bed_poke", "woken", "sight", "sunset"] },
+    { label: "她的家和房间", cats: ["arrive", "carried", "leave", "unreachable", "bed_poke", "woken", "sight", "sunset", "going", "invite_yes", "invite_no"] },
     { label: "书房里一起专注", cats: ["focus_start", "focus_end", "focus_stop", "focus_done_open", "break_end"] },
     { label: "提醒和催睡", cats: ["sit", "bedtime", "snooze", "tonight_off"] },
     { label: "自己嘀咕", cats: ["mumble"] },

@@ -4,6 +4,7 @@
 // her facing direction for a yaw is forward(yaw).
 
 import { normalizeWearMap, type RoomWear } from "./roomWear.ts";
+import type { MoveFreq, PlaceVia } from "./whereabouts.ts";
 
 export type Vec3 = [number, number, number];
 
@@ -54,7 +55,36 @@ export interface HomeSettings {
     songFolder: string | null;
     /** What she wears in each room (by the room's path): its own model and parts; a room not in here: as the pet */
     wear: Record<string, RoomWear>;
+    /**
+     * She picks the room she is in herself (by the time of day, the sunset, her mood …; shared/whereabouts.ts) and
+     * moves on now and then, you following her; you invite her somewhere instead of switching rooms. Off: the room
+     * you picked last, as before
+     */
+    herChooses: boolean;
+    /** How often she moves on by herself (「自己换地方」 少 / 平常 / 常) */
+    herMoves: MoveFreq;
+    /**
+     * Rooms she goes to by herself (「她会自己来这里」), by path: set when you changed it; otherwise her rendered rooms
+     * yes, a room she walks around in no
+     */
+    visits: Record<string, boolean>;
+    /** Where she is: since when, how she got there, her last shower, when she left each room (kept by main/home.ts) */
+    where: HerWhere;
 }
+
+export interface HerWhere {
+    /** When she came into the room she is in (epoch ms; 0: not known) */
+    since: number;
+    via: PlaceVia;
+    /** Her last shower (epoch ms), or null */
+    showerAt: number | null;
+    /** When she last left each room (epoch ms, by path) */
+    left: Record<string, number>;
+    /** When she last said no to going somewhere you asked her to (epoch ms), or null */
+    declinedAt: number | null;
+}
+
+export const NO_WHERE: HerWhere = { since: 0, via: "start", showerAt: null, left: {}, declinedAt: null };
 
 export interface CornerBounds {
     x: number;
@@ -98,7 +128,11 @@ export const DEFAULT_HOME: HomeSettings = {
     studyMusicFolder: null,
     studySoundFolder: null,
     songFolder: null,
-    wear: {}
+    wear: {},
+    herChooses: true,
+    herMoves: "normal",
+    visits: {},
+    where: NO_WHERE
 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -139,7 +173,37 @@ export function normalizeHome(raw: unknown): HomeSettings {
         studyMusicFolder: str(r["studyMusicFolder"]),
         studySoundFolder: str(r["studySoundFolder"]),
         songFolder: str(r["songFolder"]),
-        wear: normalizeWearMap(r["wear"], rooms.map((x) => x.path))
+        wear: normalizeWearMap(r["wear"], rooms.map((x) => x.path)),
+        herChooses: r["herChooses"] !== false,
+        herMoves: r["herMoves"] === "rare" || r["herMoves"] === "often" ? r["herMoves"] : "normal",
+        visits: visitsOf(r["visits"], rooms),
+        where: whereOf(r["where"], rooms)
+    };
+}
+
+function visitsOf(v: unknown, rooms: RoomEntry[]): Record<string, boolean> {
+    const out: Record<string, boolean> = {};
+    if (!isObj(v)) return out;
+    for (const room of rooms) if (typeof v[room.path] === "boolean") out[room.path] = v[room.path] as boolean;
+    return out;
+}
+
+const VIAS = ["self", "invite", "carried", "you", "start"];
+const time = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+
+function whereOf(v: unknown, rooms: RoomEntry[]): HerWhere {
+    if (!isObj(v)) return { ...NO_WHERE, left: {} };
+    const left: Record<string, number> = {};
+    if (isObj(v["left"])) for (const room of rooms) {
+        const t = time(v["left"][room.path]);
+        if (t) left[room.path] = t;
+    }
+    return {
+        since: time(v["since"]) ?? 0,
+        via: VIAS.includes(v["via"] as string) ? (v["via"] as PlaceVia) : "start",
+        showerAt: time(v["showerAt"]),
+        left,
+        declinedAt: time(v["declinedAt"])
     };
 }
 

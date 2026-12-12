@@ -81,6 +81,7 @@ import { walkSmoke } from "./smoke-walk.mjs";
 import { approachSmoke } from "./smoke-approach.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, studyUpSmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
+import { whereaboutsSmoke } from "./smoke-whereabouts.mjs";
 import { roomWearSmoke } from "./smoke-wear.mjs";
 import { workshopSmoke } from "./smoke-workshop.mjs";
 
@@ -2998,7 +2999,10 @@ try {
         if (w.phase === "walk" && w.weight > 0.9) walking = w;
         else await sleep(150);
     }
-    check(!!walking && walking.builtIn < 0.05, "walking plays 走路.vmd instead of the built-in walk");
+    check(!!walking && walking.builtIn < 0.05, "walking plays a walking motion instead of the built-in walk");
+    // her own walk, made for her body (renderer roomWalk.ts: it keys her knees), not the synthetic 走路.vmd (feet only)
+    const ownWalk = await homePage.evaluate(() => window.__home.her.mixer.animation("walk")?.boneTracks.some((t) => t.name === "左ひざ" && t.frameNumbers.length > 30) ?? false);
+    check(ownWalk, "it is her own walk, made for her body, as on the desktop and in the study (not 走路.vmd)");
     her = await settleAt(ids.sofa);
     const sitWeight = await homePage.evaluate(() => window.__home.her.mixer.weight("sitIdle"));
     check(her.at === ids.sofa && sitWeight > 0.95 && her.amounts.sit === 0, `sitting plays 坐着.vmd (weight ${sitWeight.toFixed(2)})`);
@@ -3034,6 +3038,8 @@ try {
     console.log("a sunset on her terrace");
     await sunsetSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
     await doorsSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work });
+    console.log("she picks where she is at home");
+    await whereaboutsSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath: legsModel, work, userData });
 
     // ---------- the workshop ----------
     console.log("workshop");

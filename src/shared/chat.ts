@@ -58,6 +58,14 @@ export interface ChatContext {
     furniture: string[] | null;
     /** In one of her rendered rooms: what is in it, what she does there (shared/roomAbout.ts) */
     room?: RoomView | null;
+    /** Her other rooms, where she might go (she picks where she is herself), with what she does in each */
+    elsewhere?: ElsewhereRoom[] | null;
+}
+
+/** One of her other rooms, by what she calls it (卧室), and the names of what she does there (for 「做=…」) */
+export interface ElsewhereRoom {
+    label: string;
+    canDo: string[];
 }
 
 /** Voice playback progress, reported by the voice feature and re-broadcast to every window */
@@ -87,8 +95,13 @@ export type ChatEvent =
           action: Action | null;
           /** A furniture name from the latest setContext, or null */
           goTo: string | null;
-          /** Something she does now in the room she is in (a name from the latest setContext's room.canDo), or null */
+          /**
+           * Something she does now (a name from the latest setContext's room.canDo), or null; with `goRoom`, what she
+           * does there (a name from that room's canDo)
+           */
           doIt: string | null;
+          /** She goes to another of her rooms (a label from the latest setContext's elsewhere), or null */
+          goRoom?: string | null;
       }
     | ({ type: "playback" } & Playback)
     /** She told you about something she read on the web: a link card under her words */
