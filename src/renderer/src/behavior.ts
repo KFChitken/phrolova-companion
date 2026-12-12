@@ -283,6 +283,34 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     let closedAmount = 0;
     const lookPos = new Vector3();
     const lookInv = new Matrix();
+    // Her eyes on what she looks at. The turn worked out below is as if she stood straight; bent over (her forearms on
+    // a balustrade, her chin in her hand) her neck and head turn about tilted axes and her eyes land well off it: about
+    // 17° above your eyes, leaning on the terrace's coping, and short of you to the side. So where her eyes really
+    // point (as last drawn) is measured each frame and the difference taken up a little at a time
+    const eyeBones = ["左目", "右目"].map((n) => model.runtimeBones.find((b) => b.name === n) ?? null).filter((b): b is IMmdRuntimeBone => !!b);
+    const aim = { yaw: 0, pitch: 0 };
+    const eyeMat = new Matrix();
+    const eyeAt = new Vector3();
+    const eyeFwd = new Vector3();
+    const eyeTmp = new Vector3();
+    const EYE_AHEAD = new Vector3(0, 0, -1);
+    /** How much of the gap her look takes up each frame */
+    const AIM_GAIN = 0.03;
+    /** Where her eyes point, measured: yaw (her left negative) and pitch (up positive), in her body's frame; null without eye bones */
+    const eyesPoint = (): { at: Vector3; yaw: number; pitch: number } | null => {
+        if (!eyeBones.length) return null;
+        eyeAt.setAll(0);
+        eyeFwd.setAll(0);
+        for (const b of eyeBones) {
+            b.getWorldTranslationToRef(eyeTmp);
+            eyeAt.addInPlace(eyeTmp);
+            b.getWorldMatrixToRef(eyeMat);
+            Vector3.TransformNormalToRef(EYE_AHEAD, eyeMat, eyeTmp);
+            eyeFwd.addInPlace(eyeTmp.normalize());
+        }
+        eyeAt.scaleInPlace(1 / eyeBones.length);
+        return { at: eyeAt, yaw: -Math.atan2(eyeFwd.x, -eyeFwd.z), pitch: Math.atan2(eyeFwd.y, Math.hypot(eyeFwd.x, eyeFwd.z)) };
+    };
 
     /** Carried, falling and landing: arms lift, knees bend */
     function motionPose(): void {
@@ -333,8 +361,26 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
                 // she faces -Z: a target on +X (her left) = negative yaw, above = positive pitch
                 const rel = -Math.atan2(dx, -dz);
                 const away = Math.abs(rel) > 1.9;
-                targetYaw = away ? 0 : clamp(rel, -0.7, 0.7);
-                targetPitch = away ? 0 : clamp(Math.atan2(dy, Math.hypot(dx, dz)) * 0.8, -0.35, 0.4);
+                // her eyes' miss, taken up (not while a nod, a shake or a tilt moves her head on purpose); what an
+                // emotion does with her eyes (looking aside, down) stays
+                const eyes = away || actionT >= 0 || pokeT >= 0 ? null : eyesPoint();
+                if (eyes) {
+                    const ex = lookPos.x - eyes.at.x;
+                    const ey = lookPos.y - eyes.at.y;
+                    const ez = lookPos.z - eyes.at.z;
+                    const missYaw = -Math.atan2(ex, -ez) + glance.yaw - eyes.yaw;
+                    const missPitch = Math.atan2(ey, Math.hypot(ex, ez)) + glance.pitch - eyes.pitch;
+                    aim.yaw = clamp(aim.yaw + Math.atan2(Math.sin(missYaw), Math.cos(missYaw)) * AIM_GAIN, -0.5, 0.5);
+                    aim.pitch = clamp(aim.pitch + missPitch * AIM_GAIN, -0.5, 0.5);
+                } else if (away) {
+                    aim.yaw *= 0.95;
+                    aim.pitch *= 0.95;
+                }
+                targetYaw = away ? 0 : clamp(clamp(rel, -0.7, 0.7) + aim.yaw, -0.95, 0.95);
+                targetPitch = away ? 0 : clamp(clamp(Math.atan2(dy, Math.hypot(dx, dz)) * 0.8, -0.35, 0.4) + aim.pitch, -0.6, 0.6);
+            } else {
+                aim.yaw *= 0.95;
+                aim.pitch *= 0.95;
             }
         } else if (bones.head) {
             bones.head.getWorldTranslationToRef(headPos);
