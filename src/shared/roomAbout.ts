@@ -196,6 +196,29 @@ export function validRoom(raw: unknown): RoomView | null {
     };
 }
 
+/** Her other rooms as a page sent them (checked: they come over IPC); null when there are none */
+export function validElsewhere(raw: unknown): { label: string; canDo: string[] }[] | null {
+    if (!Array.isArray(raw)) return null;
+    const out: { label: string; canDo: string[] }[] = [];
+    for (const r of raw.slice(0, 12)) {
+        if (!r || typeof r !== "object") continue;
+        const o = r as Record<string, unknown>;
+        const label = typeof o["label"] === "string" ? o["label"].trim().slice(0, 30) : "";
+        if (label && !out.some((x) => x.label === label)) out.push({ label, canDo: strs(o["canDo"], 12).map((s) => s.slice(0, 20)) });
+    }
+    return out.length ? out : null;
+}
+
+/**
+ * Her other rooms, every message (she picks where she is herself): where she might go, and what she does in each,
+ * by the names 「去=…」 and 「做=…」 take (the rule for going or not is in her rules)
+ */
+export function elsewhereLine(list: readonly { label: string; canDo: readonly string[] }[]): string {
+    if (!list.length) return "";
+    const rooms = list.map((r) => (r.canDo.length ? `${r.label}（${r.canDo.join("、")}）` : r.label));
+    return `家里别的地方：${rooms.join("；")}。想去、或答应对方去，在标签里写「去=地方」，到那儿做什么再加「做=名字」。`;
+}
+
 /** An object name, or one that starts with it before 「_」 or 「.」 */
 export const namedBy = (name: string, from: string): boolean =>
     name === from || (from.endsWith("_") ? name.startsWith(from) : name.startsWith(`${from}_`) || name.startsWith(`${from}.`));

@@ -212,6 +212,30 @@ describe("a reply", () => {
         expect((t.sentences()[2] as { doIt: string | null }).doIt).toBeNull();
     });
 
+    it("goes to one other room a reply (「去=…」), with what she does there, and lists her other rooms every message", async () => {
+        const t = setup({ replies: ["〔微笑·去=观景台·做=看星星〕好，去看看。〔平静·去=卧室〕还是回卧室吧。", "〔平静·去=观景台〕再去一次。"] });
+        const room = { kind: "study" as const, name: "弗洛洛的书房", things: null, flower: null, canDo: ["写谱子", "拉小提琴"], note: "" };
+        const elsewhere = [
+            { label: "卧室", canDo: ["躺着发呆", "睡觉"] },
+            { label: "观景台", canDo: ["远眺", "看星星"] }
+        ];
+        t.core.setContext({ place: "弗洛洛的书房，在书桌前写谱子", furniture: null, room, elsewhere });
+        t.core.send("去观景台看星星吗", "home");
+        await waitFor(() => t.ends().length === 1);
+        const said = t.sentences() as { goRoom?: string | null; doIt: string | null }[];
+        expect(said.map((s) => s.goRoom ?? null)).toEqual(["观景台", null]);
+        expect(said.map((s) => s.doIt)).toEqual(["看星星", null]);
+        const asked = JSON.stringify(t.provider.requests[0]!.messages);
+        expect(asked).toContain("家里别的地方：卧室（躺着发呆、睡觉）；观景台（远眺、看星星）");
+        expect(asked).toContain("去=");
+        // not picking her room herself (or out of her rooms): no list, no going
+        t.core.setContext({ place: "弗洛洛的书房", furniture: null, room });
+        t.core.send("再去", "home");
+        await waitFor(() => t.ends().length === 2);
+        expect((t.sentences()[2] as { goRoom?: string | null }).goRoom ?? null).toBeNull();
+        expect(JSON.stringify(t.provider.requests.at(-1)!.messages)).not.toContain("家里别的地方");
+    });
+
     it("carries a tag written on its own line over to the next sentence", async () => {
         const t = setup({ replies: ["〔害羞·歪头〕\n……别这样看着我。"] });
         t.core.send("你真好看", "pet");

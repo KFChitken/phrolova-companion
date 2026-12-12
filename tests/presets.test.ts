@@ -593,3 +593,36 @@ test("a zone with no lines of its own falls back: the terrace at sunset to the t
     // nothing written for it at all: nothing to say
     assert.equal(pick(LINES, needFor({ kind: "sunset", zone: "first" }), study, fresh(), seeded(3)), null);
 });
+
+test("her choosing where she is: the lines for going, yes and no, and which of them she picks", () => {
+    const batch = readBatch("lines-whereabouts.json");
+    const en = readBatch("lines-whereabouts-en.json");
+    assert.ok(batch.length >= 70 && en.length === batch.length);
+    const ids = new Set(batch.map((l) => l.id));
+    for (const l of batch) {
+        assert.ok(["going", "invite_yes", "invite_no"].includes(l.cat), l.id);
+        assert.ok(l.place === "study" || l.place === "home", l.id);
+        assert.equal(Array.from(l.mouth).length, Array.from(l.text).length, l.id);
+        // words the voice model reads wrong (README-g2p.md)
+        assert.doesNotMatch(l.text, /(?<!日)落了|待会|待着|闷|冲澡|我得|不了，/, l.id);
+    }
+    for (const l of en) assert.ok(ids.has(l.id.replace(/^en\./, "")) && l.lang === "en", l.id);
+    const all = shippedLines([batch]);
+    const study = ctx({ place: "study" });
+    const texts = (need: Need, c: PickContext = study): string[] => candidates(all, need, c, "any").map((x) => x.line.text);
+    // why she goes, when there are lines for it; else where she goes
+    assert.ok(texts(needFor({ kind: "going", zone: "sunset", to: "deck" }, 18)).every((t) => /日落|下山|变色/.test(t)));
+    assert.deepEqual(texts(needFor({ kind: "going", zone: "free", to: "free" }, 12)), []);
+    const free = needFor({ kind: "going", zone: "free", to: "deck" }, 12);
+    assert.equal(free.fallback, "deck");
+    const picked = pick(all, free, study, fresh(), seeded(3));
+    assert.ok(picked && "line" in picked && picked.line.zone === "deck", JSON.stringify(picked));
+    // the room she walks round has its own few
+    assert.ok(texts(needFor({ kind: "going", zone: "evening", to: "study" }, 20), ctx({ place: "home" })).length >= 2);
+    // yes: to that room, here, or after the shower; no: by why not
+    assert.ok(texts(needFor({ kind: "invite_yes", zone: "here" }, 12)).some((t) => t.includes("这儿")));
+    assert.ok(!texts(needFor({ kind: "invite_yes", zone: "here" }, 12)).some((t) => /走吧|去书房|去观景台/.test(t)));
+    assert.ok(texts(needFor({ kind: "invite_yes", zone: "shower" }, 21)).some((t) => t.includes("洗完")));
+    assert.ok(texts(needFor({ kind: "invite_no", zone: "busy" }, 15)).some((t) => t.includes("做完")));
+    assert.ok(texts(needFor({ kind: "invite_no", zone: "asleep" }, 2)).length >= 2);
+});

@@ -9,7 +9,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, type MenuItemConstructorOptions, net, screen, systemPreferences } from "electron";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { CALL_ROOM_KINDS, type CallHome, callHomeOf } from "../shared/callHome";
@@ -27,6 +27,7 @@ import {
     fileStem,
     findClips,
     type HomeSettings,
+    type HerWhere,
     MUSIC_FILE,
     pickAudio,
     normalizeHome,
@@ -44,6 +45,9 @@ import {
     normalizeStudyPrefs,
     noteVisitActivity,
     parseStudy,
+    ROOM_ACTIVITY_NAMES,
+    type RoomActivity,
+    type RoomKind,
     pauseVisit,
     resumeVisit,
     startVisit,
@@ -57,7 +61,34 @@ import {
     visitEndText,
     visitStartText
 } from "../shared/study";
-import { forecastUrl, geocodeUrl, parseForecast, parseGeocode, phaseAt, placeForZone, type SkyPlace, type Weather } from "../shared/sky";
+import { forecastUrl, geocodeUrl, isRain, parseForecast, parseGeocode, phaseAt, placeForZone, type SkyPlace, type Weather } from "../shared/sky";
+import {
+    AWAY_REPICK_MS,
+    declineZone,
+    type DeclineZone,
+    goingText,
+    hourOf,
+    INVITE_ACTIVITIES,
+    inviteChance,
+    type InviteOption,
+    inviteOptions,
+    type InviteSituation,
+    inviteText,
+    isWhy,
+    MIN_STAY,
+    type MoodTone,
+    nextPlace,
+    type PlaceKind,
+    type PlaceNow,
+    type PlaceRoom,
+    type PlaceScore,
+    type PlaceVia,
+    pickPlace,
+    placeLabel,
+    startFor,
+    sunsetMinutes,
+    type Why
+} from "../shared/whereabouts";
 import { followLabel, NO_WEAR, normalizeRoomWear, resolveWear, type RoomWear, type WearState, wearWithModel, wearWithParts } from "../shared/roomWear";
 import {
     EVENING_BOTTOM,
@@ -98,6 +129,53 @@ export interface HomeHost {
     walkFile?: () => string | null;
     /** When the sunsets you watched together from her terrace went down (ms, oldest first), from her chat log */
     sunsets?: () => number[];
+    /** The mood she set herself in the chat (her room choice leans with it) */
+    mood?: () => { tone: MoodTone; strength: number } | null;
+}
+
+/** How she came into the room the page starts in (shared/whereabouts.ts) */
+export interface Arrival {
+    /**
+     * self: she went there by herself (you followed her); invite: you asked her and she went; open: you came home
+     * and she was there; back: back from another desktop after a while, and she is somewhere else by now
+     */
+    via: "self" | "invite" | "open" | "back";
+    why: Why | null;
+    /** What she starts with there (the page checks the room has it) */
+    start: RoomActivity | null;
+    /** The room she came from (in words), or null */
+    from: string | null;
+}
+
+/** One of her other rooms: where she might go, for the chat (「去=…」 and what she does there, for 「做=…」) */
+export interface Elsewhere {
+    path: string;
+    /** What she calls it: its kind (卧室), or its own name when two rooms are of a kind or it is a room she walks around in */
+    label: string;
+    kind: PlaceKind;
+    canDo: string[];
+}
+
+/** She moves on by herself: where to, why, and what she starts with there */
+export interface MoveTo {
+    path: string;
+    label: string;
+    kind: PlaceKind;
+    why: Why;
+    start: RoomActivity | null;
+}
+
+/** You invited her (from the 「邀请她去…」 menu): what you say, and where to */
+export interface Invite {
+    text: string;
+    path: string;
+    label: string;
+    kind: PlaceKind;
+    /** What to do there (its name in that room, for 「做=…」), or nothing in particular */
+    start: RoomActivity | null;
+    startLabel: string | null;
+    /** Something to do right here, in the room she is in */
+    here: boolean;
 }
 
 /** What the home window gets when it starts */
@@ -116,6 +194,12 @@ export interface HomeState {
     wear: WearState;
     /** You just carried her in through its door from the desktop (she says so instead of greeting you) */
     carried: boolean;
+    /** How she came to be here (she picks her room herself; null: as before) */
+    arrival: Arrival | null;
+    /** Her other rooms (empty when she does not pick her room herself) */
+    elsewhere: Elsewhere[];
+    /** She picks her room herself (the rooms button invites her instead of switching rooms) */
+    herPlace: boolean;
 }
 
 /** What the study window (a room rendered ahead of time in Blender) gets when it starts */
@@ -149,6 +233,12 @@ export interface StudyState {
     wear: WearState;
     /** You just carried her in through its door from the desktop (she says so instead of greeting you) */
     carried: boolean;
+    /** How she came to be here (she picks her room herself; null: as before) */
+    arrival: Arrival | null;
+    /** Her other rooms (empty when she does not pick her room herself) */
+    elsewhere: Elsewhere[];
+    /** She picks her room herself (the rooms button invites her instead of switching rooms) */
+    herPlace: boolean;
 }
 
 export type HomePick = "room" | "furniture" | "motion-folder" | "music-folder" | "study-music-folder" | "study-sound-folder" | "song-folder" | "vmd";
@@ -188,7 +278,23 @@ export interface HomeFeature {
     /** The corner window, while it is open (you talk to her there while you study elsewhere) */
     miniWindow: () => BrowserWindow | null;
     /** Tests: pretend the desktop was swiped away / back */
-    test: { away: () => void; back: () => void; state: () => Record<string, unknown>; layoutPath: (room: string) => string; mini: () => BrowserWindow | null };
+    test: {
+        away: () => void;
+        back: () => void;
+        state: () => Record<string, unknown>;
+        layoutPath: (room: string) => string;
+        mini: () => BrowserWindow | null;
+        /** Where she would move on to now (null: she stays) */
+        mayGo: () => MoveTo | null;
+        /** Where she would be if you came home now */
+        pick: () => { path: string; why: Why } | null;
+        /** Pretend you were away this long (ms) */
+        awayFor: (ms: number) => void;
+        /** The menu item: invite her to a room (to do something there) */
+        invite: (path: string, activity: RoomActivity | null) => void;
+        /** Pretend the hour, the sunset, the rain … are these (null: as they really are) */
+        placeAt: (over: Partial<PlaceNow> | null) => void;
+    };
     dispose: () => void;
 }
 
@@ -408,6 +514,170 @@ export function setupHome(host: HomeHost): HomeFeature {
     const home = (): HomeSettings => config().home;
     const currentRoom = (): RoomEntry | null => home().rooms.find((r) => r.path === home().currentRoom) ?? home().rooms[0] ?? null;
 
+    // ---------- where she is: she picks the room herself (shared/whereabouts.ts) ----------
+    // The room the home shows is the room she is in. Coming home after a while she is wherever she wants to be now;
+    // at the end of something she is doing she may move on (the page asks), and you follow her; carried through a
+    // door she is in that room; you invite her somewhere and she decides.
+
+    /** Tests and recordings (their own userData) keep her where they put her, unless they ask for this */
+    const placeOn = (): boolean => home().herChooses && (!process.env["PHROLOVA_USER_DATA"] || process.env["PHROLOVA_HER_PLACE"] === "1");
+    const kinds = new Map<string, { mtime: number; kind: PlaceKind | null }>();
+    /** A room's kind: a rendered room's from its file (null: it can't be read), else a room she walks around in */
+    function kindOf(room: RoomEntry): PlaceKind | null {
+        if (!isStudy(room)) return "walk";
+        let mtime = 0;
+        try {
+            mtime = statSync(room.path).mtimeMs;
+        } catch {
+            return null;
+        }
+        const had = kinds.get(room.path);
+        if (had && had.mtime === mtime) return had.kind;
+        const kind = readStudy(room.path).scene?.kind ?? null;
+        kinds.set(room.path, { mtime, kind });
+        return kind;
+    }
+    /** Her rooms as places she may be: the ones still there, and whether she goes to each by herself */
+    function placeRooms(): PlaceRoom[] {
+        const out: PlaceRoom[] = [];
+        for (const r of home().rooms) {
+            if (!existsSync(r.path)) continue;
+            const kind = kindOf(r);
+            if (kind) out.push({ path: r.path, name: r.name, kind, visits: home().visits[r.path] ?? kind !== "walk" });
+        }
+        return out;
+    }
+    /** What she calls a room: its kind, or its own name (two of a kind, or a room she walks around in) */
+    function labelOf(room: Pick<PlaceRoom, "path" | "name" | "kind">): string {
+        if (room.kind === "walk") return room.name;
+        const twins = home().rooms.filter((r) => r.path !== room.path && isStudy(r) && kindOf(r) === room.kind);
+        return twins.length ? room.name : placeLabel(room);
+    }
+    const labelOfEntry = (room: RoomEntry): string => {
+        const kind = kindOf(room);
+        return kind ? labelOf({ ...room, kind }) : room.name;
+    };
+    /** The sky where you are: the place her terrace follows (its settings), else your time zone's */
+    function skyPlaceNow(): SkyPlace {
+        const deck = home().rooms.find((r) => isStudy(r) && existsSync(r.path) && kindOf(r) === "deck");
+        const set = deck ? readStudyPrefs(deck.path).place : null;
+        return set ?? placeForZone(Intl.DateTimeFormat().resolvedOptions().timeZone, -new Date().getTimezoneOffset());
+    }
+    /** The weather her terrace last asked for (only when you let it ask) */
+    let lastWeather: Weather | null = null;
+    const moodTone = (): MoodTone | null => {
+        const m = host.mood?.() ?? null;
+        return m && m.strength >= 2 ? m.tone : null;
+    };
+    /** Tests: the hour, the sunset … as they say (so her pick does not go by the real clock) */
+    let placeOver: Partial<PlaceNow> | null = null;
+    function placeNow(now = Date.now()): PlaceNow {
+        const w = home().where;
+        const leftAgo: Record<string, number> = {};
+        for (const [p, t] of Object.entries(w.left)) leftAgo[p] = (now - t) / 60_000;
+        return {
+            hour: hourOf(new Date(now)),
+            toSunset: sunsetMinutes(now, skyPlaceNow()),
+            rain: !!lastWeather && now - lastWeather.at < 3 * 3600_000 && isRain(lastWeather.code),
+            tone: moodTone(),
+            showerAgo: w.showerAt ? (now - w.showerAt) / 60_000 : null,
+            leftAgo,
+            focusing: !!host.focusing?.(),
+            ...placeOver
+        };
+    }
+    /** Where she wants to be now; the same for a few minutes (the door that glows is where you then find her) */
+    let wants: { at: number; pick: PlaceScore } | null = null;
+    function pickNow(): PlaceScore | null {
+        if (!placeOn()) return null;
+        const now = Date.now();
+        if (wants && now - wants.at < 5 * 60_000 && home().rooms.some((r) => r.path === wants!.pick.room.path)) return wants.pick;
+        const pick = pickPlace(placeRooms(), placeNow(now));
+        wants = pick ? { at: now, pick } : null;
+        return pick;
+    }
+    /** She is in this room now, and how she got there (`ago`: since a while already) */
+    function settle(path: string, via: PlaceVia, ago = 0): void {
+        const h = home();
+        const now = Date.now();
+        const from = h.currentRoom;
+        const left = { ...h.where.left };
+        if (from && from !== path) left[from] = now;
+        // only the rooms she has; a day old is long enough
+        for (const [p, t] of Object.entries(left)) if (now - t > 86_400_000 || !h.rooms.some((r) => r.path === p)) delete left[p];
+        h.currentRoom = path;
+        h.where = { ...h.where, left, since: now - ago, via } satisfies HerWhere;
+        wants = null;
+        host.saveConfig();
+    }
+    /** How she came into the room the page starts in next (read once, by the page) */
+    let arrival: Arrival | null = null;
+    const takeArrival = (): Arrival | null => {
+        const a = arrival;
+        arrival = null;
+        return a;
+    };
+    /** When the home was closed / you went to another desktop (ms; 0: not this session) */
+    let closedAt = 0;
+    let awayAt = 0;
+    /**
+     * You come home (or back after a while): she is in the room she wants to be in now, there for a while already,
+     * starting with what she would be doing. Returns whether that is another room than the one she was in
+     */
+    function comeHome(via: "open" | "back"): boolean {
+        const go = pickNow();
+        if (!go) return false;
+        const moved = go.room.path !== currentRoom()?.path;
+        if (moved) settle(go.room.path, "start", MIN_STAY.normal * 60_000);
+        arrival = { via, why: go.why, start: startFor(go.room.kind, go.why), from: null };
+        return moved;
+    }
+    /** Her other rooms, for the chat (empty when she doesn't pick her room herself) */
+    function elsewhere(): Elsewhere[] {
+        if (!placeOn()) return [];
+        const here = currentRoom()?.path ?? null;
+        return placeRooms()
+            .filter((r) => r.path !== here)
+            .map((r) => ({
+                path: r.path,
+                label: labelOf(r),
+                kind: r.kind,
+                canDo: r.kind === "walk" ? [] : [...new Set(INVITE_ACTIVITIES[r.kind].map((a) => activityInfo(a, r.kind as RoomKind).label))]
+            }));
+    }
+    /** At the end of something she did: does she move on now? */
+    function mayGo(): MoveTo | null {
+        const h = home();
+        if (!placeOn() || !win || win.isDestroyed() || !present || stayedToStudy || leaving) return null;
+        const rooms = placeRooms();
+        const here = rooms.find((r) => r.path === currentRoom()?.path);
+        if (!here || rooms.length < 2) return null;
+        const now = Date.now();
+        const go = nextPlace(rooms, here, placeNow(now), { minutes: (now - (h.where.since || 0)) / 60_000, via: h.where.via }, h.herMoves);
+        return go ? { path: go.room.path, label: labelOf(go.room), kind: go.room.kind, why: go.why, start: startFor(go.room.kind, go.why) } : null;
+    }
+    /** She goes to another room (by herself, or because you asked her): you follow her, the page starts there */
+    function moveTo(path: string, via: "self" | "invite", why: Why | null, start: RoomActivity | null): boolean {
+        const room = home().rooms.find((r) => r.path === path);
+        const from = currentRoom();
+        if (!room || !existsSync(room.path) || room.path === from?.path || !win || win.isDestroyed()) return false;
+        const fromLabel = from ? labelOfEntry(from) : null;
+        const to = labelOfEntry(room);
+        settle(room.path, via);
+        host.noteDoing?.({ text: via === "self" ? goingText(why ?? "free", fromLabel, to) : `答应了对方，${fromLabel ? `从${fromLabel}` : ""}去了${to}` });
+        arrival = { via, why, start, from: fromLabel };
+        reloadPage();
+        return true;
+    }
+    /** The 「邀请她去…」 menu: you ask her (in the chat, as if you said it; the page sends it) */
+    function invite(room: PlaceRoom, o: InviteOption | null, here: boolean): void {
+        if (!win || win.isDestroyed()) return;
+        const label = labelOf(room);
+        const text = inviteText(here ? null : label, o?.words ?? null);
+        const msg: Invite = { text, path: room.path, label, kind: room.kind, start: o?.activity ?? null, startLabel: o?.label ?? null, here };
+        win.webContents.send("home:invite", msg);
+    }
+
     // ---------- what she wears in each room ----------
 
     const wearOf = (room: RoomEntry | null): WearState => wearIn(config(), room, host.isHers);
@@ -488,7 +758,20 @@ export function setupHome(host: HomeHost): HomeFeature {
             .map((f) => join(home().musicFolder!, f));
         const suggested = room ? readSuggested(room.path) : null;
         const same = !!suggested && !!layout && JSON.stringify({ ...suggested, lighting: null }) === JSON.stringify({ ...layout, lighting: null });
-        return { config: config(), room, layout, clips, music, platform: process.platform, suggested: !!suggested && marked(suggested) && !same, wear: wearOf(room), carried: takeCarried() };
+        return {
+            config: config(),
+            room,
+            layout,
+            clips,
+            music,
+            platform: process.platform,
+            suggested: !!suggested && marked(suggested) && !same,
+            wear: wearOf(room),
+            carried: takeCarried(),
+            arrival: takeArrival(),
+            elsewhere: elsewhere(),
+            herPlace: placeOn()
+        };
     }
 
     function studyState(isMini: boolean): StudyState | null {
@@ -531,7 +814,10 @@ export function setupHome(host: HomeHost): HomeFeature {
             songs,
             clips,
             wear: wearOf(room),
-            carried: !isMini && takeCarried()
+            carried: !isMini && takeCarried(),
+            arrival: isMini ? null : takeArrival(),
+            elsewhere: isMini ? [] : elsewhere(),
+            herPlace: !isMini && placeOn()
         };
     }
 
@@ -660,7 +946,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         return b ? screen.getDisplayMatching(b) : screen.getPrimaryDisplay();
     }
 
-    async function open(): Promise<void> {
+    async function open(fromDoor = false): Promise<void> {
         if (win && !win.isDestroyed()) {
             focus();
             return;
@@ -669,6 +955,8 @@ export function setupHome(host: HomeHost): HomeFeature {
             const room = await pickRoom(null);
             if (!room) return;
         }
+        // home after a while: she is wherever she wants to be now (carried in through a door: in that room)
+        if (!fromDoor && placeOn() && Date.now() - closedAt >= AWAY_REPICK_MS) comeHome("open");
         const { bounds } = displayForHome();
         present = true;
         host.hidePet();
@@ -695,6 +983,8 @@ export function setupHome(host: HomeHost): HomeFeature {
         });
         w.on("closed", () => {
             if (win === w) win = null;
+            closedAt = Date.now();
+            arrival = null;
             present = false;
             stayedToStudy = false;
             switchOnReturn = false;
@@ -727,7 +1017,11 @@ export function setupHome(host: HomeHost): HomeFeature {
     }
 
     function doors(): DoorRoom[] {
-        return doorRooms(home().rooms, currentRoom()?.path ?? null, existsSync, pictureOf);
+        // the door of the room she is in glows: where she would be by now, when you have been away a while
+        const open = !!win && !win.isDestroyed();
+        const awhile = Date.now() - (open ? awayAt : closedAt) >= AWAY_REPICK_MS;
+        const hers = placeOn() && awhile && !switchOnReturn ? pickNow()?.room.path : null;
+        return doorRooms(home().rooms, hers ?? currentRoom()?.path ?? null, existsSync, pictureOf);
     }
 
     async function enterByDoor(path: string): Promise<boolean> {
@@ -735,8 +1029,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         carriedAt = Date.now();
         if (win && !win.isDestroyed()) {
             if (currentRoom()?.path !== path) {
-                home().currentRoom = path;
-                host.saveConfig();
+                settle(path, "carried");
                 // away on another desktop (she followed you out): the room changes as you come back in, so its page
                 // starts once, there, and says she was carried in; not a reload now and a "welcome back" after it
                 if (present) reloadPage();
@@ -745,9 +1038,8 @@ export function setupHome(host: HomeHost): HomeFeature {
             focus();
             return true;
         }
-        home().currentRoom = path;
-        host.saveConfig();
-        await open();
+        settle(path, "carried");
+        await open(true);
         return !!win && !win.isDestroyed();
     }
 
@@ -794,6 +1086,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     function away(): void {
         if (!win || !present) return;
         present = false;
+        awayAt = Date.now();
         stayedToStudy = studying();
         win.webContents.send("home:pause", { staying: stayedToStudy });
         syncVisit();
@@ -823,7 +1116,13 @@ export function setupHome(host: HomeHost): HomeFeature {
             // carried in through the door of another room while you were away: that room starts now
             switchOnReturn = false;
             reloadPage();
-        } else win.webContents.send("home:resume", { carried: takeCarried() });
+        } else if (placeOn() && Date.now() - awayAt >= AWAY_REPICK_MS && comeHome("back")) {
+            // away a while: she is somewhere else by now
+            reloadPage();
+        } else {
+            arrival = null;
+            win.webContents.send("home:resume", { carried: takeCarried() });
+        }
         syncVisit();
     }
 
@@ -969,14 +1268,12 @@ export function setupHome(host: HomeHost): HomeFeature {
             room = { name: roomName(path), path };
             h.rooms.push(room);
         }
-        h.currentRoom = path;
-        host.saveConfig();
+        settle(path, "you");
         return room;
     }
 
     function switchRoom(path: string): void {
-        home().currentRoom = path;
-        host.saveConfig();
+        settle(path, "you");
         reloadPage();
     }
 
@@ -993,16 +1290,7 @@ export function setupHome(host: HomeHost): HomeFeature {
 
     function roomsMenu(): MenuItemConstructorOptions[] {
         const h = home();
-        return [
-            ...h.rooms.map(
-                (r): MenuItemConstructorOptions => ({
-                    label: existsSync(r.path) ? r.name : `${r.name}（找不到文件）`,
-                    type: "radio",
-                    checked: r.path === currentRoom()?.path,
-                    enabled: existsSync(r.path),
-                    click: () => switchRoom(r.path)
-                })
-            ),
+        const manage: MenuItemConstructorOptions[] = [
             { type: "separator" },
             {
                 label: "添加房间（PMX / GLB / 书房）…",
@@ -1017,6 +1305,56 @@ export function setupHome(host: HomeHost): HomeFeature {
                 submenu: h.rooms.map((r) => ({ label: r.name, click: () => removeRoom(r.path) }))
             }
         ];
+        if (placeOn()) return [...inviteMenu(), ...manage];
+        return [
+            ...h.rooms.map(
+                (r): MenuItemConstructorOptions => ({
+                    label: existsSync(r.path) ? r.name : `${r.name}（找不到文件）`,
+                    type: "radio",
+                    checked: r.path === currentRoom()?.path,
+                    enabled: existsSync(r.path),
+                    click: () => switchRoom(r.path)
+                })
+            ),
+            ...manage
+        ];
+    }
+
+    /**
+     * 「邀请她去…」: each of her other rooms (and here): just to be there for a while, or to do one of the things she
+     * does there (not now: greyed, and why). She decides in the chat
+     */
+    function inviteMenu(): MenuItemConstructorOptions[] {
+        const h = home();
+        const now = Date.now();
+        const hour = new Date(now).getHours();
+        const showerAgo = h.where.showerAt ? (now - h.where.showerAt) / 60_000 : null;
+        const rooms = placeRooms();
+        const here = rooms.find((r) => r.path === currentRoom()?.path) ?? null;
+        const things = (room: PlaceRoom, isHere: boolean): MenuItemConstructorOptions[] =>
+            room.kind === "walk"
+                ? []
+                : inviteOptions(room.kind, hour, showerAgo).map((o) => ({
+                      label: o.no ? `${o.words}（${o.no}）` : o.words,
+                      enabled: !o.no,
+                      click: () => invite(room, o, isHere)
+                  }));
+        const items: MenuItemConstructorOptions[] = [{ label: "邀请她去…", enabled: false }];
+        if (here && here.kind !== "walk") items.push({ label: `就在${labelOf(here)}`, submenu: things(here, true) });
+        for (const r of h.rooms) {
+            if (r.path === here?.path) continue;
+            const room = rooms.find((x) => x.path === r.path);
+            if (!room) {
+                items.push({ label: `${r.name}（找不到文件）`, enabled: false });
+                continue;
+            }
+            const more = things(room, false);
+            items.push({
+                label: labelOf(room),
+                submenu: [{ label: "去那儿待会儿", click: () => invite(room, null, false) }, ...(more.length ? [{ type: "separator" } as const, ...more] : [])]
+            });
+        }
+        return items;
     }
 
     // ---------- IPC (only from the home window) ----------
@@ -1036,6 +1374,10 @@ export function setupHome(host: HomeHost): HomeFeature {
     });
     // what she is doing in her room (at her desk, in bed), for the visit's summary in her memory
     ipcMain.on("home:study-activity", (e, a: unknown) => {
+        if ((fromHome(e) || fromMini(e)) && a === "shower") {
+            home().where.showerAt = Date.now();
+            host.saveConfig();
+        }
         if (!(fromHome(e) || fromMini(e)) || !visit || !isRoomActivity(a)) return;
         noteVisitActivity(visit, a, Date.now());
         // while you are there (the corner window and focus time from another desktop count as with you)
@@ -1076,6 +1418,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         try {
             const w = parseForecast(await getJson(forecastUrl({ name: "", lat, lon })), now);
             if (w) weatherCache.set(key, w);
+            if (w) lastWeather = w;
             return w ?? cached ?? null;
         } catch (err) {
             console.warn("[观景台] 天气拿不到：", String(err));
@@ -1110,7 +1453,7 @@ export function setupHome(host: HomeHost): HomeFeature {
     });
     ipcMain.handle("home:set-settings", (e, patch: Partial<HomeSettings>) => {
         if (!fromHome(e) || !patch || typeof patch !== "object") return home();
-        const { rooms: _r, currentRoom: _c, wear: _w, ...rest } = patch;
+        const { rooms: _r, currentRoom: _c, wear: _w, where: _p, ...rest } = patch;
         config().home = normalizeHome({ ...home(), ...rest });
         host.saveConfig();
         return home();
@@ -1180,6 +1523,44 @@ export function setupHome(host: HomeHost): HomeFeature {
     ipcMain.on("home:left", (e) => {
         if (fromHome(e)) close();
     });
+    // where she is: at the end of something she did, does she move on? …
+    ipcMain.handle("home:may-go", (e) => (fromHome(e) ? mayGo() : null));
+    // … she goes (by herself, or you asked her and she said yes): the page starts again in that room
+    ipcMain.on("home:move", (e, raw: unknown) => {
+        if (!fromHome(e) || !placeOn() || !raw || typeof raw !== "object") return;
+        const { path, via, why, start } = raw as Record<string, unknown>;
+        if (typeof path !== "string") return;
+        moveTo(path, via === "invite" ? "invite" : "self", isWhy(why) ? why : null, ROOM_ACTIVITY_NAMES.includes(start as RoomActivity) ? (start as RoomActivity) : null);
+    });
+    // you invited her and the chat can't answer for her: whether she goes (she says so in one of her lines)
+    ipcMain.handle("home:invite-answer", (e, raw: unknown) => {
+        if (!fromHome(e) || !raw || typeof raw !== "object") return null;
+        const { asleep, busy, label } = raw as Record<string, unknown>;
+        const now = Date.now();
+        const w = home().where;
+        const s: InviteSituation = {
+            asleep: asleep === true,
+            busy: busy === true,
+            tone: moodTone(),
+            declinedAgo: w.declinedAt ? (now - w.declinedAt) / 60_000 : null,
+            movedAgo: (now - w.since) / 60_000
+        };
+        const yes = Math.random() < inviteChance(s);
+        if (!yes) {
+            home().where.declinedAt = now;
+            host.saveConfig();
+            if (typeof label === "string") host.noteDoing?.({ text: `对方请你去${label.slice(0, 20)}，你没去` });
+        }
+        const zone: DeclineZone | null = yes ? null : declineZone(s);
+        return { yes, zone };
+    });
+    // you invited her in the chat and she said no
+    ipcMain.on("home:declined", (e, label: unknown) => {
+        if (!fromHome(e)) return;
+        home().where.declinedAt = Date.now();
+        host.saveConfig();
+        if (typeof label === "string" && label) host.noteDoing?.({ text: `对方请你去${label.slice(0, 20)}，你没去` });
+    });
 
     function menuItems(): MenuItemConstructorOptions[] {
         const isOpen = !!win && !win.isDestroyed();
@@ -1235,10 +1616,32 @@ export function setupHome(host: HomeHost): HomeFeature {
                 visit: visit ? { name: visit.name, logged: visit.logged, away: visit.since === null, doing: visit.current?.activity ?? null } : null,
                 sunset: sunset ? { ...sunset } : null,
                 stayed: stayedToStudy,
+                where: { ...home().where },
                 mini: mini && !mini.isDestroyed() ? { bounds: mini.getBounds(), visible: mini.isVisible(), onTop: mini.isAlwaysOnTop() } : null
             }),
             layoutPath: layoutFile,
-            mini: () => mini
+            mini: () => mini,
+            mayGo,
+            pick: () => {
+                wants = null;
+                const p = pickNow();
+                return p ? { path: p.room.path, why: p.why } : null;
+            },
+            awayFor: (ms: number) => {
+                if (win && !win.isDestroyed()) awayAt = Date.now() - ms;
+                else closedAt = Date.now() - ms;
+            },
+            invite: (path: string, activity: RoomActivity | null) => {
+                const room = placeRooms().find((r) => r.path === path);
+                if (!room) return;
+                const isHere = room.path === currentRoom()?.path;
+                const o = activity && room.kind !== "walk" ? (inviteOptions(room.kind, new Date().getHours(), null).find((x) => x.activity === activity) ?? null) : null;
+                invite(room, o, isHere);
+            },
+            placeAt: (over: Partial<PlaceNow> | null) => {
+                placeOver = over;
+                wants = null;
+            }
         },
         dispose(): void {
             clearVisitTimers();

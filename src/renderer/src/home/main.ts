@@ -38,6 +38,7 @@ import { setupEars } from "../voice/ears";
 import { attachMouth } from "../voice/mouth";
 import { reportSpeaking, VoicePlayer } from "../voice/player";
 import { attachPresets } from "../voice/presets";
+import { attachWhereabouts } from "../whereabouts";
 import { TouchBody, zoneAt } from "../touch";
 import { setupCamera } from "./camera";
 import { createHer, type Her } from "./her";
@@ -89,6 +90,8 @@ async function boot(): Promise<void> {
     const { config } = state;
     const room = state.room;
     const layout: RoomLayout = state.layout;
+    /** Her other rooms, for the chat (she may go there: 「去=…」) */
+    const elsewhereCtx = state.elsewhere.length ? state.elsewhere.map((r) => ({ label: r.label, canDo: r.canDo })) : null;
     let home: HomeSettings = config.home;
     $("loading-sub").textContent = room.name;
     // back after a change of clothes
@@ -348,6 +351,7 @@ async function boot(): Promise<void> {
         },
         clips: () => state.clips,
         music: () => state.music,
+        roomPath: () => room.path,
         reload: () => location.reload()
     });
 
@@ -422,6 +426,28 @@ async function boot(): Promise<void> {
         // she turns her face away (she stays where she is in her home)
         turnAway: () => actor.doAction("别过脸")
     });
+    // her other rooms: she moves on by herself now and then, you invite her (shared/whereabouts.ts)
+    const place = state.herPlace
+        ? attachWhereabouts({
+              api,
+              elsewhere: state.elsewhere,
+              on: state.herPlace,
+              presets,
+              voice,
+              talking: () => chatUi.talking(),
+              fade,
+              free: () => present && !leaving && !layoutMode.active && her.activity.phase !== "walk" && her.activity.phase !== "enter" && her.activity.phase !== "exit",
+              inShower: () => false,
+              asleep: () => false,
+              busy: () => her.activity.phase === "hold",
+              focusing: () => false,
+              kind: "walk",
+              doHere: () => false,
+              lookAtYou: () => undefined,
+              goingDark: () => playMusic(false),
+              stayed: () => undefined
+          })
+        : null;
     /** She can't walk there: she says so (or, without a line, a note on screen) */
     function cantGo(): void {
         void presets.react({ kind: "unreachable" }).then((r) => {
@@ -438,9 +464,10 @@ async function boot(): Promise<void> {
         const key = JSON.stringify([place, names]);
         if (!force && key === lastContext) return;
         lastContext = key;
-        api.chat.setContext({ place, furniture: names.length ? names : null });
+        api.chat.setContext({ place, furniture: names.length ? names : null, elsewhere: elsewhereCtx });
     }
     api.chat.onEvent((e) => {
+        place?.chat(e);
         if (e.type === "start") voice.stop();
         if (e.type === "sentence" && e.goTo && present) {
             const p = resolved.find((x) => x.name === e.goTo);
@@ -560,6 +587,10 @@ async function boot(): Promise<void> {
     $("btn-out").addEventListener("click", goOut);
     $("btn-wardrobe").addEventListener("click", () => api.home.menu("wardrobe"));
     $("btn-rooms").addEventListener("click", () => api.home.menu("rooms"));
+    if (state.herPlace) {
+        $("btn-rooms").textContent = "邀请她去…";
+        $("btn-rooms").title = "请她去别的房间、做点什么（她可以不去）";
+    }
     $("btn-layout").addEventListener("click", () => {
         settings.toggle(false);
         layoutMode.toggle();
@@ -611,13 +642,18 @@ async function boot(): Promise<void> {
         if (now - lastInput < wait || now - lastOwnChoice < wait) return;
         if (her.activity.phase === "walk" || her.activity.phase === "enter" || her.activity.phase === "exit" || chatUi.talking()) return;
         lastOwnChoice = now;
-        const next = pickAutonomous(resolved, new Date().getHours(), her.activity.at?.id ?? null);
-        if (next) sendTo(next, true);
-        else {
-            const here = her.activity.pos;
-            const spot = nav?.randomAround(here, 40);
-            if (spot) her.goTo({ type: "spot", pos: spot, yaw: null, tag: null });
-        }
+        const pick = (): void => {
+            const next = pickAutonomous(resolved, new Date().getHours(), her.activity.at?.id ?? null);
+            if (next) sendTo(next, true);
+            else {
+                const here = her.activity.pos;
+                const spot = nav?.randomAround(here, 40);
+                if (spot) her.goTo({ type: "spot", pos: spot, yaw: null, tag: null });
+            }
+        };
+        // now and then she goes to another of her rooms instead
+        if (place) place.next(pick);
+        else pick();
     }, 5000);
 
     // ---------- every frame ----------
@@ -663,8 +699,10 @@ async function boot(): Promise<void> {
     updateContext(true);
     window.setTimeout(() => loading.classList.add("done"), 250);
     const greeted = layout.points.length === 0;
+    // she came here herself or because you asked (you followed her), or you were away a while: no hello
+    const quietArrival = state.arrival?.via === "self" || state.arrival?.via === "invite" || state.arrival?.via === "back";
     window.setTimeout(() => {
-        void presets.react({ kind: state.carried ? "carried" : "arrive" });
+        if (!quietArrival) void presets.react({ kind: state.carried ? "carried" : "arrive" });
         if (greeted) toast("点右上角「布置」告诉她哪里是沙发、钢琴和床。", 5000);
     }, 1100);
     if (stage.model && !stage.hasIdleMotion) stage.model.initializePhysics();

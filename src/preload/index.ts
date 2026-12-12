@@ -23,7 +23,7 @@ import type { IdleRoom, IdleState } from "../shared/idle";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
 import type { Happening, PresetSettings, PresetStatus, ReactRequest, Reaction } from "../shared/presets";
 import type { GiveInput, GiveResult, SenseSettings, SenseStatus } from "../shared/sense";
-import type { HomePick, HomeState, StudyState } from "../main/home";
+import type { HomePick, HomeState, Invite, MoveTo, StudyState } from "../main/home";
 import type { SkyPlace, Weather } from "../shared/sky";
 import type { StudyPrefs } from "../shared/study";
 import type { ModelParts, PartChoice, PartsWindowState } from "../shared/parts";
@@ -425,6 +425,18 @@ const home = {
     menu: (which: "wardrobe" | "rooms"): void => ipcRenderer.send("home:menu", which),
     /** She has walked out of the door: close the home */
     left: (): void => ipcRenderer.send("home:left"),
+    /** At the end of something she did: does she move on to another room now? (null: she stays) */
+    mayGo: (): Promise<MoveTo | null> => ipcRenderer.invoke("home:may-go"),
+    /** She goes to another room (by herself, or you asked her and she said yes): the home starts again there */
+    move: (to: { path: string; via: "self" | "invite"; why?: string | null; start?: string | null }): void => ipcRenderer.send("home:move", to),
+    /** You invited her and the chat can't answer for her: whether she goes, and why not */
+    inviteAnswer: (info: { asleep: boolean; busy: boolean; label: string }): Promise<{ yes: boolean; zone: string | null } | null> => ipcRenderer.invoke("home:invite-answer", info),
+    /** You invited her in the chat and she said no */
+    declined: (label: string): void => ipcRenderer.send("home:declined", label),
+    /** 「邀请她去…」: you picked where (and what for) in the menu */
+    onInvite: (cb: (invite: Invite) => void): void => {
+        ipcRenderer.on("home:invite", (_e, invite: Invite) => cb(invite));
+    },
     /** The corner window: back to the study (its desktop) / not this time (until you are back in the study) */
     miniBack: (): void => ipcRenderer.send("home:mini-back"),
     miniClose: (): void => ipcRenderer.send("home:mini-close"),

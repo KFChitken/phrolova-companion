@@ -356,3 +356,25 @@ test("she turns on the spot to face you", () => {
     a.face(-90);
     assert.equal(a.phase, "walk");
 });
+
+test("home settings: she picks her room herself by default; how often she moves, which rooms she comes to, where she was", () => {
+    const d = normalizeHome(undefined);
+    assert.equal(d.herChooses, true);
+    assert.equal(d.herMoves, "normal");
+    assert.deepEqual(d.visits, {});
+    const home = normalizeHome({
+        rooms: [{ path: "/r/a.study.json" }, { path: "/r/b.pmx" }],
+        herChooses: false,
+        herMoves: "always",
+        visits: { "/r/a.study.json": false, "/r/b.pmx": true, "/r/gone.pmx": true, "/r/x": "yes" },
+        where: { since: 5, via: "invite", showerAt: 3, left: { "/r/b.pmx": 4, "/r/gone.pmx": 2 }, declinedAt: "x" }
+    });
+    assert.equal(home.herChooses, false);
+    assert.equal(home.herMoves, "normal");
+    assert.deepEqual(home.visits, { "/r/a.study.json": false, "/r/b.pmx": true });
+    assert.equal(home.where.via, "invite");
+    assert.equal(home.where.showerAt, 3);
+    assert.equal(home.where.declinedAt, null);
+    assert.deepEqual(home.where.left, { "/r/b.pmx": 4 });
+    assert.equal(normalizeHome({ herMoves: "often" }).herMoves, "often");
+});
