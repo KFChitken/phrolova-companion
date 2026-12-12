@@ -37,6 +37,8 @@ export const SHAPE: Record<"relaxed" | "flat" | "pen" | "cup" | "book" | "fist" 
     chin: [0.3, 0.6, 0.68, 0.74, 0.8],
     laced: [0.3, 0.5, 0.55, 0.6, 0.6]
 };
+/** Holding a book up by its side: fingers flat along its back cover, the thumb curled round onto the page */
+const BOOK_HOLD: Curl = [0.38, 0.04, 0.05, 0.07, 0.1];
 
 // ---------- poses ----------
 export interface HandPose {
@@ -1004,17 +1006,34 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const n = UP.rotateByQuaternionToRef(turn, new Vector3());
         return { turn, x, n, y: Vector3.Cross(n, x) };
     };
-    /** Her left hand on the book's left side or her right on its right: `lift` 0 on its edge on the desk, 1 holding it up */
+    /**
+     * Her left hand on the book's left side or her right on its right: `lift` 0 on its edge on the desk, 1 holding it
+     * up. Held up, each hand has the middle of its side: palm flat on the back cover just in from the edge, fingers
+     * straight up and a little in along the cover (bent, they would go through it), the thumb round the edge onto the
+     * page's margin (a thumb is on the outer side of a palm turned toward one's face)
+     */
     const bookHand = (hand: "R" | "L", at: Vector3, f: ReturnType<typeof bookFrame>, lift: number): HandPose => {
         const side = hand === "L" ? 1 : -1;
         const L = handLength(hand);
-        // palm: down onto the page's edge, then round the side, then behind the book
-        const palm = f.x.scale(-side * lerp(0.7, 0.55, lift)).add(f.n.scale(lerp(-0.7, 0.85, lift))).normalize();
-        const along = flatten(f.y.add(f.x.scale(-side * 0.3 * lift)), palm);
+        // palm: down onto the page's edge, then round the side, then behind the book facing its back cover
+        const palm = f.x.scale(-side * lerp(0.7, 0.12, lift)).add(f.n.scale(lerp(-0.7, 1, lift))).normalize();
+        const along = flatten(f.y.add(f.x.scale(-side * 0.35 * lift)), palm);
         const onTop = at.add(f.x.scale(side * (bookW / 2 - 0.5 * L))).add(f.n.scale(bookT / 2));
-        const behind = at.add(f.x.scale(side * (bookW / 2 - 0.42 * L))).subtract(f.n.scale(bookT / 2)).subtract(f.y.scale(bookH * 0.22));
+        // the palm's middle a little in from the side (its thumb side at the edge), a little below the middle of it,
+        // a hair off the cover
+        const behind = at
+            .add(f.x.scale(side * (bookW / 2 - 0.3 * L)))
+            .subtract(f.n.scale(bookT / 2 + 0.03 * L))
+            .subtract(f.y.scale(bookH * 0.06));
         const contact = Vector3.Lerp(onTop, behind, lift).add(f.x.scale(side * Math.sin(Math.PI * clamp(lift, 0, 1)) * 0.6 * L));
-        return { at: wristAt(hand, contact, along, palm), pole: V(side, -1.3, 0.2), wrist: V(0, 0, 0), curl: SHAPE.book, aim: { along, palm, w: 1 } };
+        return {
+            at: wristAt(hand, contact, along, palm),
+            pole: V(side, -1.3, 0.2),
+            wrist: V(0, 0, 0),
+            curl: mixCurl(SHAPE.book, BOOK_HOLD, lift),
+            thumbOpp: 0.55 * lift,
+            aim: { along, palm, w: 1 }
+        };
     };
     const penHome = places.pen ?? D.add(V(-2.4 * s, 0.05 * s, 1.2 * s));
 
