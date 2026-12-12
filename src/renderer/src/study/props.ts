@@ -189,15 +189,6 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
         }
         book = { w: best.w, h: best.h, t: max.y - min.y, across: best.across };
     }
-    // the page she turns: drawn in the book's paper (its lightest material), hidden until she turns one
-    let leaf: Leaf | undefined;
-    if (name === "book" && book && meshes[0]) {
-        const paper = meshes
-            .map((m) => m.material)
-            .filter((m): m is PBRMaterial => m instanceof PBRMaterial)
-            .sort((a, b) => b.albedoColor.r + b.albedoColor.g + b.albedoColor.b - (a.albedoColor.r + a.albedoColor.g + a.albedoColor.b))[0];
-        leaf = makeLeaf(meshes[0].getScene(), measureLeaf(points, centre, book.across, book.w, book.h), paper ?? null, meshes[0]);
-    }
     let comb: Prop["comb"];
     if (name === "comb" && points.length) comb = { teeth: measureComb(points, centre, axis) };
     for (const m of meshes) {
@@ -208,6 +199,15 @@ export function prepareProp(name: PropName, meshes: AbstractMesh[], made = false
             m.material.usePhysicalLightFalloff = false;
             m.material.useGLTFLightFalloff = false;
         }
+    }
+    // the page she turns: drawn in the book's paper (its lightest material, as lit as above), hidden until she turns one
+    let leaf: Leaf | undefined;
+    if (name === "book" && book && meshes[0]) {
+        const paper = meshes
+            .map((m) => m.material)
+            .filter((m): m is PBRMaterial => m instanceof PBRMaterial)
+            .sort((a, b) => b.albedoColor.r + b.albedoColor.g + b.albedoColor.b - (a.albedoColor.r + a.albedoColor.g + a.albedoColor.b))[0];
+        leaf = makeLeaf(meshes[0].getScene(), measureLeaf(points, centre, book.across, book.w, book.h), paper ?? null, meshes[0]);
     }
     return { name, node, meshes: leaf ? [...meshes, leaf.mesh] : meshes, pivot, axis, length, made, cup, book, leaf, pen, comb };
 }
