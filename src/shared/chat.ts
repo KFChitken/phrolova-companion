@@ -87,6 +87,8 @@ export type ChatEvent =
           action: Action | null;
           /** A furniture name from the latest setContext, or null */
           goTo: string | null;
+          /** Something she does now in the room she is in (a name from the latest setContext's room.canDo), or null */
+          doIt: string | null;
       }
     | ({ type: "playback" } & Playback)
     /** She told you about something she read on the web: a link card under her words */

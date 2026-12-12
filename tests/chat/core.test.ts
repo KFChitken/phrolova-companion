@@ -197,6 +197,21 @@ describe("a reply", () => {
         expect((t.sentences()[1] as { goTo: string | null }).goTo).toBeNull();
     });
 
+    it("asks for what she does in her room (「做=…」) only by its name in the room's list, once a reply", async () => {
+        const t = setup({ replies: ["〔微笑·做=拉小提琴〕那就拉一段。〔平静·做=换唱片〕再换张唱片。", "〔平静·做=拉小提琴〕再拉一段。"] });
+        const room = { kind: "study" as const, name: "弗洛洛的书房", things: null, flower: null, canDo: ["写谱子", "拉小提琴", "换唱片"], note: "" };
+        t.core.setContext({ place: "弗洛洛的书房，在书桌前写谱子", furniture: null, room });
+        t.core.send("拉首曲子吧", "home");
+        await waitFor(() => t.ends().length === 1);
+        const said = t.sentences() as { doIt: string | null }[];
+        expect(said.map((s) => s.doIt)).toEqual(["拉小提琴", null]);
+        // out of her rooms: nothing to do there
+        t.core.setContext(null);
+        t.core.send("再来", "pet");
+        await waitFor(() => t.ends().length === 2);
+        expect((t.sentences()[2] as { doIt: string | null }).doIt).toBeNull();
+    });
+
     it("carries a tag written on its own line over to the next sentence", async () => {
         const t = setup({ replies: ["〔害羞·歪头〕\n……别这样看着我。"] });
         t.core.send("你真好看", "pet");

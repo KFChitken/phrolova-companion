@@ -831,7 +831,7 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     // what she was told with your message: what is in the room (only what its file lists), what she does here, and what she did by herself
     const told = String((await hooks("return h.chat.requests()")).at(-1)?.messages.at(-1)?.content ?? "");
     check(
-        told.includes("「测试卧室」的样子") && told.includes("彼岸花") && told.includes("梳妆台") && !told.includes("留声机") && told.includes("你在这里会自己做的事："),
+        told.includes("「测试卧室」的样子") && told.includes("彼岸花") && told.includes("梳妆台") && !told.includes("留声机") && told.includes("你在这里会做的事："),
         `she knows what is in her bedroom (only what its file lists) and what she does there (${told.match(/「测试卧室」的样子[^\n]{0,60}/)?.[0]})`
     );
     check(
@@ -865,6 +865,22 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
         return { count: S.mirrors.count, on: !!m?.isEnabled(), drawn: S.stage.scene.customRenderTargets.length, group: m?.renderingGroupId };
     });
     check(mirror.count === 1 && mirror.on && mirror.drawn === 1 && mirror.group === 1, `the mirror over her desk shows her reflection (${JSON.stringify(mirror)})`);
+
+    // she says she will lie down a while (「做=…」, by a name from what she does here): she does, once she has said
+    // it; one this room does not have (her violin) is nothing
+    await page.evaluate(() => window.__study.start("write", 300));
+    await hooks(`h.chat.script(["〔平静·做=拉小提琴〕……琴不在这儿。〔微笑·做=躺着发呆〕那我去躺一会儿。"])`);
+    await page.evaluate(() => window.__study.freeze(false));
+    await page.locator("#chat-text").fill("累了就歇会儿吧");
+    await page.locator("#chat-text").press("Enter");
+    const asked = await page
+        .waitForFunction(() => window.__study.doing() === "lie" && window.__study.spot() === "bed" && !window.__study.moving(), null, { timeout: 20_000 })
+        .then(() => true)
+        .catch(() => false);
+    await page.evaluate(() => window.__study.freeze(true));
+    st = await state();
+    const toldDo = String((await hooks("return h.chat.requests()")).at(-1)?.messages.at(-1)?.content ?? "");
+    check(asked && toldDo.includes("做=名字"), `she says she will lie down (「做=躺着发呆」) and goes to bed; the chat told her the names (${st.spot}, ${st.doing})`);
 
     await page.evaluate(() => window.__study.freeze(false));
     const closed = page.waitForEvent("close", { timeout: 40_000 });

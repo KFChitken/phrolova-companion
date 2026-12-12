@@ -862,6 +862,20 @@ async function boot(): Promise<void> {
         if (isUpActivity(a)) return canGoUp(a) && (clock.mode === "break" || isUpSpot(spot) || herClock >= nextUpAt);
         return !washroom && isDeskActivity(a) && poser.can(a);
     };
+    /**
+     * She said in the chat she will do it now (「做=…」): what the room lets her do just now, whatever her own
+     * schedule would say. Not up from her desk while you study (nor ever in the corner window); a shower not straight
+     * after another; the stars only after dark
+     */
+    const canDoAsked = (a: RoomActivity): boolean => {
+        if (isUpActivity(a)) return canGoUp(a) && clock.mode !== "focus";
+        if (a === "shower") return !!showerSpot && !!stand && !mini && !staying && performance.now() - lastShower > 10 * 60_000;
+        if (a === "stars") {
+            const h = new Date().getHours();
+            return canDo(a) && (h >= 20 || h < 5);
+        }
+        return canDo(a);
+    };
     /** When she last said something about what she pointed at (performance.now()) */
     let lastSightLine = -Infinity;
     /** Something to point out across the bay: one she has not just pointed at */
@@ -1234,6 +1248,16 @@ async function boot(): Promise<void> {
                     if (spot !== "shower" && !moving) startActivity("shower");
                 }, 2500);
             } else if (e.goTo === "洗手台" && spot === "shower") stand.wrapUp();
+        }
+        // she said she will go and do something here now (「做=…」, by its name in what she is told she does here):
+        // once she has said it, if the room lets her just now
+        if (e.type === "sentence" && e.doIt && present && !mini && !staying) {
+            const a = roomActivityNames(scene.kind).find((x) => activityInfo(x, scene.kind).label === e.doIt);
+            if (a && a !== doing && canDoAsked(a)) {
+                window.setTimeout(() => {
+                    if (doing !== a && !moving && !walkingTo && !leaving && present && canDoAsked(a)) startActivity(a);
+                }, 2500);
+            }
         }
     });
 

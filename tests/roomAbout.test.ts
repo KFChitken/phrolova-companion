@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { asksAboutRoom, namedBy, ROOM_ABOUT, roomDetail, roomShort, roomThings, type RoomView, thingsIn, validRoom } from "../src/shared/roomAbout.ts";
+import { asksAboutRoom, namedBy, ROOM_ABOUT, roomCanDo, roomDetail, roomShort, roomThings, type RoomView, thingsIn, validRoom } from "../src/shared/roomAbout.ts";
 import { normalizeStudyPrefs, parseStudy, type RoomKind } from "../src/shared/study.ts";
 
 const SCRIPTS: Record<RoomKind, string> = {
@@ -94,11 +94,16 @@ test("the short list, with today's flowers", () => {
     assert.equal(roomShort(bedroom({ things: [] })), "");
 });
 
+test("what she does there, by the names 「做=…」 takes (nothing in a room with none)", () => {
+    assert.equal(roomCanDo({ canDo: ["改谱子", "睡觉"] }), "你在这里会做的事：改谱子、睡觉（平时由程序安排；想现在就去做，在标签里写「做=名字」）。");
+    assert.equal(roomCanDo({ canDo: [] }), "");
+});
+
 test("the whole picture: where things are, what she does there, what you wrote", () => {
     const lines = roomDetail(bedroom({ note: "相框里是我们第一次看日落那天。" }));
     assert.ok(lines[0]!.includes("四柱床的床头靠着后墙"));
     assert.ok(lines[0]!.includes("现在插的是白色雏菊"));
-    assert.ok(lines.some((l) => l.startsWith("你在这里会自己做的事：改谱子、梳头、睡觉")));
+    assert.ok(lines.some((l) => l.startsWith("你在这里会做的事：改谱子、梳头、睡觉") && l.includes("做=")));
     assert.ok(lines.some((l) => l.includes("相框里是我们第一次看日落那天。")));
     const total = lines.join("").length;
     assert.ok(total < 650, `${total} characters`);

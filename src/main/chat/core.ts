@@ -15,7 +15,7 @@ import {
     type SendMeta,
     withPicture
 } from "../../shared/chat";
-import { asksAboutRoom, roomDetail, roomShort, validRoom } from "../../shared/roomAbout";
+import { asksAboutRoom, roomCanDo, roomDetail, roomShort, validRoom } from "../../shared/roomAbout";
 import type { HeardVoice } from "../../shared/listen";
 import { type LifeCommand, type LifeSettings, localDate, type SeenLink } from "../../shared/life";
 import { consolidate, type ConsolidationExtras } from "./consolidate";
@@ -139,6 +139,8 @@ interface Sentence {
     speak: string;
     emotion: Emotion;
     action: Action | null;
+    /** What she asked the program to do in her room with it (「做=…」) */
+    doIt?: string;
 }
 
 interface Turn {
@@ -530,11 +532,11 @@ export class ChatCore {
         }
 
         const splitter = new SentenceSplitter();
-        let carry: { emotion: Emotion | null; action: Action | null; goTo: string | null } = { emotion: null, action: null, goTo: null };
+        let carry: { emotion: Emotion | null; action: Action | null; goTo: string | null; doIt: string | null } = { emotion: null, action: null, goTo: null, doIt: null };
         let silent = false;
         const handle = (raw: string): void => {
             if (turn.aborted) return;
-            const p = parseSentence(raw, this.context.furniture, this.now());
+            const p = parseSentence(raw, this.context.furniture, this.now(), this.context.room?.canDo ?? null);
             if (p.commands.length) {
                 try {
                     this.deps.onCommands?.(p.commands, turn.id);
@@ -545,17 +547,19 @@ export class ChatCore {
             if (!p.display) {
                 // A tag on its own: it applies to the next sentence
                 if (p.silent) silent = true;
-                carry = { emotion: p.emotion ?? carry.emotion, action: p.action ?? carry.action, goTo: p.goTo ?? carry.goTo };
+                carry = { emotion: p.emotion ?? carry.emotion, action: p.action ?? carry.action, goTo: p.goTo ?? carry.goTo, doIt: p.doIt ?? carry.doIt };
                 return;
             }
             const prev = turn.sentences[turn.sentences.length - 1];
             const emotion = p.emotion ?? carry.emotion ?? prev?.emotion ?? "平静";
             const action = p.action ?? carry.action;
             const goTo = p.goTo ?? carry.goTo;
-            carry = { emotion: null, action: null, goTo: null };
-            const s: Sentence = { raw, display: p.display, speak: toSpeakText(p.display), emotion, action };
+            // one thing to do a reply: the first she names
+            const doIt = turn.sentences.some((x) => x.doIt) ? null : (p.doIt ?? carry.doIt);
+            carry = { emotion: null, action: null, goTo: null, doIt: null };
+            const s: Sentence = { raw, display: p.display, speak: toSpeakText(p.display), emotion, action, ...(doIt ? { doIt } : {}) };
             turn.sentences.push(s);
-            emit({ type: "sentence", turnId: turn.id, index: turn.sentences.length - 1, display: s.display, speak: s.speak, emotion, action, goTo });
+            emit({ type: "sentence", turnId: turn.id, index: turn.sentences.length - 1, display: s.display, speak: s.speak, emotion, action, goTo, doIt });
             if (p.shared && turn.links.length === 0) {
                 const link = this.takeShare();
                 if (link) {
@@ -655,7 +659,8 @@ export class ChatCore {
             speak: s.speak,
             emotion: s.emotion,
             action: null,
-            goTo: null
+            goTo: null,
+            doIt: null
         });
     }
 
@@ -840,8 +845,7 @@ export class ChatCore {
         const whole = key !== this.roomToldFor || asksAboutRoom(room, text);
         // told in her answer to you (a turn she starts and then keeps quiet in is forgotten)
         if (whole && text) this.roomToldFor = key;
-        const short = roomShort(room);
-        return whole ? roomDetail(room) : short ? [short] : [];
+        return whole ? roomDetail(room) : [roomShort(room), roomCanDo(room)].filter(Boolean);
     }
 
     /** What she did by herself since her last reply (the time it was written), and earlier today */
