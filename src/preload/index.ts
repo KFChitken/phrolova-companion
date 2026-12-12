@@ -437,9 +437,12 @@ const home = {
         ipcRenderer.on("home:leave", () => cb());
     },
     /** You swiped to another desktop (stop drawing) / came back (she walks in again) */
-    /** You went to another desktop. `staying`: you are studying together, so she stays at her desk meanwhile */
-    onPause: (cb: (info: { staying: boolean }) => void): void => {
-        ipcRenderer.on("home:pause", (_e, info?: { staying?: boolean }) => cb({ staying: !!info?.staying }));
+    /**
+     * You went to another desktop. `staying`: she stays in her room meanwhile (seen in the corner window);
+     * `studying`: because you study together
+     */
+    onPause: (cb: (info: { staying: boolean; studying: boolean }) => void): void => {
+        ipcRenderer.on("home:pause", (_e, info?: { staying?: boolean; studying?: boolean }) => cb({ staying: !!info?.staying, studying: !!info?.studying }));
     },
     /** `carried`: you carried her in through its door from the desktop just now */
     onResume: (cb: (info: { carried: boolean }) => void): void => {
@@ -606,9 +609,9 @@ const api = {
             cb({ quiet: !!opts?.quiet, away: !!opts?.away, door: d && typeof d.x === "number" && typeof d.y === "number" ? { x: d.x, y: d.y } : null });
         });
     },
-    /** She is shown again after `awayMs` hidden */
-    onShow: (cb: (info: { awayMs: number }) => void): void => {
-        ipcRenderer.on("pet:show", (_e, info?: { awayMs?: number }) => cb({ awayMs: Number(info?.awayMs) || 0 }));
+    /** She is shown again after `awayMs` hidden; `fromHome`: she came out of her home with you (not called back) */
+    onShow: (cb: (info: { awayMs: number; fromHome: boolean }) => void): void => {
+        ipcRenderer.on("pet:show", (_e, info?: { awayMs?: number; fromHome?: boolean }) => cb({ awayMs: Number(info?.awayMs) || 0, fromHome: !!info?.fromHome }));
     },
     openPanel: (): void => ipcRenderer.send("panel:open"),
     /** After loading a model: the parts that can be hidden */

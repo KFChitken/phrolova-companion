@@ -64,6 +64,13 @@ export interface ChatHost {
     showPet: () => void;
     /** She is hidden: she doesn't speak first then */
     isHidden: () => boolean;
+    /**
+     * The desktop pet is put away (hidden, or in her home): her bubble beside it stays away too. At home she is not
+     * hidden for speaking first, but the pet's bubble must not come up over her home
+     */
+    petAway?: () => boolean;
+    /** You are in her home with her (looking at it, the screen not locked): however still you sit, you are not away */
+    withHer?: () => boolean;
     /** Where the chat shortcut opens the input bar instead of the pet (her home, while you are there) */
     getInputWindow?: () => BrowserWindow | null;
     /** Bedtime: she walks over to the middle of the screen */
@@ -237,7 +244,7 @@ export function setupChat(host: ChatHost): ChatFeature {
     };
 
     // the speech bubble beside her head (its own window, so it never covers her face)
-    const bubble = setupBubble(host);
+    const bubble = setupBubble({ ...host, isHidden: () => host.petAway?.() ?? host.isHidden() });
 
     type WindowKind = "history" | "settings" | "rights" | "eyes";
     const windows = new Map<WindowKind, BrowserWindow>();
@@ -572,6 +579,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         // bedtime does the 1 AM line's job when it is on; focus time keeps her quiet
         lateNight: !host.getConfig().life.bedtime.enabled,
         quiet: life?.focusing() ?? false,
+        withHer: host.withHer?.() ?? false,
         shareReady: (life?.shareReady() ?? false) && status().hasKey && !host.isHidden(),
         sense: life?.senseCue() ?? null
     });

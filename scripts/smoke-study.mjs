@@ -448,12 +448,20 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
     await page.locator("#timer-btn").click();
     await sleep(2500);
     st = await hooks("return h.home.state()");
-    check((await petShown()) && st.visit?.away === true, "the focus ends while you are away: she comes out as the pet, the visit pauses");
-    check(!st.mini && (!miniPage || miniPage.isClosed()), "the corner window goes with the focus");
+    check(!(await petShown()) && st.visit?.away === true && st.corner && !st.stayed, "the focus ends while you are away: she stays in the corner window (平时划走也用角落小窗), the visit pauses");
+    check(!!st.mini && !!miniPage && !miniPage.isClosed(), "the corner window stays after the focus");
+    // × on it, not studying: she comes out to you as the pet
+    if (miniPage && !miniPage.isClosed()) await miniPage.locator("#mini-close").click({ force: true });
+    await sleep(2000);
+    st = await hooks("return h.home.state()");
+    check((await petShown()) && !st.mini && !st.corner && st.visit?.away === true, "× on the corner window: she comes out as the pet, the visit stays paused");
+    const fromBack = await lastReaction(hooks);
     await hooks("h.home.back()");
     await sleep(2000);
     st = await hooks("return h.home.state()");
     check(st.present && !(await petShown()) && st.visit && !st.visit.away, "back in the study: the pet goes, the visit goes on");
+    const welcomes = (await hooks("return h.presets.reactions()")).filter((r) => r.n > fromBack && r.what.what.kind === "arrive");
+    check(welcomes.length === 0, `back from another desktop: no welcome again (${welcomes.map((r) => r.reaction.text).join(" / ")})`);
 
     // × on the corner window: not again this time, until you are back in the study
     await page.locator("#timer-btn").click();
