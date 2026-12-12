@@ -1580,9 +1580,10 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const k = seg(t, 0, 1.6) * (1 - seg(t, T - 1.6, T));
         p.head = V(p.head.x, 0.12 * Math.sin(t * 0.21) + 0.05 * Math.sin(t * 0.53), 0);
         // a long while: half way through she changes hands, the right one up before the left comes down
+        // (a short while she keeps her left hand: no change at all, not seg() of Infinity, which is NaN)
         const ts = T > 16 ? T * 0.5 : Infinity;
-        const right = seg(t, ts, ts + 1.6);
-        const leftDown = seg(t, ts + 0.9, ts + 2.5);
+        const right = ts < Infinity ? seg(t, ts, ts + 1.6) : 0;
+        const leftDown = ts < Infinity ? seg(t, ts + 0.9, ts + 2.5) : 0;
         chinPose(p, "L", k * (1 - leftDown));
         if (right > 0) chinPose(p, "R", k * right);
         // and her fingers tapping her cheek now and then (not while she changes hands)
