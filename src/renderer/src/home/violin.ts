@@ -22,7 +22,7 @@ import type { LoadedObject } from "./room";
 
 const ease = (t: number): number => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
-interface Part {
+export interface Part {
     meshes: AbstractMesh[];
     /** Along its length (violin: tail → scroll; bow: frog → tip), in the object's own space */
     axis: Vector3;
@@ -33,13 +33,13 @@ interface Part {
     length: number;
 }
 
-interface Shape {
+export interface Shape {
     violin: Part;
     bow: Part | null;
 }
 
 /** Vertices of some meshes in the object's own space (the root's local space) */
-function pointsOf(meshes: AbstractMesh[], rootInv: Matrix): Vector3[] {
+export function pointsOf(meshes: AbstractMesh[], rootInv: Matrix): Vector3[] {
     const out: Vector3[] = [];
     for (const m of meshes) {
         const data = m.getVerticesData(VertexBuffer.PositionKind);
@@ -64,7 +64,7 @@ const axisVector = (i: number, sign = 1): Vector3 => new Vector3(i === 0 ? sign 
 const comp = (v: Vector3, i: number): number => (i === 0 ? v.x : i === 1 ? v.y : v.z);
 
 /** Works out which part is the violin and which the bow, and which way each one points */
-export function shapeOf(obj: LoadedObject): Shape | null {
+export function shapeOf(obj: Pick<LoadedObject, "root" | "meshes">): Shape | null {
     obj.root.computeWorldMatrix(true);
     const rootInv = obj.root.getWorldMatrix().clone().invert();
     const parts = obj.meshes.map((m) => ({ mesh: m, box: boxOf(pointsOf([m], rootInv)) })).filter((p) => Number.isFinite(p.box.size.x));
@@ -178,7 +178,7 @@ export function shapeOf(obj: LoadedObject): Shape | null {
 }
 
 /** The rotation that turns frame (a1, a2) onto frame (b1, b2) (each pair made square first) */
-function frameRotation(a1: Vector3, a2: Vector3, b1: Vector3, b2: Vector3): Quaternion {
+export function frameRotation(a1: Vector3, a2: Vector3, b1: Vector3, b2: Vector3): Quaternion {
     const basis = (x: Vector3, y: Vector3): Matrix => {
         const xn = x.normalizeToNew();
         const yn = y.subtract(xn.scale(Vector3.Dot(y, xn))).normalize();
@@ -193,13 +193,13 @@ function frameRotation(a1: Vector3, a2: Vector3, b1: Vector3, b2: Vector3): Quat
 }
 
 /** Where the violin and the bow go when she plays: root matrices (scale, rotation, position) */
-interface Placement {
+export interface Placement {
     violin: Matrix;
     bow: Matrix | null;
 }
 
 /** Her bones that hold the violin, and which way she faces, in one space (the world, or her model's own) */
-interface Body {
+export interface Body {
     neck: Vector3;
     shoulderL: Vector3;
     wristL: Vector3;
@@ -211,7 +211,7 @@ interface Body {
 }
 
 /** The violin under her chin on her left collarbone, its neck in her left hand; the bow from her right hand over the strings */
-function onShoulder(b: Body, shape: Shape, S: Vector3): Placement {
+export function onShoulder(b: Body, shape: Shape, S: Vector3): Placement {
     const up = Vector3.Up();
     const right = Vector3.Cross(up, b.fwd);
     const h = b.height;
@@ -252,7 +252,7 @@ function onShoulder(b: Body, shape: Shape, S: Vector3): Placement {
 }
 
 /** Part way from one root matrix to another (positions straight, rotations the short way round) */
-function blend(a: Matrix, b: Matrix, t: number): Matrix {
+export function blend(a: Matrix, b: Matrix, t: number): Matrix {
     if (t <= 0) return a;
     if (t >= 1) return b;
     const sa = new Vector3();
@@ -266,7 +266,7 @@ function blend(a: Matrix, b: Matrix, t: number): Matrix {
     return Matrix.Compose(Vector3.Lerp(sa, sb, t), Quaternion.Slerp(ra, rb, t), Vector3.Lerp(pa, pb, t));
 }
 
-function setRoot(node: TransformNode, m: Matrix): void {
+export function setRoot(node: TransformNode, m: Matrix): void {
     const s = new Vector3();
     const r = new Quaternion();
     const p = new Vector3();

@@ -19,6 +19,7 @@ import { actionAllowed, audioName, METERS_TO_MMD, type HomeSettings, type StudyS
 import {
     activityInfo,
     activitySeconds,
+    ANCHORS,
     anchorOf,
     anchorPose,
     BELL_MIX,
@@ -36,12 +37,18 @@ import {
     isDeskActivity,
     isRailActivity,
     isStandingSpot,
+    isUpActivity,
+    isUpSpot,
     isWashActivity,
     lengthText,
     lightsFor as lampsFor,
     pickActivity,
     type RoomActivity,
+    type UpActivity,
     roomActivityNames,
+    routeOf,
+    UP_SPOT,
+    type UpSpot,
     sightsOf,
     type SkyNow,
     type Spot,
@@ -98,6 +105,10 @@ import { isMirror, setupMirrors } from "./mirror";
 import { createSoundscape } from "./sounds";
 import { railActivities, type RailPlaces, type RailSight } from "./rail";
 import { createStandPoser, type StandPoser } from "./stand";
+import { upActivities, type UpPlaces } from "./up";
+import { createFiddle, type Fiddle, findViolin } from "./violin";
+import { createWalker, prepareWalk, type Walker, yawToward } from "./walk";
+import { loadVmd } from "../home/mixer";
 import { createSteamLayer, HIDDEN_LAYER, isFrosted, setupFrosted } from "./steam";
 import { attachWashProps, washActivities, type WashPlaces } from "./wash";
 import { createWaterSounds } from "./water";
@@ -214,7 +225,8 @@ async function boot(): Promise<void> {
     const spotPoint = (at: Spot): V3 => {
         const a = at === "bed" ? (anchorOf(scene, "pillow") ?? anchorOf(scene, "bed")) : null;
         if (a) return anchorPose(a).pos;
-        const standing = at === "shower" ? anchorOf(scene, "shower") : at === "sink" ? anchorOf(scene, "sink") : at === "rail" ? anchorOf(scene, "rail") : null;
+        const standing =
+            at === "shower" ? anchorOf(scene, "shower") : at === "sink" ? anchorOf(scene, "sink") : at === "rail" ? anchorOf(scene, "rail") : isUpSpot(at) ? anchorOf(scene, at) : null;
         if (standing) {
             const p = anchorPose(standing).pos;
             return [p[0], p[1] + 1.25 * U, p[2]];
@@ -312,6 +324,8 @@ async function boot(): Promise<void> {
     fitTo(lastFit.scale, lastFit.offset);
 
     let propList: Prop[] = [];
+    /** Her violin and its bow on their stand (a study: her things 小提琴 / 琴弓) */
+    let violinThings: ReturnType<typeof findViolin> = null;
     // flowers on her dressing table (花…, each in its own vase, all in one place): one at a time, a new one every few days
     let flowers: TransformNode | null = null;
     /** The names of the things drawn live (what she is told is here, in a room file that does not list its things) */
@@ -322,6 +336,7 @@ async function boot(): Promise<void> {
             propNames = (obj.root.getChildren()[0]?.getChildren() ?? []).map((n) => n.name);
             const found = findProps(obj.root);
             for (const [name, f] of found) propList.push(prepareProp(name, f.meshes, false, f.node));
+            violinThings = findViolin(obj.root);
             for (const m of obj.meshes) m.renderingGroupId = 1;
             flowers = showFlowers(obj.root, new Date());
         } catch (err) {
@@ -468,7 +483,8 @@ async function boot(): Promise<void> {
           }
         : null;
     /** The space of a spot she stands at */
-    const spotSpace = (at: Spot): { origin: V3; yaw: number } | null => (at === "shower" ? showerSpot : at === "sink" ? sinkSpot : at === "rail" ? railSpot : null);
+    const spotSpace = (at: Spot): { origin: V3; yaw: number } | null =>
+        at === "shower" ? showerSpot : at === "sink" ? sinkSpot : at === "rail" ? railSpot : isUpSpot(at) ? (upSpots[at] ?? null) : null;
     /** A point of a spot's space in the room (the other way from `fromSpot`) */
     const toRoom = (sp: { origin: V3; yaw: number }, v: Vector3): Vector3 => {
         const t = sp.yaw * (Math.PI / 180);
@@ -482,6 +498,30 @@ async function boot(): Promise<void> {
         }
         return null;
     };
+    // a study she gets up in (not the corner window): where she gets up beside her chair, and the spots she walks
+    // to — the window, the gramophone, her violin — each a space of its own like the washroom's
+    const getUpAt = scene.kind === "study" && !mini ? standSpot(anchorOf(scene, "up")) : null;
+    const upSpots: Partial<Record<UpSpot, { origin: V3; yaw: number }>> = {};
+    if (getUpAt) for (const sp of ["sill", "gramophone", "violin"] as const) {
+        const st = standSpot(anchorOf(scene, sp));
+        if (st) upSpots[sp] = st;
+    }
+    const upPlacesFor = (sp: { origin: V3; yaw: number } | undefined): UpPlaces => {
+        const mark = (name: "sillTop" | "toneArm" | "crank" | "record" | "cabinetEdge"): Vector3 | null => {
+            const a = sp ? anchorOf(scene, name) : null;
+            return a && sp ? fromSpot(sp, anchorPose(a).pos) : null;
+        };
+        const win = sp && windowAnchor ? fromSpot(sp, anchorPose(windowAnchor).pos) : null;
+        return {
+            sill: mark("sillTop"),
+            outside: win ? new Vector3(win.x * 30, win.y + 1.5 * U, win.z * 30) : null,
+            toneArm: mark("toneArm"),
+            crank: mark("crank"),
+            record: mark("record"),
+            edge: mark("cabinetEdge")
+        };
+    };
+    const upPlaces = { sill: upPlacesFor(upSpots.sill), gramophone: upPlacesFor(upSpots.gramophone) };
     const brushProp = propList.find((p) => p.name === "brush") ?? null;
     let washPlaces: WashPlaces | null = null;
     const stand: StandPoser | null = sinkSpot
@@ -519,9 +559,36 @@ async function boot(): Promise<void> {
           })
         : railPlaces
           ? createStandPoser(stage, (kit) => railActivities(kit, railPlaces))
-          : null;
+          : Object.keys(upSpots).length
+            ? createStandPoser(stage, (kit) => ({
+                  ...upActivities(kit, upPlaces),
+                  // on her way between them: just on her feet (her walking motion on top, walk.ts)
+                  idle: { timeline: () => ({ ...kit.base(), sway: 0 }), min: 1, ending: 0 }
+              }))
+            : null;
     // her toothbrush in her hand (it lies by the basin otherwise)
     const washProps = stand ? attachWashProps(stage, () => (spot === "sink" ? stand : null), brushProp) : null;
+    // getting up from her desk she walks over with her own walking motion (without one the room goes dark and she
+    // is there, as when she goes to bed)
+    const walkAnim = getUpAt && stand && state.clips.walk ? await loadVmd(stage, "study-walk", state.clips.walk) : null;
+    const walkMotion = walkAnim ? prepareWalk(stage, walkAnim) : null;
+    if (walkMotion) console.info(`[书房] 走路：${state.clips.walk}${walkMotion.note ? `（${walkMotion.note}）` : ""}`);
+    const walker: Walker | null = walkMotion ? createWalker(stage, walkMotion, U) : null;
+    // her violin: off its stand and played with her own motions (without them, or without a violin, she does not play)
+    const playAnim = getUpAt && stand && violinThings && state.clips.violin ? await loadVmd(stage, "study-violin", state.clips.violin) : null;
+    const fiddle: Fiddle | null =
+        playAnim && violinThings
+            ? createFiddle(
+                  stage,
+                  {
+                      lift: state.clips.violinUp ? await loadVmd(stage, "study-violin-up", state.clips.violinUp) : null,
+                      play: playAnim,
+                      lower: state.clips.violinDown ? await loadVmd(stage, "study-violin-down", state.clips.violinDown) : null
+                  },
+                  violinThings,
+                  () => body.rotation.y
+              )
+            : null;
     let spot: Spot = "desk";
     const onBack = Quaternion.RotationAxis(Vector3.Right(), Math.PI / 2);
     /** In bed: on her back, turned onto her side as far as her pose says (round the length of her body) */
@@ -594,7 +661,16 @@ async function boot(): Promise<void> {
         // in bed her head turns to you in her own pose (bed.ts), not by looking at the camera; behind the shower's
         // glass she does not look out
         lookAt: () => (attention <= 0.35 || spot === "bed" || spot === "shower" ? null : spot === "sink" ? sinkLook() : camera.position),
-        poseLayer: (ctx) => (spot === "bed" && bed ? bed.apply(ctx) : isStandingSpot(spot) && stand ? stand.apply(ctx) : poser.apply(ctx))
+        poseLayer: (ctx) => {
+            if (spot === "bed" && bed) bed.apply(ctx);
+            else if (isStandingSpot(spot) && stand) {
+                stand.apply(ctx);
+                // on her way over (or settling once there): her walking motion over her standing pose
+                walker?.apply(ctx);
+                // playing her violin: its motions over it
+                fiddle?.apply(ctx);
+            } else poser.apply(ctx);
+        }
     });
     /**
      * At the basin, facing its mirror: you behind her, she meets your eyes in the mirror (looks at where you are in
@@ -738,7 +814,7 @@ async function boot(): Promise<void> {
         canDo: [
             ...new Set(
                 roomActivityNames(scene.kind)
-                    .filter((a) => (a === "wipe" ? mirrorMeshes.length > 0 : a === "shower" ? !!showerSpot : canDo(a)))
+                    .filter((a) => (a === "wipe" ? mirrorMeshes.length > 0 : a === "shower" ? !!showerSpot : isUpActivity(a) ? canGoUp(a) : canDo(a)))
                     .map((a) => activityInfo(a, scene.kind).label)
             )
         ],
@@ -763,6 +839,12 @@ async function boot(): Promise<void> {
      * In the corner window and while you study elsewhere she stays at her desk (in a washroom: at the basin). A
      * shower now and then, not straight after another
      */
+    /** This room lets her get up for it just now (her violin: only with it and her violin motions; a new record: only
+     * with music on her list), whenever she last sat down */
+    const canGoUp = (a: UpActivity): boolean => {
+        if (!stand || !getUpAt || mini || staying || !upSpots[UP_SPOT[a]] || (a === "violin" && !fiddle)) return false;
+        return a !== "record" || state.music.length > 0;
+    };
     const canDo = (a: RoomActivity): boolean => {
         if (isBedActivity(a)) return !!bedPlace && !mini && !staying;
         if (isWashActivity(a)) {
@@ -775,6 +857,9 @@ async function boot(): Promise<void> {
         }
         // the balustrade: not in the corner window, nor while you study elsewhere (it shows her bench)
         if (isRailActivity(a)) return !!railSpot && !!stand && !mini && !staying;
+        // up from her desk: not in the corner window, nor while you study elsewhere; on a break whenever she likes,
+        // otherwise not for a while after she last sat down again (her violin: only with it and her violin motions)
+        if (isUpActivity(a)) return canGoUp(a) && (clock.mode === "break" || isUpSpot(spot) || herClock >= nextUpAt);
         return !washroom && isDeskActivity(a) && poser.can(a);
     };
     /** When she last said something about what she pointed at (performance.now()) */
@@ -828,7 +913,11 @@ async function boot(): Promise<void> {
                 }
             }
             stand!.start(a, seconds);
-        } else if (isWashActivity(a)) {
+        } else if (isUpActivity(a)) {
+            stand!.start(a, seconds);
+            if (a === "violin") fiddle?.start(stand!.length);
+        }
+        else if (isWashActivity(a)) {
             stand!.start(a, seconds);
             if (a === "shower") {
                 lastShower = performance.now();
@@ -841,7 +930,7 @@ async function boot(): Promise<void> {
         if (recent.length > 6) recent.shift();
         updateContext();
         if (ready) updateVariant(a === "sleep" ? 5000 : 2500);
-        if (api.debug) console.info(`[书房] ${activityInfo(a, scene.kind).label}，${Math.round(isBedActivity(a) ? bed!.length : isWashActivity(a) || isRailActivity(a) ? stand!.length : poser.length)} 秒`);
+        if (api.debug) console.info(`[书房] ${activityInfo(a, scene.kind).label}，${Math.round(isBedActivity(a) ? bed!.length : isWashActivity(a) || isRailActivity(a) || isUpActivity(a) ? stand!.length : poser.length)} 秒`);
     };
     // moving between her desk and her bed: the room goes dark, the view cuts to where she is now, her hair and
     // clothes start again from there (no walking across the room)
@@ -886,11 +975,124 @@ async function boot(): Promise<void> {
             dark ? 700 : 0
         );
     };
+    // ---------- up from her desk: walking over (the study) ----------
+    /** When (her clock) she may get up again of her own accord: 10–20 minutes after she sat down (a break: any time) */
+    let nextUpAt = herClock + (10 + Math.random() * 10) * 60_000;
+    /** On her way: where to and what she does there; `done` once there (sitting down again in the dark) */
+    let walkingTo: { to: Spot; then: () => void; done: boolean } | null = null;
+    /** The view she got up in: back to it when she sits down again */
+    let upFrom: StudyView | null = null;
+    /** The marked turns of her way from her desk to each spot ("路·唱片机·1" …) */
+    const UP_MARK: Record<UpSpot, string> = { sill: ANCHORS.sill[0], gramophone: ANCHORS.gramophone[0], violin: ANCHORS.violin[0] };
+    /** Her way on the floor from where she gets up beside her chair to a spot */
+    const wayTo = (at: UpSpot): Vector3[] => {
+        const end = upSpots[at]!.origin;
+        return [getUpAt!.origin, ...routeOf(scene, UP_MARK[at]), end].map((p) => new Vector3(p[0], floorY, p[2]));
+    };
+    const canWalk = (from: Spot, to: Spot): boolean =>
+        !!walker && !!getUpAt && present && !mini && ((from === "desk" && isUpSpot(to) && !!upSpots[to]) || (isUpSpot(from) && (to === "desk" || (isUpSpot(to) && !!upSpots[to]))));
+    const chestOn = (p: Vector3): V3 => [p.x, p.y + 1.25 * U, p.z];
+    /** A view that shows where she is going and as much of her way there as it can (else the one that shows the end) */
+    const viewForWay = (points: Vector3[], current: StudyView): StudyView => {
+        const end = chestOn(points[points.length - 1]!);
+        const all = viewFor(scene.views, [end, ...points.slice(0, -1).map(chestOn)], current);
+        return all && all !== current ? all : (viewFor(scene.views, [end, [end[0] + 0.25 * U, end[1], end[2]], [end[0] - 0.25 * U, end[1], end[2]]], current) ?? current);
+    };
+    const placeWalking = (): void => {
+        if (!walker) return;
+        body.position.copyFrom(walker.position);
+        body.rotation.y = walker.yaw;
+    };
+    /** Sitting down at her desk again (in the dark): the view she got up in, and a while before she gets up again */
+    const sitDown = (then: () => void): (() => void) => () => {
+        walkingTo = null;
+        if (upFrom) view = upFrom;
+        upFrom = null;
+        nextUpAt = herClock + (10 + Math.random() * 10) * 60_000;
+        then();
+    };
+    /**
+     * Walks over: up from her desk (the room goes dark while she gets up, then she is on her feet beside her chair,
+     * setting off), from one spot to another, or back to her desk (she sits down in the dark at the end)
+     */
+    const walkTo = (to: Spot, then: () => void): void => {
+        const from = spot;
+        const points =
+            from === "desk" ? wayTo(to as UpSpot) : to === "desk" ? wayTo(from as UpSpot).reverse() : [...wayTo(from as UpSpot).reverse(), ...wayTo(to as UpSpot)];
+        const endYaw = ((to === "desk" ? getUpAt!.yaw : upSpots[to as UpSpot]!.yaw) * Math.PI) / 180;
+        const setOff = (fromYaw: number): void => {
+            stand!.start("idle", 1e6);
+            walker!.start(points, fromYaw, endYaw);
+            walkingTo = { to, then, done: false };
+            walker!.update(0);
+            stand!.update(0);
+            placeWalking();
+        };
+        const p0 = points[0]!;
+        const p1 = points.find((p) => Vector3.Distance(p, p0) > 0.05 * U) ?? p0;
+        if (from !== "desk") {
+            // on her feet already: she turns and goes (the view cuts if it does not show where she is going)
+            setOff(body.rotation.y);
+            if (isUpSpot(to)) spot = to;
+            const v = viewForWay(points, view);
+            if (v !== view) {
+                view = v;
+                void showView(v, 900);
+            }
+            return;
+        }
+        moving = true;
+        const dark = present && !mini;
+        if (dark) fade.classList.add("on");
+        window.setTimeout(
+            () => {
+                upFrom = view;
+                placeAt(to);
+                setOff(yawToward(p1.x - p0.x, p1.z - p0.z));
+                view = viewForWay(points, view);
+                chatCut = null;
+                physicsReset = 2;
+                void showView(view, 0);
+                window.setTimeout(
+                    () => {
+                        if (!leaving) fade.classList.remove("on");
+                        moving = false;
+                    },
+                    dark ? 600 : 0
+                );
+            },
+            dark ? 700 : 0
+        );
+    };
+    /** There: what she came for, or (back beside her chair) sitting down in the dark */
+    const walkDone = (): void => {
+        const w = walkingTo!;
+        w.done = true;
+        if (w.to === "desk") moveTo("desk", sitDown(w.then));
+        else {
+            walkingTo = null;
+            spot = w.to;
+            w.then();
+        }
+    };
     const startActivity = (a: RoomActivity, seconds = activitySeconds(a)): void => {
-        if (moving) return;
+        if (moving || walkingTo) return;
+        // (asked for something else while she plays: her violin back on its stand)
+        if (fiddle && fiddle.phase !== "off") fiddle.stop();
         const to = spotOf(a);
+        const then = (): void => begin(a, seconds);
         if (to === spot || (to === "bed" && !bedPlace)) begin(isBedActivity(a) && !bedPlace ? "write" : a, seconds);
-        else moveTo(to, () => begin(a, seconds));
+        else if (canWalk(spot, to)) walkTo(to, then);
+        else if (to === "desk" && upFrom) moveTo(to, sitDown(then));
+        else if (isUpSpot(to) && !cutsToHer) {
+            // without her walking motion (or you not here): there in the dark, in a view that shows her there
+            const from = spot === "desk" ? view : upFrom;
+            moveTo(to, () => {
+                upFrom = from;
+                view = viewAt(to, view);
+                then();
+            });
+        } else moveTo(to, then);
     };
     const nextActivity = (): void => {
         startActivity(pickActivity<RoomActivity>(new Date().getHours(), clock.mode, recent, canDo, Math.random, scene.kind));
@@ -1978,6 +2180,7 @@ async function boot(): Promise<void> {
     stage.scene.onBeforeRenderObservable.add(() => {
         props.update(frameDt);
         washProps?.update(frameDt);
+        fiddle?.place();
     });
     // her contact shadow on the desk, the chair and the floor follows her body
     const capsules = herCapsules(stage.model!.runtimeBones, () => mesh.getWorldMatrix());
@@ -2075,6 +2278,14 @@ async function boot(): Promise<void> {
         }
         for (const f of flames) f.light.intensity = f.steady * (1 + fx.flame(f.n));
     };
+    /** The needle was on its way down last frame */
+    let needleDown = false;
+    const changeRecord = (): void => {
+        if (!soundLevels.musicOn) {
+            musicBox.checked = true;
+            void saveSound({ musicOn: true });
+        } else sound.skip();
+    };
     let frozen = false;
     const frame = (dt: number): void => {
         const now = performance.now();
@@ -2092,11 +2303,31 @@ async function boot(): Promise<void> {
             bed.update(dt);
             layDown();
             if (bed.done && !moving) nextActivity();
+        } else if (walkingTo && walker && stand) {
+            // on her way over (her standing pose underneath, still): carried along her way at her pace
+            stand.attention = attention;
+            stand.update(dt);
+            walker.update(dt);
+            placeWalking();
+            if (!walker.walking && !walkingTo.done) walkDone();
         } else if (isStandingSpot(spot) && stand) {
             stand.attention = spot === "shower" ? 0 : attention;
+            // up from her desk when a focus starts (or you go): she leaves off and comes back
+            if (isUpSpot(spot) && (clock.mode === "focus" || staying)) {
+                stand.wrapUp();
+                fiddle?.wrapUp();
+            }
             stand.update(dt);
+            fiddle?.update(dt);
             placeStanding();
-            if (stand.done && !moving) nextActivity();
+            // the needle down on the record: the music goes on to its next piece (or starts, when it was off)
+            if (spot === "gramophone") {
+                const down = (stand.pose.sound["needle"] ?? 0) > 0.5;
+                if (down && !needleDown) changeRecord();
+                needleDown = down;
+            }
+            // (her violin back on its stand first)
+            if (stand.done && !moving && (!fiddle || fiddle.phase === "off")) nextActivity();
         } else {
             poser.update(dt);
             // a moment free at her desk, she looks up at you now and then
@@ -2261,6 +2492,15 @@ async function boot(): Promise<void> {
             spot: () => spot,
             doing: () => doing,
             moving: () => moving,
+            // the study: getting up from her desk and walking over
+            walker,
+            upSpots,
+            fiddle: () => (fiddle ? { phase: fiddle.phase, amount: fiddle.amount, weight: fiddle.weight, left: fiddle.left, at: fiddle.at.asArray(), rest: fiddle.rest.asArray(), contact: fiddle.contact } : null),
+            /** Tests and pictures: what she is doing, how far into it, and whether she is on her way somewhere */
+            now: () => {
+                const p = spot === "bed" && bed ? bed : isStandingSpot(spot) && stand ? stand : poser;
+                return { doing, spot, walking: !!walkingTo, moving, time: p.time, length: p.length };
+            },
             variant: () => variant?.id ?? null,
             view: () => view.id,
             /** Tests: do this now, for this long (in bed or at her desk: the view cuts there) */

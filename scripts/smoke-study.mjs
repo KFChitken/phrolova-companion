@@ -12,6 +12,12 @@
 //   her light comes from the scene's own lamp; 出门 closes the window
 //   her memory: the visit (how long, what she did at her desk) and the focus time go into the chat log as time spent
 //   together (PHROLOVA_STUDY_VISIT_MS shortens the minute a visit needs to count)
+// Getting up in the study (studyUpSmoke): a study with places to walk to and her motion files. She gets up (the room
+//   dark a moment), walks to the window round her chair with her walking motion and puts her hands on the sill; on
+//   to the gramophone without sitting down (the view shows her there), lifts the needle and winds it, and the music
+//   goes on to its next piece as the needle goes down; back to her desk she sits down in the dark, in the view she
+//   got up in. To her violin: she lifts it off its stand to her shoulder and plays; a focus starts, she puts it back
+//   on its stand and comes back to her desk. At the window when a focus starts, she leaves off and comes back too
 // A bedroom (bedroomSmoke): a .study.json with a bed. At 11 at night (the app's clock set by TZ) she is in bed
 //   already, on her back with her head on the pillow, the view on the bed; asleep the lamps go out and her eyes
 //   close; you talk, she wakes (lamps on); to her dressing table: the view cuts back to it and she sits there; her
@@ -33,7 +39,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { makeTestBedroom, makeTestDeck, makeTestStudy, makeTestWashroom, TEST_BEDROOM, TEST_DECK, TEST_STUDY, TEST_WASHROOM } from "./make-test-study.mjs";
+import { makeTestBedroom, makeTestDeck, makeTestStudy, makeTestStudyUp, makeTestWashroom, TEST_BEDROOM, TEST_DECK, TEST_STUDY, TEST_STUDY_UP, TEST_WASHROOM } from "./make-test-study.mjs";
+import { makeHomeMotions } from "./make-test-vmd.mjs";
 import { askedSince } from "./smoke-requests.mjs";
 
 /** The written lines (texts only), to tell which kind of line she said */
@@ -511,6 +518,208 @@ export async function studySmoke({ launch, check, sleep, configPath, writeFileSy
             `her memory gets the focus time, started and ended early (${focusLog.map((e) => e.text).join(" / ")})`
         );
     }
+    check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
+    await run.app.close();
+}
+
+export async function studyUpSmoke({ launch, check, sleep, configPath, writeFileSync, modelPath, work }) {
+    const studyPath = makeTestStudyUp(join(work, "study-up"));
+    const motionDir = join(work, "study-up-motions");
+    makeHomeMotions(motionDir, { violin: true });
+    writeFileSync(
+        configPath,
+        JSON.stringify(
+            { models: [{ name: "测试模型（有腿）", path: modelPath }], currentModel: modelPath, home: { rooms: [{ name: "测试书房（走动）", path: studyPath }], currentRoom: studyPath, motionFolder: motionDir } },
+            null,
+            2
+        )
+    );
+    const run = await launch({ PHROLOVA_FAKE_CHAT: "1" });
+    const hooks = (fn) => run.app.evaluate((_e, body) => new Function("h", body)(globalThis.__phrolovaMain), fn);
+    const opened = run.app.waitForEvent("window");
+    await hooks("h.home.open()");
+    const page = await opened;
+    run.watch(page, "study-up");
+    await page.waitForFunction(() => !!window.__study || document.getElementById("message")?.style.display === "block", null, { timeout: 90_000 });
+    if (!(await page.evaluate(() => !!window.__study))) {
+        check(false, "the study with places to get up to opens");
+        await run.app.close();
+        return;
+    }
+    await sleep(1500);
+    await page.evaluate(() => {
+        const S = window.__study;
+        S.freeze(true);
+        /** A bone's place in the room */
+        window.__boneAt = (n) => {
+            const b = S.stage.model.runtimeBones.find((x) => x.name === n);
+            if (!b) return null;
+            const W = S.stage.mesh.getWorldMatrix().m;
+            const v = S.body.position.clone();
+            b.getWorldTranslationToRef(v);
+            return [v.x * W[0] + v.y * W[4] + v.z * W[8] + W[12], v.x * W[1] + v.y * W[5] + v.z * W[9] + W[13], v.x * W[2] + v.y * W[6] + v.z * W[10] + W[14]];
+        };
+        /** Her time in steps, a frame at a time; `until` stops early */
+        window.__run = async (seconds, dt = 0.25, until = null) => {
+            const path = [];
+            for (let t = 0; t < seconds; t += dt) {
+                if (until && until()) break;
+                S.step(dt);
+                path.push({ at: S.body.position.asArray(), yaw: S.body.rotation.y, w: S.walker?.weight ?? 0, spot: S.spot() });
+                await new Promise((r) => requestAnimationFrame(() => r()));
+            }
+            return path;
+        };
+        /** Where she is facing and where her chest is on the screen (0..1 of it) */
+        window.__seen = () => {
+            const c = window.__boneAt("上半身2") ?? window.__boneAt("上半身");
+            const p = S.screenOf(c);
+            return { x: p.x / innerWidth, y: p.y / innerHeight };
+        };
+    });
+    // Blender (x, y, z) in metres → the app's space
+    const app = (p) => [-p[0] * 12.5, p[2] * 12.5, -p[1] * 12.5];
+    const flat = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+    const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const facing = (yaw, from, to) => {
+        const d = [to[0] - from[0], to[2] - from[2]];
+        const l = Math.hypot(...d) || 1;
+        return (-Math.sin(yaw) * d[0] - Math.cos(yaw) * d[1]) / l;
+    };
+    const U = TEST_STUDY_UP;
+    await page.evaluate(() => window.__run(1));
+    const first = await page.evaluate(() => ({ walker: !!window.__study.walker, spots: Object.keys(window.__study.upSpots).sort().join(","), view: window.__study.view() }));
+    check(first.walker && first.spots === "gramophone,sill,violin", `her walking motion is loaded and the places she gets up to are found (${first.spots})`);
+
+    // up to the window: dark a moment, then on her feet beside her chair, walking
+    await page.evaluate(() => window.__study.start("lookout", 25));
+    await page.waitForFunction(() => window.__study.now().walking && !window.__study.now().moving, null, { timeout: 15_000 }).catch(() => undefined);
+    // (her bones posed: a frame on her feet)
+    await page.evaluate(() => window.__run(0.1, 0.05));
+    const setOff = await page.evaluate(() => ({ now: window.__study.now(), at: window.__study.body.position.asArray(), hips: window.__boneAt("左足")[1] }));
+    check(setOff.now.walking && setOff.now.spot === "sill" && flat(setOff.at, app(U.up)) < 1.5, `she gets up and sets off from beside her chair (${flat(setOff.at, app(U.up)).toFixed(2)} from where she gets up)`);
+    check(setOff.hips > TEST_STUDY.seat[2] * 12.5 + 2, `on her feet, not sitting (hips at ${setOff.hips.toFixed(1)})`);
+    const toSill = await page.evaluate(() => window.__run(20, 0.25, () => !window.__study.now().walking));
+    const fastest = Math.max(...toSill.slice(1).map((p, i) => flat(p.at, toSill[i].at))) / 0.25;
+    const nearTurn = Math.min(...toSill.map((p) => flat(p.at, app(U.toSill[0]))));
+    check(toSill.length > 6 && fastest < 1.35 * 12.5 && toSill.slice(0, -3).every((p) => p.w > 0.99), `she walks over at her pace with her walking motion (${(toSill.length * 0.25).toFixed(1)} s, at most ${(fastest / 12.5).toFixed(2)} m/s)`);
+    check(nearTurn < 1.5, `round her chair, by the turn marked on her way (${nearTurn.toFixed(2)} from it)`);
+    await page.evaluate(() => window.__run(4));
+    const atSill = await page.evaluate(() => ({
+        now: window.__study.now(),
+        at: window.__study.body.position.asArray(),
+        yaw: window.__study.body.rotation.y,
+        R: window.__boneAt("右手首"),
+        L: window.__boneAt("左手首"),
+        arms: window.__study.stand.pose.arms,
+        seen: window.__seen()
+    }));
+    const sillTop = app(U.sillTop);
+    check(
+        atSill.now.doing === "lookout" && flat(atSill.at, app(U.sillTop)) < 3.5 && facing(atSill.yaw, atSill.at, app(U.window)) > 0.9,
+        `at the window, facing it (stepped up to ${flat(atSill.at, app(U.sillTop)).toFixed(2)} from the sill's edge; ${atSill.now.doing})`
+    );
+    check(
+        atSill.arms.R > 0.9 && atSill.arms.L > 0.9 && Math.max(dist(atSill.R, sillTop), dist(atSill.L, sillTop)) < 5 && Math.abs(atSill.R[1] - sillTop[1]) < 2,
+        `her hands on the sill (wrists ${dist(atSill.R, sillTop).toFixed(1)} and ${dist(atSill.L, sillTop).toFixed(1)} from its middle, ${(atSill.R[1] - sillTop[1]).toFixed(1)} above it)`
+    );
+    check(atSill.seen.x > 0.02 && atSill.seen.x < 0.98 && atSill.seen.y > 0.02 && atSill.seen.y < 0.98, `the view shows her at the window (${atSill.now.spot}, ${await page.evaluate(() => window.__study.view())})`);
+
+    // on to the gramophone, without sitting down in between
+    await page.evaluate(() => {
+        const s = window.__study.sound;
+        window.__skips = 0;
+        const skip = s.skip.bind(s);
+        s.skip = () => {
+            window.__skips++;
+            skip();
+        };
+        window.__study.start("record", 15);
+    });
+    const goOn = await page.evaluate(() => window.__study.now());
+    check(goOn.walking && !goOn.moving && goOn.spot === "gramophone", `from the window she walks on to the gramophone (no dark in between: ${goOn.moving})`);
+    const toGram = await page.evaluate(() => window.__run(20, 0.25, () => !window.__study.now().walking));
+    check(toGram.length > 3 && toGram.every((p) => p.spot === "gramophone"), `on her feet all the way (${(toGram.length * 0.25).toFixed(1)} s)`);
+    await page.evaluate(() => window.__run(3));
+    const lifting = await page.evaluate(() => ({ at: window.__study.body.position.asArray(), yaw: window.__study.body.rotation.y, R: window.__boneAt("右手首"), L: window.__boneAt("左手首"), t: window.__study.now().time }));
+    check(flat(lifting.at, app(U.gramophone)) < 3 && facing(lifting.yaw, lifting.at, app(U.record)) > 0.8, `at the gramophone, facing it (${flat(lifting.at, app(U.gramophone)).toFixed(2)} from her place, leaning in)`);
+    check(dist(lifting.R, app(U.toneArm)) < 3, `her right hand on the tone arm, lifting it (${dist(lifting.R, app(U.toneArm)).toFixed(1)} from it, ${lifting.t.toFixed(1)} s in)`);
+    const edgeAt = app(U.cabinetEdge);
+    check(dist(lifting.L, edgeAt) < 2.5 && lifting.L[1] - edgeAt[1] > -0.3 && lifting.L[1] - edgeAt[1] < 1.5, `her other hand on the cabinet's top beside it (wrist ${dist(lifting.L, edgeAt).toFixed(1)} from its edge, ${(lifting.L[1] - edgeAt[1]).toFixed(1)} above it)`);
+    // the crank turns from 5.4 s to 9.4 s in (three turns): watch her hand for two seconds of it
+    await page.evaluate(() => window.__run(6, 0.25, () => window.__study.now().time >= 6));
+    const winding = [];
+    for (let i = 0; i < 8; i++) {
+        await page.evaluate(() => window.__run(0.25));
+        winding.push(await page.evaluate(() => window.__boneAt("右手首")));
+    }
+    const round = Math.max(...winding.map((p) => dist(p, winding[0])));
+    const knob = Math.min(...winding.map((p) => dist(p, app(U.crank))));
+    check(round > 0.5 && knob < 3.5, `she winds the crank: her hand goes round by its knob (${round.toFixed(2)} round, ${knob.toFixed(1)} from the knob)`);
+    // on past the needle going down (12 s in), still at the gramophone (her 15 s there are not up)
+    await page.evaluate(() => window.__run(5));
+    const skips = await page.evaluate(() => window.__skips);
+    check(skips === 1, `the needle goes down: the music goes on to its next piece (${skips} time(s))`);
+
+    // back to her desk: she walks back and sits down in the dark, in the view she got up in
+    await page.evaluate(() => window.__study.start("write", 30));
+    await page.evaluate(() => window.__run(25, 0.25, () => !window.__study.now().walking));
+    await page.waitForFunction(() => window.__study.spot() === "desk" && !window.__study.now().moving, null, { timeout: 15_000 }).catch(() => undefined);
+    await page.evaluate(() => window.__run(1));
+    const back = await page.evaluate(() => ({ now: window.__study.now(), view: window.__study.view(), hips: window.__boneAt("左足")[1] }));
+    const seatTop = TEST_STUDY.seat[2] * 12.5;
+    check(back.now.spot === "desk" && back.now.doing === "write" && back.hips > seatTop && back.hips < seatTop + 3, `back at her desk, sitting and writing (hips at ${back.hips.toFixed(1)}, seat ${seatTop.toFixed(1)}; ${back.now.spot}, ${back.now.doing}${back.now.walking ? ", walking" : ""}${back.now.moving ? ", in the dark" : ""})`);
+    check(back.view === first.view, `in the view she got up in (${back.view})`);
+
+    // her violin: she walks over, lifts it off its stand to her shoulder and plays; a focus starts, she puts it back
+    const onStand = await page.evaluate(() => window.__study.fiddle());
+    check(!!onStand && onStand.phase === "off" && dist(onStand.at, onStand.rest) < 1e-3, `her violin is found on its stand (${JSON.stringify(onStand?.phase)})`);
+    await page.evaluate(() => window.__study.start("violin", 40));
+    await page.waitForFunction(() => window.__study.now().walking && !window.__study.now().moving, null, { timeout: 15_000 }).catch(() => undefined);
+    await page.evaluate(() => window.__run(20, 0.25, () => !window.__study.now().walking));
+    await page.evaluate(() => window.__run(1, 0.1));
+    const lifting2 = await page.evaluate(() => ({ f: window.__study.fiddle(), now: window.__study.now(), at: window.__study.body.position.asArray() }));
+    check(
+        lifting2.now.doing === "violin" && flat(lifting2.at, app(U.violin)) < 0.6 && lifting2.f.phase === "lift" && dist(lifting2.f.at, lifting2.f.rest) > 2,
+        `by her violin she lifts it off its stand (${lifting2.f.phase}, ${dist(lifting2.f.at, lifting2.f.rest).toFixed(1)} from it, ${flat(lifting2.at, app(U.violin)).toFixed(2)} from her place)`
+    );
+    await page.evaluate(() => window.__run(3, 0.1));
+    const playing = await page.evaluate(() => ({ f: window.__study.fiddle(), neck: window.__boneAt("首"), L: window.__boneAt("左手首") }));
+    check(playing.f.phase === "play" && playing.f.amount === 1 && playing.f.weight > 0.99, `then plays it (${playing.f.phase}, on her shoulder ${playing.f.amount})`);
+    check(dist(playing.f.at, playing.neck) < 0.45 * 12.5, `under her chin: the violin's middle ${(dist(playing.f.at, playing.neck) / 12.5).toFixed(2)} m from her neck`);
+    await page.evaluate(() => window.companion.life.focus(25));
+    await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
+    let putBack = null;
+    for (let i = 0; i < 12 && !putBack; i++) {
+        await page.evaluate(() => window.__run(1, 0.1));
+        putBack = await page.evaluate(() => (window.__study.fiddle().phase === "off" ? window.__study.fiddle() : null));
+    }
+    check(!!putBack && dist(putBack.at, putBack.rest) < 1e-3, `a focus starts: she lowers it and it is back on its stand (${putBack ? "back" : JSON.stringify(await page.evaluate(() => window.__study.fiddle()))})`);
+    let atDesk = null;
+    for (let i = 0; i < 12 && !atDesk; i++) {
+        await page.evaluate(() => window.__run(2));
+        await sleep(300);
+        atDesk = await page.evaluate(() => (window.__study.spot() === "desk" && !window.__study.now().moving ? window.__study.now() : null));
+    }
+    check(!!atDesk, `and comes back to her desk (${atDesk ? atDesk.doing : await page.evaluate(() => window.__study.spot())})`);
+    await page.evaluate(() => window.companion.life.focus(0));
+    await page.waitForFunction(() => window.__study.clock().mode !== "focus", null, { timeout: 10_000 }).catch(() => undefined);
+
+    // at the window when a focus starts: she leaves off and comes back to her desk
+    await page.evaluate(() => window.__study.start("lookout", 60));
+    await page.waitForFunction(() => window.__study.now().walking && !window.__study.now().moving, null, { timeout: 15_000 }).catch(() => undefined);
+    await page.evaluate(() => window.__run(20, 0.25, () => !window.__study.now().walking));
+    await page.evaluate(() => window.__run(2));
+    await page.evaluate(() => window.companion.life.focus(25));
+    await page.waitForFunction(() => window.__study.clock().mode === "focus", null, { timeout: 10_000 }).catch(() => undefined);
+    let home = null;
+    for (let i = 0; i < 12 && !home; i++) {
+        await page.evaluate(() => window.__run(2));
+        await sleep(300);
+        home = await page.evaluate(() => (window.__study.spot() === "desk" && !window.__study.now().moving ? window.__study.now() : null));
+    }
+    check(!!home && home.doing !== "lookout", `a focus starts while she is at the window: she comes back to her desk (${home ? home.doing : await page.evaluate(() => JSON.stringify(window.__study.now()))})`);
+    await page.evaluate(() => window.companion.life.focus(0));
     check(run.errors.length === 0, `no renderer errors${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);
     await run.app.close();
 }

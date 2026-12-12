@@ -309,7 +309,23 @@ export const ANCHORS = {
     /** Where she stands at a balustrade (on the floor), facing out down the empty's -Y */
     rail: ["栏杆", "rail"],
     /** The top of the balustrade in front of her there (her forearms rest on it) */
-    railTop: ["扶手", "railing"]
+    railTop: ["扶手", "railing"],
+    /**
+     * A study she gets up in (on the floor, facing each empty's -Y): beside her chair, where she gets up and sits
+     * down again; in front of the window (the sill's front edge); at the gramophone (its tone arm, crank and record,
+     * which she reaches for and looks at, and the top of what it stands on, at its front edge, where her other hand
+     * rests); where she plays her violin, and the cradle of its stand where it rests
+     */
+    up: ["起身", "get up"],
+    sill: ["窗前", "by the window"],
+    sillTop: ["窗台", "windowsill"],
+    gramophone: ["唱片机", "gramophone"],
+    toneArm: ["唱臂", "tone arm"],
+    crank: ["摇柄", "crank"],
+    record: ["唱片", "record"],
+    cabinetEdge: ["柜沿", "cabinet edge"],
+    violin: ["小提琴", "violin"],
+    cradle: ["琴托", "violin rest"]
 } as const;
 export type AnchorName = keyof typeof ANCHORS;
 
@@ -319,6 +335,18 @@ export function anchorOf(scene: Pick<StudyScene, "anchors">, name: AnchorName): 
         if (a) return a;
     }
     return null;
+}
+
+/**
+ * Her way from where she gets up to a spot (the mark's name, 唱片机 …): the turns marked "路·<name>·<n>" in order of n
+ * (app space); none = straight there
+ */
+export function routeOf(scene: Pick<StudyScene, "anchors">, place: string): V3[] {
+    const prefix = `路·${place}·`;
+    return Object.entries(scene.anchors)
+        .filter(([n]) => n.startsWith(prefix) && Number.isFinite(Number(n.slice(prefix.length))))
+        .sort(([a], [b]) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)))
+        .map(([, a]) => blenderPoint(matPoint(a.matrix, [0, 0, 0])));
 }
 
 /** What can be seen from the room, marked "景_<name>" (the lighthouse, the bell tower …): name and where (app space) */
@@ -1192,20 +1220,46 @@ export const RAIL_ACTIVITIES: Record<RailActivity, { label: string; doing: strin
 export const RAIL_ACTIVITY_NAMES = Object.keys(RAIL_ACTIVITIES) as RailActivity[];
 export const isRailActivity = (a: unknown): a is RailActivity => typeof a === "string" && Object.hasOwn(RAIL_ACTIVITIES, a);
 
+// ---------- what she gets up from her desk for (the study): the window, the gramophone, her violin ----------
+
+export type UpActivity = "lookout" | "record" | "violin";
+
+export const UP_ACTIVITIES: Record<UpActivity, { label: string; doing: string; seconds: [number, number] }> = {
+    lookout: { label: "去窗边", doing: "起身走到窗边，望着窗外", seconds: [25, 60] },
+    record: { label: "换唱片", doing: "起身去留声机那儿换唱片", seconds: [14, 18] },
+    violin: { label: "拉小提琴", doing: "起身拿起小提琴，在窗边拉琴", seconds: [50, 110] }
+};
+export const UP_ACTIVITY_NAMES = Object.keys(UP_ACTIVITIES) as UpActivity[];
+export const isUpActivity = (a: unknown): a is UpActivity => typeof a === "string" && Object.hasOwn(UP_ACTIVITIES, a);
+
 /** Anything she does in one of her rooms */
-export type RoomActivity = DeskActivity | BedActivity | WashActivity | RailActivity;
-export const ROOM_ACTIVITY_NAMES: RoomActivity[] = [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES, ...WASH_ACTIVITY_NAMES, ...RAIL_ACTIVITY_NAMES];
+export type RoomActivity = DeskActivity | BedActivity | WashActivity | RailActivity | UpActivity;
+export const ROOM_ACTIVITY_NAMES: RoomActivity[] = [...DESK_ACTIVITY_NAMES, ...BED_ACTIVITY_NAMES, ...WASH_ACTIVITY_NAMES, ...RAIL_ACTIVITY_NAMES, ...UP_ACTIVITY_NAMES];
 
 /**
  * Where she does it: at her desk (the dressing table in the bedroom, the bench on the terrace), in bed, at the basin
- * or in the shower, at the balustrade
+ * or in the shower, at the balustrade; in the study on her feet at the window (sill), the gramophone, by her violin
  */
-export type Spot = "desk" | "bed" | "sink" | "shower" | "rail";
+export type Spot = "desk" | "bed" | "sink" | "shower" | "rail" | UpSpot;
+/** The spots in the study she gets up from her desk and walks to */
+export type UpSpot = "sill" | "gramophone" | "violin";
+export const UP_SPOT: Record<UpActivity, UpSpot> = { lookout: "sill", record: "gramophone", violin: "violin" };
+export const isUpSpot = (s: Spot): s is UpSpot => s === "sill" || s === "gramophone" || s === "violin";
 export const isBedActivity = (a: unknown): a is BedActivity => typeof a === "string" && Object.hasOwn(BED_ACTIVITIES, a);
 export const spotOf = (a: RoomActivity): Spot =>
-    isBedActivity(a) ? "bed" : a === "shower" ? "shower" : isWashActivity(a) ? "sink" : isRailActivity(a) ? "rail" : "desk";
+    isBedActivity(a)
+        ? "bed"
+        : a === "shower"
+          ? "shower"
+          : isWashActivity(a)
+            ? "sink"
+            : isRailActivity(a)
+              ? "rail"
+              : isUpActivity(a)
+                ? UP_SPOT[a]
+                : "desk";
 /** The spots she stands at (stand.ts poses her there) */
-export const isStandingSpot = (s: Spot): s is "sink" | "shower" | "rail" => s === "sink" || s === "shower" || s === "rail";
+export const isStandingSpot = (s: Spot): s is "sink" | "shower" | "rail" | UpSpot => s === "sink" || s === "shower" || s === "rail" || isUpSpot(s);
 
 /** The same things said the bedroom's way: her diary at the dressing table, the gramophone's music */
 const BEDROOM_WORDS: Partial<Record<RoomActivity, { label: string; doing: string }>> = {
@@ -1227,7 +1281,15 @@ const DECK_WORDS: Partial<Record<RoomActivity, { label: string; doing: string }>
 
 /** What an activity is called and how long it lasts, in a kind of room */
 export function activityInfo(a: RoomActivity, kind: RoomKind = "study"): { label: string; doing: string; seconds: [number, number] } {
-    const base = isBedActivity(a) ? BED_ACTIVITIES[a] : isWashActivity(a) ? WASH_ACTIVITIES[a] : isRailActivity(a) ? RAIL_ACTIVITIES[a] : DESK_ACTIVITIES[a];
+    const base = isBedActivity(a)
+        ? BED_ACTIVITIES[a]
+        : isWashActivity(a)
+          ? WASH_ACTIVITIES[a]
+          : isRailActivity(a)
+            ? RAIL_ACTIVITIES[a]
+            : isUpActivity(a)
+              ? UP_ACTIVITIES[a]
+              : DESK_ACTIVITIES[a];
     const words = kind === "bedroom" ? BEDROOM_WORDS[a] : kind === "deck" ? DECK_WORDS[a] : undefined;
     return words ? { ...base, ...words } : base;
 }
@@ -1245,6 +1307,18 @@ export function activityWeight(a: RoomActivity, hour: number, mode: StudyMode, k
     const late = lateHour(hour);
     const col = mode === "free" ? 0 : mode === "focus" ? 1 : 2;
     if (isWashActivity(a) || kind === "washroom") return kind === "washroom" && isWashActivity(a) ? washWeight(a, hour)[col] : 0;
+    if (isUpActivity(a)) {
+        // in the study, never while you work: on a break she mostly gets up; otherwise now and then (main.ts lets her
+        // only every 10-20 minutes); no violin late at night
+        if (kind !== "study") return 0;
+        const w: Record<UpActivity, [number, number, number]> = {
+            // free, focus, break
+            lookout: [1.2, 0, 7],
+            record: [0.8, 0, 4],
+            violin: [late ? 0 : 0.8, 0, late ? 0 : 3]
+        };
+        return w[a][col];
+    }
     if (isRailActivity(a)) {
         if (kind !== "deck") return 0;
         const dark = hour >= 20 || hour < 5;
@@ -1324,7 +1398,7 @@ export function roomActivityNames(kind: RoomKind = "study"): RoomActivity[] {
           ? WASH_ACTIVITY_NAMES
           : kind === "deck"
             ? [...DESK_ACTIVITY_NAMES, ...RAIL_ACTIVITY_NAMES]
-            : DESK_ACTIVITY_NAMES;
+            : [...DESK_ACTIVITY_NAMES, ...UP_ACTIVITY_NAMES];
 }
 
 export function pickActivity<A extends RoomActivity = DeskActivity>(

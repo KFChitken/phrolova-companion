@@ -55,6 +55,8 @@ export interface IdleFeature {
     roots: () => string[];
     /** What the tuning panel says about her standing motion */
     standingNote: () => string | null;
+    /** Her usual walking motion file (the idle folder's 走路, else the home's 走路.vmd); null: none */
+    walk: () => string | null;
     dispose: () => void;
     test: {
         state: () => IdleState;
@@ -340,6 +342,7 @@ export function setupIdle(host: IdleHost): IdleFeature {
             if (single) return basename(single);
             return stands ? `「站着」文件夹里的 ${stands} 个动作` : null;
         },
+        walk: walkPath,
         dispose: () => {
             clearInterval(envTimer);
             if (watchTimer) clearTimeout(watchTimer);

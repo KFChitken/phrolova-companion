@@ -94,6 +94,8 @@ export interface HomeHost {
     noteDoing?: (d: Omit<Doing, "t">) => void;
     /** Focus time is running: studying together, she stays at her desk in the study while you are away */
     focusing?: () => boolean;
+    /** Her usual walk on the desktop (the idle folder's 走路), if there is one: she walks the same way in the study */
+    walkFile?: () => string | null;
     /** When the sunsets you watched together from her terrace went down (ms, oldest first), from her chat log */
     sunsets?: () => number[];
 }
@@ -141,6 +143,8 @@ export interface StudyState {
     fromRoom: { music: boolean; mine: boolean };
     /** Her songbook (songs in her voice, made on this computer): what she may sing in the shower */
     songs: string[];
+    /** Her motion files (the home's motion folder): her walk when she gets up in the study */
+    clips: Partial<Record<ClipName, string>>;
     /** What she wears in this room */
     wear: WearState;
     /** You just carried her in through its door from the desktop (she says so instead of greeting you) */
@@ -505,6 +509,12 @@ export function setupHome(host: HomeHost): HomeFeature {
         const mine = pickAudio(listAudio(mineFolder));
         const fromRoom = { music: !home().studyMusicFolder && !!musicFolder, mine: !home().studySoundFolder && !!mineFolder };
         const songs = pickAudio(listAudio(home().songFolder));
+        const motions = home().motionFolder;
+        const clips: Partial<Record<ClipName, string>> = {};
+        for (const [name, file] of Object.entries(findClips(listDir(motions)))) clips[name as ClipName] = join(motions!, file);
+        // her walk: the one she walks with on the desktop (whichever file is in the idle folder's 走路), else the home's
+        const walk = host.walkFile?.();
+        if (walk) clips.walk = walk;
         return {
             config: config(),
             room,
@@ -519,6 +529,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             mineFolder,
             fromRoom,
             songs,
+            clips,
             wear: wearOf(room),
             carried: !isMini && takeCarried()
         };

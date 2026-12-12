@@ -1,7 +1,8 @@
 // Writes tiny VMD motion files for automated tests of her home (made in code, nothing copyrighted):
 //   makeTestVmd(out.vmd, keyframes)  bone keyframes → a VMD file (bone names in Shift-JIS, as MMD wants)
-//   makeHomeMotions(folder)          走路.vmd (feet stepping through the leg IK) and 坐着.vmd (hips down,
-//                                    feet forward), the names the home looks for in her motion folder
+//   makeHomeMotions(folder)          走路.vmd (feet stepping through the leg IK), 坐着.vmd (hips down,
+//                                    feet forward) and, with { violin: true }, her violin's 举起 / 拉 /
+//                                    放下小提琴.vmd (arms up to it, bowing, down): the names the home looks for
 // Usage: node scripts/make-test-vmd.mjs <folder>
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -71,7 +72,7 @@ export function makeTestVmd(outPath, keyframes) {
     writeFileSync(outPath, Buffer.concat(parts));
 }
 
-export function makeHomeMotions(folder) {
+export function makeHomeMotions(folder, { violin = false } = {}) {
     mkdirSync(folder, { recursive: true });
     // walking in place: the feet step forward and back through the leg IK, the hips bob (one second per cycle)
     const walk = [];
@@ -96,6 +97,34 @@ export function makeHomeMotions(folder) {
         sit.push({ bone: "右足ＩＫ", frame, pos: [0, 0, -3.8] });
     }
     makeTestVmd(join(folder, "坐着.vmd"), sit);
+    if (!violin) return;
+    // her violin: both arms up to it (1.5 s), bowing (the right arm swings, 2 s round), down again (1 s)
+    const turn = (axis, deg) => {
+        const h = (deg * Math.PI) / 360;
+        return [axis[0] * Math.sin(h), axis[1] * Math.sin(h), axis[2] * Math.sin(h), Math.cos(h)];
+    };
+    const holdL = turn([1, 0, 0], -70);
+    const holdR = turn([0, 0, 1], 40);
+    const out = turn([0, 0, 1], 15);
+    makeTestVmd(join(folder, "举起小提琴.vmd"), [
+        { bone: "左腕", frame: 0 },
+        { bone: "右腕", frame: 0 },
+        { bone: "左腕", frame: 45, rot: holdL },
+        { bone: "右腕", frame: 45, rot: holdR }
+    ]);
+    makeTestVmd(join(folder, "拉小提琴.vmd"), [
+        { bone: "左腕", frame: 0, rot: holdL },
+        { bone: "左腕", frame: 60, rot: holdL },
+        { bone: "右腕", frame: 0, rot: holdR },
+        { bone: "右腕", frame: 30, rot: out },
+        { bone: "右腕", frame: 60, rot: holdR }
+    ]);
+    makeTestVmd(join(folder, "放下小提琴.vmd"), [
+        { bone: "左腕", frame: 0, rot: holdL },
+        { bone: "右腕", frame: 0, rot: holdR },
+        { bone: "左腕", frame: 30 },
+        { bone: "右腕", frame: 30 }
+    ]);
 }
 
 /** A quiet 220 Hz tone (a stand-in song), `seconds` long */

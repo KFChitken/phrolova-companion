@@ -296,15 +296,17 @@ function intoFloor(leg: LegRest, y: number, q: Quat): number {
  * walk plays (its curves), so the fitted feet are a key on every frame. Hips are taken from her centre's keys (the
  * bends of her waist left out), so it keeps a little in hand. `range`: the frames that play (a stride cycle), null for
  * all. A walk that already fits her legs (within AS_MADE_REACH, or KEYED_KNEES_REACH when it keys her knees: one made
- * for her) keeps its steps and its hips as made; only a foot that would go into the floor is lifted. Null when the
- * walk keys no foot IK.
+ * for her) keeps its steps and its hips as made; only a foot that would go into the floor is lifted. `opts.cap`: her
+ * steps at most this share of their length even where longer ones would fit (smaller steps on purpose: such a walk is
+ * always fitted, even one that would play as made). Null when the walk keys no foot IK.
  */
 export function fitStride(
     tracks: readonly WalkTrack[],
     legs: readonly LegRest[],
     range: { from: number; to: number } | null,
-    opts: { kneesKeyed?: boolean } = {}
+    opts: { cap?: number; kneesKeyed?: boolean } = {}
 ): StrideFit | null {
+    const cap = opts.cap ?? 1;
     const feet = legs.map((l) => ({ l, t: tracks.find((t) => t.name === `${l.side}足ＩＫ`) })).filter((x): x is { l: LegRest; t: WalkTrack } => !!x.t && x.t.frameNumbers.length > 1);
     if (!feet.length) return null;
     const centers = tracks.filter((t) => CENTER_BONES.includes(t.name));
@@ -368,9 +370,9 @@ export function fitStride(
         return most;
     };
     const longest = (drop: number): number => {
-        if (reach(1, drop, true) <= STRIDE_REACH) return 1;
-        let lo = STRIDE_MIN_SCALE;
-        let hi = 1;
+        if (reach(cap, drop, true) <= STRIDE_REACH) return cap;
+        let lo = Math.min(STRIDE_MIN_SCALE, cap);
+        let hi = cap;
         for (let i = 0; i < 20; i++) {
             const mid = (lo + hi) / 2;
             if (reach(mid, drop, true) <= STRIDE_REACH) lo = mid;
@@ -382,10 +384,10 @@ export function fitStride(
     // a walk made for her legs (scripts/make-walk.mjs) plays as made: it already asks no more of them than her leg IK
     // reaches cleanly (128 times a frame it ends within 0.008 of the target at 0.99 of her leg), or it keys how her
     // knees bend to put her feet where they go (her IK starts there and has nothing left to do)
-    const asMade = reach(1, 0, false) <= (opts.kneesKeyed ? KEYED_KNEES_REACH : AS_MADE_REACH);
+    const asMade = cap >= 1 && reach(1, 0, false) <= (opts.kneesKeyed ? KEYED_KNEES_REACH : AS_MADE_REACH);
     // her hips as high as fits, then her steps as long as fits; when nothing does, what asks least of her leg (only her
     // centre's keys can lower her hips)
-    let best = { scale: 1, drop: 0, reach: Infinity };
+    let best = { scale: cap, drop: 0, reach: Infinity };
     for (let d = 0; !asMade && d <= (centers.length ? STRIDE_DROP : 0) + 1e-9; d += 0.005) {
         const scale = longest(d * leg);
         const most = reach(scale, d * leg, true);

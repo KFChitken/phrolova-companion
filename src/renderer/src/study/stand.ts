@@ -123,6 +123,8 @@ export interface StandKit {
     handLength(side: "R" | "L"): number;
     /** The wrist of a hand whose palm, in its middle, touches `contact` (her space), pointing `along`, its palm facing `palm` */
     wristAt(side: "R" | "L", contact: Vector3, along: Vector3, palm: Vector3): Vector3;
+    /** How far a wrist at `at` (her space) is from that shoulder in pose `p`, as a share of her arm (above 1: out of reach) */
+    reachOf(side: "R" | "L", at: Vector3, p: StandPose): number;
     /** The wrist of a hand whose middle fingertip is at `tip` */
     wristForTip(side: "R" | "L", tip: Vector3, along: Vector3): Vector3;
     /** The palm of a hand pointing `along` whose thumb side is `thumb` */
@@ -332,6 +334,10 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
             return contact.subtract(along.scale(0.45 * L)).subtract(palm.scale(0.16 * L));
         },
         wristForTip: (side, tip, along) => tip.subtract(along.scale(1.85 * handLength(side))),
+        reachOf: (side, at, p) => {
+            const arm = arms[side];
+            return arm ? Vector3.Distance(unposed(at, bendOf(p)), arm.S) / (arm.a + arm.b) : 0;
+        },
         palmFor: (side, along, thumb) => (side === "R" ? Vector3.Cross(along, thumb) : Vector3.Cross(thumb, along)).normalize(),
         flatten,
         lookToward: (p) => {

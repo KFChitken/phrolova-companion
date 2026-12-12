@@ -440,6 +440,10 @@ test("her steps fitted to her legs: in heels the back foot no longer asks for mo
     long[2]!.positions = [0, -0.8, 0, 0, -0.8, 0];
     const longFit = fitStride(long, legs, null)!;
     assert.ok(longFit.scale < 0.95 && longFit.drop < 0.1, `steps shorter, hips kept (${longFit.scale}, ${longFit.drop})`);
+    // smaller steps on purpose (the study's stroll): no longer than asked, however well longer ones would fit
+    const small = fitStride(high, legs, null, { cap: 0.8 })!;
+    assert.ok(Math.abs(small.scale - 0.8) < 1e-9, `steps at most 0.8 (${small.scale})`);
+    assert.ok(fitStride(long, legs, null, { cap: 0.8 })!.scale <= Math.min(0.8, longFit.scale) + 1e-9, "and shorter still where they must be");
 
     // a walk that puts the feet below the floor: lifted just onto it where they would go in, nowhere else
     const sunk = fitStride(make(-0.5, 2), legs, null);

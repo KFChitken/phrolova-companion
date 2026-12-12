@@ -1,10 +1,12 @@
 // Pictures and a short video of her in a study, for checking how she looks at her desk.
-//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--clip write:9@书桌旁,tea:16] [--only 写谱子,…] [--hands] [--mini] [--view 窗边,门口] [--first] [--rain on|off]
+//   node scripts/study-shots.mjs <her .pmx> <room .study.json> <out folder> [--hide 材质名,…] [--video 秒] [--clip write:9@书桌旁,tea:16] [--only 写谱子,…] [--hands] [--mini] [--view 窗边,门口] [--first] [--rain on|off] [--motions 文件夹] [--idle 文件夹]
 // --hands adds a close-up of her hands (without the room) after each still where her hands do something.
 // --clip: what she does in the video, one after another (activity:seconds); default write:9,tea:16. --only - skips the stills.
 // The video comes with 书房-声音.json: what the room and she sounded like, on the video's clock (seconds from its
 // first frame), for putting the sounds under it. --mini: pictures of the corner window (studying, you away).
 // --ui: the whole screen with the study's own buttons, timer, chat bar, her words and the settings panel.
+// --motions: her motion folder (走路.vmd …): she walks when she gets up from her desk (--clip lookout:40@窗边).
+// --idle: her idle folder; the walk in its 走路 folder is the one she walks with (else the motion folder's 走路.vmd).
 // Builds nothing: run `npm run build` first. Uses a throwaway settings folder (your own is not touched). On Linux
 // without a display it re-runs itself under xvfb-run at 1600×900. The video needs ffmpeg.
 import { spawnSync } from "node:child_process";
@@ -48,6 +50,9 @@ const viewId = viewIds[0] ?? null;
 // --rain on|off: a rainy day or a dry one (else as the room's calendar has it); TZ=… in front picks the time of day
 // (the room's light goes by the local hour)
 const rainSetting = flag("--rain");
+const motionFolder = flag("--motions");
+// --idle: her idle folder (待机动作), for the walk she walks with on the desktop (its 走路 folder): she walks that way here too
+const idleFolder = flag("--idle");
 const firstAt = args.indexOf("--first");
 const firstOnly = firstAt >= 0;
 if (firstOnly) args.splice(firstAt, 1);
@@ -116,7 +121,7 @@ writeFileSync(
             models: [{ name: "她", path: model }],
             currentModel: model,
             modelSettings: hide.length ? { [model]: { hiddenParts: hide } } : {},
-            home: { rooms: [{ name, path: study }], currentRoom: study, quality: "standard", fps: 60, ...demo }
+            home: { rooms: [{ name, path: study }], currentRoom: study, quality: "standard", fps: 60, ...(motionFolder ? { motionFolder } : {}), ...demo }
         },
         null,
         2
@@ -134,7 +139,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const app = await electron.launch({
     executablePath: require("electron"),
     args: ["--no-sandbox", root],
-    env: { ...process.env, PHROLOVA_SOFTWARE_GL: "1", PHROLOVA_DEBUG: "1", PHROLOVA_USER_DATA: userData, PHROLOVA_FAKE_CHAT: "1", PHROLOVA_IDLE_DIR: join(work, "idle") },
+    env: { ...process.env, PHROLOVA_SOFTWARE_GL: "1", PHROLOVA_DEBUG: "1", PHROLOVA_USER_DATA: userData, PHROLOVA_FAKE_CHAT: "1", PHROLOVA_IDLE_DIR: idleFolder ?? join(work, "idle") },
     timeout: 90_000
 });
 try {
@@ -338,7 +343,11 @@ try {
         const fps = 30;
         for (let f = 0; f < videoSeconds * fps; f++) {
             await (FAST ? step(1, 1 / fps) : step(2));
-            const done = await page.evaluate(() => window.__study.poser.time > window.__study.poser.length - 0.2);
+            // done: out of time at her desk (or on her feet), not on her way somewhere
+            const done = await page.evaluate(() => {
+                const n = window.__study.now();
+                return !n.walking && !n.moving && n.time > n.length - 0.2;
+            });
             if (done && next < clip.length) {
                 await page.evaluate(([a, n]) => window.__study.start(a, n), clip[next]);
                 if (clip[next][2]) await page.evaluate((v) => window.__study.showView(v), clip[next][2]);
