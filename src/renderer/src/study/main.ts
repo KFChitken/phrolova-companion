@@ -107,8 +107,9 @@ import { railActivities, type RailPlaces, type RailSight } from "./rail";
 import { createStandPoser, type StandPoser } from "./stand";
 import { upActivities, type UpPlaces } from "./up";
 import { createFiddle, type Fiddle, findViolin } from "./violin";
-import { createWalker, prepareWalk, type Walker, yawToward } from "./walk";
+import { createWalker, prepareWalk, type Walker, type WalkMotion, yawToward } from "./walk";
 import { loadVmd } from "../home/mixer";
+import { ownRoomWalk } from "../roomWalk";
 import { createSteamLayer, HIDDEN_LAYER, isFrosted, setupFrosted } from "./steam";
 import { attachWashProps, washActivities, type WashPlaces } from "./wash";
 import { createWaterSounds } from "./water";
@@ -568,11 +569,15 @@ async function boot(): Promise<void> {
             : null;
     // her toothbrush in her hand (it lies by the basin otherwise)
     const washProps = stand ? attachWashProps(stage, () => (spot === "sink" ? stand : null), brushProp) : null;
-    // getting up from her desk she walks over with her own walking motion (without one the room goes dark and she
-    // is there, as when she goes to bed)
-    const walkAnim = getUpAt && stand && state.clips.walk ? await loadVmd(stage, "study-walk", state.clips.walk) : null;
-    const walkMotion = walkAnim ? prepareWalk(stage, walkAnim) : null;
-    if (walkMotion) console.info(`[书房] 走路：${state.clips.walk}${walkMotion.note ? `（${walkMotion.note}）` : ""}`);
+    // getting up from her desk she walks over with her own walk, made for her body (roomWalk.ts; else her walking
+    // motion file; without either the room goes dark and she is there, as when she goes to bed)
+    const fileWalk = async (): Promise<WalkMotion | null> => {
+        const raw = state.clips.walk ? await loadVmd(stage, "study-walk", state.clips.walk) : null;
+        const motion = raw ? prepareWalk(stage, raw) : null;
+        return motion && { ...motion, note: `${state.clips.walk}${motion.note ? `（${motion.note}）` : ""}` };
+    };
+    const walkMotion = getUpAt && stand ? (ownRoomWalk(stage, "study-walk") ?? (await fileWalk())) : null;
+    if (walkMotion) console.info(`[书房] 走路：${walkMotion.note}`);
     const walker: Walker | null = walkMotion ? createWalker(stage, walkMotion, U) : null;
     // her violin: off its stand and played with her own motions (without them, or without a violin, she does not play)
     const playAnim = getUpAt && stand && violinThings && state.clips.violin ? await loadVmd(stage, "study-violin", state.clips.violin) : null;

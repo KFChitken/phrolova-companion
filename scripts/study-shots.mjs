@@ -16,9 +16,11 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// SHOTS_SIZE=1280x720: a smaller screen (software drawing is quicker); SHOTS_FAST=1: a video frame is one 1/30 s step
+// SHOTS_SIZE=1280x720: a smaller screen (software drawing is quicker); SHOTS_FAST=1: a video frame is one 1/30 s step;
+// SHOTS_FPS=60: the video at 60 frames a second (each frame one physics step), else 30
 const [W, H] = (process.env.SHOTS_SIZE ?? "1600x900").split("x").map(Number);
 const FAST = process.env.SHOTS_FAST === "1";
+const FPS = Number(process.env.SHOTS_FPS) === 60 ? 60 : 30;
 if (process.platform === "linux" && !process.env.DISPLAY && !process.env.SHOTS_UNDER_XVFB) {
     const r = spawnSync("xvfb-run", ["-a", "-s", `-screen 0 ${W}x${H}x24`, process.execPath, ...process.argv.slice(1)], {
         stdio: "inherit",
@@ -340,9 +342,9 @@ try {
         await step(60);
         const t0 = await page.evaluate(() => window.__study.herClock());
         let next = 1;
-        const fps = 30;
+        const fps = FPS;
         for (let f = 0; f < videoSeconds * fps; f++) {
-            await (FAST ? step(1, 1 / fps) : step(2));
+            await (FAST ? step(1, 1 / fps) : step(60 / fps));
             // done: out of time at her desk (or on her feet), not on her way somewhere
             const done = await page.evaluate(() => {
                 const n = window.__study.now();
@@ -354,7 +356,7 @@ try {
                 next++;
             }
             await page.screenshot({ path: join(frames, `f${String(f).padStart(5, "0")}.png`), timeout: 180_000 });
-            if (f % 30 === 0) console.log(`  frame ${f} / ${videoSeconds * fps}`);
+            if (f % fps === 0) console.log(`  frame ${f} / ${videoSeconds * fps}`);
         }
         // what was heard, on the video's clock
         const heard = await page.evaluate(() => ({ log: window.__study.sound.log ?? [], sounds: window.__study.scene.sounds, levels: window.__study.prefs() }));
