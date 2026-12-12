@@ -1885,7 +1885,15 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
             poser.debug.reachable[side] = Vector3.Distance(target, arm.S) / armLen;
             ctx.set(arm.arm, sol.arm);
             ctx.set(arm.elbow, sol.elbow);
-            ctx.set(wrists[side], wristTurn(side, h, sol, bend, lift));
+            let wrist = wristTurn(side, h, sol, bend, lift);
+            if (Math.abs(swing[side]) > 1e-3 && (!h.aim || h.aim.w < 1)) {
+                // her elbow swung round off her chest: her hand keeps the turn it had (the backs of her fingers stay
+                // under her chin), its wrist bending for the forearm's new way
+                const sol0 = reach(arm, target, h.pole);
+                const whole = sol0.arm.multiply(sol0.elbow).multiply(wristTurn(side, h, sol0, bend, lift));
+                wrist = Quaternion.Inverse(sol.arm.multiply(sol.elbow)).multiply(whole);
+            }
+            ctx.set(wrists[side], wrist);
             const along = hands[side === "R" ? "右" : "左"]?.along ?? V(1, 0, 0);
             for (const f of fingers[side]) {
                 const i = FINGERS.indexOf(f.finger);
