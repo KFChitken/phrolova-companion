@@ -1019,7 +1019,8 @@ export function setupHome(host: HomeHost): HomeFeature {
     function doors(): DoorRoom[] {
         // the door of the room she is in glows: where she would be by now, when you have been away a while
         const open = !!win && !win.isDestroyed();
-        const awhile = Date.now() - (open ? awayAt : closedAt) >= AWAY_REPICK_MS;
+        // (not while you have her in the corner window: she stays where you see her)
+        const awhile = Date.now() - (open ? awayAt : closedAt) >= AWAY_REPICK_MS && !(open && stayedToStudy);
         const hers = placeOn() && awhile && !switchOnReturn ? pickNow()?.room.path : null;
         return doorRooms(home().rooms, hers ?? currentRoom()?.path ?? null, existsSync, pictureOf);
     }
@@ -1107,6 +1108,8 @@ export function setupHome(host: HomeHost): HomeFeature {
 
     function back(): void {
         if (!win || present) return;
+        // you had her in the corner window all along (studying): she was not left alone
+        const watched = stayedToStudy;
         present = true;
         stayedToStudy = false;
         miniDismissed = false;
@@ -1116,7 +1119,7 @@ export function setupHome(host: HomeHost): HomeFeature {
             // carried in through the door of another room while you were away: that room starts now
             switchOnReturn = false;
             reloadPage();
-        } else if (placeOn() && Date.now() - awayAt >= AWAY_REPICK_MS && comeHome("back")) {
+        } else if (!watched && placeOn() && Date.now() - awayAt >= AWAY_REPICK_MS && comeHome("back")) {
             // away a while: she is somewhere else by now
             reloadPage();
         } else {
