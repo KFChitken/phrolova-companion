@@ -81,6 +81,16 @@ const STAND = { neck: 0.1, head: 0.17, roll: -0.1, knuckle: [0.08, -0.12, -0.45]
 
 /** Her right hand round her left elbow: fingers curled round its outside, thumb over its top */
 const HOLD: Curl = [0.38, 0.5, 0.56, 0.62, 0.68];
+/**
+ * How her right hand takes hold of that elbow: tried at each of these places along the hand (where her elbow sits, from
+ * her wrist toward her knuckles: shares of the hand's length) with her fingers curled each of these much of HOLD, and
+ * kept the one that comes closest up under the elbow with nothing of the hand (her glove's frill and her fingers
+ * included) inside that arm or what is wrapped round it, `room` off it (shares of her size). On her the frill round her
+ * glove's cuff flares out past her palm and the bandage and ribbons round her elbow stand off its skin, so the elbow
+ * cannot rest on the heel of her hand (the first version: frill and thumb went 0.11 into the ribbons): it sits at the
+ * roots of her fingers (1.05), her fingers curled 0.6 of HOLD round it.
+ */
+const HOLD_FIT = { at: [0.6, 0.45, 0.75, 0.9, 1.05], curl: [1, 0.8, 0.6, 0.45, 0.3], room: 0.01 } as const;
 
 /** One series of taps: her index and middle fingers lifted off her cheek and let fall, three times */
 const cheekTaps = (t: number, from: number): { index: number; middle: number } => {
@@ -92,6 +102,13 @@ const cheekTaps = (t: number, from: number): { index: number; middle: number } =
     };
     return { index: lift(0), middle: lift(0.09) };
 };
+
+/** Her left arm as keyed: its upper arm's and forearm's turns, and her shoulder's (about its joint) */
+interface LeftPose {
+    arm: Quaternion;
+    elbow: Quaternion;
+    shoulder: Quaternion;
+}
 
 interface FingerRig {
     bones: IMmdRuntimeBone[];
@@ -116,12 +133,19 @@ export interface ChinThinkInfo {
     wristR: [number, number, number];
     /** How many steps her right hand went down her left arm to keep her right forearm off her chest */
     holdLowered: number;
+    /**
+     * How her right hand holds that elbow: where the elbow sits along the hand (shares of its length from the wrist), how
+     * much of HOLD her fingers curl, how far out from the elbow's joint, and how far into her arm the hand goes there
+     * (< 0: that far off it; as this motion reckons her arm's skin)
+     */
+    hold: { at: number; curl: number; out: number; depth: number };
     /** Her chest's skin: its furthest point forward on her left (model space) and its lowest y there */
     chest: { front: [number, number, number]; low: number } | null;
 }
 
 /** The standing 托腮 for this model, or null when it lacks the arm bones; `info` gets what was found */
 export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info?: { last?: ChinThinkInfo }): MmdAnimation | null {
+    const started = performance.now();
     const bones = stage.model?.runtimeBones ?? [];
     const names = bones.map((b) => b.name);
     const find = (...ns: string[]): IMmdRuntimeBone | null => {
@@ -163,7 +187,9 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
     const meshes = stage.mesh?.getChildMeshes() ?? [];
     const byLinked = new Map<unknown, IMmdRuntimeBone>(bones.map((b) => [b.linkedBone, b]));
     /** Each vertex of her skin (rest space) with the bone that moves it most and how much her chest bones move it */
-    const eachVertex = (fn: (x: number, y: number, z: number, best: IMmdRuntimeBone | null, chest: number) => void): void => {
+    const eachVertex = (fn: (x: number, y: number, z: number, best: IMmdRuntimeBone | null, chest: number, by: (IMmdRuntimeBone | null)[], weight: number[]) => void): void => {
+        const by: (IMmdRuntimeBone | null)[] = [null, null, null, null];
+        const weight = [0, 0, 0, 0];
         const isChest = (b: IMmdRuntimeBone | null | undefined): boolean => !!b && /胸/.test(b.name) && !/上半身/.test(b.name);
         for (const mesh of meshes) {
             const sk = mesh.skeleton;
@@ -179,13 +205,15 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
                 for (let k = 0; k < 4; k++) {
                     const b = map[idx[v * 4 + k]!];
                     const x = wt[v * 4 + k]!;
+                    by[k] = b ?? null;
+                    weight[k] = x;
                     if (isChest(b)) chest += x;
                     if (x > bw) {
                         bw = x;
                         best = b ?? null;
                     }
                 }
-                fn(pos[v * 3]!, pos[v * 3 + 1]!, pos[v * 3 + 2]!, best, chest);
+                fn(pos[v * 3]!, pos[v * 3 + 1]!, pos[v * 3 + 2]!, best, chest, by, weight);
             }
         }
     };
@@ -194,7 +222,20 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
     const FOREARM = /^(右|左)(ひじ|肘|手捩\d?)$/;
     const chest: number[] = [];
     const armPts: Record<string, number[]> = { Ra: [], Rb: [], La: [], Lb: [] };
-    eachVertex((x, y, z, best, chestW) => {
+    /** How each bone moves her left arm's skin when it is posed (see poseLeft): 0 not at all, 1 shoulder, 2 upper arm, 3 forearm (her hand too: it is far up at her chin) */
+    const leftPart = (b: IMmdRuntimeBone | null): number => (!b ? 0 : /^左肩/.test(b.name) ? 1 : UPPER_ARM.test(b.name) ? 2 : /^左/.test(b.name) && (FOREARM.test(b.name) || /^左(手首|手腕|親指|人指|中指|薬指|小指)/.test(b.name)) ? 3 : 0);
+    /** Her left arm's skin (and what is wrapped round it), rest space, with how much each part of the arm moves each point */
+    const leftRaw: { p: Vector3; w: number[]; part: "a" | "b" }[] = [];
+    /** Her right hand's skin (palm, glove, fingers), rest space, with the bone that moves each point most */
+    const rightHandBones = new Set<IMmdRuntimeBone>([armR.wrist, ...FINGERS.flatMap((f) => fingerBones(names, "右", f).map((n) => find(n)))].filter((b): b is IMmdRuntimeBone => !!b));
+    const handRaw: { p: Vector3; bone: IMmdRuntimeBone }[] = [];
+    eachVertex((x, y, z, best, chestW, by, weight) => {
+        if (best && rightHandBones.has(best)) handRaw.push({ p: V(x, y, z), bone: best });
+        if (chestW < 0.35 && best && best.name[0] === "左" && (UPPER_ARM.test(best.name) || FOREARM.test(best.name))) {
+            const w = [0, 0, 0, 0];
+            for (let k = 0; k < 4; k++) w[leftPart(by[k]!)]! += weight[k]!;
+            leftRaw.push({ p: V(x, y, z), w, part: UPPER_ARM.test(best.name) ? "a" : "b" });
+        }
         // in front, under her eyes, no lower than a face could be (not hair hanging off her head bone)
         if (best && best === B.head && Math.abs(x - eyes.x) <= 0.35 * s && y <= eyes.y - 0.6 * s && y >= eyes.y - 1.8 * s && z <= eyes.z + 0.2 * s) {
             if (!chinRest || y < chinRest.y) chinRest = V(eyes.x, y, z);
@@ -228,6 +269,13 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
         return { a: thick(armPts[side + "a"]!, arm.S, E, 0.45 * s), b: thick(armPts[side + "b"]!, E, W, 0.35 * s) };
     };
     const fleshOf = { R: flesh("R"), L: flesh("L") };
+    /** Every n-th of a list, to at most `most` */
+    const thin = <X>(list: X[], most: number): X[] => {
+        const every = Math.max(1, Math.ceil(list.length / most));
+        return list.filter((_x, i) => i % every === 0);
+    };
+    const leftSkin = thin(leftRaw, 6000);
+    const handSkin = thin(handRaw, 2000);
     /** How far from her chest a segment is, less its thickness (rest space; Infinity without a chest) */
     const chestGap = (A: Vector3, Bp: Vector3, r: number): number => {
         if (!chestPts) return Infinity;
@@ -403,20 +451,162 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
         }
         return best ?? widest;
     };
-    /** Her right arm for her left elbow at E (body space), its upper arm from S, its wrist at W */
-    const solveHold = (S: Vector3, E: Vector3, W: Vector3): { arm: Quaternion; elbow: Quaternion; wrist: Quaternion; gap: number; at: Vector3; lowered: number } => {
+    // ---------- keeping her right hand out of her left arm ----------
+    /** Her left arm's skin posed as in `pose` (each point moved by its bones as the skinning moves it), body space */
+    const poseLeft = (pose: LeftPose): { p: Vector3; part: "a" | "b" }[] => {
+        const S0 = armL.S;
+        const E0 = S0.add(armL.x0.scale(armL.a));
+        const Ea = S0.add(armL.x0.scale(armL.a).rotateByQuaternionToRef(pose.arm, new Vector3()));
+        const fore = pose.arm.multiply(pose.elbow);
+        const shoulder = (v: Vector3): Vector3 => (PL ? turnAbout(v, PL, pose.shoulder) : v);
+        return leftSkin.map(({ p, w, part }) => {
+            const up = shoulder(S0.add(p.subtract(S0).rotateByQuaternionToRef(pose.arm, new Vector3())));
+            const lo = shoulder(Ea.add(p.subtract(E0).rotateByQuaternionToRef(fore, new Vector3())));
+            const sh = shoulder(p);
+            return { p: p.scale(w[0]!).addInPlace(sh.scaleInPlace(w[1]!)).addInPlace(up.scaleInPlace(w[2]!)).addInPlace(lo.scaleInPlace(w[3]!)), part };
+        });
+    };
+    /**
+     * The outside of a part of her arm round its bone from A to B: for each stretch along the bone (a little past
+     * both ends) and each way round it, how far out its skin comes. `depth` says how far a point is inside it (< 0: out)
+     */
+    const envelope = (A: Vector3, B: Vector3, pts: Vector3[]): { depth: (p: Vector3) => number } => {
+        const NT = 40;
+        const NA = 24;
+        const T0 = -0.35;
+        const T1 = 1.35;
+        const len = Math.max(1e-6, Vector3.Distance(A, B));
+        const dir = B.subtract(A).scaleInPlace(1 / len);
+        const e1 = flatten(Math.abs(dir.y) < 0.9 ? V(0, 1, 0) : V(1, 0, 0), dir);
+        const e2 = Vector3.Cross(dir, e1);
+        const R = new Float32Array(NT * NA);
+        const q = new Vector3();
+        const where = (p: Vector3): { i: number; a: number; r: number } | null => {
+            p.subtractToRef(A, q);
+            const t = Vector3.Dot(q, dir) / len;
+            if (t < T0 || t >= T1) return null;
+            const x = Vector3.Dot(q, e1);
+            const y = Vector3.Dot(q, e2);
+            const a = Math.floor(((Math.atan2(y, x) + Math.PI) / (2 * Math.PI)) * NA) % NA;
+            return { i: Math.floor(((t - T0) / (T1 - T0)) * NT), a, r: Math.hypot(x, y) };
+        };
+        for (const p of pts) {
+            const w = where(p);
+            if (w) R[w.i * NA + w.a] = Math.max(R[w.i * NA + w.a]!, w.r);
+        }
+        return {
+            depth: (p: Vector3): number => {
+                const w = where(p);
+                if (!w) return -Infinity;
+                // the skin there: this way round and the ways either side (its points are only so many)
+                const out = Math.max(R[w.i * NA + w.a]!, R[w.i * NA + ((w.a + 1) % NA)]!, R[w.i * NA + ((w.a + NA - 1) % NA)]!);
+                return out > 0 ? out - w.r : -Infinity;
+            }
+        };
+    };
+    /** Her right hand's rest points (and its fingers' joints) relative to how it is held: see handPoints */
+    const handRest = ((): { bone: IMmdRuntimeBone; wrist: Vector3; rigs: { rig: FingerRig; joints: Vector3[] }[] } | null => {
+        const bone = armR.wrist;
+        const wrist = restPos(bone);
+        if (!bone || !wrist || !handSkin.length) return null;
+        return { bone, wrist, rigs: fingers.R.map((rig) => ({ rig, joints: rig.bones.map((b) => restPos(b)!) })) };
+    })();
+    /**
+     * Her right hand's skin with the hand turned by `hand` (from rest), its wrist at the origin, her fingers curled `curl`
+     * times HOLD: each finger's points carried down its joints as the motion turns them
+     */
+    const handPoints = (hand: Quaternion, curl: number): Vector3[] => {
+        if (!handRest) return [];
+        const place = new Map<IMmdRuntimeBone, { at: Vector3; turn: Quaternion; joint: Vector3 }>();
+        const palmPlace = { at: Vector3.Zero(), turn: hand, joint: handRest.wrist };
+        place.set(handRest.bone, palmPlace);
+        for (const { rig, joints } of handRest.rigs) {
+            const turns = fingerTurn(rig, HOLD[FINGERS.indexOf(rig.finger)]! * curl);
+            let at = joints[0]!.subtract(handRest.wrist).rotateByQuaternionToRef(hand, new Vector3());
+            let turn = hand;
+            rig.bones.forEach((b, k) => {
+                if (k > 0) at = at.add(joints[k]!.subtract(joints[k - 1]!).rotateByQuaternionToRef(turn, new Vector3()));
+                turn = turn.multiply(turns[k]!);
+                place.set(b, { at, turn, joint: joints[k]! });
+            });
+        }
+        return handSkin.map(({ p, bone }) => {
+            const pl = place.get(bone) ?? palmPlace;
+            return pl.at.add(p.subtract(pl.joint).rotateByQuaternionToRef(pl.turn, new Vector3()));
+        });
+    };
+    /** Her right hand's frame under her left elbow at E, her left arm from S to W: palm up into the elbow, fingers toward her left side and a little forward */
+    const holdFrame = (S: Vector3, E: Vector3, W: Vector3): { out: Vector3; palm: Vector3; along: Vector3; hand: Quaternion } => {
         // the point of her elbow: away from the line from her shoulder to her wrist
         const line = W.subtract(S);
         const tt = clamp(Vector3.Dot(E.subtract(S), line) / Math.max(1e-8, line.lengthSquared()), 0, 1);
         let out = E.subtract(S.add(line.scale(tt)));
         if (out.lengthSquared() < 1e-8) out = V(0, -1, 0);
         out.normalize();
-        // round under its point: her palm up against it, her fingers toward her left side and a little forward
-        const contact = E.add(out.scale(fleshOf.L.b + 0.02 * s));
         const palm = out.scale(-1);
         const along = flatten(V(1, 0, -0.35), palm);
+        const info = hands.R;
+        let hand = Quaternion.Identity();
+        if (info) {
+            const restPalm = info.palm.subtract(info.along.scale(Vector3.Dot(info.palm, info.along))).normalize();
+            hand = frameRotation(info.along, along, restPalm, palm);
+        }
+        return { out, palm, along, hand };
+    };
+    /** Where her wrist goes for her elbow at E to sit `at` along her hand, `d` out from the elbow's joint */
+    const wristFor = (E: Vector3, f: { out: Vector3; palm: Vector3; along: Vector3 }, at: number, d: number): Vector3 => {
         const L = handLength("R");
-        let wristAt = contact.subtract(along.scale(0.45 * L)).subtract(palm.scale(0.16 * L));
+        return E.add(f.out.scale(d)).subtract(f.along.scale(at * L)).subtract(f.palm.scale(0.16 * L));
+    };
+    /** How her right hand holds her left elbow (see HOLD_FIT), found once with both arms all the way up */
+    interface HoldFit {
+        at: number;
+        curl: number;
+        /** How far out from her elbow's joint, along the way its point faces */
+        d: number;
+        /** How far into her arm the hand still goes there (< 0: that far off it) */
+        depth: number;
+    }
+    const fitHold = (S: Vector3, E: Vector3, W: Vector3, pose: LeftPose): HoldFit => {
+        const plain = { at: 0.45, curl: 1, d: fleshOf.L.b + 0.02 * s, depth: NaN };
+        if (!handRest || leftSkin.length < 30) return plain;
+        const skin = poseLeft(pose);
+        const up = envelope(S, E, skin.filter((x) => x.part === "a").map((x) => x.p));
+        const lo = envelope(E, W, skin.filter((x) => x.part === "b").map((x) => x.p));
+        const f = holdFrame(S, E, W);
+        const room = HOLD_FIT.room * s;
+        const step = 0.01 * s;
+        const q = new Vector3();
+        /** How far the hand's points, moved by w, go into her arm at most (or the first that goes past `enough`) */
+        const deepest = (pts: Vector3[], w: Vector3, enough: number): number => {
+            let m = -Infinity;
+            for (const p of pts) {
+                p.addToRef(w, q);
+                m = Math.max(m, up.depth(q), lo.depth(q));
+                if (m > enough) return m;
+            }
+            return m;
+        };
+        let best: HoldFit | null = null;
+        for (const curl of HOLD_FIT.curl) {
+            const pts = handPoints(f.hand, curl);
+            for (const at of HOLD_FIT.at) {
+                // from inside her elbow outward, the first place where none of the hand is inside her arm
+                for (let d = 0.5 * fleshOf.L.b; d <= 1.5 * s && (!best || d < best.d - step * 0.5); d += step) {
+                    if (deepest(pts, wristFor(E, f, at, d), -room) > -room) continue;
+                    best = { at, curl, d, depth: 0 };
+                    break;
+                }
+            }
+        }
+        if (!best) return plain;
+        best.depth = deepest(handPoints(f.hand, best.curl), wristFor(E, f, best.at, best.d), Infinity);
+        return best;
+    };
+    /** Her right arm for her left elbow at E (body space), its upper arm from S, its wrist at W, held as `fit` says */
+    const solveHold = (S: Vector3, E: Vector3, W: Vector3, fit: HoldFit): { arm: Quaternion; elbow: Quaternion; wrist: Quaternion; gap: number; at: Vector3; lowered: number } => {
+        const f = holdFrame(S, E, W);
+        let wristAt = wristFor(E, f, fit.at, fit.d);
         // her right forearm runs under her chest: if it would touch, her hand holds a little lower down her arm
         let swung = hangingPole(wristAt);
         const foreGap = (): number => chestGap(elbowAt(armR, wristAt, swung.pole), wristAt, fleshOf.R.b);
@@ -426,13 +616,7 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
             swung = hangingPole(wristAt);
         }
         const sol = reach(armR, wristAt, swung.pole);
-        const info = hands.R;
-        let wrist = Quaternion.Identity();
-        if (info) {
-            const restPalm = info.palm.subtract(info.along.scale(Vector3.Dot(info.palm, info.along))).normalize();
-            const p = palm.subtract(along.scale(Vector3.Dot(palm, along))).normalize();
-            wrist = Quaternion.Inverse(sol.arm.multiply(sol.elbow)).multiply(frameRotation(info.along, along, restPalm, p));
-        }
+        const wrist = Quaternion.Inverse(sol.arm.multiply(sol.elbow)).multiply(f.hand);
         const E2 = elbowAt(armR, wristAt, swung.pole);
         return { ...sol, wrist, gap: chestGap(E2, wristAt, fleshOf.R.b), at: wristAt, lowered };
     };
@@ -456,6 +640,28 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
     };
     const slerp = (b: IMmdRuntimeBone | null, q: Quaternion, k: number): Quaternion => Quaternion.Slerp(restOf(b), q, k);
     let last: ChinThinkInfo | undefined;
+    /** Her head at `t` (her chin goes with it): leaning on her hand a little to its side, turning slowly a little */
+    const headAt = (t: number, kL: number, kH: number): { neck: Quaternion; head: Quaternion; chin: Vector3 } => {
+        const sway = 0.07 * Math.sin(t * 0.55 - 0.6) + 0.025 * Math.sin(t * 1.3);
+        const qn = qPYR(V(STAND.neck * kL, 0.3 * sway * kH, 0));
+        const qh = qPYR(V(STAND.head * kL, 0.7 * sway * kH, STAND.roll * kL));
+        return { neck: qn, head: qh, chin: turnAbout(turnAbout(chin0, headRest, qh), neckRest, qn) };
+    };
+    /** Her left shoulder, elbow and wrist (body space) with her left arm keyed as in `pose` */
+    const leftJoints = (pose: LeftPose): { S: Vector3; E: Vector3; W: Vector3 } => {
+        const Ea = armL.S.add(armL.x0.scale(armL.a).rotateByQuaternionToRef(pose.arm, new Vector3()));
+        const Wa = Ea.add(armL.f0.scale(armL.b).rotateByQuaternionToRef(pose.arm.multiply(pose.elbow), new Vector3()));
+        const at = (v: Vector3): Vector3 => (PL ? turnAbout(v, PL, pose.shoulder) : v);
+        return { S: at(armL.S), E: at(Ea), W: at(Wa) };
+    };
+    // how her right hand holds her left elbow: found halfway through, both arms all the way up
+    const fit = ((): HoldFit => {
+        const mid = headAt(T / 2, 1, 1);
+        const L = solveChin(mid.chin);
+        const pose = { arm: L.arm, elbow: L.elbow, shoulder: lift ?? Quaternion.Identity() };
+        const j = leftJoints(pose);
+        return fitHold(j.S, j.E, j.W, pose);
+    })();
 
     for (const frame of times) {
         const t = frame / FPS;
@@ -463,14 +669,9 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
         const kR = rightUp(t);
         const kH = chinHeld(t);
         // her head on her hand, a little to its side; turning slowly a little as she thinks (her hand goes with it)
-        const sway = 0.07 * Math.sin(t * 0.55 - 0.6) + 0.025 * Math.sin(t * 1.3);
-        const neck = V(STAND.neck * kL, 0.3 * sway * kH, 0);
-        const head = V(STAND.head * kL, 0.7 * sway * kH, STAND.roll * kL);
-        const qn = qPYR(neck);
-        const qh = qPYR(head);
+        const { neck: qn, head: qh, chin } = headAt(t, kL, kH);
         put(B.neck, qn);
         put(B.head, qh);
-        const chin = turnAbout(turnAbout(chin0, headRest, qh), neckRest, qn);
 
         // left: under her chin, from her arm hanging at her side
         const L = solveChin(chin);
@@ -496,18 +697,13 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
         }
 
         // right: her left elbow where it really is now (her shoulder, upper arm and forearm as keyed), held from below
-        const sL = qShoulderL ?? Quaternion.Identity();
-        const S = PL ? turnAbout(armL.S, PL, sL) : armL.S;
-        const Ea = armL.S.add(armL.x0.scale(armL.a).rotateByQuaternionToRef(qArmL, new Vector3()));
-        const Wa = Ea.add(armL.f0.scale(armL.b).rotateByQuaternionToRef(qArmL.multiply(qElbowL), new Vector3()));
-        const E = PL ? turnAbout(Ea, PL, sL) : Ea;
-        const W = PL ? turnAbout(Wa, PL, sL) : Wa;
-        const R = solveHold(S, E, W);
+        const { S, E, W } = leftJoints({ arm: qArmL, elbow: qElbowL, shoulder: qShoulderL ?? Quaternion.Identity() });
+        const R = solveHold(S, E, W, fit);
         put(armR.arm, slerp(armR.arm, R.arm, kR));
         put(armR.elbow, slerp(armR.elbow, R.elbow, kR));
         put(armR.wrist, slerp(armR.wrist, R.wrist, kR));
         for (const f of fingers.R) {
-            const turns = fingerTurn(f, HOLD[FINGERS.indexOf(f.finger)]!);
+            const turns = fingerTurn(f, HOLD[FINGERS.indexOf(f.finger)]! * fit.curl);
             f.bones.forEach((b, j) => put(b, slerp(b, turns[j]!, kR)));
         }
 
@@ -535,14 +731,15 @@ export function makeChinThink(stage: Stage, armPose: ArmPose, name: string, info
                 })(),
                 elbowL: [E.x, E.y, E.z],
                 wristR: [R.at.x, R.at.y, R.at.z],
-                holdLowered: R.lowered
+                holdLowered: R.lowered,
+                hold: { at: fit.at, curl: fit.curl, out: fit.d, depth: fit.depth }
             };
         }
     }
     if (info) info.last = last;
     console.info(
         last
-            ? `[待机] 托腮：下巴 y ${last.chin[1].toFixed(2)}，手往前倾 ${last.pivotTurn.toFixed(2)}，前臂离胸 左 ${last.chestGap.L.toFixed(2)} 右 ${last.chestGap.R.toFixed(2)}（要 ${last.room.toFixed(2)}），手腕弯 ${last.wristBend.toFixed(0)}°`
+            ? `[待机] 托腮：下巴 y ${last.chin[1].toFixed(2)}，手往前倾 ${last.pivotTurn.toFixed(2)}，前臂离胸 左 ${last.chestGap.L.toFixed(2)} 右 ${last.chestGap.R.toFixed(2)}（要 ${last.room.toFixed(2)}），手腕弯 ${last.wristBend.toFixed(0)}°；右手托肘：手上 ${last.hold.at.toFixed(2)} 处，手指弯 ${last.hold.curl.toFixed(2)}，离臂 ${Number.isFinite(last.hold.depth) ? (-last.hold.depth).toFixed(3) : "没量（没找到手或左臂的皮肤）"}（${Math.round(performance.now() - started)} 毫秒）`
             : "[待机] 托腮：做好了"
     );
 
