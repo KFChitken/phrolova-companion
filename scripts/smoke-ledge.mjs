@@ -541,6 +541,44 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         await p("p.idle.interrupt()");
         await sleep(1500);
 
+        // ---- a window as low as she can sit on: hanging straight from your hand her legs reach the bottom of the screen ----
+        const lowest = { id: 64, x: area.x + area.width - 680, y: ground - Math.round(info.legs / k) - 12, width: 660, height: Math.round(info.legs / k) + 12 };
+        await setWindows([lowest]);
+        await sleep(300);
+        await petTo(lowest.x + 250 + w / 2, 0);
+        await sleep(100);
+        await h("h.startFall()");
+        await waitFor(async () => (await perchKind()) === "window", 5000);
+        check(await waitFor(seated, 10_000, 50), "on the lowest window that has room for her legs she sits down");
+        await sleep(1500);
+        st = await state();
+        const lineLow = Math.round(await p("return p.ledge.clickLine()"));
+        const bodyLow = await p(`for (let y = a.line - 40; y > 40; y -= 6) for (let dx = 0; dx < 100; dx += 4) for (const x of [a.mid + dx, a.mid - dx]) if (p.onHer(x, y)) return { x, y }; return null`, { line: lineLow, mid: Math.round(st.bounds.width / 2) });
+        const from3 = st.bounds;
+        await h("h.setFakeCursor(a)", { x: from3.x + bodyLow.x, y: from3.y + bodyLow.y });
+        await sleep(400);
+        await run.pet.mouse.move(bodyLow.x + 2, bodyLow.y);
+        await run.pet.mouse.move(bodyLow.x, bodyLow.y);
+        await sleep(100);
+        await run.pet.mouse.down();
+        await waitFor(async () => (await state()).dragging, 3000, 20);
+        for (let i = 1; i <= 10; i++) {
+            await h("h.setFakeCursor(a)", { x: from3.x + bodyLow.x, y: from3.y + bodyLow.y - 6 * i });
+            await run.pet.mouse.move(bodyLow.x, bodyLow.y - 2 * i);
+            await sleep(40);
+        }
+        await sleep(600);
+        st = await state();
+        pg = await page();
+        // (her seat is 60 px over the edge, her feet nearer than that to the bottom of the screen)
+        check(st.dragging && pg.hung > 0 && near(st.bounds.y, from3.y - 60, 2) && ground - feetY(st) < 60 && ground - feetY(st) > 0, `picked up 60 px from it, her feet hang ${Math.round(ground - feetY(st))} px over the bottom of the screen`);
+        await run.pet.mouse.up();
+        const backLow = await waitFor(seated, 5000, 30);
+        await sleep(400);
+        st = await state();
+        check(backLow && (await perchKind()) === "window" && near(feetY(st), lowest.y, 2) && (await mind()).pose === "knee", `let go there: her feet are at the bottom of the screen first, and the edge takes her back all the same (line ${feetY(st).toFixed(1)} vs ${lowest.y}, on ${await perchKind()}, ${(await mind()).pose})`);
+        await h("h.setFakeCursor(a)", { x: area.x + 5, y: area.y + 5 });
+
         await setWindows([]);
         await sleep(1000);
         check(run.errors.length === 0, `no renderer errors while she sat on windows${run.errors.length ? ": " + run.errors.join(" | ") : ""}`);

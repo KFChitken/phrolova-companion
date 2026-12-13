@@ -1047,7 +1047,7 @@ function stepFall(): void {
             return;
         }
     }
-    const landing = findLanding({
+    let landing = findLanding({
         centerX: nx + b.width / 2,
         fromFootY: fall.y + fo,
         toFootY: ny + fo,
@@ -1057,6 +1057,21 @@ function stepFall(): void {
         screenTop: display.bounds.y,
         ...(fall.skip !== undefined ? { skip: fall.skip } : {})
     });
+    // hanging straight from your hand her legs are longer than when she sits: over a window that is low on the screen
+    // her feet are at the bottom of it before her seat is back on the edge. The edge takes her all the same (her legs
+    // fold as she sits down): the fall goes on until her seat is there
+    if (landing && fall.seat !== undefined && ledge) {
+        const ahead = findLanding({
+            centerX: nx + b.width / 2,
+            fromFootY: ny + fall.seat,
+            toFootY: ny + fo,
+            footOffset: fall.seat,
+            windows: watcher.latest ?? [],
+            workArea: display.workArea,
+            screenTop: display.bounds.y
+        });
+        if (ahead?.perch.kind === "window" && ledge.catchable(ahead.perch.bounds, nx + b.width / 2, display.workArea.y + display.workArea.height)) landing = null;
+    }
     if (landing) {
         const speed = fall.vy;
         const cause = fall.cause;
