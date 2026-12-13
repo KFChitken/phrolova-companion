@@ -1469,7 +1469,7 @@ export interface StudyVisit {
 }
 
 export const isDeskActivity = (a: unknown): a is DeskActivity => typeof a === "string" && Object.hasOwn(DESK_ACTIVITIES, a);
-export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a) || isWashActivity(a) || isRailActivity(a);
+export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a) || isWashActivity(a) || isRailActivity(a) || isUpActivity(a);
 
 export function startVisit(path: string, name: string, now: number, kind: RoomKind = "study"): StudyVisit {
     return { path, name, kind, startedAt: now, activeMs: 0, since: now, logged: false, current: null, spent: {} };

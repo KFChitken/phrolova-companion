@@ -875,6 +875,27 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
         return { count: S.mirrors.count, on: !!m?.isEnabled(), drawn: S.stage.scene.customRenderTargets.length, group: m?.renderingGroupId };
     });
     check(mirror.count === 1 && mirror.on && mirror.drawn === 1 && mirror.group === 1, `the mirror over her desk shows her reflection (${JSON.stringify(mirror)})`);
+    // her dressing table's three: the mirror, her comb and the vase are where her hands go (they were left out once,
+    // and she never did any of them)
+    const table = await page.evaluate(() => ({ hair: window.__study.poser.can("hair"), comb: window.__study.poser.can("comb"), flowers: window.__study.poser.can("flowers") }));
+    check(table.hair && table.comb && table.flowers, `at her dressing table she can tidy her hair, comb it and see to the flowers (${JSON.stringify(table)})`);
+    await page.evaluate(() => window.__study.start("flowers", 20));
+    await run_(1);
+    st = await state();
+    check(st.doing === "flowers" && st.spot === "desk", `she sees to the flowers (${st.doing}, ${st.spot})`);
+    // …her left hand at them (the vase where the room put it, not at its file position by her feet)
+    await run_(2.5);
+    const atFlowers = await page.evaluate(() => {
+        const S = window.__study;
+        const V = S.stage.camera.position.constructor;
+        const b = S.stage.model.runtimeBones.find((x) => x.name === "左手首");
+        const m = b.worldMatrix;
+        const wrist = V.TransformCoordinates(new V(m[12], m[13], m[14]), S.stage.mesh.getWorldMatrix());
+        const bunch = S.stage.scene.meshes.find((x) => /^花_/.test(x.name) && x.isEnabled() && x.getTotalVertices() > 0);
+        bunch.computeWorldMatrix(true);
+        return V.Distance(wrist, bunch.getBoundingInfo().boundingBox.centerWorld);
+    });
+    check(atFlowers < 4, `…her left hand at them (wrist ${atFlowers.toFixed(1)} from the bunch)`);
 
     // she says she will lie down a while (「做=…」, by a name from what she does here): she does, once she has said
     // it; one this room does not have (her violin) is nothing
@@ -891,7 +912,10 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     await page.evaluate(() => window.__study.freeze(true));
     st = await state();
     const toldDo = String((await askedSince(hooks, doAsked))[0]?.messages.at(-1)?.content ?? "");
-    check(toldDo.includes("你在这里会做的事：") && toldDo.includes("躺着发呆") && toldDo.includes("做=名字"), `with your message she is told what she does here, by the names 「做=…」 takes (${toldDo.match(/你在这里会做的事：[^\n]{0,40}/)?.[0]})`);
+    check(
+        toldDo.includes("你在这里会做的事：") && toldDo.includes("躺着发呆") && toldDo.includes("梳头") && toldDo.includes("摆花") && toldDo.includes("做=名字"),
+        `with your message she is told what she does here (combing her hair and the flowers too), by the names 「做=…」 takes (${toldDo.match(/你在这里会做的事：[^\n]{0,60}/)?.[0]})`
+    );
     check(asked, `she says she will lie down (「做=躺着发呆」) and goes to bed (${st.spot}, ${st.doing})`);
 
     await page.evaluate(() => window.__study.freeze(false));
