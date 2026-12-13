@@ -93,6 +93,7 @@ writeFileSync(
 </style>
 <main><h1>便签</h1><p>这是录视频用的一个普通窗口。</p><p>&nbsp;</p><p>&nbsp;</p><p>&nbsp;</p><p>&nbsp;</p><p>&nbsp;</p><p>&nbsp;</p><p>&nbsp;</p></main>`
 );
+writeFileSync(join(otherDir, "sheet.html"), `<!doctype html><meta charset="utf-8"><title>底板</title><style>html { background: #5d7389; }</style>`);
 writeFileSync(
     join(otherDir, "main.js"),
     `const { app, BrowserWindow } = require("electron");
@@ -103,7 +104,11 @@ const rect = (text) => {
 };
 app.whenReady().then(() => {
     const sheet = rect(process.env.LEDGE_VIDEO_BACKDROP);
-    if (sheet) globalThis.sheet = new BrowserWindow({ ...sheet, frame: false, focusable: false, hasShadow: false, resizable: false, backgroundColor: "#5d7389" });
+    if (sheet) {
+        globalThis.sheet = new BrowserWindow({ ...sheet, frame: false, focusable: false, hasShadow: false, resizable: false, backgroundColor: "#5d7389" });
+        // (a window with no page in it never gets ready for Playwright, which then waits for it until the launch times out)
+        void globalThis.sheet.loadFile(path.join(__dirname, "sheet.html"));
+    }
     const note = new BrowserWindow({ ...rect(process.env.LEDGE_VIDEO_WINDOW), title: "便签", backgroundColor: "#f7f2e6", minWidth: 120, minHeight: 120 });
     void note.loadFile(path.join(__dirname, "page.html"));
     globalThis.note = note;
@@ -181,7 +186,7 @@ try {
         timeout: 60_000
     });
     await other.firstWindow();
-    await until(() => other.evaluate(() => !!globalThis.note), 10_000);
+    if (!(await until(() => other.evaluate(() => !!globalThis.note), 10_000))) throw new Error("the window for her to sit on did not open");
     // (a window manager may move a new window: put it where it is meant to be, in front)
     await other.evaluate((_e, b) => (globalThis.note.setBounds(b), globalThis.note.moveTop()), home);
     const noteBounds = () => other.evaluate(() => (globalThis.note && !globalThis.note.isDestroyed() ? globalThis.note.getBounds() : null));
