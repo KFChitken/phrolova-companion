@@ -9,6 +9,7 @@ import {
     CATCH_SEC,
     isLedgePose,
     LEDGE_POSE_LABELS,
+    LEDGE_POSES,
     type LedgeCommand,
     type LedgeEnv,
     ledgeFit,
@@ -21,6 +22,7 @@ import {
     type LedgeState,
     ON_WINDOW,
     ON_WINDOW_LABELS,
+    seatFromBelow,
     SHIFT_NEAR_PX,
     SIT_SEC
 } from "../shared/ledge";
@@ -59,6 +61,8 @@ export interface LedgeHost {
 export interface LedgeFeature {
     /** Room her window needs below her feet right now (scene units; 0: none) */
     hang: () => number;
+    /** …and to each side of her middle (scene units; 0: no more than standing) */
+    wide: () => number;
     /** The edge she needs to each side of her middle while she sits (px; 0: standing) */
     needs: () => number;
     /** Sitting down, seated or getting up */
@@ -110,7 +114,7 @@ const STAND_WHY: Record<Extract<LedgeCommand, { do: "stand" }>["why"], string> =
 
 const isInfo = (v: unknown): v is LedgeInfo => {
     const i = v as Partial<LedgeInfo> | null;
-    return !!i && typeof i === "object" && typeof i.ok === "boolean" && [i.hang, i.legs, i.half].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0);
+    return !!i && typeof i === "object" && typeof i.ok === "boolean" && [i.hang, i.legs, i.half, i.wide].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0);
 };
 
 export function setupLedge(host: LedgeHost): LedgeFeature {
@@ -121,7 +125,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     };
 
     const mind = new LedgeMind();
-    let info: LedgeInfo = { ok: false, hang: 0, legs: 0, half: 0 };
+    let info: LedgeInfo = { ok: false, hang: 0, legs: 0, half: 0, wide: 0 };
     /** Her window has room under her feet: from when she is asked to sit until she is on her feet again */
     let room = false;
     let nextId = 1;
@@ -224,7 +228,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
 
     const onInfo = (_e: unknown, raw: unknown): void => {
         // her page started (again): whatever she was doing before is gone with the old page
-        info = isInfo(raw) ? { ok: raw.ok, hang: raw.hang, legs: raw.legs, half: raw.half } : { ok: false, hang: 0, legs: 0, half: 0 };
+        info = isInfo(raw) ? { ok: raw.ok, hang: raw.hang, legs: raw.legs, half: raw.half, wide: raw.wide } : { ok: false, hang: 0, legs: 0, half: 0, wide: 0 };
         mind.forget();
         pendingShift = 0;
         lastSpan = "";
@@ -280,7 +284,8 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         // her window still has the room under her feet (it was never taken back while she was carried)
         room = true;
         host.refit();
-        const cmd = mind.ask(Date.now(), fit.shift, mind.pose ?? undefined);
+        // her clothes hang loose and their seat has to come up under them: the way of sitting that takes that well
+        const cmd = mind.ask(Date.now(), fit.shift, seatFromBelow(mind.pose ?? LEDGE_POSES[0]));
         if (cmd.do !== "sit") return;
         pendingShift = Math.abs(cmd.shift) >= SHIFT_NEAR_PX ? cmd.shift : 0;
         const span = spanOf(on, pendingShift);
@@ -333,6 +338,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
 
     return {
         hang: () => (room && info.ok ? info.hang : 0),
+        wide: () => (room && info.ok ? info.wide : 0),
         needs: () => {
             const k = host.worldPerPx();
             return mind.down && k > 0 ? info.half / k : 0;

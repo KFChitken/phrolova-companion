@@ -101,7 +101,9 @@ export interface LedgeSpec {
      * `lead`: it starts this far above the window's top and comes down with her as she sits down (her straps and
      * ribbon are pushed out over the front or behind it on the way, instead of landing on top of it like sticks).
      * `rise`: she sits down first, with nothing under her clothes; then seat and window come up under her from below
-     * over this many seconds (a pose that sits far back on the window).
+     * over this many seconds, fast at first and slowly as they arrive (a pose that sits far back on the window: with
+     * the window's face there from the start, her straps are dragged back over its edge with her and stick out over
+     * it like rods; tried on 弗洛洛 2026-12-13, with the seat coming down with her and with only the face there).
      */
     seat: { depth: number; lead?: number; rise?: number };
 }
@@ -181,7 +183,7 @@ export const LEDGE_SPECS: Record<LedgePose, LedgeSpec> = {
             R: { wrist: { of: "kneeL", add: [-0.9, 0.27, 0.02] }, pole: [-0.38, -1, 0.1], along: [0.6, 0.25, -0.75], palm: [0.1, -1, 0], curl: 0.5 },
             L: { wrist: { of: "kneeL", add: [0.75, 0.07, 0.27] }, pole: [0.1, -1, 0.1], along: [-0.5, 0.38, -0.78], palm: [-0.1, -1, 0], curl: 0.5 }
         },
-        seat: { depth: 5.2, rise: 4 }
+        seat: { depth: 5.2, rise: 2 }
     }
 };
 
@@ -207,15 +209,24 @@ export function toBodyFrame(v: V3, yawDeg: number): [number, number, number] {
 /** The seat under her clothes: half its width (her hips), how far its top is under the window's line */
 export const SEAT_HALF = 2.4;
 export const SEAT_DROP = 0.35;
-/** The window's face for her clothes (its front is the window's own): its top under the line, how thick it is, and how thick while it comes up under her */
+/**
+ * The window's face for her clothes (its front is the window's own): its top under the line, how thick it is, how
+ * thick while it comes up under her, and how thick it stays once it has come up that way: her wide ribbon may then
+ * hang behind it, against its back, and through a thin wall its waves show in front of the window as loose red bits.
+ */
 export const WALL_DROP = 0.4;
 export const WALL_THICK = 0.3;
 export const WALL_SLAB = 1.5;
-/** A seat that comes up under her starts this far down, half a second after she has sat down */
+export const WALL_KEPT = 0.8;
+/** A seat that comes up under her starts this far down, the moment she has sat down */
 export const RISE_FROM = 8;
-export const RISE_AFTER_SEC = 0.5;
 /** The edge she needs to each side of her middle: her hand on it, and a little more */
 export const LEDGE_HALF = 3.0;
+/**
+ * Her own window shows this much to each side of her middle while she sits: straps and a ribbon that hang along her
+ * legs when she stands lie out along the window's edge beside her and hang over it there.
+ */
+export const LEDGE_WIDE = 9;
 
 // ---------- timing ----------
 
@@ -229,6 +240,12 @@ export const SIT_RETRY_MS = 3000;
 export const SIT_SEC = 1.2;
 export const STAND_SEC = 0.9;
 export const CHANGE_SEC = 1.0;
+/**
+ * Sitting down from standing on the window's top goes in two parts. For this share of it (by time) she crouches, her
+ * feet staying where they stand; then her legs swing out over the edge while she sits back onto it and turns the way
+ * the pose has her. Getting up is the same backwards: feet up onto the edge, then she straightens.
+ */
+export const CROUCH_SHARE = 0.42;
 /** Picked up, or the window gone from under her: her legs let go this fast (seconds) */
 export const DROP_SEC = 0.25;
 /**
@@ -238,8 +255,11 @@ export const DROP_SEC = 0.25;
  */
 export const CATCH_SEC = 0.4;
 export const CATCH_SLACK_PX = 14;
-/** After that her clothes' seat comes up under her from below, over this long (seconds; see seatLift) */
-export const CATCH_RISE_SEC = 2.5;
+/**
+ * After that her clothes' seat comes up under her from below (see seatLift and seatFromBelow): over the pose's own
+ * `rise`, or over this long (seconds) in a pose that has none.
+ */
+export const CATCH_RISE_SEC = 2;
 /**
  * The page may take this long to start sitting her down, or to have her on her feet, before the main process stops
  * waiting (ms). Generous: her page counts its own time in steps of at most 1/20 s a frame, so on a Mac too busy to
@@ -363,14 +383,29 @@ export class LedgeRide {
  * How far above where it belongs the seat (and the window's face) is right now (her scale units; negative = below).
  * `k` is how far she has sat down (0 standing .. 1 seated), `seated` how long she has been down (s).
  * Coming down with her (`lead`), or coming up under her afterwards (`rise`); null = not there yet.
+ * Coming up, it is quick through the empty space under her and slow where it gathers her clothes up (what hangs in
+ * front of the window is drawn loose from her until it is there, so it should not take long; brought up fast all the
+ * way, it throws her straps about).
  */
 export function seatLift(seat: LedgeSpec["seat"], k: number, seated: number): number | null {
     if (seat.rise && seat.rise > 0) {
-        if (k < 1 || seated < RISE_AFTER_SEC) return null;
-        const u = Math.min(1, (seated - RISE_AFTER_SEC) / seat.rise);
-        return -(1 - u) * RISE_FROM;
+        if (k < 1) return null;
+        const left = 1 - Math.min(1, Math.max(0, seated) / seat.rise);
+        return left > 0 ? -(left * left * left) * RISE_FROM : 0;
     }
     return (seat.lead ?? 0) * (1 - Math.min(1, Math.max(0, k)));
+}
+
+/**
+ * Let go with her legs still hanging in front of a window, she is caught on its edge by her seat: the way she sits
+ * then, whichever way she sat before. Her clothes hang loose at that moment, and their seat can only come up under
+ * them from below. That lifts her straps onto the edge, where they stick out like rods, unless the pose sits far
+ * enough back to hide them: one made for a seat from below (`rise`). (Tried on 弗洛洛 2026-12-13: back in 侧身跷腿
+ * that way, five straps stood out over the edge; keeping the seat under her clothes while she is held left them
+ * splayed in the air and still stiff afterwards.)
+ */
+export function seatFromBelow(pose: LedgePose): LedgePose {
+    return LEDGE_SPECS[pose].seat.rise ? pose : (LEDGE_POSES.find((p) => LEDGE_SPECS[p].seat.rise) ?? pose);
 }
 
 // ---------- what she may do while she sits ----------
@@ -384,6 +419,8 @@ export interface LedgeInfo {
     legs: number;
     /** The edge she needs to each side of her middle */
     half: number;
+    /** The picture she needs to each side of her middle while she sits (what hangs from her hips lies out beside her) */
+    wide: number;
 }
 
 export type LedgePhase = "off" | "sitting" | "seated" | "rising";

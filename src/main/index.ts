@@ -742,13 +742,15 @@ function applyFit(): void {
         fitRetry = setTimeout(applyFit, 400);
         return;
     }
-    // asked for once (room for her skirt coming or going), whether or not the size changes
-    const keepMiddle = fitKeepsMiddle || walkRoom;
-    fitKeepsMiddle = false;
     const b = pet.getBounds();
     const workArea = screen.getDisplayMatching(b).workArea;
-    // sitting on a window's edge, her legs hang under the line she stood on: room for them below her feet
-    const fit = hangBelow(fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], workArea), ledge?.hang() ?? 0);
+    // sitting on a window's edge, her legs hang under the line she stood on: room for them below her feet, and to
+    // her sides for what hangs from her hips and lies out along the edge
+    const fit = hangBelow(fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], workArea), ledge?.hang() ?? 0, ledge?.wide() ?? 0);
+    // asked for once (room for her skirt coming or going), whether or not the size changes; and she sits where she
+    // sits: the wider window may reach past the edge of the screen
+    const keepMiddle = fitKeepsMiddle || walkRoom || (ledge?.hang() ?? 0) > 0;
+    fitKeepsMiddle = false;
     const sameFrame = JSON.stringify(fit.frame) === JSON.stringify(petFrame);
     petFrame = fit.frame;
     if (fit.width === b.width && fit.height === b.height) {

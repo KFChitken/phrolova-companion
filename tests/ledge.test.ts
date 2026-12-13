@@ -22,8 +22,8 @@ import {
     ON_WINDOW,
     ON_WINDOW_LABELS,
     RIDE_FULL_SPEED,
-    RISE_AFTER_SEC,
     RISE_FROM,
+    seatFromBelow,
     seatLift,
     SIT_AFTER_MS,
     SIT_RETRY_MS,
@@ -107,10 +107,19 @@ test("the seat under her clothes comes down with her, or comes up under her afte
     assert.equal(seatLift(lead, 1, 3), 0);
     const rise = LEDGE_SPECS.knee.seat;
     assert.equal(seatLift(rise, 0.6, 0), null, "not there while she gets down");
-    assert.equal(seatLift(rise, 1, RISE_AFTER_SEC / 2), null, "nor right after");
-    assert.equal(seatLift(rise, 1, RISE_AFTER_SEC), -RISE_FROM, "then from well below");
-    assert.equal(seatLift(rise, 1, RISE_AFTER_SEC + rise.rise! / 2), -RISE_FROM / 2);
-    assert.equal(seatLift(rise, 1, RISE_AFTER_SEC + rise.rise! + 1), -0);
+    assert.equal(seatLift(rise, 1, 0), -RISE_FROM, "from well below, the moment she is down");
+    assert.equal(seatLift(rise, 1, rise.rise! / 2), -RISE_FROM / 8, "fast at first: most of the way up at half time");
+    assert.ok(seatLift(rise, 1, rise.rise! * 0.9)! > -RISE_FROM / 500, "and slow as it arrives");
+    assert.equal(seatLift(rise, 1, rise.rise! + 1), 0);
+});
+
+test("caught back on the edge, she sits a way whose seat comes up from below, however she sat before", () => {
+    assert.equal(seatFromBelow("knee"), "knee");
+    for (const p of ["side", "lean", "front"] as const) {
+        const to = seatFromBelow(p);
+        assert.equal(to, "knee", `${p} gets its seat from above`);
+        assert.ok(LEDGE_SPECS[to].seat.rise, "the pose she is caught in takes a seat from below");
+    }
 });
 
 test("riding a window that moves: she leans against it, and holds on when it is flung", () => {

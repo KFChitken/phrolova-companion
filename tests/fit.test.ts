@@ -105,3 +105,17 @@ test("room below her feet for legs hanging off a window's edge: same scale, same
     const plain = fitPetWindow(null, M, screen);
     assert.equal(hangBelow(plain, 9.5), plain);
 });
+
+test("…and to her sides: what hangs from her hips lies out along the edge beside her", () => {
+    const fit = fitPetWindow(ordinary, M, screen);
+    const pxPerUnit = fit.height / (fit.frame!.top - fit.frame!.bottom);
+    const wide = hangBelow(fit, 9.5, 8.1);
+    assert.equal(wide.frame!.half, 8.1);
+    assert.equal(wide.width, Math.round(2 * 8.1 * pxPerUnit), "wider at the size she was drawn at");
+    assert.equal(wide.height, hangBelow(fit, 9.5).height, "as tall as without");
+    // a model whose window is that wide already (wings) keeps its width; side room alone, standing, adds nothing
+    assert.equal(hangBelow(fit, 9.5, 3).width, fit.width);
+    assert.equal(hangBelow(fit, 9.5, 3).frame!.half, fit.frame!.half);
+    assert.equal(hangBelow(fit, 0, 8.1), fit);
+    assert.equal(hangBelow(fit, 9.5, Number.NaN).width, fit.width);
+});
