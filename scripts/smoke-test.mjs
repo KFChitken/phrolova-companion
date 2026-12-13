@@ -550,6 +550,28 @@ try {
         await waitPlaying((p) => p.startsWith("stand:"));
         await sleep(3500);
 
+        // 「托腮」 in a reply: her chin on her hand, made in code (a file named for it is not used); her head rests on it
+        await idle("p.behavior.doAction(a)", "托腮");
+        check((await waitPlaying((p) => p.includes("chin"))) === "act:builtin:chin", "「托腮」 in a reply: her chin on her hand, made in code");
+        const chin = await run.pet.evaluate(() =>
+            new Promise((r) => setTimeout(r, 2500)).then(() => {
+                const at = (n) => {
+                    const m = window.__phrolova.stage.model.runtimeBones.find((x) => x.name === n).worldMatrix;
+                    return [m[12], m[13], m[14]];
+                };
+                const i = window.__phrolova.idle;
+                return { knuckle: at("左中指１"), head: at("頭"), shoulder: at("左腕"), held: i.headHeld(), posed: i.armsPosed() };
+            })
+        );
+        const chinGap = Math.hypot(...chin.knuckle.map((v, k) => v - chin.head[k]));
+        check(
+            chin.knuckle[1] > chin.shoulder[1] && chinGap < 3 && chin.held > 0.9 && chin.posed > 0.9,
+            `her left hand comes up under her chin (knuckle ${chinGap.toFixed(2)} from her head), her head rests on it (${chin.held.toFixed(2)}, arms ${chin.posed.toFixed(2)})`
+        );
+        await idle("i.interrupt()");
+        await waitPlaying((p) => p.startsWith("stand:"));
+        await sleep(3500);
+
         // 「跳舞」 in a reply: one of her dances (here there is one), stopped like any other
         await idle("p.behavior.doAction(a)", "跳舞");
         check((await waitPlaying((p) => p.includes("走来走去"))) === "act:big:跳舞/走来走去.vmd", "「跳舞」 in a reply plays one of her dances");

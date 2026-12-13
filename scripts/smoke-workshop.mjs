@@ -1143,9 +1143,22 @@ async function groupSmoke(t, ws, { click, sleep }) {
     check((await ws.locator("#lib-save-btn").innerText()) === "存组合" && !(await assignBar.isVisible()), "the 组合 tab saves the stage");
     await ws.locator("#lib-name").fill("双人测试");
     await click(ws.locator("#lib-save-btn"));
-    await sleep(2500);
     const comboDir = join(workshopDir, "组合");
     const json = join(comboDir, "双人测试.json");
+    // its picture is taken first, and that is slow with software drawing (a fixed 2.5 s was not always enough on a
+    // 4-core machine): wait for the files and the list instead, 20 s at most
+    for (let waited = 0; waited < 20000; waited += 250) {
+        const poses = existsSync(join(comboDir, "双人测试")) ? readdirSync(join(comboDir, "双人测试")).filter((n) => n.endsWith(" 姿势.vpd")).length : 0;
+        let whole = false;
+        try {
+            whole = existsSync(json) && !!JSON.parse(readFileSync(json, "utf8"));
+        } catch {
+            // still being written
+        }
+        if (whole && poses >= 2 && existsSync(join(comboDir, "双人测试.png")) && (await ws.locator('.lib-item[data-name="双人测试"]').count()) === 1) break;
+        await sleep(250);
+    }
+    await sleep(300);
     const saved = existsSync(json) ? JSON.parse(readFileSync(json, "utf8")) : null;
     const own = existsSync(join(comboDir, "双人测试")) ? readdirSync(join(comboDir, "双人测试")).sort() : [];
     check(!!saved && existsSync(join(comboDir, "双人测试.png")), "存组合 writes the combo and a picture of it");

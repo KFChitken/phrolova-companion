@@ -573,6 +573,8 @@ async function boot(): Promise<void> {
         return null;
     });
     currentIdle = idle;
+    // her chin on her hand (托腮) keeps her arms off her own skin: keeping her arms out of her body gives way to it
+    stage.armsPosed = () => idle?.armsPosed() ?? 0;
     // the size the window had for this model last time (wings, crowns, long hair), so she starts at the right size
     await startFrame(stage);
     const motion = attachMotion(stage, config.rotation);
@@ -587,6 +589,8 @@ async function boot(): Promise<void> {
         lookWeight: () => (approacher?.active ? 0 : (idle?.lookWeight() ?? 1)),
         // 〔走过来〕〔走开〕 in a reply walk her on the desktop; the rest are motions of her whole body
         bodyAction: (a) => (a === "走过来" || a === "走开" ? api.walk.ask(a) : idle?.bodyAction(a)),
+        // her chin on her hand (托腮): her head rests there, only her eyes follow you
+        headHeld: () => idle?.headHeld() ?? 0,
         poseLayer: (ctx) => {
             walker?.poseLayer(ctx);
             approacher?.poseLayer(ctx);
