@@ -26,6 +26,7 @@ import { attachSinging } from "./voice/sing";
 import { TouchBody, zoneAt } from "./touch";
 import { attachWalk, type Walker } from "./walk";
 import { attachApproach, type Approacher } from "./approach";
+import { attachLedge, type Ledge } from "./ledge";
 
 declare global {
     interface Window {
@@ -45,6 +46,8 @@ let currentIdle: IdleDirector | null = null;
 let walker: Walker | null = null;
 /** Walking up to you (renderer/approach.ts) */
 let approacher: Approacher | null = null;
+/** Sitting on the top edge of another app's window (renderer/ledge.ts) */
+let ledge: Ledge | null = null;
 const chatUi = setupChatUi({
     bubble,
     form: document.getElementById("chat-input") as HTMLFormElement,
@@ -108,6 +111,8 @@ let turnedAway = false;
 function turnAway(ms: number): void {
     const m = petMotion;
     if (!m || turnedAway) return;
+    // sitting on a window's edge she does not get up to turn her back: she turns her face away
+    if (ledge?.active) return void currentBehavior?.doAction("别过脸");
     turnedAway = true;
     const before = (-m.yaw * 180) / Math.PI;
     // a step or two away from the mouse first (when she may walk about), then her back to you; back again after.
@@ -191,6 +196,15 @@ function isOverModel(stage: Stage, clientX: number, clientY: number): boolean {
 }
 
 function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Motion | null): void {
+    /**
+     * The mouse is on her. Sitting on a window's edge, her legs hang over that window's title bar: there the mouse
+     * goes through her to the window (its buttons, dragging it), and only what is above the edge is hers
+     */
+    const onHer = (x: number, y: number): boolean => {
+        if (!stage || !isOverModel(stage, x, y)) return false;
+        const line = ledge?.clickLine() ?? null;
+        return line === null || y <= line + 2;
+    };
     let ignoring = true;
     let dragging = false;
     let rotating = false;
@@ -247,6 +261,8 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
                 window.clearTimeout(holdTimer);
                 currentIdle?.interrupt();
                 motion?.lift();
+                // carried off the edge she sat on: her legs let go
+                ledge?.lifted();
                 react({ kind: "drag", zone: "lift" });
             }
             if (moved && !shook) {
@@ -267,7 +283,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             api.dragMove();
             return;
         }
-        setIgnore(!(isUi(e.target) || (stage && isOverModel(stage, e.clientX, e.clientY))));
+        setIgnore(!(isUi(e.target) || onHer(e.clientX, e.clientY)));
         noteHover(e.clientX, e.clientY);
     });
     /** The cursor is at x, y over the window (or off her): counts toward 「盯着你看」 */
@@ -318,9 +334,10 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             approacher?.noteCursor(p);
             return;
         }
-        setIgnore(!(isUi(document.elementFromPoint(p.x, p.y)) || (stage && isOverModel(stage, p.x, p.y))));
+        setIgnore(!(isUi(document.elementFromPoint(p.x, p.y)) || onHer(p.x, p.y)));
         noteHover(p.x, p.y);
-        walker?.noteCursor(p, !ignoring);
+        // (her legs let the mouse through, but the mouse busy there is busy behind her all the same)
+        walker?.noteCursor(p, !ignoring || (ledge?.overLegs(p) ?? false));
         approacher?.noteCursor(p);
     });
     window.addEventListener("mousedown", (e) => {
@@ -341,7 +358,8 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             }
             return;
         }
-        if (e.altKey && motion) {
+        // (sitting on a window's edge she is not turned by hand: her turn is the way she sits)
+        if (e.altKey && motion && !ledge?.active) {
             rotating = true;
             lastX = e.screenX;
             lastT = performance.now();
@@ -390,7 +408,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
                 }, 250);
             }
         }
-        setIgnore(!(isUi(target) || (stage && isOverModel(stage, clientX, clientY))));
+        setIgnore(!(isUi(target) || onHer(clientX, clientY)));
     }
     // Keep getting the pointer while it is down, even when it runs ahead of the window being carried
     window.addEventListener("pointerdown", (e) => {
@@ -410,7 +428,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
                 // spun hard: 「把你转晕」
                 if (Math.abs(spin) > 900) react({ kind: "drag", zone: "spin" });
             }
-            setIgnore(!(stage && isOverModel(stage, e.clientX, e.clientY)));
+            setIgnore(!onHer(e.clientX, e.clientY));
             return;
         }
         endPress(e.clientX, e.clientY, e.target, "mouseup");
@@ -436,7 +454,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     window.addEventListener(
         "wheel",
         (e) => {
-            if (!motion || ignoring) return;
+            if (!motion || ignoring || ledge?.active) return;
             const dx = e.deltaX !== 0 ? e.deltaX : e.shiftKey ? e.deltaY : 0;
             if (dx === 0 || Math.abs(dx) < Math.abs(e.deltaY) * 0.5) return;
             e.preventDefault();
@@ -475,6 +493,16 @@ async function giveToHer(file: File): Promise<void> {
 
 /** Hide (fade out, then the main process hides the window) and come back */
 function setupHideShow(stage: Stage | null): void {
+    /**
+     * Out of sight, she lets go of the window's edge she sat on: she is back on her feet when she is shown again (and
+     * sits down again by herself). One more frame is drawn so that her hair and clothes start from standing, not from
+     * the sitting pose her bones would still hold.
+     */
+    const offTheEdge = (): void => {
+        if (!ledge || (ledge.phase === "off" && ledge.below() === 0)) return;
+        ledge.reset();
+        stage?.scene.render();
+    };
     api.onHide(({ quiet, door }) => {
         currentIdle?.pause();
         if (door) {
@@ -482,6 +510,7 @@ function setupHideShow(stage: Stage | null): void {
             document.body.style.transformOrigin = `${Math.round(door.x)}px ${Math.round(door.y)}px`;
             document.body.classList.add("going-in");
             window.setTimeout(() => {
+                offTheEdge();
                 api.hideReady();
                 stage?.engine.stopRenderLoop();
             }, DOOR_ENTER_MS);
@@ -491,6 +520,7 @@ function setupHideShow(stage: Stage | null): void {
         window.setTimeout(() => {
             document.body.classList.add("faded");
             window.setTimeout(() => {
+                offTheEdge();
                 api.hideReady();
                 // nothing to draw while hidden: stop rendering and physics to save battery
                 stage?.engine.stopRenderLoop();
@@ -566,7 +596,7 @@ async function boot(): Promise<void> {
     const moving = (): boolean => !!motionRef && (motionRef.held > 0.01 || motionRef.air > 0.01 || motionRef.squat > 0.01);
     const idle = await attachIdle(stage, {
         armPose: armPoseFor(config, config.currentModel),
-        busy: () => moving() || chatUi.talking() || chatUi.input.isOpen() || atHome || (approacher?.active ?? false),
+        busy: () => moving() || chatUi.talking() || chatUi.input.isOpen() || atHome || (approacher?.active ?? false) || (ledge?.moving ?? false),
         attention: () => chatUi.talking() || chatUi.input.isOpen() || voice.speaking || moving()
     }).catch((err: unknown) => {
         console.error("待机动作出错，她只会站着", err);
@@ -574,14 +604,22 @@ async function boot(): Promise<void> {
     });
     currentIdle = idle;
     // her chin on her hand (托腮) keeps her arms off her own skin: keeping her arms out of her body gives way to it
-    stage.armsPosed = () => idle?.armsPosed() ?? 0;
+    // (and to the way she sits on a window's edge: her hands rest on her own legs there)
+    stage.armsPosed = () => Math.max(idle?.armsPosed() ?? 0, ledge?.armsPosed() ?? 0);
     // the size the window had for this model last time (wings, crowns, long hair), so she starts at the right size
     await startFrame(stage);
     const motion = attachMotion(stage, config.rotation);
     motionRef = motion;
+    // where her feet are in the window, for the main process; picked up from sitting on a window's edge, her legs
+    // hang straight under where she sat: her feet are that much lower until her window is fitted again
+    const sendMetrics = (): void => {
+        const m = motion.metrics();
+        const below = ledge?.below() ?? 0;
+        api.reportMetrics(below > 0 && stage.view ? { ...m, footRatio: Math.min(1, m.footRatio + below / stage.view.height) } : m);
+    };
     // measured standing: not while she acts, nor while her arms come back from it (a measure then would widen the
-    // window for good)
-    fit = attachFit(stage, motion, () => idle?.posed ?? false);
+    // window for good), nor while she sits on a window's edge
+    fit = attachFit(stage, motion, () => (idle?.posed ?? false) || (ledge !== null && (ledge.phase !== "off" || ledge.below() > 0)));
     const behavior = attachBehavior(stage, {
         armPose: armPoseFor(config, config.currentModel),
         motion,
@@ -591,12 +629,14 @@ async function boot(): Promise<void> {
         bodyAction: (a) => (a === "走过来" || a === "走开" ? api.walk.ask(a) : idle?.bodyAction(a)),
         // her chin on her hand (托腮): her head rests there, only her eyes follow you
         headHeld: () => idle?.headHeld() ?? 0,
+        // (sitting on a window's edge goes under walking up to you: she leans toward you and waves from where she sits)
         poseLayer: (ctx) => {
             walker?.poseLayer(ctx);
+            ledge?.poseLayer(ctx);
             approacher?.poseLayer(ctx);
         },
-        // walking up to you, the visit's face; walking in a happy mood, she smiles
-        faceLayer: () => approacher?.face() ?? walker?.face() ?? null
+        // walking up to you, the visit's face; startled on a window that was flung; walking in a happy mood, she smiles
+        faceLayer: () => approacher?.face() ?? ledge?.face() ?? walker?.face() ?? null
     });
     currentBehavior = behavior;
     let armNow = armPoseFor(config, config.currentModel);
@@ -604,7 +644,8 @@ async function boot(): Promise<void> {
         motion,
         idle,
         armPose: () => armNow,
-        held: moving,
+        // (sitting on a window's edge she does not walk: the main process has her on her feet first)
+        held: () => moving() || (ledge !== null && ledge.phase !== "off"),
         busy: () => chatUi.talking() || chatUi.input.isOpen() || atHome || turnedAway || (idle?.acting ?? false) || (approacher?.active ?? false),
         // typing to her stops a walk; the bar opened by her name (listening for what you say) doesn't
         inputOpen: () => chatUi.input.isOpen() && !document.getElementById("chat-input")?.classList.contains("listening"),
@@ -615,7 +656,29 @@ async function boot(): Promise<void> {
         idle,
         armPose: () => armNow,
         inputOpen: () => chatUi.input.isOpen(),
-        talking: () => chatUi.talking()
+        talking: () => chatUi.talking(),
+        seated: () => ledge?.active ?? false
+    });
+    ledge = attachLedge(stage, {
+        motion,
+        idle,
+        refuse: () =>
+            atHome
+                ? "她在家里"
+                : chatUi.input.isOpen()
+                  ? "输入栏开着"
+                  : turnedAway
+                    ? "正背过身去"
+                    : walker?.turning
+                      ? "在走动"
+                      : approacher?.turning
+                        ? "在走近你"
+                        : idle?.posed
+                          ? "在做动作"
+                          : null,
+        lookWeight: () => idle?.lookWeight() ?? 1,
+        visiting: () => approacher?.active ?? false,
+        metricsChanged: sendMetrics
     });
     // she came over to find you: a tilt of her head and a little 「……」 (nothing said aloud, nothing spent)
     api.walk.onPeek(() => {
@@ -637,9 +700,14 @@ async function boot(): Promise<void> {
     // Turning, falling and landing (driven by the main process). Turned away from you, or turned for a walk, her turn
     // isn't saved.
     motion.onRotationSettled((degrees) => {
-        if (!turnedAway && !walker?.turning && !approacher?.turning) api.reportRotation(degrees);
+        if (!turnedAway && !walker?.turning && !approacher?.turning && !ledge?.turning) api.reportRotation(degrees);
     });
-    api.onRotateTo((degrees) => motion.rotateTo(degrees));
+    // 转身 from the menu; sitting on a window's edge her turn is the way she sits, and the one you picked is for when
+    // she stands again
+    api.onRotateTo((degrees) => {
+        if (ledge?.turnLater(degrees)) api.reportRotation(degrees);
+        else motion.rotateTo(degrees);
+    });
     api.onAir((on) => motion.setAir(on));
     api.onLand((speed, where) => {
         motion.land(speed);
@@ -647,7 +715,6 @@ async function boot(): Promise<void> {
         if (where.cause === "gone") react({ kind: "drag", zone: "window_gone" });
         else if (where.cause === "drop" && (where.on === "window" || speed > 600)) react({ kind: "drag", zone: where.on === "window" ? "on_window" : "drop" });
     });
-    const sendMetrics = (): void => api.reportMetrics(motion.metrics());
     sendMetrics();
     window.addEventListener("resize", () => window.setTimeout(sendMetrics, 50));
     api.onPetFrame(() => window.setTimeout(sendMetrics, 50));
@@ -671,7 +738,7 @@ async function boot(): Promise<void> {
     window.setInterval(report, 1000);
 
     // Debug/tests: let automated tests inspect the live scene
-    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, approacher, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway, turnAway, measure: () => measureModel(stage) };
+    if (api.debug) (window as unknown as { __phrolova: unknown }).__phrolova = { stage, behavior, motion, parts, chatUi, voice, mouth, speak, ears, idle, presetVoice, walker, approacher, ledge, zoneAt: (x: number, y: number) => zoneAt(stage, touchBody, x, y), onHer: (x: number, y: number) => isOverModel(stage, x, y), turnedAway: () => turnedAway, turnAway, measure: () => measureModel(stage) };
 }
 
 void boot();

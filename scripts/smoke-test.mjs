@@ -26,6 +26,11 @@
 //       closes in around her eyes as far as planned while her 走近 walk plays, a wink, back home turned the way she
 //       was with her window as before; a stare brings her eyes to the eye line, legs out of the window; hiding ends
 //       a visit at once; on a window's top she does it where she is
+//  9f. sitting on a window's edge (scripts/smoke-ledge.mjs): landed on another app's window she sits down on its
+//       edge after a moment, her window growing under her feet without her moving; the four ways of sitting; the
+//       window moved, flung (she holds on), narrower, closed; her legs let the mouse through, her body is hers; let
+//       go with her legs still in front of the window she is seated again; a walk, a gesture or a dance gets her up
+//       first, walking up to you and conducting she stays seated; the 「在窗口上」 menu
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -79,6 +84,7 @@ import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
 import { walkSmoke } from "./smoke-walk.mjs";
 import { approachSmoke } from "./smoke-approach.mjs";
+import { ledgeSmoke } from "./smoke-ledge.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, studyUpSmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
 import { whereaboutsSmoke } from "./smoke-whereabouts.mjs";
@@ -710,6 +716,11 @@ try {
 
     // ---------- walking up to you ----------
     await approachSmoke({ launch, check, sleep, near, configPath, work, idleDir, makeTestModel, makeHomeMotions, shots });
+    rmSync(idleDir, { recursive: true, force: true });
+    mkdirSync(idleDir, { recursive: true });
+
+    // ---------- sitting on a window's edge ----------
+    await ledgeSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions, shots });
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 

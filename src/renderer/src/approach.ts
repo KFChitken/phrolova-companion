@@ -68,6 +68,11 @@ export interface ApproachOptions {
     inputOpen: () => boolean;
     /** She is answering (or saying something of her own) */
     talking: () => boolean;
+    /**
+     * She sits on a window's edge (renderer/ledge.ts) and does the visit from there: her face, her head, leaning
+     * toward you, the wave. Her hands stay where they rest (on the edge, on her knee), not behind her back
+     */
+    seated?: () => boolean;
 }
 
 type Phase = "turn" | "in" | "there" | "back" | "out" | "home";
@@ -427,7 +432,7 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
         return smooth(Math.min(1, t / SWAY_EASE_SEC)) * smooth(Math.min(1, Math.max(0, len - t) / SWAY_EASE_SEC));
     }
     function behindWeight(v: Visit, now: number): number {
-        if (!handsBehind(v.req.kind)) return 0;
+        if (!handsBehind(v.req.kind) || opts.seated?.()) return 0;
         if (v.phase === "home") return 1 - smooth((now - v.since) / FACE_OFF_MS);
         return smooth((now - v.begun) / BEHIND_IN_MS);
     }

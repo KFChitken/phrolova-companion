@@ -87,6 +87,10 @@ export interface WalkHost {
     logEvent: (text: string) => void;
     /** She got where she walked to: into her little book of what she did (shared/doings.ts) */
     noteDoing?: (d: Omit<Doing, "t">) => void;
+    /** Sitting on the edge of the window she is on (main/ledge.ts): she gets on her feet before she walks */
+    seated?: () => boolean;
+    /** …which this does; true once she stands */
+    standUp?: (why: string) => Promise<boolean>;
 }
 
 /** Why she walks (in the log) */
@@ -252,14 +256,8 @@ export function setupWalk(host: WalkHost): WalkFeature {
         host.hop(dir, Math.abs(edge - mid) + HOP_CLEAR_PX);
     };
 
-    const walkTo = (targetX: number, why: WalkWhy, opts: WalkOpts = {}): Promise<boolean> => {
-        const pet = host.getPet();
-        const surf = host.surface();
-        if (!pet || pet.isDestroyed() || !surf || !host.free()) {
-            if (opts.asked) log(`${why}：现在走不了（${!surf ? "脚下没有站稳" : "被拎着、在落下或藏起来了"}）`);
-            return Promise.resolve(false);
-        }
-        if (cur) finish(false, "换了地方去");
+    /** Where a walk to `targetX` would take her along what she stands on, and whether she hops down from its end */
+    const routeTo = (targetX: number, why: WalkWhy, opts: WalkOpts, surf: WalkSurface): { b: Rect; target: number; hopAfter: 1 | -1 | null } => {
         const b = host.bounds();
         // to slip off the screen: her middle may go right up to its edge
         const lane =
@@ -273,6 +271,27 @@ export function setupWalk(host: WalkHost): WalkFeature {
             hopAfter = targetX > target ? 1 : -1;
             target = hopAfter > 0 ? lane.max : lane.min;
         }
+        return { b, target, hopAfter };
+    };
+
+    /** A walk; sitting on a window's edge she gets on her feet first (when there is somewhere to go) */
+    const walkTo = (targetX: number, why: WalkWhy, opts: WalkOpts = {}): Promise<boolean> => {
+        const surf = host.surface();
+        if (!host.seated?.() || !host.standUp || !surf || !host.free()) return walkNow(targetX, why, opts);
+        const { b, target, hopAfter } = routeTo(targetX, why, opts, surf);
+        if (Math.abs(target - b.x) < NEAR_PX && !hopAfter) return Promise.resolve(true);
+        return host.standUp(`要走动：${why}`).then((stood) => (stood ? walkNow(targetX, why, opts) : false));
+    };
+
+    const walkNow = (targetX: number, why: WalkWhy, opts: WalkOpts = {}): Promise<boolean> => {
+        const pet = host.getPet();
+        const surf = host.surface();
+        if (!pet || pet.isDestroyed() || !surf || !host.free()) {
+            if (opts.asked) log(`${why}：现在走不了（${!surf ? "脚下没有站稳" : "被拎着、在落下或藏起来了"}）`);
+            return Promise.resolve(false);
+        }
+        if (cur) finish(false, "换了地方去");
+        const { b, target, hopAfter } = routeTo(targetX, why, opts, surf);
         if (Math.abs(target - b.x) < NEAR_PX) {
             if (hopAfter) {
                 goingOn = { x: targetX, why, asked: !!opts.asked, edge: !!opts.edge, style: opts.style, until: Date.now() + HOP_GOES_ON_MS };

@@ -24,7 +24,8 @@
       /* What she is saying; shown by the speech bubble window beside her head (bubble.html), not here */
       #bubble { display: none; }
       #chat-input {
-        position: absolute; left: 12px; right: 12px; bottom: 10px; margin: 0;
+        /* --ledge-lift: sitting on a window's edge, the window is taller (room for her legs): the bar sits under her feet (ledge.ts) */
+        position: absolute; left: 12px; right: 12px; bottom: calc(10px + var(--ledge-lift, 0px)); margin: 0;
         display: none; flex-direction: column; gap: 6px;
       }
       #chat-input.show { display: flex; }

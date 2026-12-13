@@ -67,3 +67,49 @@ test("standing on a window: follow it when it moves, fall when it goes away", ()
     assert.deepEqual(updatePerch(perch, [cover, { id: 9, ...perch.bounds }], 500), { kind: "fall" }); // covered
     assert.deepEqual(updatePerch({ kind: "ground" }, [], 500), { kind: "stay", dx: 0, dy: 0, perch: { kind: "ground" } });
 });
+
+test("hopping down in front of the window she sat on: it is not landed on, and still hides what is behind it", () => {
+    const sat: ScreenWindow = { id: 7, x: 300, y: 600, width: 600, height: 150 };
+    const behind: ScreenWindow = { id: 8, x: 200, y: 650, width: 800, height: 100 };
+    const under: ScreenWindow = { id: 9, x: 100, y: 770, width: 900, height: 40 };
+    const windows = [sat, behind, under];
+    // without skipping she lands straight back on it
+    assert.equal(findLanding({ ...base, fromFootY: 599, toFootY: 610, windows })?.perch.kind, "window");
+    assert.equal(findLanding({ ...base, fromFootY: 599, toFootY: 610, windows, skip: 7 }), null);
+    // the window behind it has its top edge covered by the one she left: she passes in front of that too
+    assert.equal(findLanding({ ...base, fromFootY: 610, toFootY: 660, windows, skip: 7 }), null);
+    // and comes to rest on the one whose top edge shows below both
+    const landing = findLanding({ ...base, fromFootY: 760, toFootY: 780, windows, skip: 7 });
+    assert.deepEqual(landing, { footY: 770, perch: { kind: "window", id: 9, bounds: { ...under } } });
+    // the ground is always there
+    assert.deepEqual(findLanding({ ...base, fromFootY: 800, toFootY: 840, windows: [sat], skip: 7 }), { footY: 825, perch: { kind: "ground" } });
+});
+
+test("sitting on a window that gets narrower: she moves along to the part that is left, and falls only when it is too short for her", () => {
+    const perch = { kind: "window" as const, id: 9, bounds: { x: 300, y: 600, width: 600, height: 300 } };
+    // sitting 60 px from its right end, needing 100 px to each side; the right end comes in by 150 px
+    const narrower = updatePerch(perch, [{ id: 9, x: 300, y: 600, width: 450, height: 300 }], 840, 100);
+    assert.equal(narrower.kind, "stay");
+    if (narrower.kind === "stay") {
+        assert.equal(narrower.dx, 650 - 840, "to where there is room for her again");
+        assert.equal(narrower.dy, 0);
+        assert.equal(narrower.perch.kind === "window" && narrower.perch.bounds.width, 450);
+    }
+    // standing (no need) she would have fallen off its end
+    assert.deepEqual(updatePerch(perch, [{ id: 9, x: 300, y: 600, width: 450, height: 300 }], 840), { kind: "fall" });
+    // the left end comes in: as when she stands, she keeps her distance from that end (carried with it), then kept on it
+    const left = updatePerch(perch, [{ id: 9, x: 500, y: 600, width: 400, height: 300 }], 420, 100);
+    assert.ok(left.kind === "stay" && left.dx === 200, "620 is on what is left of it");
+    const leftEnd = updatePerch(perch, [{ id: 9, x: 500, y: 600, width: 400, height: 300 }], 340, 100);
+    assert.ok(leftEnd.kind === "stay" && leftEnd.dx === 600 - 340, "540 is too near its end: along to 600");
+    // moved and resized together: carried with it, then kept on it
+    const both = updatePerch(perch, [{ id: 9, x: 340, y: 580, width: 300, height: 300 }], 840, 100);
+    assert.ok(both.kind === "stay" && both.dx === 540 - 840 && both.dy === -20);
+    // with room to spare nothing changes
+    const same = updatePerch(perch, [{ id: 9, x: 300, y: 600, width: 580, height: 300 }], 600, 100);
+    assert.ok(same.kind === "stay" && same.dx === 0);
+    // too short to sit on at all: she is not slid about; where she is decides (here, past its end: she falls)
+    assert.deepEqual(updatePerch(perch, [{ id: 9, x: 300, y: 600, width: 150, height: 300 }], 840, 100), { kind: "fall" });
+    const short = updatePerch(perch, [{ id: 9, x: 300, y: 600, width: 150, height: 300 }], 380, 100);
+    assert.ok(short.kind === "stay" && short.dx === 0, "still on it: the page decides whether she stands up");
+});

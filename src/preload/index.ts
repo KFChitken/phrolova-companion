@@ -36,6 +36,7 @@ import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../share
 import type { CalledEvent, WakeConfig, WakeResult } from "../shared/wake";
 import type { ApproachRequest, ApproachStop } from "../shared/approach";
 import type { WalkStyle } from "../shared/walk";
+import type { LedgeInfo, LedgeNeed, LedgePose, LedgeReport, LedgeSpan } from "../shared/ledge";
 import type { ChestMode, ChestStrength } from "../shared/chest";
 import type { ComboFile, ComboOwnFile, OpenedCombo } from "../shared/combo";
 import type { FolderParts } from "../shared/dancers";
@@ -609,6 +610,40 @@ const api = {
         window: (id: number, rect: { x: number; y: number; width: number; height: number } | null): void => ipcRenderer.send("approach:window", id, rect),
         /** Back where she was: her window can shrink back */
         done: (id: number): void => ipcRenderer.send("approach:done", id)
+    },
+    /**
+     * Sitting on the top edge of another app's window (shared/ledge.ts; main/ledge.ts decides when, renderer/ledge.ts
+     * works out the pose and plays the way down and up)
+     */
+    ledge: {
+        /** Once her model is loaded: can she sit at all, and how much room below the window's line that takes */
+        info: (info: LedgeInfo): void => ipcRenderer.send("ledge:info", info),
+        /** Where she is in sitting down / getting up (also when she lets go on her own: picked up, the window gone) */
+        report: (r: LedgeReport): void => ipcRenderer.send("ledge:report", r),
+        /** Sitting, she was asked for a motion that needs her on her feet ("stand") or at the bottom of the screen ("ground") */
+        need: (kind: LedgeNeed, clipId: string): void => ipcRenderer.send("ledge:need", kind, clipId),
+        /**
+         * Sit down, this way. `caught`: she was let go with her legs still hanging in front of this window and has
+         * come down with her seat on its edge: no standing first, the pose comes back where she is
+         */
+        onSit: (cb: (m: { id: number; pose: LedgePose; span: LedgeSpan | null; caught: boolean }) => void): void => {
+            ipcRenderer.on("ledge:sit", (_e, m: { id: number; pose: LedgePose; span?: LedgeSpan | null; caught?: boolean }) => cb({ id: m.id, pose: m.pose, span: m.span ?? null, caught: !!m.caught }));
+        },
+        /** Another way of sitting, where she is */
+        onPose: (cb: (m: { pose: LedgePose }) => void): void => {
+            ipcRenderer.on("ledge:pose", (_e, m: { pose: LedgePose }) => cb(m));
+        },
+        onStand: (cb: (m: { id: number }) => void): void => {
+            ipcRenderer.on("ledge:stand", (_e, m: { id: number }) => cb(m));
+        },
+        /** Off at once, no way up (her window was hidden or she is somewhere else now) */
+        onReset: (cb: () => void): void => {
+            ipcRenderer.on("ledge:reset", () => cb());
+        },
+        /** The window under her: its top edge's ends from her middle, and how tall it is (px) */
+        onSpan: (cb: (span: LedgeSpan) => void): void => {
+            ipcRenderer.on("ledge:span", (_e, span: LedgeSpan) => cb(span));
+        }
     },
     /**
      * `quiet`: she went home, so she fades out without a goodbye line. `away`: she walked off the screen herself.

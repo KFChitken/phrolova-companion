@@ -207,6 +207,19 @@ export function clipForAction(action: Action, clips: IdleClip[], random: () => n
     return action === "抬手指挥" ? CONDUCT_SHORT : null;
 }
 
+/** Conducting: the one made in code, or a motion file named for it */
+export const isConducting = (clip: IdleClip): boolean => clip.id === CONDUCT.id || clip.id === CONDUCT_SHORT.id || has(clip.name, ACTION_WORDS.抬手指挥!);
+
+/**
+ * What she plays instead while she sits on a window's edge (shared/ledge.ts), or null: only conducting, which is her
+ * arms alone, and always the one made in code (a motion file of it may move her hips and feet off the edge). Every
+ * other motion is made for standing.
+ */
+export function seatedClip(clip: IdleClip): IdleClip | null {
+    if (!isConducting(clip)) return null;
+    return clip.path === null ? clip : clip.kind === "big" ? CONDUCT : CONDUCT_SHORT;
+}
+
 /** What the pet gets from the main process: the settings and every motion she has */
 export interface IdleState {
     settings: IdleSettings;
@@ -258,6 +271,11 @@ export interface IdleEnv {
     quiet: boolean;
     /** Carried, falling, talking, the input bar is open, hidden: nothing new starts */
     busy: boolean;
+    /**
+     * Sitting on a window's edge: she keeps the way she sits (no other way of standing, none of her standing
+     * gestures), and of her big pieces only conducts
+     */
+    seated?: boolean;
 }
 
 /** What to show: `stand` = the standing loop to fade to when nothing else plays; `play` = a gesture / big piece */
@@ -393,7 +411,7 @@ export class IdlePlanner {
         if (now >= this.nextStand) {
             this.nextStand = now + between(this.random, STAND_CHANGE) * 1000;
             const stands = this.of("stand");
-            if (stands.length > 1) {
+            if (stands.length > 1 && !env.seated) {
                 const next = this.pick(stands, this.stand?.id ?? null);
                 if (next) {
                     this.stand = next;
@@ -404,7 +422,8 @@ export class IdlePlanner {
         if (this.settings.big === "auto" && now >= this.nextBig) {
             const bigs = this.of("big").concat(this.clips.some((c) => c.id === CONDUCT.id) ? [] : [CONDUCT]);
             if (!night && !env.quiet && env.userIdleSec >= BIG_AFTER_IDLE_SEC) {
-                const clip = this.pick(bigs, this.lastBig);
+                // sitting, she does not get up to dance on her own: she conducts where she sits
+                const clip = env.seated ? CONDUCT : this.pick(bigs, this.lastBig);
                 this.nextBig = now + between(this.random, pace.big) * 60_000;
                 if (clip) {
                     out.push(this.start(clip, now, false));
@@ -413,7 +432,7 @@ export class IdlePlanner {
             }
         }
         if (now >= this.nextGesture) {
-            const gestures = this.of("gesture").filter((c) => (!c.night || night) && !onCue(c));
+            const gestures = env.seated ? [] : this.of("gesture").filter((c) => (!c.night || night) && !onCue(c));
             const clip = this.pick(gestures, this.lastGesture);
             if (clip) out.push(this.start(clip, now, false));
             else this.nextGesture = now + between(this.random, pace.gesture) * 1000;
@@ -426,13 +445,17 @@ export class IdlePlanner {
      * starts at once, whatever she is doing on her own. null when there is nothing to play.
      */
     request(what: "gesture" | "big" | IdleClip, now: number, opts: { asked?: boolean } = {}): IdleCommand | null {
-        let clip: IdleClip | null;
-        if (what === "gesture") clip = this.pick(this.of("gesture").filter((c) => !c.night && !onCue(c)), this.lastGesture) ?? this.pick(this.of("gesture"), null);
-        else if (what === "big") clip = this.pick([...this.of("big"), CONDUCT], this.lastBig);
-        else clip = what;
+        const clip = this.choose(what);
         if (!clip) return null;
         this.pausedUntil = 0;
         return this.start(clip, now, opts.asked ?? true);
+    }
+
+    /** Which motion a request means (a random gesture, a random big piece, or the one given), without starting it */
+    choose(what: "gesture" | "big" | IdleClip): IdleClip | null {
+        if (what === "gesture") return this.pick(this.of("gesture").filter((c) => !c.night && !onCue(c)), this.lastGesture) ?? this.pick(this.of("gesture"), null);
+        if (what === "big") return this.pick([...this.of("big"), CONDUCT], this.lastBig);
+        return what;
     }
 
     /** You clicked or picked her up: whatever she was doing stops; true when something was playing */

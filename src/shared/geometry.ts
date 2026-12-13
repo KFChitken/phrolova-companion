@@ -68,8 +68,10 @@ export function findLanding(opts: {
     windows: ScreenWindow[];
     workArea: Rect;
     screenTop: number;
+    /** A window she does not land on (the one she hops down from, in front of it); it still covers what is behind it */
+    skip?: number;
 }): Landing | null {
-    const { centerX, fromFootY, toFootY, footOffset, windows, workArea, screenTop } = opts;
+    const { centerX, fromFootY, toFootY, footOffset, windows, workArea, screenTop, skip } = opts;
     const ground = workArea.y + workArea.height;
     // Already at or below the ground (e.g. dragged over the Dock): stand on the ground right away
     if (fromFootY >= ground) return { footY: ground, perch: { kind: "ground" } };
@@ -77,6 +79,7 @@ export function findLanding(opts: {
     let best: Landing | null = null;
     windows.forEach((w, i) => {
         const top = w.y;
+        if (skip !== undefined && w.id === skip) return;
         if (centerX < w.x + EDGE_MARGIN || centerX > w.x + w.width - EDGE_MARGIN) return;
         if (top < fromFootY - 1 || top > toFootY) return;
         if (top >= ground) return;
@@ -95,16 +98,20 @@ export type PerchUpdate =
     /** The window is gone, minimised, covered or no longer under her: fall from where she is */
     | { kind: "fall" };
 
-/** Check the window she stands on against a fresh window list */
-export function updatePerch(perch: Perch, windows: ScreenWindow[], centerX: number): PerchUpdate {
+/**
+ * Check the window she stands on against a fresh window list. `need`: sitting on its edge she needs this much of it
+ * to each side of her middle (px); when the window got narrower and is still wide enough for that, she moves along to
+ * the part that is left instead of falling off its end.
+ */
+export function updatePerch(perch: Perch, windows: ScreenWindow[], centerX: number, need = 0): PerchUpdate {
     if (perch.kind === "ground") return { kind: "stay", dx: 0, dy: 0, perch };
     const index = windows.findIndex((w) => w.id === perch.id);
     if (index < 0) return { kind: "fall" };
     const w = windows[index]!;
-    const dx = w.x - perch.bounds.x;
     const dy = w.y - perch.bounds.y;
-    const x = centerX + dx;
+    let x = centerX + (w.x - perch.bounds.x);
+    if (need > 0 && w.width >= 2 * need) x = Math.min(Math.max(x, w.x + need), w.x + w.width - need);
     if (x < w.x + EDGE_MARGIN || x > w.x + w.width - EDGE_MARGIN) return { kind: "fall" };
     if (!topEdgeVisible(windows, index, x)) return { kind: "fall" };
-    return { kind: "stay", dx, dy, perch: { kind: "window", id: w.id, bounds: { ...w } } };
+    return { kind: "stay", dx: x - centerX, dy, perch: { kind: "window", id: w.id, bounds: { ...w } } };
 }

@@ -17,6 +17,7 @@ import {
     BUILTIN_CLIPS,
     CHIN_THINK_CLIP,
     clipForAction,
+    CONDUCT,
     CONDUCT_SHORT,
     cursorNear,
     danceExtent,
@@ -35,6 +36,7 @@ import {
     onStage,
     pinFollowers,
     rootWander,
+    seatedClip,
     type StageFit,
     stageLift,
     travelPath,
@@ -82,6 +84,15 @@ export interface IdleDirector {
     stopWalk(): void;
     /** Walking on the desktop */
     readonly walking: boolean;
+    /**
+     * Sitting on a window's edge (renderer/ledge.ts): her standing motion gives way to her own arms at rest, which the
+     * way she sits is built on, and only what she can do sitting plays (conducting). false: on her feet again.
+     */
+    sit(on: boolean): void;
+    /** …and her standing motion has faded out: nothing but her rest pose shows */
+    readonly resting: boolean;
+    /** How far a conducting motion has each arm away from where it rests right now (0..1): sitting, that arm leaves her pose for it */
+    conducting(): { L: number; R: number };
     /** Tests */
     readonly debug: {
         planner: IdlePlanner;
@@ -109,6 +120,8 @@ const STAGE_RETURN = 0.35;
 /** Share of the screen her stage may take sideways from her axis (the window is as wide on both sides) and upward */
 const STAGE_SIDE = 0.44;
 const STAGE_UP = 0.9;
+/** An arm this far (radians) from where it rests is all the conducting's (sitting on a window's edge, see conducting()) */
+const ARM_RAISED = 0.35;
 
 const key = (clip: IdleClip): string => (clip.kind === "stand" ? `stand:${clip.id}` : `act:${clip.id}`);
 
@@ -137,8 +150,11 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     // ---- her arms at rest: the standing pose when there is no standing motion, and what fills in missing bones ----
     let armPose = opts.armPose;
     const restRotations = (): Map<string, Quaternion> => new Map(armRotations(stage, armPose).map((r) => [r.name, r.rotation]));
-    mixer.addRestPose("rest", restRotations());
+    let restNow = restRotations();
+    mixer.addRestPose("rest", restNow);
     mixer.setBase("rest");
+    /** Sitting on a window's edge (see sit()) */
+    let seated = false;
 
     // ---- her skeleton by name, for the bones that must follow her centre when a dance is kept in place ----
     const skeleton = bones.map((b) => ({ name: b.name, parent: b.parentBone?.name ?? null }));
@@ -213,7 +229,8 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     let reported: ModelExtent | null = null;
     const reachSeen = new Map<string, ModelExtent>();
 
-    const standName = (): string => (planner.stand && mixer.has(key(planner.stand)) ? key(planner.stand) : "rest");
+    // sitting on a window's edge, the way she sits is built on her rest pose: no standing motion under it
+    const standName = (): string => (!seated && planner.stand && mixer.has(key(planner.stand)) ? key(planner.stand) : "rest");
     const show = (name: string, playOpts: { frame?: number; run?: boolean; rate?: number } = {}): void => {
         if (name === showing && playOpts.frame === undefined) return;
         showing = name;
@@ -275,6 +292,8 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
     };
 
     const handBones = ["左手首", "右手首", "左中指３", "右中指３", "左中指3", "右中指3", "頭"].map((n) => find(n)).filter((b): b is IMmdRuntimeBone => !!b);
+    /** Her upper arms and elbows, for telling which arm a conducting motion has raised (see conducting()) */
+    const armBones = { L: [find("左腕"), find("左ひじ", "左肘")], R: [find("右腕"), find("右ひじ", "右肘")] };
     const tmp = new Vector3();
     /** Where her hands and head are right now (her own space), with room for fingers and sleeves */
     const reachNow = (): ModelExtent => {
@@ -365,6 +384,11 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             return;
         }
         const { clip } = cmd;
+        if (seated && seatedClip(clip)?.id !== clip.id) {
+            // started just as she sat down: a motion made for standing does not play on a window's edge
+            if (planner.action?.clip.id === clip.id) planner.interrupt(Date.now());
+            return;
+        }
         const room = roomFor(clip);
         window.clearTimeout(giveBack);
         if (room) report(room);
@@ -416,8 +440,28 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         preloadGestures();
         if (!planner.action && !walking) show(standName());
     });
+    /**
+     * Sitting on a window's edge: conducting plays where she sits (the one made in code, her arms only). A dance needs
+     * the bottom of the screen (her stage is only there), and a standing motion you picked from the menu needs her on
+     * her feet: the main process gets her there and asks for the motion again. A standing gesture in a reply is left
+     * out (she does not get up for it). Returns what plays now, null when nothing does yet.
+     */
+    const whileSeated = (clip: IdleClip, from: "menu" | "reply"): IdleClip | null => {
+        if (!seated) return clip;
+        const sitting = seatedClip(clip);
+        if (sitting) return sitting;
+        if (clip.kind === "big") {
+            console.info(`[待机] 坐在窗口上：先跳下窗口，到屏幕底再跳「${clip.name}」`);
+            api.ledge.need("ground", clip.id);
+        } else if (from === "menu") {
+            console.info(`[待机] 坐在窗口上：先站起来再做「${clip.name}」`);
+            api.ledge.need("stand", clip.id);
+        } else console.info(`[待机] 坐在窗口上，不做站着的动作「${clip.name}」`);
+        return null;
+    };
     api.idle.onDo((what) => {
-        const clip = what === "gesture" || what === "big" ? what : (planner.all.find((c) => c.id === what) ?? BUILTIN_CLIPS.find((c) => c.id === what) ?? null);
+        const wanted = what === "gesture" || what === "big" ? planner.choose(what) : (planner.all.find((c) => c.id === what) ?? BUILTIN_CLIPS.find((c) => c.id === what) ?? null);
+        const clip = wanted ? whileSeated(wanted, "menu") : null;
         if (!clip) return;
         const cmd = planner.request(clip, Date.now());
         if (cmd) void run(cmd);
@@ -485,7 +529,8 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
                     // the main process reports every 5 s: never count more than that on top of its last report
                     userIdleSec: env.idleSec + Math.min(ENV_STALE_SEC, Math.max(0, (t - env.at) / 1000)),
                     quiet: env.quiet,
-                    busy: opts.busy() || walking
+                    busy: opts.busy() || walking,
+                    seated
                 })
             );
         }
@@ -528,7 +573,8 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             return w > 0 ? w * chinArms(mixer.time(name)) : 0;
         },
         bodyAction(a: Action): void {
-            const clip = clipForAction(a, [...planner.all]);
+            const wanted = clipForAction(a, [...planner.all]);
+            const clip = wanted ? whileSeated(wanted, "reply") : null;
             if (!clip) return;
             // 跳舞 in a reply is a dance you asked for in the chat: the whole piece, with its music when that is how you set it
             const cmd = planner.request(clip, Date.now(), { asked: a === "跳舞" });
@@ -540,7 +586,8 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         },
         setArmPose(pose: ArmPose): void {
             armPose = pose;
-            mixer.updateRestPose("rest", restRotations());
+            restNow = restRotations();
+            mixer.updateRestPose("rest", restNow);
             // the conducting is built from the arm pose: rebuilt the next time she conducts
             for (const b of BUILTIN_CLIPS) if (key(b) !== showing) mixer.remove(key(b));
             if (showing === "rest") {
@@ -586,6 +633,38 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         },
         get walking(): boolean {
             return walking;
+        },
+        sit(on: boolean): void {
+            if (on === seated) return;
+            seated = on;
+            // whatever she was doing standing stops; what plays on is her rest pose (sitting) or her way of standing
+            if (on && planner.interrupt(Date.now())) {
+                stopMusic();
+                window.clearTimeout(giveBack);
+                giveBack = window.setTimeout(() => report(null), GIVE_BACK_MS);
+            }
+            if (!walking && (on || !planner.action)) show(standName());
+        },
+        get resting(): boolean {
+            return seated && mixer.weight("rest") > 0.985;
+        },
+        conducting(): { L: number; R: number } {
+            const out = { L: 0, R: 0 };
+            if (Math.max(mixer.weight(key(CONDUCT)), mixer.weight(key(CONDUCT_SHORT))) <= 0) return out;
+            // as the motion has her arms this frame (the conducting faded in over her rest pose): an arm it has not
+            // raised stays where the way she sits has it
+            for (const side of ["L", "R"] as const) {
+                let away = 0;
+                for (const b of armBones[side]) {
+                    const rest = b && restNow.get(b.name);
+                    if (!b || !rest) continue;
+                    const q = b.linkedBone.rotationQuaternion;
+                    away = Math.max(away, 2 * Math.acos(Math.min(1, Math.abs(q.x * rest.x + q.y * rest.y + q.z * rest.z + q.w * rest.w))));
+                }
+                const k = Math.min(1, away / ARM_RAISED);
+                out[side] = k * k * (3 - 2 * k);
+            }
+            return out;
         },
         debug: {
             planner,
