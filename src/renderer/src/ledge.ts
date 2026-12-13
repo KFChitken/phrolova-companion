@@ -54,6 +54,7 @@ import {
     WALL_DROP,
     WALL_KEPT,
     WALL_SLAB,
+    WALL_STEP,
     WALL_THICK
 } from "../../shared/ledge";
 import type { FaceOverride, PoseContext } from "./behavior";
@@ -654,9 +655,10 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     function makeBox(half: Vector3, friction: number, key: string, centre: Vector3): Box | null {
         const runtime = stage.physicsRuntime;
         if (!runtime || stage.looseGroup < 0) return null;
+        let ci: RigidBodyConstructionInfo | null = null;
         try {
             const shape = new PhysicsBoxShape(runtime, half);
-            const ci = new RigidBodyConstructionInfo(runtime.wasmInstance);
+            ci = new RigidBodyConstructionInfo(runtime.wasmInstance);
             ci.shape = shape;
             Matrix.TranslationToRef(centre.x, centre.y, centre.z, boxWorld);
             ci.setInitialTransform(boxWorld.multiply(rootWorld));
@@ -673,6 +675,11 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         } catch (err) {
             console.warn("[坐窗沿] 给衣服垫的座位加不进物理", err);
             return null;
+        } finally {
+            // (it holds on to the shape until it is disposed of. Left to the garbage collector, a box that is dropped
+            // again soon after it was made could not give its shape back: "Cannot dispose shape while it still has
+            // references", seen on the Mac while a window was being resized under her)
+            ci?.dispose();
         }
     }
     function dropBox(b: Box | null): null {
@@ -721,7 +728,11 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         // not as thin as a face that came down with her: what went behind it hangs against its back.
         if (lift < 0) wallKept = true;
         const thick = ((lift < 0 ? WALL_SLAB : wallKept ? WALL_KEPT : WALL_THICK) * s) / 2;
-        const wallHalf = V(Math.max(0.05, (xr - xl) / 2), below / 2, thick);
+        // (as wide as the window, to the next WALL_STEP: resized under her, the window would otherwise have its face
+        // rebuilt every frame, and cloth resting against a body that is new each frame never comes to rest. Where the
+        // wall reaches past the window's end nothing shows: it only keeps cloth in front of a face that ends there)
+        const wallStep = WALL_STEP * s;
+        const wallHalf = V(Math.max(wallStep, Math.ceil((xr - xl) / 2 / wallStep) * wallStep), below / 2, thick);
         const wallAt = V((xl + xr) / 2, -WALL_DROP * s + up - below / 2, thick);
         const wallKey = `wall:${wallHalf.x.toFixed(1)}:${thick.toFixed(2)}`;
         if (wallBox && wallBox.key !== wallKey) wallBox = dropBox(wallBox);

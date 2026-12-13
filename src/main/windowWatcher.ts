@@ -8,29 +8,53 @@ import { type ChildProcess, spawn } from "node:child_process";
 
 import type { ScreenWindow } from "../shared/geometry";
 
-const SCRIPT = `
+/**
+ * Snapshots come every QUICK_MS for QUICK_FOR_MS after the window she is on was seen to move. (One look at the window
+ * list takes about a millisecond: measured on a MacBook Air with 29 windows on screen, 2026-12.)
+ */
+export const QUICK_MS = 40;
+const QUICK_FOR_MS = 1500;
+/** A helper lives for about this long at its ordinary pace (ms), then a fresh one takes over */
+const HELPER_LIFE_MS = 60_000;
+
+/**
+ * The helper's script. `argv`: seconds between snapshots, how many snapshots it lives for, and (optional) the number
+ * of one window that is looked at more closely, with the seconds between snapshots for a while after that window was
+ * seen to move: she is on it and is carried along, and at a few looks a second a window that is shaken to and fro is
+ * back where it was by the next look.
+ */
+export const WATCHER_SCRIPT = `
 function run(argv) {
     ObjC.import("CoreGraphics");
     ObjC.import("Foundation");
     var interval = parseFloat(argv[0]) || 0.3;
     var count = parseInt(argv[1], 10) || 200;
+    var riding = parseInt(argv[2], 10) || 0;
+    var quick = parseFloat(argv[3]) || 0;
+    var was = null;
+    var quickUntil = 0;
     var out = $.NSFileHandle.fileHandleWithStandardOutput;
-    for (var n = 0; n < count; n++) {
+    // (a quick snapshot uses up a quarter of a slow one: a long drag does not end the helper in the middle of it)
+    for (var n = 0; n < count; n += Date.now() < quickUntil ? 0.25 : 1) {
         // 1 = on-screen windows only, 16 = leave out desktop elements; 0 = no relative window
         var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
         var rows = [];
+        var at = "";
         for (var i = 0; i < list.length; i++) {
             var w = list[i];
             var b = w.kCGWindowBounds || {};
             rows.push([w.kCGWindowNumber, w.kCGWindowOwnerPID, w.kCGWindowLayer, w.kCGWindowAlpha, b.X, b.Y, b.Width, b.Height, w.kCGWindowOwnerName || ""]);
+            if (riding && w.kCGWindowNumber === riding) at = [b.X, b.Y, b.Width, b.Height].join(",");
         }
+        if (riding && quick > 0 && was !== null && at !== was) quickUntil = Date.now() + ${QUICK_FOR_MS};
+        was = at;
         // whether the left mouse button is down right now (0 = combined session state, 0 = left button)
         var button = -1;
         try {
             button = $.CGEventSourceButtonState(0, 0) ? 1 : 0;
         } catch (e) {}
         out.writeData($(JSON.stringify({ b: button, w: rows }) + "\\n").dataUsingEncoding($.NSUTF8StringEncoding));
-        delay(interval);
+        delay(Date.now() < quickUntil ? quick : interval);
     }
 }
 `;
@@ -70,6 +94,8 @@ export function parseSnapshot(line: string, ownPid: number): { windows: ScreenWi
 export class WindowWatcher {
     private child: ChildProcess | null = null;
     private intervalMs = 0;
+    /** The window that is looked at more closely while it moves (its number; 0 = none) */
+    private riding = 0;
     private buffer = "";
     private failures = 0;
     private fake: ScreenWindow[] | null = null;
@@ -89,16 +115,20 @@ export class WindowWatcher {
         this.ownPid = ownPid;
     }
 
-    /** Start (or change the rate of) polling */
-    start(intervalMs: number): void {
+    /**
+     * Start (or change the rate of) polling. `riding`: the number of the window she is on (0 = none): while it moves
+     * it is looked at every QUICK_MS, so she is carried along with it and not slid after it.
+     */
+    start(intervalMs: number, riding = 0): void {
         if (this.fake) return;
         if (process.platform !== "darwin" || this.failures >= 3) {
             this.publish([]);
             return;
         }
-        if (this.child && this.intervalMs === intervalMs) return;
+        if (this.child && this.intervalMs === intervalMs && this.riding === riding) return;
         this.stop();
         this.intervalMs = intervalMs;
+        this.riding = riding;
         this.spawnHelper();
     }
 
@@ -132,9 +162,9 @@ export class WindowWatcher {
     }
 
     private spawnHelper(): void {
-        const child = spawn("osascript", ["-l", "JavaScript", "-e", SCRIPT, String(this.intervalMs / 1000), "200"], {
-            stdio: ["ignore", "pipe", "pipe"]
-        });
+        const looks = Math.min(600, Math.max(100, Math.round(HELPER_LIFE_MS / this.intervalMs)));
+        const args = [String(this.intervalMs / 1000), String(looks), String(this.riding), String(Math.min(QUICK_MS, this.intervalMs) / 1000)];
+        const child = spawn("osascript", ["-l", "JavaScript", "-e", WATCHER_SCRIPT, ...args], { stdio: ["ignore", "pipe", "pipe"] });
         this.child = child;
         this.buffer = "";
         child.stdout?.setEncoding("utf8");

@@ -897,8 +897,10 @@ function updateWatcher(): void {
     if (!want) watcher.stop();
     // falling needs fresh data; standing on a window only needs to notice it moving (the glide smooths the steps)
     // while carried, it also tells us when the mouse button comes up (in case the page misses the release)
-    // sitting on its edge she rides it: looked at more often, so she leans with it and is not left behind as far
-    else watcher.start(dragging ? 150 : fall ? 150 : ledge?.active ? 250 : 400);
+    // sitting on its edge she rides it: looked at more often, so she is not left sitting in the air for long when it
+    // starts to move or closes. And whichever window she is on is looked at many times a second while it moves: she
+    // stays on it as it is dragged, and a window shaken to and fro is seen to go both ways
+    else watcher.start(dragging ? 150 : fall ? 150 : ledge?.active ? 150 : 400, !dragging && !fall && perch?.kind === "window" ? perch.id : 0);
 }
 
 function stopFall(): void {
@@ -1184,8 +1186,11 @@ async function hopToGround(): Promise<boolean> {
 watcher.onUpdate = (windows: ScreenWindow[]): void => {
     if (!pet || hidden || dragging || fall || perch?.kind !== "window") return;
     const b = pet.getBounds();
+    // (where she is going, if she is still being slid after it: where she is on the window is counted from there, or
+    // a window that moves faster than she follows would seem to have left her behind, off its end)
+    const base = glide ? { x: glide.tx, y: glide.ty } : { x: b.x, y: b.y };
     // sitting on its edge she needs a little of it to each side: a window that got narrower moves her along
-    const update = updatePerch(perch, windows, b.x + b.width / 2, ledge?.needs() ?? 0);
+    const update = updatePerch(perch, windows, base.x + b.width / 2, ledge?.needs() ?? 0);
     if (update.kind === "fall") {
         logDrop("the window she stood on moved away, closed or got covered");
         startFall(0, 0, "gone");
@@ -1198,7 +1203,6 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
             walker.shift(update.dx, update.dy);
             return;
         }
-        const base = glide ? { x: glide.tx, y: glide.ty } : { x: b.x, y: b.y };
         glideTo(base.x + update.dx, base.y + update.dy);
     }
 };

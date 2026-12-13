@@ -213,11 +213,13 @@ export const SEAT_DROP = 0.35;
  * The window's face for her clothes (its front is the window's own): its top under the line, how thick it is, how
  * thick while it comes up under her, and how thick it stays once it has come up that way: her wide ribbon may then
  * hang behind it, against its back, and through a thin wall its waves show in front of the window as loose red bits.
+ * It is as wide as the window, to the next WALL_STEP.
  */
 export const WALL_DROP = 0.4;
 export const WALL_THICK = 0.3;
 export const WALL_SLAB = 1.5;
 export const WALL_KEPT = 0.8;
+export const WALL_STEP = 2;
 /** A seat that comes up under her starts this far down, the moment she has sat down */
 export const RISE_FROM = 8;
 /** The edge she needs to each side of her middle: her hand on it, and a little more */
@@ -328,12 +330,12 @@ export const GRIP_HOLD_SEC = 1.1;
 export const STARTLED_SEC = 0.9;
 /**
  * The window's movement is taken over this long (s): which way it goes, for her lean, and how fast, for a fling.
- * Other apps' windows are only looked at a few times a second, and she is slid after them in between, so what her
- * page sees is a burst of speed for each look: taken over about a look's length, a steady drag reads as the speed it
- * has, and one short hop of the window does not read as a fling.
+ * What her page sees is her own window slid after the other app's, a burst of speed for each look at that window
+ * (many a second while it moves, a few a second before it is seen to move): taken over a few looks' length, a steady
+ * drag reads as the speed it has, and one short hop of the window does not read as a fling.
  */
 export const RIDE_SMOOTH_SEC = 0.25;
-export const FLING_SMOOTH_SEC = 0.35;
+export const FLING_SMOOTH_SEC = 0.25;
 
 /**
  * Riding a window that moves: fed its speed every frame (her own heights a second, + = toward the right of the screen
