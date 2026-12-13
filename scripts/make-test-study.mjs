@@ -468,7 +468,7 @@ export const TEST_DECK = {
  * The test study made a roof terrace (into the same folder): a balustrade marked, a second camera on it, a
  * lighthouse to point at, its lightings by the light of day (the night one with the town's lights, three
  * pictures added to it), the sea marked and a picture of what is where in the view, and a lantern with the
- * picture of what it lights. Its stand-ins take her shadow on the face the camera sees only (a pot on the table is a
+ * picture of what it lights, and the day's whole sky (its clouds drift). Its stand-ins take her shadow on the face the camera sees only (a pot on the table is a
  * box in a box), the light where her cup rests was measured by day, and the balustrade's camera is focused on her
  * (the table behind is out of focus there), the one by the table on the table. Returns the .study.json path.
  */
@@ -492,6 +492,8 @@ export function makeTestDeck(dir) {
     plate("栏杆边-mask.png", (x, y) => (y < rows.far ? [0, 255, 0] : y < rows.sea ? [0, 0, 255] : y < rows.near ? [255, 0, 255] : [0, 0, 0]));
     // how much of the night's light is the lantern's: all of it at the left, none elsewhere
     plate("栏杆边-夜里-share.png", (x) => (x < lit ? [255, 255, 255] : [0, 0, 0]));
+    // the day's whole sky, for its clouds to drift: blue with white clouds in blocks (each some 11° across)
+    writeFileSync(join(dir, "plates", "sky-白天.png"), png(256, 64, (x, y) => (((x >> 3) + (y >> 3)) % 3 === 0 ? [235, 238, 242] : [110, 150, 200])));
     writeFileSync(
         join(dir, "proxies.glb"),
         glb([
@@ -511,7 +513,7 @@ export function makeTestDeck(dir) {
     ];
     study.variants = [
         { id: "夜里", name: "夜里", hours: [19, 5], ambient: [0.02, 0.02, 0.04], sounds: { rain: 0.3 }, phase: "night" },
-        { id: "白天", name: "白天", hours: [5, 19], ambient: [0.3, 0.3, 0.32], sounds: {}, phase: "day" }
+        { id: "白天", name: "白天", hours: [5, 19], ambient: [0.3, 0.3, 0.32], sounds: {}, phase: "day", sky: { file: "plates/sky-白天.png", lat: [-5, 90], sun: [0.6, -0.3, 0.742] } }
     ];
     study.views[0].plates.push({ variant: "白天", file: "plates/书桌旁-白天.png" });
     // (the camera by the table is focused on the table here: her cup is sharp in its picture)

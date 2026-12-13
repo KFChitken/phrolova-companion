@@ -1140,3 +1140,28 @@ test("her things are lit by what was measured where they rest: the lamp's part t
     nearV(noon.key, K, 1e-9);
     nearV(thingShade(noon, [0, 1, 0], [50, -3, 20], 0.8), thingShade(noon, [0, 1, 0], noon.at, 0.8), 1e-12);
 });
+
+test("an outdoor lighting's whole sky (its clouds drift): read when it is a file inside the room, the sun made a unit", () => {
+    const parsed = parseStudy(
+        minimal({
+            variants: [
+                { id: "day", name: "白天", phase: "day", ambient: [0.3, 0.3, 0.3], sky: { file: "plates/sky-day.jpg", lat: [-5, 90], sun: [0.68, -0.25, 0.69] } },
+                { id: "golden", name: "黄昏", phase: "golden", ambient: [0.3, 0.3, 0.3], sky: { file: "plates/sky-golden.jpg" } },
+                { id: "night", name: "夜里", phase: "night", ambient: [0.02, 0.03, 0.05], sky: { file: "../sky-night.jpg", lat: [-5, 90] } },
+                { id: "blue", name: "蓝调", phase: "blue", ambient: [0.1, 0.1, 0.1], sky: { file: "plates/sky-blue.jpg", lat: [40, 45] } },
+                { id: "dawn", name: "清晨", phase: "dawn", ambient: [0.2, 0.2, 0.2] }
+            ]
+        })
+    );
+    assert.ok("scene" in parsed, JSON.stringify(parsed));
+    const sky = Object.fromEntries(parsed.scene.variants.map((v) => [v.id, v.sky ?? null]));
+    assert.equal(sky["day"]!.file, "plates/sky-day.jpg");
+    assert.deepEqual(sky["day"]!.lat, [-5, 90]);
+    near(Math.hypot(...sky["day"]!.sun!), 1);
+    // no heights given: the exporter's; no sun: none
+    assert.deepEqual(sky["golden"], { file: "plates/sky-golden.jpg", lat: [-5, 90], sun: null });
+    // a file outside the room's folder, a band too thin to be a sky: not used; none given: none
+    assert.equal(sky["night"], null);
+    assert.equal(sky["blue"], null);
+    assert.equal(sky["dawn"], null);
+});

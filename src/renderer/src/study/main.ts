@@ -2385,7 +2385,21 @@ async function boot(): Promise<void> {
         const day = sun.phase === "day" || sun.phase === "dawn" ? 1 : sun.phase === "golden" ? 0.6 : 0;
         const speed = (weather?.wind ?? SEA_BREEZE.wind) + rain * 2;
         wind?.update(dt, SEA_BREEZE.windFrom, speed);
-        fx.update(dt, { view, lights: townLevels, gulls: day * (1 - rain), rain, wind: wind?.push ?? 0, phase: sun.phase, elevation: sun.elevation, windSpeed: speed });
+        fx.update(dt, {
+            view,
+            lights: townLevels,
+            gulls: day * (1 - rain),
+            rain,
+            wind: wind?.push ?? 0,
+            phase: sun.phase,
+            elevation: sun.elevation,
+            windSpeed: speed,
+            windFrom: weather?.windFrom ?? SEA_BREEZE.windFrom,
+            // the real stars where you are (a held sky for tests and pictures: a clear one)
+            at: Date.now(),
+            place: skyPlace(),
+            cloud: !skyHold && weather ? weather.cloud : null
+        });
         // the lanterns' light on her (her lights are made anew whenever the light changes: `study-<i>` is the i-th
         // lamp of this lighting). The one the picture has its share of first: the two waver as one
         if (lights.lights !== flamesOf) {
