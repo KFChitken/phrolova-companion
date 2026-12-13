@@ -1550,6 +1550,9 @@ export async function sunsetSmoke({ launch, check, sleep, configPath, writeFileS
     let sun = (await hooks("return h.home.state()")).sunset;
     check(!!sun && sun.present && sun.elevation === 3 && !sun.rising && !sun.sawSet, `golden hour on her terrace, you there (${JSON.stringify(sun)})`);
     check((await hooks("return h.home.atSunset()")) === true, "the sun going down: the chat may know about your sunsets");
+    // what she is told matches the picture: 3° up, the sun not set yet (not 「going into the sea」 for the whole hour)
+    let told = await page.evaluate(() => window.__study.context());
+    check(told.includes("太阳还没落") && !told.includes("正往海里落"), `the chat is told the sun is still up (${told})`);
     // there longer than the (shortened) stay round it, then it goes into the sea
     await sleep(3500);
     const before = await lastReaction(hooks);
@@ -1557,6 +1560,8 @@ export async function sunsetSmoke({ launch, check, sleep, configPath, writeFileS
     const said = await waitReaction(hooks, (r) => r.what.what.kind === "sunset", before, 8000);
     const firstLines = new Set(SUNSET_LINES.filter((l) => l.cat === "sunset" && l.zone === "first").map((l) => l.text));
     check(said?.what.what.zone === "first" && firstLines.has(said.reaction.text), `the moment it sets she says a line for your first sunset together (${said?.what.what.zone}: ${said?.reaction.text})`);
+    told = await page.evaluate(() => window.__study.context());
+    check(told.includes("日落后的蓝调时分") && told.includes("太阳已经落了"), `then that it has set (${told})`);
     sun = (await hooks("return h.home.state()")).sunset;
     check(sun?.sawSet && sun.counted, `you were there when it set, long enough: it counts (${JSON.stringify(sun)})`);
     const times = await hooks("return h.chat.sunsets()");
