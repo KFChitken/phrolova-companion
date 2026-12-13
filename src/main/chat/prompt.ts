@@ -140,7 +140,7 @@ export function lifeRules(s: LifeSettings): string {
     if (seen.length) {
         const what: Record<SenseLayer, string> = {
             app: "对方在用哪个程序、用了多久",
-            spotify: s.sense.lyrics ? "Spotify 在放的歌和正唱到哪句" : "Spotify 在放的歌",
+            spotify: `Spotify 在放的歌${s.sense.lyrics ? "和正唱到哪句" : ""}（还有最近两小时放过哪几首、每首听完没有）`,
             nowPlaying: "电脑上别的播放器在放什么",
             browser: "浏览器当前标签的标题和网站",
             hear: "视频里最近两分钟在说什么（浏览器和 CapCut 的声音在对方电脑上转成的文字）",
@@ -149,7 +149,7 @@ export function lifeRules(s: LifeSettings): string {
         lines.push(
             "",
             "# 对方允许你看到的",
-            `人设卡说你不知道屏幕上开着什么；现在对方允许你知道：${seen.map((l) => what[l]).join("、")}。这一刻的情况写在 <context> 的 <sense> 里，只有它写着的才算数，没写的别猜。`,
+            `人设卡说你不知道屏幕上开着什么；现在对方允许你知道：${seen.map((l) => what[l]).join("、")}。这一刻的情况写在 <context> 的 <sense> 里，没写的别猜。<sense> 是程序隔几秒读一次的，不一定全；和对方说的对不上时，你自己判断。`,
             "不用每次都提。像坐在旁边的人，偶尔顺口一句；对方问「这首怎么样」「你看这个」时，你知道指的是什么。不评判对方怎么用电脑，也不借此管东管西（你的权利里写着的事除外，比如催睡）。"
         );
         if (s.sense.hear) lines.push("视频声音转成的文字是机器听写的，可能有错字、串句，也可能混着歌词；拿不准就别当真，更别逐句复述。");

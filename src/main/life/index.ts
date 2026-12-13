@@ -592,6 +592,8 @@ export function setupLife(host: LifeHost): LifeFeature {
         busy: host.busy,
         mark: host.mark,
         onSpotify: (t) => actions.observe(t ? { id: t.id, title: t.title, artist: t.artist, playing: t.playing, positionSec: t.positionSec, durationSec: t.durationSec } : null),
+        herPick: (song) => actions.isHerPick(song),
+        onListenEnd: (l) => actions.listenEnded(l),
         // you opened her own game: a word about it (now and then)
         onFrontApp: (a) => {
             if (isHerGame(a)) host.preset?.({ kind: "game" });

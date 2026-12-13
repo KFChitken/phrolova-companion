@@ -625,6 +625,50 @@ describe("what she does on her own", () => {
     });
 });
 
+describe("songs she chose for you: heard through or not", () => {
+    const ended = (t: ReturnType<typeof setup>, song: { id?: string; title: string; artist?: string }, whole: boolean) =>
+        t.keeper.listenEnded({ id: song.id ?? "spotify:track:zzzz", title: song.title, artist: song.artist ?? "Arvo Pärt", finished: true, whole, at: t.clock.now.getTime() });
+
+    it("one she picked that only opened Spotify's search page: she learns once when you heard it through, and her diary too", async () => {
+        const t = setup({ findNew: false });
+        await t.reply(["〔微笑·放歌=Spiegel im Spiegel - Arvo Pärt〕听这个。"]);
+        expect(t.state.calls).toEqual([`open spotify:search:${encodeURIComponent("Spiegel im Spiegel - Arvo Pärt")}`]);
+        t.keeper.contextLines(null); // how it went
+        // any version of it is hers to recognise
+        expect(t.keeper.isHerPick({ id: "spotify:track:a", title: "Spiegel im spiegel", artist: "Arvo Pärt" })).toBe(true);
+        expect(t.keeper.isHerPick({ id: "spotify:track:b", title: "Pärt: Spiegel im Spiegel", artist: "Arvo Pärt" })).toBe(true);
+        expect(t.keeper.isHerPick({ id: "spotify:track:c", title: "Spiegel im Spiegel", artist: "Someone Else" })).toBe(false);
+        expect(t.keeper.isHerPick({ id: "spotify:track:d", title: "Fratres", artist: "Arvo Pärt" })).toBe(false);
+        // skipped to the end: not heard through
+        ended(t, { title: "Spiegel im spiegel" }, false);
+        expect(t.keeper.contextLines(null)).toEqual([]);
+        t.clock.now = new Date("2026-12-10T01:30:00");
+        ended(t, { title: "Spiegel im spiegel" }, true);
+        expect(t.keeper.contextLines(null).join("\n")).toContain("你挑的歌：对方把你挑的《Spiegel im spiegel》完整听完了一遍（01:30 放完）。");
+        expect(t.events.at(-1)).toBe("对方把你挑的《Spiegel im spiegel》完整听完了一遍。");
+        // once: the next time through is nothing new
+        const n = t.events.length;
+        ended(t, { title: "Pärt: Spiegel im Spiegel" }, true);
+        expect(t.events).toHaveLength(n);
+        expect(t.keeper.contextLines(null)).toEqual([]);
+        // kept across days, with when you heard it
+        const saved = JSON.parse(readFileSync(join(t.dir, "actions-state.json"), "utf8")) as { picks: { title: string; heardAt: string | null }[] };
+        expect(saved.picks).toEqual([expect.objectContaining({ title: "Spiegel im Spiegel", heardAt: new Date("2026-12-10T01:30:00").toISOString() })]);
+    });
+
+    it("a song you named isn't hers; one she picked when you asked for any song is; a week on it is forgotten", async () => {
+        const t = setup();
+        t.keeper.onChatEvent({ type: "user", text: "放一下稻香吧", source: "pet" });
+        await t.reply(["〔平静·放歌=稻香 - 周杰伦〕好。"]);
+        expect(t.keeper.isHerPick({ id: "spotify:track:x", title: "稻香", artist: "周杰伦" })).toBe(false);
+        t.keeper.onChatEvent({ type: "user", text: "随便放首歌给我", source: "pet" });
+        await t.reply(["〔微笑·放歌=晴天 - 周杰伦〕这首。"]);
+        expect(t.keeper.isHerPick({ id: "spotify:track:y", title: "晴天", artist: "周杰伦" })).toBe(true);
+        t.clock.now = new Date(t.clock.now.getTime() + 8 * 24 * 60 * 60_000);
+        expect(t.keeper.isHerPick({ id: "spotify:track:y", title: "晴天", artist: "周杰伦" })).toBe(false);
+    });
+});
+
 describe("the music she chose: you pause or skip it", () => {
     const SONG = "spotify:track:aaaaaaaa1111";
     /** Spotify as 「她能看到的」 reads it, `after` seconds on */
@@ -641,7 +685,7 @@ describe("the music she chose: you pause or skip it", () => {
         expect(t.heard).toEqual([]);
         seen(t, 10, { pos: 20, playing: false });
         expect(t.heard).toEqual(["paused"]);
-        expect(t.keeper.contextLines(null).join("\n")).toContain("你放的歌：对方把你放的《她的歌》暂停了（才放到 0:20）");
+        expect(t.keeper.contextLines(null).join("\n")).toContain("你挑的歌：对方把你放的《她的歌》暂停了（才放到 0:20）");
         // once: playing it again and pausing again is nothing new
         seen(t, 10, { pos: 20 });
         seen(t, 10, { pos: 30, playing: false });
