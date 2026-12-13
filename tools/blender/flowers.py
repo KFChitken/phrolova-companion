@@ -128,47 +128,73 @@ def _vessel(bm, prof, mat, seg=64, warp=None, rim=None):
             f.smooth = True
 
 
+def _through(pts, n=5):
+    """A smooth curve through the points (Catmull-Rom), n points to each span"""
+    pts = [Vector(p) for p in pts]
+    ext = [pts[0] * 2 - pts[1]] + pts + [pts[-1] * 2 - pts[-2]]
+    out = []
+    for i in range(1, len(ext) - 2):
+        p0, p1, p2, p3 = ext[i - 1:i + 3]
+        for k in range(n):
+            t = k / n
+            out.append(0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t))
+    out.append(pts[-1])
+    return out
+
+
 def _stems_from_neck(rng, n, spread, lo, hi, lip):
-    """Where n stems leave a narrow neck and where they end: fanned out round it, the middle ones taller"""
+    """Where n stems stand in a narrow neck, where they come out of it (above its lip, so none goes through its wall)
+    and where they go from there: fanned out round it, the middle ones longer"""
     out = []
     for i in range(n):
         a = 2 * math.pi * (i + rng.uniform(-0.3, 0.3)) / n
         lean = spread * rng.uniform(0.35, 1.0)
         d = Vector((math.cos(a) * lean, math.sin(a) * lean, 1)).normalized()
-        start = Vector((rng.uniform(-0.002, 0.002), rng.uniform(-0.002, 0.002), lip - 0.025))
+        start = Vector((rng.uniform(-0.0012, 0.0012), rng.uniform(-0.0012, 0.0012), lip - 0.03))
+        out_at = Vector((math.cos(a), math.sin(a), 0)) * rng.uniform(0.0008, 0.0022) + Vector((0, 0, lip + 0.005))
         length = rng.uniform(lo, hi) * (1.0 - 0.35 * lean / max(spread, 1e-6))
-        out.append((start, d, length))
+        out.append((start, out_at, d, length))
     return out
 
 
 def _stems_from_mouth(rng, n, mouth, lip):
-    """Where n stems leave a wide mouth and where they end: spread over it, leaning out the further out they stand, the
-    middle ones tallest, the outer ones lower and over the lip: a loose dome"""
+    """Where n stems stand in a wide mouth, where they come out of it (spread over it, above its rim, so none goes
+    through the wall) and where they go from there: leaning out the further out they stand, the middle ones longest,
+    the outer ones lower and out over the rim: a loose dome"""
     out = []
     golden = math.pi * (3 - math.sqrt(5))
     for i in range(n):
         ring = math.sqrt((i + 0.5) / n)
         a = i * golden + rng.uniform(-0.25, 0.25)
         side = Vector((math.cos(a), math.sin(a), 0))
-        start = side * mouth * ring * rng.uniform(0.75, 1.0) + Vector((0, 0, lip - 0.022))
+        start = side * mouth * ring * 0.4 + Vector((0, 0, lip - 0.035))
+        out_at = side * mouth * ring * rng.uniform(0.8, 1.0) + Vector((0, 0, lip + 0.006))
         lean = 0.15 + 1.05 * ring ** 1.4 + rng.uniform(-0.08, 0.08)
         d = (side * lean + UP).normalized()
-        length = (0.155 - 0.055 * ring) * rng.uniform(0.9, 1.08)
-        out.append((start, d, length))
+        length = (0.127 - 0.055 * ring) * rng.uniform(0.9, 1.08)
+        out.append((start, out_at, d, length))
     return out
 
 
-def _leaf(bm, at, d, length, width, mat, droop=0.4, twist=0.0):
-    """A narrow leaf from `at` along `d`, curving down toward its tip"""
-    side = d.cross(UP)
-    side = side.normalized() if side.length > 1e-6 else Vector((1, 0, 0))
-    side = Quaternion(d, twist) @ side
+def _leaf_over(bm, side, rim_r, rim_top, length, width, mat, droop=0.5, twist=0.0):
+    """A narrow leaf on a stem in the vase: up out of the mouth, over the rim (clear of it) and down outside, its
+    tip curling down; narrow where it comes out, widest a third along, pointed"""
+    up = Vector((0, 0, 1))
+    line = _through([side * 0.012 + up * (rim_top - 0.016),
+                     side * (rim_r - 0.008) + up * (rim_top + 0.006),
+                     side * (rim_r + 0.006 + 0.3 * length) + up * (rim_top + 0.004 - 0.15 * droop * length),
+                     side * (rim_r + 0.006 + 0.7 * length) + up * (rim_top - 0.7 * droop * length)], n=6)
+    across = side.cross(up).normalized()
     prev = None
-    for s in range(7):
-        t = s / 6
-        p = at + d * length * t - UP * droop * length * t * t
-        half = width * math.sin(math.pi * min(0.97, 0.12 + t * 0.88)) * 0.5
-        pair = (bm.verts.new(p - side * half), bm.verts.new(p + side * half))
+    n = len(line)
+    for i, p in enumerate(line):
+        t = i / (n - 1)
+        tangent = (line[min(i + 1, n - 1)] - line[max(i - 1, 0)]).normalized()
+        w = Quaternion(tangent, twist * t) @ across
+        # a stalk inside the vase, then the blade: widest a third along, to a point
+        blade = max(0.0, (t - 0.28) / 0.72)
+        half = width * 0.5 * (0.12 if blade == 0 else max(0.12, math.sin(math.pi * min(0.97, blade ** 0.8))))
+        pair = (bm.verts.new(p - w * half), bm.verts.new(p + w * half))
         if prev:
             f = bm.faces.new((prev[0], prev[1], pair[1], pair[0]))
             f.material_index = mat
@@ -197,18 +223,16 @@ def daisies(name, base, coll, seed=3, yaw=0.0):
     _vessel(bm, JUG, JUG_M, seg=64, warp=spout, rim=(0.1035, RIM))
     h0, h1 = Vector((-0.0300, 0, 0.0905)), Vector((-0.0385, 0, 0.032))
     _tube(bm, _curve(h0, h1, Vector((-0.072, 0, 0.083)) - (h0 + h1) / 2, n=14), 0.0048, 0.0042, JUG_M, sides=10)
-    # leaves over the lip, between the stems
-    for i in range(6):
-        a = 2 * math.pi * (i + rng.uniform(-0.3, 0.3)) / 6 + 0.4
-        side = Vector((math.cos(a), math.sin(a), 0))
-        d = (side + UP * rng.uniform(0.35, 0.8)).normalized()
-        _leaf(bm, side * 0.016 + Vector((0, 0, JUG_LIP - 0.012)), d, rng.uniform(0.045, 0.062), rng.uniform(0.008, 0.011), STEM,
-              droop=rng.uniform(0.35, 0.6), twist=rng.uniform(-0.5, 0.5))
-    for k, (start, d, length) in enumerate(_stems_from_mouth(rng, 22, 0.019, JUG_LIP)):
-        tip = start + d * length
+    # leaves out over the rim, at the sides (not over the spout or into the handle)
+    for deg in (55, 90, 125, 235, 270, 305):
+        a = math.radians(deg + rng.uniform(-8, 8))
+        _leaf_over(bm, Vector((math.cos(a), math.sin(a), 0)), 0.0345, 0.1075, rng.uniform(0.04, 0.055), rng.uniform(0.008, 0.011), STEM,
+                   droop=rng.uniform(0.4, 0.65), twist=rng.uniform(-0.6, 0.6))
+    for k, (start, out_at, d, length) in enumerate(_stems_from_mouth(rng, 22, 0.019, JUG_LIP)):
+        tip = out_at + d * length
         lean = d.xy.length
-        bend = Vector((d.x, d.y, 0)) * length * rng.uniform(0.10, 0.22)
-        pts = _curve(start, tip, bend)
+        bend = Vector((d.x, d.y, 0)) * length * rng.uniform(0.05, 0.11)
+        pts = _through([start, out_at, out_at + d * length * 0.5 + bend, tip], n=4)
         _tube(bm, pts, 0.0013, 0.0010, STEM)
         # heads turn out to the light and the room the further out they stand; the middle ones mostly up
         out = Vector((d.x, d.y, 0)).normalized() if lean > 1e-6 else Vector((1, 0, 0))
@@ -273,8 +297,10 @@ def gypsophila(name, base, coll, seed=5):
             nd = (d * math.cos(spread) + (u * math.cos(a) + v * math.sin(a)) * math.sin(spread) + UP * 0.1).normalized()
             branch(tip, nd, length * rng.uniform(0.6, 0.72), r * 0.78, depth - 1)
 
-    for start, d, length in _stems_from_neck(rng, 9, 0.75, 0.05, 0.07, BOTTLE_LIP):
-        branch(start, d, length, 0.0015, 5)
+    for start, out_at, d, length in _stems_from_neck(rng, 9, 0.75, 0.042, 0.062, BOTTLE_LIP):
+        # up the neck and out of it, then forking
+        _tube(bm, _through([start, (start + out_at) / 2, out_at], n=3), 0.0015, 0.0015, STEM, sides=4)
+        branch(out_at, d, length, 0.0015, 5)
     ob = _finish(bm, name, mats, coll)
     ob.location = base
     return ob
