@@ -1283,7 +1283,11 @@ function noteMouseButton(down: boolean): void {
     finishDrag(true, "main: the system says the mouse button is up");
     pet?.webContents.send("drag:cancel");
 }
-watcher.onButton = noteMouseButton;
+// (a script that moves a pretend cursor presses with a pretend button too: what the system says of the real one is
+// not about its drag)
+watcher.onButton = (down) => {
+    if (!fakeCursor) noteMouseButton(down);
+};
 
 /** Speed of the last 100 ms of a drag, for throwing her */
 function releaseVelocity(): { vx: number; vy: number } {
