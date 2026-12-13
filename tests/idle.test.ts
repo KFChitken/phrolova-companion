@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
     AUTO_BIG_MAX_SEC,
     BIG_AFTER_IDLE_SEC,
+    CHIN_THINK_CLIP,
     CLOCK_GAP_MS,
     clipForAction,
     CONDUCT,
@@ -137,10 +138,11 @@ test("actions in her replies find their motion; conducting has a built-in one", 
     assert.equal(clipForAction("抬手指挥", withConduct)?.kind, "gesture", "a short one first");
 });
 
-test("托腮 and 跳舞 in her replies: her chin motion, and one of her dances (never conducting)", () => {
+test("托腮 and 跳舞 in her replies: her chin on her hand made in code, and one of her dances (never conducting)", () => {
     const more = idleClipsFrom([...files, "小动作/托腮.vmd", "跳舞/指挥 第九.vmd"], (r) => `/idle/${r}`);
-    assert.equal(clipForAction("托腮", more)?.name, "托腮");
-    assert.equal(clipForAction("托腮", clips), null, "none in her folder: nothing");
+    assert.equal(clipForAction("托腮", more), CHIN_THINK_CLIP, "the one made in code, not the file named for it");
+    assert.equal(clipForAction("托腮", []), CHIN_THINK_CLIP, "with nothing in her folder too");
+    assert.ok(onCue(CHIN_THINK_CLIP), "only on cue, never a random gesture");
     const dances = new Set<string>();
     for (const r of [0, 0.3, 0.6, 0.99]) {
         const c = clipForAction("跳舞", [...more, CONDUCT], () => r);

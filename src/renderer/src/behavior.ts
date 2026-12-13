@@ -61,6 +61,8 @@ function findMorph(stage: Stage, names: string[]): string | null {
 }
 
 const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v));
+/** The most her eyes turn on top of their usual share while her head rests on her hand (radians) */
+const HELD_EYES = 0.15;
 
 export interface Behavior {
     /** 被点击时调用：歪头 + 微笑 */
@@ -117,6 +119,11 @@ export interface BehaviorOptions {
     lookWeight?: () => number;
     /** 抬手指挥 / 抱臂 / 行礼 in a reply: motions of her whole body (the pet plays them, see idle.ts) */
     bodyAction?: (a: Action) => void;
+    /**
+     * How much her head rests on something right now, 0..1 (the pet: her chin on her hand, 托腮): her neck and head
+     * don't turn to look (her hand would be left behind), her eyes do a little more of it
+     */
+    headHeld?: () => number;
     /**
      * Her clock in milliseconds (default: the wall clock). The home's recorder draws frames slower than they play,
      * so her breathing and blinking have to run on the frames' own time, not on the wall clock
@@ -550,9 +557,17 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         const lookPitch = look.pitch * (1 - away);
         const awayYaw = away * awaySide * 0.55;
         const awayPitch = away * 0.08;
-        apply(bones.neck, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.4 + shake * 0.3 + awayYaw * 0.4, lookPitch * 0.4 + nod * 0.3 + awayPitch * 0.4, 0, tmpQ).clone());
-        apply(bones.head, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.6 + shake * 0.7 + awayYaw * 0.6, lookPitch * 0.6 + nod * 0.7 + awayPitch * 0.6, tilt - away * awaySide * 0.05, tmpQ).clone());
-        apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.35 + awayYaw * 0.3 + glance.yaw + eyeAim.yaw, lookPitch * 0.35 + glance.pitch + eyeAim.pitch, 0, tmpQ).clone());
+        // her head resting on her hand (托腮): it stays where it rests, and her eyes take up a little more of the look
+        const held = clamp(opts.headHeld?.() ?? 0, 0, 1);
+        const free = 1 - held;
+        const heldYaw = held * clamp(lookYaw * 0.45, -HELD_EYES, HELD_EYES);
+        const heldPitch = held * clamp(lookPitch * 0.45, -HELD_EYES, HELD_EYES);
+        apply(bones.neck, Quaternion.RotationYawPitchRollToRef((lookYaw * 0.4 + shake * 0.3 + awayYaw * 0.4) * free, (lookPitch * 0.4 + nod * 0.3 + awayPitch * 0.4) * free, 0, tmpQ).clone());
+        apply(
+            bones.head,
+            Quaternion.RotationYawPitchRollToRef((lookYaw * 0.6 + shake * 0.7 + awayYaw * 0.6) * free, (lookPitch * 0.6 + nod * 0.7 + awayPitch * 0.6) * free, (tilt - away * awaySide * 0.05) * free, tmpQ).clone()
+        );
+        apply(bones.eyes, Quaternion.RotationYawPitchRollToRef(lookYaw * 0.35 + awayYaw * 0.3 + glance.yaw + eyeAim.yaw + heldYaw, lookPitch * 0.35 + glance.pitch + eyeAim.pitch + heldPitch, 0, tmpQ).clone());
 
         // ---- 呼吸和轻微摇摆 ----
         const breath = Math.sin(t * 1.6) * 0.012;

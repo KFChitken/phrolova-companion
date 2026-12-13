@@ -88,7 +88,12 @@ export interface IdleClip {
 export const CONDUCT: IdleClip = { id: "builtin:conduct", name: "指挥", kind: "big", path: null, music: null, night: false, loop: false };
 /** A few bars of it: her hand raised as if conducting, for 「抬手指挥」 in a reply */
 export const CONDUCT_SHORT: IdleClip = { id: "builtin:conduct-short", name: "抬手指挥", kind: "gesture", path: null, music: null, night: false, loop: false };
-export const BUILTIN_CLIPS = [CONDUCT, CONDUCT_SHORT];
+/**
+ * Her chin on her hand, thinking, standing (made in code, see renderer/src/chinThink.ts): her hand rests under her chin
+ * as in the study, her other hand holds that elbow; for 「托腮」 in a reply
+ */
+export const CHIN_THINK_CLIP: IdleClip = { id: "builtin:chin", name: "托腮", kind: "gesture", path: null, music: null, night: false, loop: false };
+export const BUILTIN_CLIPS = [CONDUCT, CONDUCT_SHORT, CHIN_THINK_CLIP];
 
 /**
  * Her idle folder's name. By default it is in the workshop's 动作 folder, so the workshop lists her idle motions with
@@ -180,9 +185,11 @@ export const onCue = (clip: IdleClip): boolean => clip.kind === "gesture" && ON_
 
 /**
  * The motion for an action in her replies (抬手指挥 / 抱臂 / 托腮 / 行礼, or 跳舞: one of her dances at random), or
- * null when she has none for it
+ * null when she has none for it. 托腮 is always the one made in code (her hand under her chin as in the study; Breeze
+ * wanted that instead of a finger at her chin): a motion file named for it is not used
  */
 export function clipForAction(action: Action, clips: IdleClip[], random: () => number = Math.random): IdleClip | null {
+    if (action === "托腮") return CHIN_THINK_CLIP;
     if (action === "跳舞") {
         // a dance from her 跳舞 folder; conducting (built in, or a file of it) is not dancing
         const dances = clips.filter((c) => c.kind === "big" && c.path !== null && !has(c.name, ACTION_WORDS.抬手指挥!));
