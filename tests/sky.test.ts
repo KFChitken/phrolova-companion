@@ -13,6 +13,7 @@ import {
     placeForZone,
     sunPosition,
     sunRising,
+    terraceWords,
     townLights,
     weatherWords
 } from "../src/shared/sky.ts";
@@ -102,4 +103,48 @@ test("the weather answer is read field by field; nonsense gives nothing", () => 
     const places = parseGeocode({ results: [{ name: "香港", latitude: 22.28, longitude: 114.17, country: "中国", admin1: "" }, { name: "坏", latitude: 200, longitude: 0 }, "x"] });
     assert.deepEqual(places, [{ name: "香港", lat: 22.28, lon: 114.17, country: "中国", admin: "" }]);
     assert.deepEqual(parseGeocode({}), []);
+});
+
+test("her terrace in words follows its picture: an evening's sun that is still up, low, gone; no reruns of a sunset", () => {
+    // Chicago, 13 December: golden hour from about 21:00 UTC, sunset about 22:21 UTC (16:21 there)
+    const chicago = placeForZone("America/Chicago", -6 * 60);
+    const set = nextCrossing(Date.parse("2026-12-13T18:00:00Z"), chicago, -0.833, true);
+    assert.ok(set !== null && Math.abs(set - Date.parse("2026-12-13T22:21:00Z")) < 6 * 60_000, new Date(set!).toISOString());
+    const at = (iso: string) => {
+        const sun = phaseAt(Date.parse(iso), chicago);
+        return terraceWords({ ...sun, rain: false }, null, "16:21");
+    };
+    // an hour before it sets (where she was told 「正往海里落」 for over an hour, and made up the rest): still up
+    const early = at("2026-12-13T21:15:00Z");
+    assert.match(early, /^黄昏；眼前：太阳还没落/);
+    assert.match(early, /大约 16:21 落/);
+    assert.doesNotMatch(early, /正往海里落|落下去|落了/);
+    // a quarter of an hour before: low over the sea
+    assert.match(at("2026-12-13T22:06:00Z"), /快落进海里了（大约 16:21 落）/);
+    // after: gone, and when
+    const after = at("2026-12-13T22:35:00Z");
+    assert.match(after, /^日落后的蓝调时分；眼前：太阳已经落了（16:21 落的）/);
+    assert.match(at("2026-12-14T01:00:00Z"), /^夜里；眼前：.*灯塔/);
+    // the moment it goes, between the sunset's height and the end of golden hour
+    assert.match(terraceWords({ phase: "golden", elevation: -0.9, rain: false }, null, null), /太阳正落下去/);
+    // no clock known: no time said
+    assert.doesNotMatch(terraceWords({ phase: "golden", elevation: 6, rain: false }, null, null), /落）|\d/);
+});
+
+test("her terrace in words: of the weather only what the picture shows (rain, and the wind she feels)", () => {
+    const dry = (code: number) => terraceWords({ phase: "day", elevation: 30, rain: false }, { code, wind: 5 }, null);
+    // snow, fog, overcast: a dry day's picture is the same blue sky, so none of them is said
+    for (const code of [71, 45, 3]) {
+        const w = dry(code);
+        assert.doesNotMatch(w, /下雪|起雾|阴天/, w);
+        assert.match(w, /^白天，海风有点大；眼前：蓝天白云/);
+    }
+    // rain: said, by its kind when the weather is known
+    const rainy = terraceWords({ phase: "day", elevation: 30, rain: true }, { code: 61, wind: 2 }, null);
+    assert.match(rainy, /^白天，下雨，微风；眼前：雨里/);
+    assert.match(terraceWords({ phase: "night", elevation: -30, rain: true }, null, null), /^夜里，下着雨；眼前：雨夜/);
+    // a rainy evening: no sun to see, but she still knows when it sets
+    const wetGolden = terraceWords({ phase: "golden", elevation: 5, rain: true }, null, "16:21");
+    assert.match(wetGolden, /雨里看不到太阳.*太阳大约 16:21 落/);
+    assert.doesNotMatch(wetGolden, /暖光|金色/);
 });
