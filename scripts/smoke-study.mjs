@@ -31,7 +31,7 @@
 //   light off the table round it; from the balustrade's camera (focused on her) it is not drawn at all
 // A washroom (washroomSmoke): a .study.json with a basin and a shower and no seat. She stands at the basin; her
 //   toothbrush comes up into her hand; she goes into the shower: nothing of her is drawn (only a blur on the frosted
-//   glass), the water runs (and is heard) and the room starts to steam up, the chat knows she is showering, dressed, you outside;
+//   glass), the water runs (the room's recording of it is heard) and the room starts to steam up, the chat knows she is showering, dressed, you outside;
 //   steamed up, the misted mirror can be wiped with the mouse; her memory says it was the washroom
 // Her pre-made lines in the rooms: coming in says the room's own line (in bed, in the shower: theirs); a real click on
 //   her while she writes gets her lines about writing; in bed a poke and waking her up get the bed's lines; on the
@@ -1412,8 +1412,8 @@ export async function washroomSmoke({ launch, check, sleep, configPath, writeFil
     check(st.steam.flow > 0.5 && st.steam.steam > 0, `the water runs, the room starts to steam up (water ${st.steam.flow.toFixed(2)}, steam ${st.steam.steam.toFixed(3)})`);
     // and is heard: what the washroom's water sends out (its own meter), a moment later on the real clock
     await sleep(600);
-    const heard = await page.evaluate(() => window.__study.water?.loudness() ?? -1);
-    check(heard > 0.01, `the shower is heard (its water ${heard.toFixed(3)} rms)`);
+    const heard = await page.evaluate(() => ({ loud: window.__study.water?.loudness() ?? -1, recorded: !!window.__study.water?.recorded }));
+    check(heard.loud > 0.01 && heard.recorded, `the shower is heard: the room's recording of it (${heard.loud.toFixed(3)} rms, recording ${heard.recorded})`);
     check(st.context.includes("淋浴") && st.context.includes("穿着衣服") && st.context.includes("不暧昧"), `the chat knows she is in the shower, dressed, you outside (${st.context})`);
     // you step out and come back while she showers: she answers through the door
     let from = await lastReaction(hooks);

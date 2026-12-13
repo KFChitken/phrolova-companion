@@ -1346,7 +1346,7 @@ async function boot(): Promise<void> {
     sound.setParts(mini ? { room: false, her: true } : { room: true, her: true }, 2500);
     // a washroom's water (made as it plays) and her songs in the shower; in the corner window the water too, as
     // quiet as her other sounds there (her songs only in the room itself)
-    const water = washroom ? createWaterSounds(soundLevels, mini ? 0.6 : 1) : null;
+    const water = washroom ? createWaterSounds(soundLevels, mini ? 0.6 : 1, { shower: (scene.sounds?.her.shower ?? []).map(join) }) : null;
     water?.setSongs(mini ? [] : state.songs);
     water?.setOn(true);
     /** When she starts singing in the shower (performance.now()), or 0 */

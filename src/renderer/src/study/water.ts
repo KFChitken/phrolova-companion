@@ -3,6 +3,7 @@
 // anywhere), heard through the glass and the water. Her sounds' level and the duck under her voice are the study's.
 import { audioName, songbook, type StudySoundLevels } from "../../../shared/home";
 import { toLocalUrl } from "../stage";
+import { seamlessLoop } from "./sounds";
 
 export interface WaterSounds {
     /**
@@ -21,16 +22,22 @@ export interface WaterSounds {
     readonly song: string | null;
     /** How loud it all is just now (the root mean square of what goes out, 0..1): tests */
     loudness(): number;
+    /** The shower heard is the room's recording (read and playing), not the one made here: tests */
+    readonly recorded: boolean;
     dispose(): void;
 }
 
-/** The levels of each water sound at its loudest (before her sounds' level) */
-const LEVEL = { shower: 0.42, tap: 0.26, brush: 0.16, splash: 0.34, song: 0.75 };
+/** The levels of each water sound at its loudest (before her sounds' level); `recorded`: the room's recording of the shower */
+const LEVEL = { shower: 0.42, recorded: 1, tap: 0.26, brush: 0.16, splash: 0.34, song: 0.75 };
 /** Under her voice */
 const DUCK = 0.5;
 
-/** `scale`: how loud all of it is, before her sounds' level (the corner window: quieter, as her other sounds are there) */
-export function createWaterSounds(levels: StudySoundLevels, scale = 1): WaterSounds {
+/**
+ * `scale`: how loud all of it is, before her sounds' level (the corner window: quieter, as her other sounds are
+ * there). `recordings.shower`: the room's recordings of its shower running (whole paths; sounds.her.shower), one
+ * looped in place of the shower made here
+ */
+export function createWaterSounds(levels: StudySoundLevels, scale = 1, recordings: { shower?: string[] } = {}): WaterSounds {
     const ctx = new AudioContext();
     const out = ctx.createGain();
     out.gain.value = 0;
@@ -91,6 +98,27 @@ export function createWaterSounds(levels: StudySoundLevels, scale = 1): WaterSou
     showerHiss.connect(shower);
     showerPatter.connect(shower);
     shower.connect(out);
+    // the room's own recording of it, once it is read (made to loop: its end carried into its start)
+    const showerTake = gain();
+    showerTake.connect(out);
+    let recorded = false;
+    const takes = recordings.shower ?? [];
+    if (takes.length) {
+        const file = takes[Math.floor(Math.random() * takes.length)]!;
+        void fetch(toLocalUrl(file))
+            .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${r.status}`))))
+            .then((data) => ctx.decodeAudioData(data))
+            .then((buf) => {
+                if (disposed) return;
+                const s = ctx.createBufferSource();
+                s.buffer = seamlessLoop(ctx, buf);
+                s.loop = true;
+                s.connect(showerTake);
+                s.start(0, Math.random() * s.buffer.duration);
+                recorded = true;
+            })
+            .catch((err: unknown) => console.warn("[洗漱间] 淋浴的录音读不了：", file, err));
+    }
 
     // the tap: a narrower rush, with a little gurgle in the bowl
     const tap = gain();
@@ -180,6 +208,9 @@ export function createWaterSounds(levels: StudySoundLevels, scale = 1): WaterSou
         get song() {
             return song?.name ?? null;
         },
+        get recorded() {
+            return recorded;
+        },
         hear(s, talking) {
             if (disposed) return;
             const now = performance.now();
@@ -193,8 +224,12 @@ export function createWaterSounds(levels: StudySoundLevels, scale = 1): WaterSou
             // the shower's water is not steady: it sways a little as she moves under it
             wobble += dt * (0.7 + Math.random() * 0.6);
             const sway = 0.85 + 0.15 * Math.sin(wobble * 2.1) * Math.sin(wobble * 0.73 + 1);
-            ramp(showerHiss.gain, water * LEVEL.shower * k * sway);
-            ramp(showerPatter.gain, water * LEVEL.shower * 0.8 * k * (2 - sway));
+            // (as loud as you set it in the mixer; the room's recording, once read, instead of the one made here)
+            const showerMix = lv.mix["her:shower"] ?? 1;
+            const made = recorded ? 0 : water * LEVEL.shower * k * showerMix;
+            ramp(showerHiss.gain, made * sway);
+            ramp(showerPatter.gain, made * 0.8 * (2 - sway));
+            ramp(showerTake.gain, recorded ? water * LEVEL.recorded * k * showerMix : 0);
             ramp(tap.gain, tapOn * LEVEL.tap * k);
             gurgle.frequency.value = 520 + 220 * Math.sin(now / 370) * Math.sin(now / 1130);
             brushPhase += dt * 3.2 * 2 * Math.PI;

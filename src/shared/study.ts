@@ -229,9 +229,10 @@ export interface StudyPropLighting {
  * The sounds of what she does at her desk: the pen on the paper (a recording of writing, played while her pen moves
  * on the page), a page turned, the cup lifted off its saucer and put back, a sip, her fingers tapping the desk, the
  * book taken up and laid down, the clock striking the hour (one stroke of its bell: it is struck as many times as
- * the hour)
+ * the hour); in the washroom, the shower running behind its glass (looped while it runs, in place of the water the
+ * app makes itself)
  */
-export const HER_SOUNDS = ["pen", "page", "cupUp", "cupDown", "sip", "tap", "bookUp", "bookDown", "chime"] as const;
+export const HER_SOUNDS = ["pen", "page", "cupUp", "cupDown", "sip", "tap", "bookUp", "bookDown", "chime", "shower"] as const;
 export type HerSound = (typeof HER_SOUNDS)[number];
 
 export interface StudySounds {
@@ -267,7 +268,8 @@ export const HER_MIX: readonly { id: string; label: string; kinds: readonly HerS
     { id: "sip", label: "喝茶", kinds: ["sip"] },
     { id: "tap", label: "敲桌子", kinds: ["tap"] },
     { id: "book", label: "拿书放书", kinds: ["bookUp", "bookDown"] },
-    { id: "chime", label: "整点钟声", kinds: ["chime"] }
+    { id: "chime", label: "整点钟声", kinds: ["chime"] },
+    { id: "shower", label: "淋浴水声", kinds: ["shower"] }
 ];
 /** The bell's key in the mix */
 export const BELL_MIX = "her:bell";
