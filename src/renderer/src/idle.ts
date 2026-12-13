@@ -15,6 +15,7 @@ import type { ArmPose } from "../../shared/config";
 import type { ModelExtent } from "../../shared/fit";
 import {
     BUILTIN_CLIPS,
+    CHIN_THINK_CLIP,
     clipForAction,
     CONDUCT_SHORT,
     cursorNear,
@@ -41,6 +42,7 @@ import {
 } from "../../shared/idle";
 import { fitStride, walkCycle, walkPace, type WalkStyle } from "../../shared/walk";
 import { armRotations } from "./armPose";
+import { chinArms, chinHeld, type ChinThinkInfo, makeChinThink } from "./chinThink";
 import { makeConducting } from "./conduct";
 import { walkSpeed } from "./home/clipInfo";
 import { loadVmd, Mixer } from "./home/mixer";
@@ -60,6 +62,10 @@ export interface IdleDirector {
     lookWeight(): number;
     /** 抬手指挥 / 抱臂 / 托腮 / 行礼 / 跳舞 from a reply */
     bodyAction(a: Action): void;
+    /** How much her head rests on her hand now (托腮, 0..1): it stays put, only her eyes follow you */
+    headHeld(): number;
+    /** How much a pose made in code holds her arms now (托腮, 0..1): keeping her arms out of her body gives way to it */
+    armsPosed(): number;
     /** You clicked her or picked her up: she stops what she was doing */
     interrupt(): void;
     /** The tuning panel's sliders: her arms when she stands without a motion file */
@@ -84,6 +90,8 @@ export interface IdleDirector {
         music: () => HTMLAudioElement | null;
         /** The dance on her stage now (how much of its travel she keeps) and where her model is moved to */
         stage: () => { fit: StageFit | null; offset: [number, number, number] };
+        /** What her 托腮 found on this model, once she has done it */
+        chin: () => ChinThinkInfo | null;
     };
 }
 
@@ -154,6 +162,9 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         return new MmdAnimation(animation.name, animation.boneTracks, animation.movableBoneTracks, morphs, animation.propertyTrack, animation.cameraTrack);
     };
 
+    /** What her 托腮 found on this model (her chin, how far her forearms keep off her chest), for the tests */
+    const chinInfo: { last?: ChinThinkInfo } = {};
+
     /** How high each motion lifts her (jumps), for the room she needs */
     const lifts = new Map<string, number>();
     const loading = new Map<string, Promise<boolean>>();
@@ -164,14 +175,14 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         if (p) return p;
         p = (async (): Promise<boolean> => {
             let animation: MmdAnimation | null = null;
-            if (clip.path === null) {
+            if (clip.id === CHIN_THINK_CLIP.id) animation = makeChinThink(stage, armPose, name, chinInfo);
+            else if (clip.path === null) {
                 const full = clip.id !== CONDUCT_SHORT.id;
                 animation = makeConducting(stage, armPose, name, { bars: full ? 6 : 1, leftHand: full });
             } else {
                 const raw = await loadVmd(stage, name, clip.path);
                 animation = raw ? prepare(raw, clip) : null;
             }
-            loading.delete(name);
             if (!animation) return false;
             lifts.set(clip.id, highestLift(animation.movableBoneTracks));
             mixer.addAnimation(name, animation, clip.loop);
@@ -179,6 +190,10 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             return true;
         })();
         loading.set(name, p);
+        // forgotten once done (not inside it: a motion made in code is done before set() above, and a clip removed
+        // later — the arm pose changed — would never be made again)
+        const forget = (): void => void loading.delete(name);
+        p.then(forget, forget);
         return p;
     };
 
@@ -502,6 +517,16 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             const attention = opts.attention() || performance.now() < attentionUntil;
             return lookWeight(state.settings.look, { near, attention, acting: !!planner.action || walking });
         },
+        headHeld(): number {
+            const name = key(CHIN_THINK_CLIP);
+            const w = mixer.weight(name);
+            return w > 0 ? w * chinHeld(mixer.time(name)) : 0;
+        },
+        armsPosed(): number {
+            const name = key(CHIN_THINK_CLIP);
+            const w = mixer.weight(name);
+            return w > 0 ? w * chinArms(mixer.time(name)) : 0;
+        },
         bodyAction(a: Action): void {
             const clip = clipForAction(a, [...planner.all]);
             if (!clip) return;
@@ -567,7 +592,8 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
             mixer,
             playing: () => showing,
             music: () => audio,
-            stage: () => ({ fit: staged && showing === staged.name ? staged.fit : null, offset: [offset.x, offset.y, offset.z] })
+            stage: () => ({ fit: staged && showing === staged.name ? staged.fit : null, offset: [offset.x, offset.y, offset.z] }),
+            chin: () => chinInfo.last ?? null
         }
     };
 }

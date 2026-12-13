@@ -320,7 +320,8 @@ export class BodyContact {
         for (const b of arm.chain) b.updateWorldMatrix(false, false);
     }
 
-    update(): void {
+    /** `strength` below 1: the corrections are only that much of the way (a pose that keeps the arms off the body itself is taking over) */
+    update(strength = 1): void {
         if (!this.arms.length) return;
         for (const b of this.probeBones) b.updateWorldMatrix(false, false);
         this.refreshShells();
@@ -346,6 +347,10 @@ export class BodyContact {
                 for (const b of arm.chain) b.updateWorldMatrix(false, false);
             }
         }
+        if (strength < 1) {
+            for (const [b, q] of this.saved) b.linkedBone.rotationQuaternion = Quaternion.Slerp(q, b.linkedBone.rotationQuaternion, strength);
+            for (const arm of this.arms) for (const b of arm.chain) b.updateWorldMatrix(false, false);
+        }
     }
     restore(): void {
         for (const [b, q] of this.saved) b.linkedBone.rotationQuaternion = q;
@@ -355,13 +360,14 @@ export class BodyContact {
 
 /**
  * Pose corrections last one evaluation. An unkeyed upper arm, a scrub or a saved pose never inherits the last correction.
- * `enabled` is the physics switch (arms and strands); `arms` is the user's own switch for keeping the arms out of the body.
+ * `enabled` is the physics switch (arms and strands); `arms` is the user's own switch for keeping the arms out of the body
+ * (or how strongly, 0..1, while a pose that keeps the arms off the body itself takes over).
  */
 export function installBodyContact(
     model: MmdModel,
     enabled: () => boolean = () => true,
     secondary = false,
-    arms: () => boolean = () => true
+    arms: () => boolean | number = () => true
 ): BodyContact {
     const contacts = new BodyContact(model);
     const strands = secondary ? new StrandContact(model, contacts) : null;
@@ -379,7 +385,8 @@ export function installBodyContact(
     };
     model.morph.update = () => {
         morph();
-        if (enabled() && arms()) contacts.update();
+        const strength = Number(arms());
+        if (enabled() && strength > 0) contacts.update(Math.min(1, strength));
     };
     model.afterPhysics = () => {
         after();

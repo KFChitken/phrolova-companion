@@ -80,6 +80,11 @@ export interface Stage {
     materialFlags: Map<unknown, number>;
     /** How thick her forearms' rigid bodies are (null: none), read before createMmdModel trims the metadata */
     forearmBodies?: Record<"R" | "L", number | null>;
+    /**
+     * How much a pose made in code holds her arms now (0..1, e.g. 托腮): it keeps them off her own skin itself, so keeping
+     * her arms out of her body (right-click → 手臂不穿进身体, rough shells round her body) gives way to it this much
+     */
+    armsPosed?: () => number;
 }
 
 export interface StageOptions {
@@ -198,7 +203,7 @@ export async function loadModel(
         materialProxyConstructor: MmdStandardMaterialProxy,
         buildPhysics: physics
     });
-    installBodyContact(model, () => physics, needsStrands, () => bodyContact);
+    installBodyContact(model, () => physics, needsStrands, () => (bodyContact ? 1 - Math.min(1, Math.max(0, stage.armsPosed?.() ?? 0)) : 0));
     const legIk = steadyLegIk(model);
     if (legIk) console.info(`[弗洛洛] 腿的 IK：每帧算 ${LEG_IK_ITERATIONS} 次（模型自己设的是 ${legIk} 次）`);
     // the chest's own physics, built MMD's way (otherwise a wide chest rig sits lifted while she stands still)
