@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { isRestingProxy, looseCollisionGroup } from "../src/shared/roomCollision.ts";
+import { isRestingProxy, isSeatProxy, looseCollisionGroup } from "../src/shared/roomCollision.ts";
 import { isFootBone, isShoeMaterial, isTrimMaterial, splitFeet } from "../src/shared/shoes.ts";
 import { sleepTurns, TURN_SECONDS, turning } from "../src/shared/sleep.ts";
 
@@ -20,6 +20,11 @@ test("the bed's fixed bodies go in the group most of her loose parts collide wit
 test("her hair rests on the bed's stand-ins and the pillow, not on the rest of the room", () => {
     for (const n of ["bed", "bed_mattress", "bed_head", "bed_foot", "pillow", "pillow_01", "bed.001", "Bed_Mattress"]) assert.ok(isRestingProxy(n), n);
     for (const n of ["bedside_table", "desk", "chair_seat", "wall", "bedroom_floor", "mirror"]) assert.ok(!isRestingProxy(n), n);
+});
+
+test("her skirt rests on what she sits on: the chair's seat and back, the terrace's bench, the bedroom's stool", () => {
+    for (const n of ["chair_seat", "chair_back", "bench_seat", "bench_back", "stool", "_chair_seat", "chair_seat.001", "Stool_01"]) assert.ok(isSeatProxy(n), n);
+    for (const n of ["desk_top", "armchair", "chair_leg", "bench", "stool_top", "stool_leg", "seat_cushion", "bed"]) assert.ok(!isSeatProxy(n), n);
 });
 
 test("shoes: shoe materials whole, foot pieces of trim materials, feet bones but not their IK", () => {
