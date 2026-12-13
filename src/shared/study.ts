@@ -697,6 +697,8 @@ export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">
     const frames = (v: V): boolean => {
         const uv = plateUv(v, first);
         if (!uv || uv[0] <= 0.1 || uv[0] >= 0.9 || uv[1] <= 0.08 || uv[1] >= 0.92) return false;
+        // a close view focused on another place: its picture is a blur where she is
+        if (blurAt(v.camera, depthIn(v, first)) > HER_BLUR) return false;
         return rest.every((p) => {
             const q = plateUv(v, p);
             return !!q && q[0] > 0.02 && q[0] < 0.98;
@@ -714,6 +716,40 @@ export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">
 }
 
 const isPoint = (a: V3 | V3[]): a is V3 => typeof a[0] === "number";
+
+/** How far in front of a view's camera a point (app space) is, in metres */
+function depthIn(view: Pick<StudyView, "camera">, p: V3): number {
+    const cam = cameraPose(view.camera);
+    return dot(sub(p, cam.pos), cam.forward) / METERS_TO_MMD;
+}
+
+/**
+ * She is not shown in a picture more blurred than this where she is (a share of its width). The terrace's close view
+ * of the balustrade is 0.5% blurred where she leans on it, and 1.8% at the bench across the terrace: there everything
+ * in it but her (drawn sharp, and small) is out of focus.
+ */
+export const HER_BLUR = 0.012;
+
+/** Whether she is in a view's picture (any of the points of her body, app space) where it is too blurred to show her */
+export function blurredAtHer(view: Pick<StudyView, "camera" | "width" | "height">, at: V3[]): boolean {
+    return at.some((p) => {
+        const uv = plateUv(view, p);
+        return !!uv && uv[0] > 0 && uv[0] < 1 && uv[1] > 0 && uv[1] < 1 && blurAt(view.camera, depthIn(view, p)) > HER_BLUR;
+    });
+}
+
+/**
+ * The view after `current` in the room's order (the 换个角度 button), passing over the ones whose picture is a blur
+ * where she is; `current` again when there is no other.
+ */
+export function nextView<V extends Pick<StudyView, "camera" | "width" | "height">>(views: V[], current: V, at: V3[]): V {
+    const i = views.indexOf(current);
+    for (let k = 1; k < views.length; k++) {
+        const v = views[(i + k) % views.length]!;
+        if (!blurredAtHer(v, at)) return v;
+    }
+    return current;
+}
 
 export interface CropFit extends CoverFit {
     /** The view of the whole picture squeezed onto the part shown: clip x' = sx·x + tx·w, y' = sy·y + ty·w */

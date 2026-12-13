@@ -1,4 +1,4 @@
-// What she does at the balustrade of her roof terrace, on her feet (stand.ts): her forearms on its top looking out
+// What she does at the balustrade of her roof terrace, on her feet (stand.ts): leaning on its top looking out
 // to sea, her chin in her hand, pointing something out to you across the bay, her eyes closed in the wind, her head
 // back under the stars. Everyday movements, all of them written here, like the washroom's (wash.ts).
 //
@@ -27,6 +27,23 @@ export interface RailPlaces {
     target: RailSight | null;
 }
 
+/**
+ * How far she bends at her waist to lean on the balustrade, at most (radians). Its coping is at a person's elbow
+ * height, but her upper arms are short for her height: her forearms would lie on it only with her bent nearly
+ * double, and bent that far she has to throw her head back by as much to look out, which reads as a long thin neck
+ * (she used to lean 0.73 and 0.22 more in her upper back; her elbows floated over the coping all the same). So she
+ * leans this far and no further, and where her elbows do not reach, her hands lie on the coping (forearmOn).
+ */
+const DEEPEST = 0.6;
+/** How much of that bend her upper back adds: she hinges low, her chest stays up */
+const UPPER_BACK = 0.12;
+/** Her head lifted against her bend, this much of it: level and a little over, her face to the horizon */
+const HEAD_UP = 1.08;
+/** Her shoulders pushed up by her weight on her arms (radians at the shoulder joint): they sit closer to her ears */
+const SHRUG = 0.18;
+/** Her arm reaching for the coping, her elbow still bent: this much of its length */
+const BENT = 0.9;
+
 /** Her hand pointing: thumb tucked, index straight, the rest curled */
 const POINTING: Curl = [0.55, 0.03, 0.86, 0.9, 0.92];
 /** Her fingers hanging over something, lying loose */
@@ -49,10 +66,14 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         p.step = step.clone();
         return p;
     };
-    /** Leaning on it: her upper body forward, her hips back (`k` how far, 1 = forearms on the coping) */
-    const leanOn = (p: StandPose, k: number, amount: number): void => {
+    /**
+     * Leaning on it: her upper body forward, her hips back (`k` how far, 1 = forearms on the coping); `weight` how
+     * much of her weight is on her arms (1 = on her forearms: her shoulders are pushed up)
+     */
+    const leanOn = (p: StandPose, k: number, amount: number, weight = 0): void => {
         p.lean = lerp(p.lean, amount, k);
-        p.lean2 = lerp(p.lean2, amount * 0.3, k);
+        p.lean2 = lerp(p.lean2, amount * UPPER_BACK, k);
+        p.shoulder = lerp(p.shoulder, SHRUG * weight, k);
         p.hips = Vector3.Lerp(p.hips, V(0, -0.1 * s, -1.6 * s * amount), k);
         p.sway = lerp(p.sway, 0.45, k);
     };
@@ -60,9 +81,10 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
     const capInner = (p: StandPose): number => kit.local(p, V(0, capY, inner)).z;
 
     /**
-     * A forearm lying on the coping: the elbow on it (her upper arm as long as it is: the elbow slides along the
-     * coping to where it reaches, and floats a little over it when she stands too upright), the forearm `dir` from
-     * there, her palm down.
+     * A forearm on the coping, her palm down. Where her elbow reaches it (her upper arm as long as it is), the elbow
+     * lies on it: it slides along the coping to where it reaches, the forearm `dir` from there. Where it does not
+     * (see DEEPEST), her hand and wrist lie on it and her elbow stays over it: the wrist as far in as her arm
+     * reaches with her elbow still bent.
      */
     const forearmOn = (p: StandPose, side: "R" | "L", x: number, into: number, dir: Vector3, curl: Curl, lift = 0): HandPose => {
         const arm = kit.arm[side];
@@ -70,34 +92,45 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const b = kit.bendOf(p);
         const cz = capInner(p);
         const y = capY + (0.3 + lift) * s;
-        if (!arm || !S0) return kit.hand_(side, V(x, y, cz - into), dir, V(0, -1, 0), curl);
-        const S = kit.posed(S0, b);
+        const d = dir.normalize();
+        const palm = kit.flatten(V(0, -1, 0), d);
+        const S = kit.shoulderAt(p, side);
+        if (!arm || !S0 || !S) return kit.hand_(side, V(x, y, cz - into), d, palm, curl);
         const dx = x - S.x;
         const dy = y - S.y;
         const r = arm.a * arm.a - dx * dx - dy * dy;
         let E: Vector3;
+        let W: Vector3;
         if (r > 0) {
             const z = clamp(S.z - Math.sqrt(r), cz - P.depth + 0.5 * s, cz - 0.35 * s);
             const rr = arm.a * arm.a - dx * dx - (z - S.z) ** 2;
             E = V(x, rr > 0 ? Math.max(y, S.y - Math.sqrt(rr)) : y, z);
-        } else E = V(x, y, cz - into);
-        const d = dir.normalize();
-        const W = E.add(d.scale(arm.b));
-        const palm = kit.flatten(V(0, -1, 0), d);
-        const pole = kit.unposed(E, b).subtract(S0);
+            W = E.add(d.scale(arm.b));
+        } else {
+            // (the elbow's place on the coping all the same: her elbow points toward it)
+            E = V(x, y, cz - into);
+            const far = E.add(d.scale(arm.b));
+            const within = (BENT * (arm.a + arm.b)) ** 2 - (far.x - S.x) ** 2 - (far.y - S.y) ** 2;
+            // no further in than a forearm lying on it would have it, and her palm on the coping, not short of it
+            W = V(far.x, far.y, within > 0 ? clamp(S.z - Math.sqrt(within), far.z, cz - 0.9 * s) : cz - 0.9 * s);
+        }
+        const pole = kit.unposed(E, b, side).subtract(S0);
         return kit.hand_(side, W, d, palm, curl, pole);
     };
-    /** How far she leans to rest her forearms on the coping (found once: her proportions and the coping's height) */
+    /**
+     * How far she leans to rest her forearms on the coping (found once: her proportions and the coping's height),
+     * and no further than DEEPEST
+     */
     const restLean = ((): number => {
         const arm = kit.arm.R;
         const S0 = kit.rest.shoulder.R;
         if (!arm || !S0) return -0.32;
         let best = -0.32;
         let bestErr = Infinity;
-        for (let a = -0.05; a >= -0.75; a -= 0.02) {
+        for (let a = -0.05; a >= -DEEPEST - 1e-6; a -= 0.025) {
             const p = atRail();
-            leanOn(p, 1, a);
-            const S = kit.posed(S0, kit.bendOf(p));
+            leanOn(p, 1, a, 1);
+            const S = kit.shoulderAt(p, "R")!;
             const cz = capInner(p);
             const want = cz - 0.14 * P.depth;
             const dy = capY + 0.3 * s - S.y;
@@ -123,8 +156,8 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const contact = V(sign * 2.5 * s * spread, capY + 0.1 * s, cz - into * s);
         kit.place(p, side, kit.hand_(side, kit.wristAt(side, contact, along, palm), along, palm, SHAPE.relaxed, V(sign, -0.3, 0.6)), k);
     };
-    /** Her head lifted against her bend, so her face looks out level and not down at the coping */
-    const level = (p: StandPose, k = 1.15): Vector3 => V(-(p.lean + p.lean2) * k, 0, 0);
+    /** Her head lifted against her bend (StandPose.lift), so her face looks out and not down at the coping */
+    const level = (p: StandPose): number => -(p.lean + p.lean2) * HEAD_UP;
     /** Looking out: the sea straight ahead, now and then one of the far things, slowly */
     const lookOut = (p: StandPose, t: number, k: number, seed: number): void => {
         const n = farOff.length;
@@ -136,7 +169,8 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const toward = (x: Vector3 | undefined, j: number): Vector3 => (j === 0 || !x ? seaward : Vector3.Lerp(seaward, x.normalizeToNew().scale(seaward.length()), 0.6));
         const blend = seg((t + seed * 7) % 11, 9.2, 11);
         const at = Vector3.Lerp(toward(farOff[i], i), toward(farOff[next], next), blend);
-        kit.lookAt(p, kit.local(p, at), k, level(p).add(V(0.02 * Math.sin(t * 0.21), 0.04 * Math.sin(t * 0.13 + seed), 0.03 * Math.sin(t * 0.17))));
+        p.lift = lerp(p.lift, level(p), k);
+        kit.lookAt(p, kit.local(p, at), k, V(0.02 * Math.sin(t * 0.21), 0.04 * Math.sin(t * 0.13 + seed), 0.03 * Math.sin(t * 0.17)));
     };
     let runs = 0;
     let lastT = Infinity;
@@ -152,7 +186,7 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const seed = seedOf(t);
         const p = atRail();
         const k = span(t, 0, 1.8, T - 1.6, T);
-        leanOn(p, k, restLean);
+        leanOn(p, k, restLean, 1);
         // a deep breath now and then
         const breath = Math.max(0, Math.sin((t + seed) * 0.35)) ** 8;
         p.lean2 += 0.03 * breath;
@@ -166,7 +200,7 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const seed = seedOf(t);
         const p = atRail();
         const k = span(t, 0, 2, T - 2, T);
-        leanOn(p, k, restLean - 0.04);
+        leanOn(p, k, restLean - 0.04, 1);
         lookOut(p, t * 0.6, 0.9, seed);
         p.head = p.head.add(V(0, 0, 0.12 * k));
         const b = kit.bendOf(p);
@@ -179,7 +213,7 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         const wrist = under.subtract(along.scale(0.55 * L)).subtract(palm.scale(0.1 * L));
         const arm = kit.arm.R;
         const S0 = kit.rest.shoulder.R;
-        const pole = arm && S0 ? kit.unposed(V(-1.6 * s, capY, capInner(p) - 1.2 * s), b).subtract(S0) : V(-0.6, -1, -0.4);
+        const pole = arm && S0 ? kit.unposed(V(-1.6 * s, capY, capInner(p) - 1.2 * s), b, "R").subtract(S0) : V(-0.6, -1, -0.4);
         kit.place(p, "R", kit.hand_("R", wrist, along, palm, SHAPE.chin, pole), k);
         kit.place(p, "L", forearmOn(p, "L", 1.6 * s, 1.2 * s, V(-0.6, -0.04, -0.8), LOOSE), k);
         return p;
@@ -192,20 +226,20 @@ export function railActivities(kit: StandKit, P: RailPlaces): Record<RailActivit
         if (t < 0.05 || !pointAt) pointAt = P.target ?? P.sights.find((x) => x.name !== "海") ?? null;
         const p = atRail();
         const rest = span(t, 0, 1.2, T - 1.4, T);
-        leanOn(p, rest, restLean * 0.55);
+        leanOn(p, rest, restLean * 0.55, 0.5);
         const target = pointAt ? kit.local(p, pointAt.at) : kit.local(p, seaward);
         const up = span(t, 1.4, 2.6, T - 3.4, T - 2.2);
         // she turns a little toward it, and looks
         const yaw = Math.atan2(-target.x, -target.z);
         p.twist = clamp(yaw * 0.35, -0.3, 0.3) * up;
-        kit.lookAt(p, target, 1, level(p));
+        p.lift = level(p);
+        kit.lookAt(p, target, 1);
         handsOn(p, "L", rest);
         handsOn(p, "R", rest * (1 - up));
         const b = kit.bendOf(p);
-        const S0 = kit.rest.shoulder.R;
         const arm = kit.arm.R;
-        if (S0 && arm) {
-            const S = kit.posed(S0, b);
+        const S = kit.shoulderAt(p, "R");
+        if (S && arm) {
             const eye = kit.posed(kit.rest.eyes, b, true);
             // along the line from her eye to it, her arm nearly straight
             const dir = target.subtract(eye).normalize();

@@ -1306,8 +1306,8 @@ for ob in (pen, cup, book):
     bm.free()
 
 # ---------------------------------------------------------------- stand-ins: what hides her legs and catches her shadow
-# Plain boxes where the desk, the chair, the floor and the wall beside her are (hidden in the pictures); the
-# furniture's own meshes are far too detailed for the app.
+# Plain boxes where the desk, the floor and the wall beside her are (hidden in the pictures); the furniture's own
+# meshes are far too detailed for the app. Her chair is the exception (chair_proxies below): she sits in it.
 proxy = coll("替身")
 desk_lo, desk_hi = world_bounds(meshes_of(desk)) if desk else (Vector((LEFT_X, -0.57, 0)), Vector((-0.63, 0.97, DESK_Z)))
 P = lambda name, size, loc: box(name, size, loc, None, coll=proxy)
@@ -1315,19 +1315,94 @@ P("desk_top", (desk_hi.x - desk_lo.x, desk_hi.y - desk_lo.y, 0.05), ((desk_lo.x 
 P("desk_apron", (0.03, desk_hi.y - desk_lo.y - 0.08, 0.12), (desk_hi.x - 0.03, (desk_lo.y + desk_hi.y) / 2, DESK_Z - 0.11))
 for i, yy in enumerate((desk_lo.y + 0.045, desk_hi.y - 0.045)):
     P(f"desk_leg{i}", (0.05, 0.05, DESK_Z - 0.05), (desk_hi.x - 0.045, yy, (DESK_Z - 0.05) / 2))
+def coarse(ob, ratio):
+    """A stand-in's mesh made coarse (decimated to `ratio`), baked"""
+    if ratio < 1:
+        mod = ob.modifiers.new("coarse", "DECIMATE")
+        mod.ratio = ratio
+        bpy.context.view_layer.update()
+        baked = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+        ob.modifiers.remove(mod)
+        ob.data = baked
+    ob.data.materials.clear()
+    return ob
+
+def chair_proxies(root, ratio=0.25):
+    """
+    Her chair's stand-ins, from its own mesh, in three: its seat (chair_seat), its back (chair_back) and its legs
+    (chair_legs). Two boxes did not do. The slab that stood for the back was thinner than the upholstered back and
+    stood behind its front, with a gap over the seat's box: her two long skirt tails slipped through the gap and
+    hung behind the chair, and in the pictures she was drawn over the chair's back where it should hide her.
+    The back's stand-in has a frame of its own, leaning as the back leans: what her clothes lie against in the app
+    is each stand-in's bounds in its own frame (furniture.ts), the seat's down to the floor.
+    The chair faces -X here (its back at +X). Returns the cushion's top.
+    """
+    bm = bmesh.new()
+    dg = bpy.context.evaluated_depsgraph_get()
+    for o in ([root] if root.type == "MESH" else []) + meshes_of(root):
+        ev = o.evaluated_get(dg)
+        me = ev.to_mesh()
+        me.transform(o.matrix_world)
+        bm.from_mesh(me)
+        ev.to_mesh_clear()
+    bm.verts.ensure_lookup_table()
+    span = lambda vs: (Vector([min(v.co[k] for v in vs) for k in range(3)]), Vector([max(v.co[k] for v in vs) for k in range(3)]))
+    lo, hi = span(bm.verts)
+    # the highest point in front of the back is the cushion's top
+    seat_top = max((v.co.z for v in bm.verts if v.co.x < hi.x - 0.25 and v.co.z < 0.7), default=0.46)
+    # its loose parts: what stands on the floor and ends under the cushion's top is a leg, what ends at the cushion's
+    # top and stops short of the back is the seat, the rest is the back
+    seen, legs, seat, back = set(), [], [], []
+    for v in bm.verts:
+        if v.index in seen:
+            continue
+        part, stack = [], [v]
+        seen.add(v.index)
+        while stack:
+            x = stack.pop()
+            part.append(x)
+            for e in x.link_edges:
+                y = e.other_vert(x)
+                if y.index not in seen:
+                    seen.add(y.index)
+                    stack.append(y)
+        plo, phi = span(part)
+        (legs if plo.z < 0.05 and phi.z < seat_top else seat if phi.z <= seat_top + 0.01 and phi.x < hi.x - 0.19 else back).extend(part)
+
+    def piece(name, verts, frame=None):
+        keep = set(v.index for v in verts)
+        nb = bm.copy()
+        nb.verts.ensure_lookup_table()
+        bmesh.ops.delete(nb, geom=[v for v in nb.verts if v.index not in keep], context="VERTS")
+        if frame is not None:
+            nb.transform(frame.inverted())
+        me = bpy.data.meshes.new(name)
+        nb.to_mesh(me)
+        nb.free()
+        ob = bpy.data.objects.new(name, me)
+        proxy.objects.link(ob)
+        if frame is not None:
+            ob.matrix_world = frame
+        return coarse(ob, ratio)
+
+    if seat:
+        piece("chair_seat", seat)
+    if back:
+        # the lean that makes it thinnest front to back is the back's own (its frame: z up along it, from its foot)
+        thin = lambda a: (lambda xs: max(xs) - min(xs))([v.co.x * math.cos(a) - v.co.z * math.sin(a) for v in back])
+        lean = min((math.radians(i * 0.5) for i in range(61)), key=thin)
+        blo, bhi = span(back)
+        piece("chair_back", back, Matrix.Translation(((blo.x + bhi.x) / 2, (blo.y + bhi.y) / 2, blo.z)) @ Matrix.Rotation(lean, 4, "Y"))
+    if legs:
+        piece("chair_legs", legs)
+    bm.free()
+    return seat_top
+
 if chair:
-    c_lo, c_hi = world_bounds(meshes_of(chair))
-    # the seat as the chair has it: the highest point in front of the back is the cushion's top (a box that stands
-    # proud of it, or short of its front, shows as a dark slab where her contact shadow falls)
-    cpts = [o.matrix_world @ v.co for o in meshes_of(chair) for v in o.data.vertices]
-    seat_top = max((q.z for q in cpts if q.x < c_hi.x - 0.25 and q.z < 0.7), default=0.46)
+    chair_proxies(chair)
 else:
-    c_lo, c_hi = Vector((HER.x - 0.2, HER.y - 0.22, 0)), Vector((HER.x + 0.35, HER.y + 0.22, 0.97))
-    seat_top = 0.47
-SEAT_H = 0.12
-P("chair_seat", (c_hi.x - 0.10 - c_lo.x, c_hi.y - c_lo.y, SEAT_H),
-  ((c_lo.x + c_hi.x - 0.10) / 2, (c_lo.y + c_hi.y) / 2, seat_top - SEAT_H / 2))
-P("chair_back", (0.05, c_hi.y - c_lo.y - 0.06, c_hi.z - 0.50), (c_hi.x - 0.05, HER.y, (c_hi.z + 0.50) / 2))
+    P("chair_seat", (0.45, 0.44, 0.12), (HER.x + 0.025, HER.y, 0.41))
+    P("chair_back", (0.05, 0.38, 0.47), (HER.x + 0.30, HER.y, 0.735))
 P("floor", (W, D, 0.02), ((LEFT_X + RIGHT_X) / 2, (FRONT_Y + BACK_Y) / 2, -0.01))
 P("rug", (2.0, 2.6, 0.012), (-0.25, 0.10, 0.006))
 P("wall_left", (0.05, D, CEIL), (LEFT_X - 0.025, (FRONT_Y + BACK_Y) / 2, CEIL / 2))
@@ -1349,15 +1424,7 @@ def mesh_proxy(name, roots, ratio):
     bm.free()
     ob = bpy.data.objects.new(name, me)
     proxy.objects.link(ob)
-    if ratio < 1:
-        mod = ob.modifiers.new("coarse", "DECIMATE")
-        mod.ratio = ratio
-        bpy.context.view_layer.update()
-        baked = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
-        ob.modifiers.remove(mod)
-        ob.data = baked
-    ob.data.materials.clear()
-    return ob
+    return coarse(ob, ratio)
 
 # what she walks among when she gets up: the armchair, the tea table, the commode and gramophone, her violin's stand,
 # the bookcase (they hide her where they stand in front of her, and take her shadow)
@@ -1855,6 +1922,10 @@ scene.view_settings.look = "AgX - Medium High Contrast"
 scene.view_settings.exposure = 0.9
 scene["名字"] = "弗洛洛的书房"
 scene["floor"] = 0.0
+# her chair's stand-ins are its own shape (chair_proxies): her shadow on the face the camera sees only (see
+# study_export.py). Every face darkening the picture left dark triangles on the chair's back, and her shadow showed
+# through the desk.
+scene["proxy_shadow"] = "nearest"
 
 for m in missing:
     print("[书房] 缺少素材：", m)

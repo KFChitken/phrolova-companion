@@ -65,6 +65,7 @@ import {
     type StudyRain,
     variantFor,
     viewFor,
+    nextView,
     herExposure,
     thingLeftOut,
     thingLight,
@@ -364,8 +365,8 @@ async function boot(): Promise<void> {
     const herParts = attachParts(stage, state.wear.parts);
     // her hair and clothes rest on her bed and on her seat (chair, bench, stool) instead of hanging through them
     {
-        const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes, scene.floor * U);
-        if (api.debug) console.info(`[书房] 床和座位 ${n} 块碰撞体（第 ${stage.looseGroup} 组）`);
+        const boxes = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes, scene.floor * U);
+        if (api.debug) console.info(`[书房] 床和座位 ${boxes.length} 块碰撞体（第 ${stage.looseGroup} 组）`);
     }
     if (config.renderStyle === "snowbreak") {
         try {
@@ -2222,8 +2223,9 @@ async function boot(): Promise<void> {
     viewBtn.addEventListener("click", () => {
         chatCut = null;
         pointCut = null;
-        const i = scene.views.indexOf(view);
-        const next = scene.views[(i + 1) % scene.views.length]!;
+        // (not a close view of another place: where she is its picture is a blur)
+        const next = nextView(scene.views, view, moving ? [chest().asArray() as V3] : spotBody(spot));
+        if (next === view) return toast(view.name);
         savePrefs({ view: next.id });
         void showView(next, 900);
         toast(next.name);

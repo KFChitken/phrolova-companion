@@ -45,6 +45,15 @@ export interface StandPose {
     side: number;
     neck: Vector3;
     head: Vector3;
+    /**
+     * Her head lifted against her forward bend (radians, + = back), so her face looks out and not down at what she
+     * leans on. It turns her neck and her head about her shoulders' axis, outside whatever else turns them (her own
+     * looking about; your way, when you talk): a turn of her head stays a turn. Lifted by pitching her neck and head
+     * themselves, the turn would be about her leaning neck, and her head would roll over onto its side.
+     */
+    lift: number;
+    /** Her shoulders drawn up (radians at the shoulder joint): leaning on her forearms pushes them up */
+    shoulder: number;
     R: HandPose;
     L: HandPose;
     /** How much each arm is placed by R / L (0 = her own arms hanging as she stands, 1 = placed) */
@@ -76,6 +85,8 @@ export function mixStand(a: StandPose, b: StandPose, t: number): StandPose {
         side: lerp(a.side, b.side, t),
         neck: mixV(a.neck, b.neck, t),
         head: mixV(a.head, b.head, t),
+        lift: lerp(a.lift, b.lift, t),
+        shoulder: lerp(a.shoulder, b.shoulder, t),
         R: mixHand(a.R, b.R, t),
         L: mixHand(a.L, b.L, t),
         arms: { R: lerp(a.arms.R, b.arms.R, t), L: lerp(a.arms.L, b.arms.L, t) },
@@ -93,7 +104,12 @@ export interface StandBend {
     qn: Quaternion;
     qh: Quaternion;
     hips: Vector3;
+    /** Her shoulders' own turn (drawn up), or null */
+    qs: Record<"R" | "L", Quaternion | null>;
 }
+
+/** How much of her head's lift against her bend her neck takes (her head the rest) */
+export const NECK_LIFT = 0.5;
 
 export interface HandInfo {
     /** Wrist to middle knuckle, the way the palm faces, index to little knuckle (her rest space), the hand's length */
@@ -113,8 +129,13 @@ export interface StandKit {
     bendOf(p: StandPose): StandBend;
     /** A point of her upper body (rest space) where it is in a pose; with `head`, a point of her head */
     posed(v: Vector3, b: StandBend, head?: boolean): Vector3;
-    /** The other way: a point of her space back in her upper body's rest space (an elbow's pole is given there) */
-    unposed(v: Vector3, b: StandBend): Vector3;
+    /**
+     * The other way: a point of her space back in her upper body's rest space (an elbow's pole is given there); with
+     * `side`, in the rest space of that arm (under its shoulder's turn: where the arm is solved)
+     */
+    unposed(v: Vector3, b: StandBend, side?: "R" | "L"): Vector3;
+    /** Where the top of an arm is in a pose (her space): her shoulder drawn up takes it along */
+    shoulderAt(p: StandPose, side: "R" | "L"): Vector3 | null;
     /** Her upper arm's and forearm's lengths (shoulder to elbow, elbow to wrist) */
     arm: Record<"R" | "L", { a: number; b: number } | null>;
     /** Rest-space points of her: her head bone, between her eyes, her mouth, her chin, her shoulders (arm roots), her chest */
@@ -261,12 +282,28 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
     };
 
     // ---------- her body, posed ----------
+    // her shoulders: drawn up as she leans on her forearms; her arms are solved below them (as at her desk)
+    const shoulderBones = { R: find("右肩"), L: find("左肩") };
+    const shoulderJoint = { R: restPos(shoulderBones.R), L: restPos(shoulderBones.L) };
+    /** The shoulder's turn that lifts the top of its arm by about `lift` radians, or null */
+    const shoulderTurn = (side: "R" | "L", lift: number): Quaternion | null => {
+        const arm = arms[side];
+        const P = shoulderJoint[side];
+        if (!arm || !P || !shoulderBones[side] || Math.abs(lift) < 1e-5) return null;
+        const d = arm.S.subtract(P);
+        const len = d.length();
+        if (len < 1e-4) return null;
+        const q = new Quaternion();
+        Quaternion.FromUnitVectorsToRef(d.scale(1 / len), d.add(V(0, Math.tan(lift) * len, 0)).normalize(), q);
+        return q;
+    };
     const bendOf = (p: StandPose): StandBend => ({
         q1: qY(p.twist).multiply(qX(p.lean)).multiply(qZ(-p.side)),
         q2: qX(p.lean2),
-        qn: qPYR(p.neck),
-        qh: qPYR(p.head),
-        hips: p.hips
+        qn: qX(p.lift * NECK_LIFT).multiply(qPYR(p.neck)),
+        qh: qX(p.lift * (1 - NECK_LIFT)).multiply(qPYR(p.head)),
+        hips: p.hips,
+        qs: { R: shoulderTurn("R", p.shoulder), L: shoulderTurn("L", p.shoulder) }
     });
     const turnAbout = (v: Vector3, pivot: Vector3, q: Quaternion): Vector3 => v.subtract(pivot).rotateByQuaternionToRef(q, new Vector3()).add(pivot);
     const posed = (v: Vector3, b: StandBend, head = false): Vector3 => {
@@ -279,11 +316,20 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         p = turnAbout(p, pivot1, b.q1);
         return p.add(b.hips);
     };
-    const unposed = (v: Vector3, b: StandBend): Vector3 => {
+    const unposed = (v: Vector3, b: StandBend, side?: "R" | "L"): Vector3 => {
         let p = v.subtract(b.hips);
         p = turnAbout(p, pivot1, Quaternion.Inverse(b.q1));
         p = turnAbout(p, pivot2, Quaternion.Inverse(b.q2));
+        const qs = side ? b.qs[side] : null;
+        if (side && qs) p = turnAbout(p, shoulderJoint[side]!, Quaternion.Inverse(qs));
         return p;
+    };
+    const shoulderAt = (p: StandPose, side: "R" | "L"): Vector3 | null => {
+        const S = arms[side]?.S;
+        if (!S) return null;
+        const b = bendOf(p);
+        const qs = b.qs[side];
+        return posed(qs ? turnAbout(S, shoulderJoint[side]!, qs) : S, b);
     };
 
     const UP = V(0, 1, 0);
@@ -309,6 +355,8 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         side: 0,
         neck: V(0, 0, 0),
         head: V(0, 0, 0),
+        lift: 0,
+        shoulder: 0,
         R: hang("R"),
         L: hang("L"),
         arms: { R: 0, L: 0 },
@@ -325,6 +373,7 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         bendOf,
         posed,
         unposed,
+        shoulderAt,
         arm: { R: arms.R ? { a: arms.R.a, b: arms.R.b } : null, L: arms.L ? { a: arms.L.a, b: arms.L.b } : null },
         rest: { head: headRest, eyes, mouth, chin, chest, shoulder: { R: arms.R?.S ?? null, L: arms.L?.S ?? null } },
         hand: hands,
@@ -336,7 +385,7 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         wristForTip: (side, tip, along) => tip.subtract(along.scale(1.85 * handLength(side))),
         reachOf: (side, at, p) => {
             const arm = arms[side];
-            return arm ? Vector3.Distance(unposed(at, bendOf(p)), arm.S) / (arm.a + arm.b) : 0;
+            return arm ? Vector3.Distance(unposed(at, bendOf(p), side), arm.S) / (arm.a + arm.b) : 0;
         },
         palmFor: (side, along, thumb) => (side === "R" ? Vector3.Cross(along, thumb) : Vector3.Cross(thumb, along)).normalize(),
         flatten,
@@ -380,9 +429,13 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         const given = qPYR(h.wrist);
         const info = hands[side];
         if (!h.aim || h.aim.w < 1e-3 || !info) return given;
+        // the aim in her shoulder's rest space (the arm was solved there)
         const back = Quaternion.Inverse(bend.q1);
         const back2 = Quaternion.Inverse(bend.q2);
-        const unturn = (v: Vector3): Vector3 => v.rotateByQuaternionToRef(back, new Vector3()).rotateByQuaternionToRef(back2, new Vector3()).normalize();
+        const qs = bend.qs[side];
+        const back3 = qs ? Quaternion.Inverse(qs) : Quaternion.Identity();
+        const unturn = (v: Vector3): Vector3 =>
+            v.rotateByQuaternionToRef(back, new Vector3()).rotateByQuaternionToRef(back2, new Vector3()).rotateByQuaternionToRef(back3, new Vector3()).normalize();
         const along = unturn(h.aim.along);
         const palm = unturn(h.aim.palm);
         palm.subtractInPlace(along.scale(Vector3.Dot(palm, along))).normalize();
@@ -400,16 +453,21 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         ctx.set(B.upper, bend.q1);
         ctx.set(B.upper2, bend.q2);
         // turned to you, her own head movements give way, but not the lift that keeps her face up while she bends
-        // (leaning on a balustrade she would otherwise look at you from under her brows)
-        const lift = V(-Math.min(0, p.lean + p.lean2) * (1 - look), 0, 0);
-        ctx.rotate(B.neck, qPYR(p.neck.scale(look).add(lift.scale(0.4))));
-        ctx.rotate(B.head, qPYR(p.head.scale(look).add(lift.scale(0.6))));
+        // (leaning on a balustrade she would otherwise look at you from under her brows): all of her bend then
+        const lift = p.lift * look - Math.min(0, p.lean + p.lean2) * (1 - look);
+        ctx.rotate(B.neck, qPYR(p.neck.scale(look)));
+        ctx.rotate(B.head, qPYR(p.head.scale(look)));
+        // (after them, and after her look your way: about her shoulders' axis, see StandPose.lift)
+        ctx.rotateAfter(B.neck, qX(lift * NECK_LIFT));
+        ctx.rotateAfter(B.head, qX(lift * (1 - NECK_LIFT)));
         for (const side of ["R", "L"] as const) {
             const arm = arms[side];
             const w = clamp(p.arms[side], 0, 1);
             if (!arm || w < 1e-3) continue;
             const h = p[side];
-            const target = unposed(h.at, bend);
+            // her shoulder drawn up: the arm is solved below it
+            if (bend.qs[side]) ctx.set(shoulderBones[side], bend.qs[side]!, w);
+            const target = unposed(h.at, bend, side);
             const sol = reach(arm, target, h.pole);
             poser.debug.reachable[side] = Vector3.Distance(target, arm.S) / armLen;
             ctx.set(arm.arm, sol.arm, w);

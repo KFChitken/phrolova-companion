@@ -8,6 +8,9 @@ import {
     blenderDir,
     blenderPoint,
     blurAt,
+    blurredAtHer,
+    HER_BLUR,
+    nextView,
     lightToShown,
     shownToLight,
     THING_BLUR,
@@ -719,6 +722,37 @@ test("the view follows her to where she is: kept when it shows her well, else th
     assert.equal(viewFor([near, side], body, side)!.id, "side");
     // a close view: her side nearest the camera is below its picture, which is fine (left to right she is in it)
     assert.equal(viewFor([side], [chest, blenderPoint([0.9, -1.2, 0.2])], side)!.id, "side");
+});
+
+test("a close view focused on another place does not show her there: the view moves on from it, and 换个角度 passes over it", () => {
+    const view = (id: string, x: number, y: number, z: number, dof: { focus?: number; fstop?: number } = {}) => ({
+        id,
+        camera: { matrix: lookAlongY(x, y, z), lens: 38, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" as const, ...dof },
+        width: 1920,
+        height: 1080
+    });
+    // all look along Blender +Y: a close view focused a metre ahead at f/2; two wider ones, sharp all over
+    const close = view("close", 0, 0, 1.3, { focus: 1, fstop: 2 });
+    const wide = view("wide", 0.3, -1, 1.3);
+    const other = view("other", -0.3, -1, 1.3);
+    const near = blenderPoint([0, 1, 1.3]);
+    const far = blenderPoint([0, 5, 1.3]);
+    // five metres off its picture is 1.7% of its width blurred (a metre off: sharp)
+    assert.ok(blurAt(close.camera, 5) > HER_BLUR && blurAt(close.camera, 1.3) < HER_BLUR);
+    assert.equal(blurredAtHer(close, [near]), false);
+    assert.equal(blurredAtHer(close, [far]), true);
+    assert.equal(blurredAtHer(wide, [far]), false, "no depth of field: sharp everywhere");
+    assert.equal(blurredAtHer(close, [blenderPoint([6, 5, 1.3])]), false, "she is not in its picture: nothing of her to blur");
+    // the view that shows her: the close one where it is focused, not across the room (though it is the nearest)
+    assert.equal(viewFor([close, wide], near, null)!.id, "close");
+    assert.equal(viewFor([close, wide], far, close)!.id, "wide");
+    assert.equal(viewFor([close, wide], far, null)!.id, "wide");
+    // the button: the next view in the room's order, but not the blurred one; no other: the one you are on
+    assert.equal(nextView([wide, close, other], wide, [near]).id, "close");
+    assert.equal(nextView([wide, close, other], wide, [far]).id, "other");
+    assert.equal(nextView([wide, close, other], other, [far]).id, "wide");
+    assert.equal(nextView([wide, close], wide, [far]).id, "wide");
+    assert.equal(nextView([wide], wide, [near]).id, "wide");
 });
 
 test("the mixer: the room's sounds have names, your own levels are kept, a soundtrack's mp3 and flac are one piece each", async () => {
