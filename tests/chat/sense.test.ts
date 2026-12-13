@@ -210,6 +210,36 @@ describe("what she sees", () => {
         expect(t.w.status().layers.spotify.note).toContain("允许「终端」控制 Spotify");
     });
 
+    it("Spotify: a song that came on after the last one ended, then paused, doesn't read as the last one unfinished", async () => {
+        const t = setup({ spotify: true });
+        t.state.running = [SPOTIFY_ID];
+        t.state.spotify = track("Spiegel im Spiegel", { positionSec: 150, id: "spotify:track:a" });
+        await t.tick();
+        // 50 seconds later the old one (3:10) is over and another version of it is 8 seconds in, then stopped
+        t.state.spotify = track("Spiegel im Spiegel", { positionSec: 8, id: "spotify:track:b", playing: false });
+        await t.tick(50_000);
+        const line = t.w.contextLines().find((l) => l.startsWith("- Spotify"));
+        expect(line).toContain("暂停在《Spiegel im Spiegel》");
+        expect(line).toContain("上一首同名的另一版已经放完，Spotify 自己接到了这首，没放几秒就停了；这不说明上一首没听完");
+        expect(t.w.contextLines()[1]).toContain("对方亲口说过的和这里对不上时，以对方说的为准");
+        // still said on the next turns while it sits there
+        await t.tick();
+        expect(t.w.contextLines().find((l) => l.startsWith("- Spotify"))).toContain("已经放完");
+        // you skipped mid-song: nothing like that is said
+        t.state.spotify = track("Lacrimosa", { positionSec: 3, id: "spotify:track:c" });
+        await t.tick();
+        expect(t.w.contextLines().find((l) => l.startsWith("- Spotify"))).not.toContain("放完");
+        t.state.spotify = track("Dies irae", { positionSec: 2, id: "spotify:track:d" });
+        await t.tick();
+        expect(t.w.contextLines().find((l) => l.startsWith("- Spotify"))).not.toContain("放完");
+        // a different song after the last one ended is named
+        t.state.spotify = track("Dies irae", { positionSec: 185, id: "spotify:track:d" });
+        await t.tick();
+        t.state.spotify = track("Tuba mirum", { positionSec: 10, id: "spotify:track:e" });
+        await t.tick(20_000);
+        expect(t.w.contextLines().find((l) => l.startsWith("- Spotify"))).toContain("在放《Tuba mirum》— Mozart（专辑《Requiem》），0:10 / 3:10，正唱到「Tuba mirum 一」（上一首《Dies irae》已经放完，Spotify 自己接到了这首）");
+    });
+
     it("the system's now playing stops itself when macOS doesn't let it read; off and on tries again", async () => {
         const t = setup({ nowPlaying: true });
         t.state.nowPlaying = { ok: true, value: { title: "某个视频", artist: "某 UP 主", album: "", durationSec: 600, elapsedSec: 60, atMs: null, playing: true, bundleId: "com.apple.Music" } };
