@@ -19,6 +19,8 @@ export interface WaterSounds {
     sing(): string | null;
     /** The song she is singing (its name), or null */
     readonly song: string | null;
+    /** How loud it all is just now (the root mean square of what goes out, 0..1): tests */
+    loudness(): number;
     dispose(): void;
 }
 
@@ -27,11 +29,16 @@ const LEVEL = { shower: 0.42, tap: 0.26, brush: 0.16, splash: 0.34, song: 0.75 }
 /** Under her voice */
 const DUCK = 0.5;
 
-export function createWaterSounds(levels: StudySoundLevels): WaterSounds {
+/** `scale`: how loud all of it is, before her sounds' level (the corner window: quieter, as her other sounds are there) */
+export function createWaterSounds(levels: StudySoundLevels, scale = 1): WaterSounds {
     const ctx = new AudioContext();
     const out = ctx.createGain();
     out.gain.value = 0;
     out.connect(ctx.destination);
+    const meter = ctx.createAnalyser();
+    meter.fftSize = 2048;
+    out.connect(meter);
+    const heardBuf = new Float32Array(meter.fftSize);
     let lv = levels;
     let on = false;
     let ducked = false;
@@ -79,7 +86,8 @@ export function createWaterSounds(levels: StudySoundLevels): WaterSounds {
     chain(loop(), filter("highpass", 500), filter("lowpass", 5200), showerHiss);
     const showerPatter = gain();
     chain(loop(), filter("bandpass", 260, 0.6), showerPatter);
-    const shower = gain();
+    // (the hiss and the patter are each as loud as the water runs: the two together go out as they are)
+    const shower = gain(1);
     showerHiss.connect(shower);
     showerPatter.connect(shower);
     shower.connect(out);
@@ -146,7 +154,7 @@ export function createWaterSounds(levels: StudySoundLevels): WaterSounds {
         p.setValueAtTime(p.value, t);
         p.linearRampToValueAtTime(v, t + s);
     };
-    const level = (): number => (lv.on && on ? lv.her : 0);
+    const level = (): number => (lv.on && on ? lv.her * scale : 0);
     let quietSince = 0;
     let lastSplash = 0;
     let brushPhase = 0;
@@ -212,9 +220,16 @@ export function createWaterSounds(levels: StudySoundLevels): WaterSounds {
         setLevels(next) {
             lv = next;
         },
-        setOn(next) {
+        setOn(next, ms = 800) {
             on = next;
-            if (!next) stopSong(0.8);
+            if (next) return;
+            // gone now: away from her room it is no longer drawn, so nothing else turns the water down (it went on
+            // under the corner window's own); then the audio hardware rests
+            ramp(out.gain, 0, ms / 1000);
+            stopSong(ms / 1000);
+            window.setTimeout(() => {
+                if (!on && !disposed && ctx.state === "running") void ctx.suspend();
+            }, ms + 200);
         },
         setSongs(files) {
             songs = songbook(files);
@@ -245,6 +260,13 @@ export function createWaterSounds(levels: StudySoundLevels): WaterSounds {
                     console.warn("[洗漱间] 歌放不了：", file, err);
                 });
             return file;
+        },
+        loudness() {
+            if (ctx.state !== "running") return 0;
+            meter.getFloatTimeDomainData(heardBuf);
+            let sum = 0;
+            for (const x of heardBuf) sum += x * x;
+            return Math.sqrt(sum / heardBuf.length);
         },
         dispose() {
             disposed = true;
