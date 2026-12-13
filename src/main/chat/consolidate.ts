@@ -1,8 +1,10 @@
 // After a conversation ends, one Claude call folds it into her memory: it rewrites 关于你, 我们的关系, 我的心事 and
 // 我的爱好, and writes (or extends) the diary of each day the conversation touched. Old versions go to 备份/.
 // She is asked to judge as a person would: what she is sure of, what she guesses, what she doubts.
-// She may also change her signature, say she wants a new avatar (the program decides when), and look again at her mood.
+// She may also change her signature, say she wants a new avatar (the program decides when), look again at her mood,
+// and change the flowers on her dressing table (shared/flowers.ts).
 import { type LogEntry, type ModelId, withPicture, worthRemembering } from "../../shared/chat";
+import { agoWords, flowerWords, parseFlowerChoice } from "../../shared/flowers";
 import { isRelStage } from "../../shared/presets";
 import { dayKey, type MemoryStore } from "./memory";
 import { characterText, formatTime, type SystemBlock } from "./prompt";
@@ -25,6 +27,8 @@ export interface ConsolidationResult {
     outing_wish?: string;
     /** How close you two are now (初识/熟悉/亲近/很亲近), or "" to leave it */
     stage?: string;
+    /** The flowers she puts on her dressing table (「满天星：这几天总下雨……」), or "" to leave them */
+    flowers?: string;
 }
 
 /** What the program does with beyond the memory files: her signature and avatar */
@@ -51,6 +55,7 @@ export const CONSOLIDATION_SCHEMA = {
         mood: { type: "string", description: "回想之后你现在的心情：「词，强弱，原因」或「平常」；不变就留空" },
         outing_wish: { type: "string", description: "下次出门上网最想看的，一句话；没有就留空" },
         stage: { type: "string", enum: ["", "初识", "熟悉", "亲近", "很亲近"], description: "你们现在到了哪一步；不变就留空" },
+        flowers: { type: "string", description: "梳妆台上换成什么花：「花名：为什么」；不换就留空" },
         diaries: {
             type: "array",
             items: {
@@ -64,7 +69,7 @@ export const CONSOLIDATION_SCHEMA = {
             }
         }
     },
-    required: ["profile", "relationship", "thoughts", "hobbies", "diaries", "signature", "avatar_wish", "mood", "outing_wish", "stage"],
+    required: ["profile", "relationship", "thoughts", "hobbies", "diaries", "signature", "avatar_wish", "mood", "outing_wish", "stage", "flowers"],
     additionalProperties: false
 } as const;
 
@@ -101,6 +106,7 @@ const INSTRUCTIONS = `# 现在要做的事：整理记忆
 8. mood：回想完这段对话，你现在的心情（现在的见 <current_mood>）。还是那样就留空。变了就用自己的话写「词，强弱 1 到 3，原因」，例如「懒得理他，2，答应早睡又没做到」「有点得意，1，他夸我的曲子」；过去了就写「平常」。生不生气、气多久、消不消气，都由你自己按性格决定，不用因为对方道歉或讨好就消气，也不用硬找理由生气。
 9. outing_wish：下次出门上网你最想看的，一句话（爱好里的、聊天里起了好奇的、或者网上的人怎么说你，都行），例如「玩家怎么评价我的新皮肤」。不写对方的名字、住址、学校、公司这些隐私。没有特别想看的就留空。
 10. stage：照你刚写的「我们的关系」，你们现在到了哪一步，四选一：初识（刚认识，还有距离）、熟悉（处得来，能开玩笑）、亲近（彼此在意，有点依赖）、很亲近（非常信任，几乎什么都能说）。现在的见 <current_stage>。和「我们的关系」一样变得慢，多数时候留空，表示不变。
+11. flowers：卧室梳妆台上插什么花，由你自己决定（能插的、现在插的见 <flowers>）。想换就写「花名：为什么」，例如「满天星：这几天总下雨，想要安静一点的」。花插三四天会蔫，可以换一束新的（同一种也行）；也可以因为心情、天气、季节或者聊到的事换。不换就留空；没有 <flowers> 时也留空。
 
 对话里没有新信息时，profile、relationship、thoughts 和 hobbies 原样返回即可。`;
 
@@ -158,6 +164,7 @@ export function buildConsolidationRequest(
         "<current_stage>",
         memory.stage() ?? "初识（还没定过）",
         "</current_stage>",
+        ...flowersBlock(memory),
         ...(touches.trim()
             ? [
                   "<touched>",
@@ -193,6 +200,17 @@ export function buildConsolidationRequest(
     return { system: [{ type: "text", text: `${character}\n\n${INSTRUCTIONS}` }], user, days };
 }
 
+/** Her flowers, when her bedroom has told which she can have: those, and what is in the vase now */
+function flowersBlock(memory: MemoryStore): string[] {
+    const { choices, pick, days } = memory.flowers();
+    if (!choices.length) return [];
+    const mine = pick && choices.includes(pick.kind) ? pick : null;
+    const current = mine
+        ? `现在插的是${flowerWords(mine.kind)}，${agoWords(days)}你自己挑的${mine.why ? `（${mine.why}）` : ""}。`
+        : `现在插的是${flowerWords(choices[0]!)}，是先摆上的，你还没自己挑过。`;
+    return ["<flowers>", `卧室梳妆台上的花由你自己挑，能插的有：${choices.join("、")}。`, current, "</flowers>"];
+}
+
 /** Writes what came back; anything empty or for a day that wasn't asked about is ignored */
 export function applyConsolidation(memory: MemoryStore, result: ConsolidationResult, days: string[]): void {
     const profile = result.profile?.trim();
@@ -226,7 +244,7 @@ export async function consolidate(
     touches = "",
     /** What she did by herself since last time, a line each (shared/doings.ts) */
     doings = ""
-): Promise<{ usage: TokenUsage; extras: ConsolidationExtras } | null> {
+): Promise<{ usage: TokenUsage; extras: ConsolidationExtras; flowers: string } | null> {
     const entries = memory.unconsolidated();
     if (entries.length === 0) return null;
     const upTo = entries[entries.length - 1]!.t;
@@ -248,10 +266,13 @@ export async function consolidate(
     applyConsolidation(memory, value, req.days);
     const stage = isRelStage(value.stage) ? value.stage : "";
     if (stage) memory.setStage(stage);
+    const flowers = parseFlowerChoice(value.flowers, memory.flowers().choices);
+    if (flowers) memory.pickFlowers(flowers.kind, flowers.why);
     memory.markConsolidated(upTo);
     const one = (v: unknown, n: number): string => (typeof v === "string" ? Array.from(v.replace(/\s+/g, " ").trim()).slice(0, n).join("") : "");
     return {
         usage,
-        extras: { signature: one(value.signature, 24), avatarWish: one(value.avatar_wish, 80), mood: one(value.mood, 60), outingWish: one(value.outing_wish, 60), stage }
+        extras: { signature: one(value.signature, 24), avatarWish: one(value.avatar_wish, 80), mood: one(value.mood, 60), outingWish: one(value.outing_wish, 60), stage },
+        flowers: flowers ? `${flowers.kind}${flowers.why ? `：${flowers.why}` : ""}` : ""
     };
 }

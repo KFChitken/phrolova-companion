@@ -1,10 +1,13 @@
-# Small white wild flowers in a bud vase, and a wooden comb: things on her dressing table, drawn live by the app
-# (each bunch is one object; the app shows one bunch a day). Made from scratch here, no downloaded models:
-#   bud_vase   a small pale celadon porcelain vase, turned on a lathe
-#   daisies    white field daisies (雏菊): a yellow domed centre, a ring of narrow white petals, a few buds
-#   gypsophila baby's breath (满天星): thin forking stems, clouds of tiny white florets at their tips
+# Small white wild flowers, each kind in a vase that suits it, and a wooden comb: things on her dressing table, drawn
+# live by the app (each bunch is one object with its own vase; the app shows the one she picked). Made from scratch
+# here, no downloaded models:
+#   daisies    white field daisies (雏菊) loosely in a cream stoneware milk jug: a wide mouth, a pinched spout, a
+#              handle, a brown rim; a dome of open heads, a few buds and leaves over the lip
+#   gypsophila baby's breath (满天星) in a slim pale celadon bottle with a long neck: thin forking stems, clouds of
+#              tiny white florets at their tips
 #   comb       a wooden comb (木梳): an arched back and fine teeth
-# All sizes in metres; a bunch stands on `base` (the vase's bottom centre).
+# All sizes in metres; a bunch stands on `base` (its vase's bottom centre). The app finds a vase by its material's
+# name (vase_…) and puts her hand to its lip (src/renderer/src/study/props.ts).
 import math
 import random
 
@@ -16,10 +19,17 @@ from home_kit import link, principled
 
 UP = Vector((0, 0, 1))
 
-# the vase: (height, radius) from its foot to its lip
-VASE = [(0.0, 0.0), (0.0, 0.026), (0.004, 0.029), (0.02, 0.037), (0.042, 0.041), (0.066, 0.036), (0.088, 0.022),
-        (0.104, 0.0125), (0.118, 0.0115), (0.128, 0.0145), (0.132, 0.0155), (0.133, 0.0135), (0.124, 0.0105), (0.11, 0.0)]
-VASE_LIP = 0.13
+# the milk jug for the daisies: (height, radius) from its foot over its rim and down inside
+JUG = [(0.0, 0.0), (0.0, 0.026), (0.002, 0.0295), (0.007, 0.031), (0.02, 0.0365), (0.038, 0.0405), (0.056, 0.0400),
+       (0.072, 0.0355), (0.085, 0.0310), (0.095, 0.0312), (0.101, 0.0332), (0.1055, 0.0345), (0.1075, 0.0328),
+       (0.1050, 0.0302), (0.097, 0.0278), (0.086, 0.0270), (0.070, 0.0315), (0.045, 0.0355), (0.020, 0.0310),
+       (0.010, 0.020), (0.008, 0.0)]
+JUG_LIP = 0.106
+# the bottle for the baby's breath: a round shoulder, a long thin neck, a little flared lip
+BOTTLE = [(0.0, 0.0), (0.0, 0.024), (0.002, 0.0265), (0.008, 0.0290), (0.030, 0.0320), (0.060, 0.0325), (0.082, 0.0300),
+          (0.098, 0.0225), (0.110, 0.0130), (0.122, 0.0088), (0.140, 0.0082), (0.152, 0.0092), (0.158, 0.0110),
+          (0.1605, 0.0114), (0.1610, 0.0100), (0.1585, 0.0076), (0.148, 0.0064), (0.130, 0.0060), (0.118, 0.0)]
+BOTTLE_LIP = 0.16
 
 
 def _frame(t):
@@ -86,43 +96,125 @@ def _finish(bm, name, mats, coll):
     return link(bpy.data.objects.new(name, me), coll)
 
 
-def _vase(bm, mat):
-    _lathe(bm, VASE, Vector((0, 0, 0)), Quaternion(), mat, seg=28)
+def _smooth(prof, n=4):
+    """The profile through its points as a smooth curve (Catmull-Rom), n points to each span: no facets in its outline"""
+    out = []
+    pts = [prof[0]] + list(prof) + [prof[-1]]
+    for i in range(1, len(pts) - 2):
+        p0, p1, p2, p3 = (Vector(q) for q in pts[i - 1:i + 3])
+        for k in range(n):
+            t = k / n
+            q = 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t)
+            out.append((max(0.0, q.x), max(0.0, q.y)))
+    out.append(prof[-1])
+    return out
 
 
-def _stems_from_neck(rng, n, spread, lo, hi):
-    """Where n stems leave the vase's neck and where they end: fanned out round it, the middle ones taller"""
+def _vessel(bm, prof, mat, seg=64, warp=None, rim=None):
+    """A vase turned on a lathe, smooth: `warp(z, a)` gives (radius ×, z +) at a height and angle (a spout); faces
+    higher than rim[0] get material rim[1] (a glaze that runs thin at the edge)"""
+    rings = []
+    for z, r in _smooth(prof):
+        ring = []
+        for k in range(seg):
+            a = 2 * math.pi * k / seg
+            f, dz = warp(z, a) if warp else (1.0, 0.0)
+            ring.append(bm.verts.new(Vector((r * f * math.cos(a), r * f * math.sin(a), z + dz))))
+        rings.append(ring)
+    for a, b in zip(rings, rings[1:]):
+        for k in range(seg):
+            f = bm.faces.new((a[k], a[(k + 1) % seg], b[(k + 1) % seg], b[k]))
+            f.material_index = rim[1] if rim and min(a[k].co.z, b[k].co.z) > rim[0] else mat
+            f.smooth = True
+
+
+def _stems_from_neck(rng, n, spread, lo, hi, lip):
+    """Where n stems leave a narrow neck and where they end: fanned out round it, the middle ones taller"""
     out = []
     for i in range(n):
         a = 2 * math.pi * (i + rng.uniform(-0.3, 0.3)) / n
         lean = spread * rng.uniform(0.35, 1.0)
         d = Vector((math.cos(a) * lean, math.sin(a) * lean, 1)).normalized()
-        start = Vector((rng.uniform(-0.004, 0.004), rng.uniform(-0.004, 0.004), VASE_LIP - 0.03))
+        start = Vector((rng.uniform(-0.002, 0.002), rng.uniform(-0.002, 0.002), lip - 0.025))
         length = rng.uniform(lo, hi) * (1.0 - 0.35 * lean / max(spread, 1e-6))
         out.append((start, d, length))
     return out
 
 
-def daisies(name, base, coll, seed=3):
-    """White field daisies in the vase: a loose dome of a dozen open heads facing up and out, three buds"""
+def _stems_from_mouth(rng, n, mouth, lip):
+    """Where n stems leave a wide mouth and where they end: spread over it, leaning out the further out they stand, the
+    middle ones tallest, the outer ones lower and over the lip: a loose dome"""
+    out = []
+    golden = math.pi * (3 - math.sqrt(5))
+    for i in range(n):
+        ring = math.sqrt((i + 0.5) / n)
+        a = i * golden + rng.uniform(-0.25, 0.25)
+        side = Vector((math.cos(a), math.sin(a), 0))
+        start = side * mouth * ring * rng.uniform(0.75, 1.0) + Vector((0, 0, lip - 0.022))
+        lean = 0.15 + 1.05 * ring ** 1.4 + rng.uniform(-0.08, 0.08)
+        d = (side * lean + UP).normalized()
+        length = (0.155 - 0.055 * ring) * rng.uniform(0.9, 1.08)
+        out.append((start, d, length))
+    return out
+
+
+def _leaf(bm, at, d, length, width, mat, droop=0.4, twist=0.0):
+    """A narrow leaf from `at` along `d`, curving down toward its tip"""
+    side = d.cross(UP)
+    side = side.normalized() if side.length > 1e-6 else Vector((1, 0, 0))
+    side = Quaternion(d, twist) @ side
+    prev = None
+    for s in range(7):
+        t = s / 6
+        p = at + d * length * t - UP * droop * length * t * t
+        half = width * math.sin(math.pi * min(0.97, 0.12 + t * 0.88)) * 0.5
+        pair = (bm.verts.new(p - side * half), bm.verts.new(p + side * half))
+        if prev:
+            f = bm.faces.new((prev[0], prev[1], pair[1], pair[0]))
+            f.material_index = mat
+            f.smooth = True
+        prev = pair
+
+
+def daisies(name, base, coll, seed=3, yaw=0.0):
+    """White field daisies in a cream milk jug: a loose dome of open heads facing up and out, a few buds, leaves over
+    the lip; its handle on local -X, the whole turned `yaw` degrees"""
     rng = random.Random(seed)
-    mats = [principled("vase_celadon", (0.70, 0.80, 0.76), 0.22, coat=0.5),
+    mats = [principled("vase_jug", (0.86, 0.82, 0.72), 0.32, coat=0.35),
+            principled("vase_jug_rim", (0.46, 0.34, 0.22), 0.45, coat=0.25),
             principled("daisy_petal", (0.93, 0.93, 0.90), 0.55, sss=0.15),
             principled("daisy_centre", (0.86, 0.62, 0.10), 0.7),
             principled("flower_stem", (0.22, 0.36, 0.12), 0.6)]
-    VASE_M, PETAL, CENTRE, STEM = range(4)
+    JUG_M, RIM, PETAL, CENTRE, STEM = range(5)
     bm = bmesh.new()
-    _vase(bm, VASE_M)
-    for k, (start, d, length) in enumerate(_stems_from_neck(rng, 15, 1.0, 0.13, 0.21)):
+
+    def spout(z, a):
+        # the rim pinched out into a little spout on +X, the handle opposite
+        t = min(1.0, max(0.0, (z - 0.092) / 0.0155))
+        c = max(0.0, math.cos(a)) ** 6
+        return 1 + 0.32 * c * t * t, 0.004 * c * t * t
+
+    _vessel(bm, JUG, JUG_M, seg=64, warp=spout, rim=(0.1035, RIM))
+    h0, h1 = Vector((-0.0300, 0, 0.0905)), Vector((-0.0385, 0, 0.032))
+    _tube(bm, _curve(h0, h1, Vector((-0.072, 0, 0.083)) - (h0 + h1) / 2, n=14), 0.0048, 0.0042, JUG_M, sides=10)
+    # leaves over the lip, between the stems
+    for i in range(6):
+        a = 2 * math.pi * (i + rng.uniform(-0.3, 0.3)) / 6 + 0.4
+        side = Vector((math.cos(a), math.sin(a), 0))
+        d = (side + UP * rng.uniform(0.35, 0.8)).normalized()
+        _leaf(bm, side * 0.016 + Vector((0, 0, JUG_LIP - 0.012)), d, rng.uniform(0.045, 0.062), rng.uniform(0.008, 0.011), STEM,
+              droop=rng.uniform(0.35, 0.6), twist=rng.uniform(-0.5, 0.5))
+    for k, (start, d, length) in enumerate(_stems_from_mouth(rng, 22, 0.019, JUG_LIP)):
         tip = start + d * length
-        bend = Vector((d.x, d.y, 0)) * length * rng.uniform(0.12, 0.28)
+        lean = d.xy.length
+        bend = Vector((d.x, d.y, 0)) * length * rng.uniform(0.10, 0.22)
         pts = _curve(start, tip, bend)
         _tube(bm, pts, 0.0013, 0.0010, STEM)
-        # heads turn out to the light and the room, few straight up
-        out = Vector((d.x, d.y, 0)).normalized() if d.xy.length > 1e-6 else Vector((1, 0, 0))
-        face = ((pts[-1] - pts[-2]).normalized() * 0.5 + out * 1.1 + UP * 0.25).normalized()
+        # heads turn out to the light and the room the further out they stand; the middle ones mostly up
+        out = Vector((d.x, d.y, 0)).normalized() if lean > 1e-6 else Vector((1, 0, 0))
+        face = ((pts[-1] - pts[-2]).normalized() * 0.6 + out * (0.15 + 0.7 * lean) + UP * 0.45).normalized()
         rot = UP.rotation_difference(face)
-        if k >= 12:
+        if k % 6 == 4:
             # a bud: a closed green-white head
             _blob(bm, tip + face * 0.004, 0.0045, PETAL, squash=1.3, rot=rot)
             continue
@@ -151,25 +243,26 @@ def daisies(name, base, coll, seed=3):
                 f.smooth = True
     ob = _finish(bm, name, mats, coll)
     ob.location = base
+    ob.rotation_euler = (0, 0, math.radians(yaw))
     return ob
 
 
 def gypsophila(name, base, coll, seed=5):
-    """Baby's breath in the vase: thin stems forking five times into a cloud of tiny white florets"""
+    """Baby's breath in a slim celadon bottle: thin stems forking five times into a cloud of tiny white florets"""
     rng = random.Random(seed)
     mats = [principled("vase_celadon", (0.70, 0.80, 0.76), 0.22, coat=0.5),
             principled("gyps_floret", (0.95, 0.95, 0.93), 0.6, sss=0.1),
             principled("gyps_stem", (0.42, 0.52, 0.30), 0.6)]
     VASE_M, FLORET, STEM = range(3)
     bm = bmesh.new()
-    _vase(bm, VASE_M)
+    _vessel(bm, BOTTLE, VASE_M, seg=56)
 
     def branch(p, d, length, r, depth):
         tip = p + d * length
         bend = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), 0)) * length * 0.08
         _tube(bm, _curve(p, tip, bend, n=4), r, r * 0.8, STEM, sides=4)
         if depth == 0:
-            for _ in range(rng.randint(3, 6)):
+            for _ in range(rng.randint(3, 5)):
                 off = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.3, 1))).normalized() * rng.uniform(0.002, 0.0045)
                 _blob(bm, tip + off, rng.uniform(0.0024, 0.0034), FLORET, squash=0.8, sub=0)
             return
@@ -180,7 +273,7 @@ def gypsophila(name, base, coll, seed=5):
             nd = (d * math.cos(spread) + (u * math.cos(a) + v * math.sin(a)) * math.sin(spread) + UP * 0.1).normalized()
             branch(tip, nd, length * rng.uniform(0.6, 0.72), r * 0.78, depth - 1)
 
-    for start, d, length in _stems_from_neck(rng, 7, 0.7, 0.07, 0.1):
+    for start, d, length in _stems_from_neck(rng, 9, 0.75, 0.05, 0.07, BOTTLE_LIP):
         branch(start, d, length, 0.0015, 5)
     ob = _finish(bm, name, mats, coll)
     ob.location = base

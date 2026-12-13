@@ -229,6 +229,8 @@ export interface DeskPlaces {
     mirror?: Vector3 | null;
     comb?: Vector3 | null;
     vase?: Vector3 | null;
+    /** The middle of the blooms in that vase (none: a little above its lip) */
+    blooms?: Vector3 | null;
 }
 
 // ---------- the model ----------
@@ -316,6 +318,8 @@ export interface DeskPoser {
     wrapUp(): void;
     /** Activities she can do here (a cup, a book, a window) */
     can(a: DeskActivity): boolean;
+    /** The flowers on her table are another bunch (another vase): its lip and its blooms (her space, as the places given) */
+    setFlowers(lip: Vector3 | null, blooms: Vector3 | null): void;
     /** 0..1: she turns to you (talking); her head leaves its activity, her hands slow down */
     attention: number;
     /** A look up at you she has just started (how long, ms; 0 if none since last asked): look at the camera that long */
@@ -1844,7 +1848,7 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         const p = base();
         const vase = places.vase ?? D.add(V(3.5 * s, 1.6 * s, -2.5 * s));
         const k = seg(t, 0, 1.6) * (1 - seg(t, T - 1.6, T));
-        const bloomsAt = vase.add(V(0, 1.6 * s, 0));
+        const bloomsAt = places.blooms ?? vase.add(V(0, 1.6 * s, 0));
         const look = lookToward(bloomsAt);
         p.lean = lerp(p.lean, -0.32, k);
         p.lean2 = lerp(p.lean2, -0.1, k);
@@ -2098,6 +2102,10 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         },
         wrapUp(): void {
             time = Math.max(time, length - ENDING[current]);
+        },
+        setFlowers(lip: Vector3 | null, blooms: Vector3 | null): void {
+            places.vase = moved(lip);
+            places.blooms = moved(blooms);
         },
         update(dt: number): void {
             time += dt;

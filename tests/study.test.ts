@@ -23,8 +23,6 @@ import {
     coverFit,
     cropFit,
     DESK_ACTIVITY_NAMES,
-    FLOWER_DAYS,
-    flowerOfDay,
     herExposure,
     isNightLighting,
     LOOK_DAY,
@@ -797,25 +795,6 @@ test("at a dressing table: her hair at the mirror, combing it (mostly before bed
     }
     assert.ok(activityWeight("comb", 22, "free", "bedroom") > activityWeight("comb", 14, "free", "bedroom"));
     assert.equal(activityInfo("write", "bedroom").label, "改谱子");
-});
-
-test("her flowers: the same bunch all day and for a few days, then the next one", () => {
-    const day = (d: number, h = 12): Date => new Date(2026, 11, d, h);
-    assert.equal(flowerOfDay(0, day(1)), -1);
-    assert.equal(flowerOfDay(1, day(1)), 0);
-    assert.equal(flowerOfDay(2, day(10, 1)), flowerOfDay(2, day(10, 23)));
-    const seen = new Set<number>();
-    const runs: number[] = [];
-    let last = -1;
-    for (let d = 1; d <= 30; d++) {
-        const f = flowerOfDay(2, day(d));
-        seen.add(f);
-        if (f === last) runs[runs.length - 1]!++;
-        else runs.push(1);
-        last = f;
-    }
-    assert.deepEqual([...seen].sort(), [0, 1]);
-    assert.ok(runs.slice(1, -1).every((n) => n === FLOWER_DAYS));
 });
 
 test("a room's old model setting is still read (it moves to config.json)", () => {

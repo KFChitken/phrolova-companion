@@ -73,6 +73,7 @@ import {
     probeOf,
     ROOM_KINDS
 } from "../../../shared/study";
+import { bunchFor, type FlowerPick } from "../../../shared/flowers";
 import { type RoomView, roomThings } from "../../../shared/roomAbout";
 import { isFlame } from "../../../shared/living";
 import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
@@ -99,7 +100,7 @@ import { createBedPoser } from "./bed";
 import { createDeckFx } from "./deck";
 import { attachShoes } from "./shoes";
 import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
-import { attachProps, centreOf, findProps, makePen, prepareProp, type Prop, showFlowers, vaseLip } from "./props";
+import { attachProps, centreOf, findProps, flowerBunches, flowerSpots, makePen, prepareProp, type Prop, showBunch } from "./props";
 import { type HerLook, setupHerLook } from "./look";
 import { createBackdrop, herCapsules, MAX_CAPSULES, MAX_SLABS, MAX_THINGS, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
 import { addRestingFurniture } from "./furniture";
@@ -332,8 +333,11 @@ async function boot(): Promise<void> {
     let propList: Prop[] = [];
     /** Her violin and its bow on their stand (a study: her things 小提琴 / 琴弓) */
     let violinThings: ReturnType<typeof findViolin> = null;
-    // flowers on her dressing table (花…, each in its own vase, all in one place): one at a time, a new one every few days
+    // flowers on her dressing table (花…, each in its own vase, all in one place): the bunch she picked (shared/flowers.ts)
+    let bunches: TransformNode[] = [];
     let flowers: TransformNode | null = null;
+    let flowerPick: FlowerPick | null = null;
+    const pickAsked = api.chat.flowers().catch(() => null);
     /** The names of the things drawn live (what she is told is here, in a room file that does not list its things) */
     let propNames: string[] = [];
     if (scene.props) {
@@ -344,7 +348,9 @@ async function boot(): Promise<void> {
             for (const [name, f] of found) propList.push(prepareProp(name, f.meshes, false, f.node));
             violinThings = findViolin(obj.root);
             for (const m of obj.meshes) m.renderingGroupId = 1;
-            flowers = showFlowers(obj.root, new Date());
+            bunches = flowerBunches(obj.root);
+            flowerPick = await pickAsked;
+            flowers = showBunch(bunches, bunchFor(bunches.map((b) => b.name), flowerPick?.kind ?? null));
         } catch (err) {
             console.warn("[书房] 道具读不了：", err);
         }
@@ -404,8 +410,11 @@ async function boot(): Promise<void> {
     look.setPicture(backdrop.source);
 
     // in the mirror: her and what she holds (the cup at her lips, the book, the pen)
-    const flowerMeshes = flowers ? flowers.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0) : [];
-    if (flowers && "getTotalVertices" in flowers && (flowers as AbstractMesh).getTotalVertices() > 0) flowerMeshes.push(flowers as AbstractMesh);
+    // (every bunch: the mirror draws only the one that is out)
+    const flowerMeshes = bunches.flatMap((b) => {
+        const ms = b.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0);
+        return "getTotalVertices" in b && (b as AbstractMesh).getTotalVertices() > 0 ? [...ms, b as AbstractMesh] : ms;
+    });
     const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => [...herMeshes, ...propList.flatMap((p) => p.meshes), ...flowerMeshes], camera);
     // the shower's frosted glass: her picture, blurred past knowing, laid over it while she is behind it
     const frosted = frostedMeshes.length ? setupFrosted(stage.scene, frostedMeshes, () => herMeshes, camera) : null;
@@ -447,9 +456,17 @@ async function boot(): Promise<void> {
         // a dressing table: its mirror, her comb, the lip of the vase her flowers are in
         mirror: mirrorMeshes.length ? fromSeat(centreOf(mirrorMeshes[0]!)) : null,
         comb: propAt.comb ?? null,
-        vase: flowers ? fromSeat(vaseLip(flowers, U)) : null
+        vase: flowers ? fromSeat(flowerSpots(flowers, U).lip) : null
     };
     const poser: DeskPoser = createDeskPoser(stage, places);
+    /** Her hand goes to the vase that is out, its blooms */
+    const placeFlowers = (): void => {
+        const at = flowers ? flowerSpots(flowers, U) : null;
+        places.vase = at ? fromSeat(at.lip) : null;
+        places.blooms = at ? fromSeat(at.blooms) : null;
+        poser.setFlowers(places.vase, places.blooms);
+    };
+    placeFlowers();
     // her bed (a bedroom): where her hips lie on it and which way her head is, moved so her head is on the pillow
     const bedAnchor = scene.kind === "bedroom" ? anchorOf(scene, "bed") : null;
     const bed = bedAnchor ? createBedPoser(stage) : null;
@@ -822,6 +839,7 @@ async function boot(): Promise<void> {
         name: scene.name,
         things: roomThings(scene.kind, scene.name, scene.things, propNames),
         flower: flowers?.name ?? null,
+        ...(bunches.length ? { flowers: bunches.map((b) => b.name) } : {}),
         // what this room lets her do (wiping the mirror and the shower count though not just now)
         canDo: [
             ...new Set(
@@ -913,7 +931,31 @@ async function boot(): Promise<void> {
         });
         return behind.length ? viewFor(behind, spotBody("rail"), null) : null;
     };
+    // her flowers: the ones she has picked go in when she sees to them (摆花): in the dark between two spots, at once
+    // if you are not watching, else the room goes dark a moment (she fetched them)
+    const flowersDue = (): number => {
+        const i = bunchFor(bunches.map((b) => b.name), flowerPick?.kind ?? null);
+        return i >= 0 && bunches[i] !== flowers ? i : -1;
+    };
+    const putFlowers = (i: number): void => {
+        flowers = showBunch(bunches, i);
+        placeFlowers();
+        updateContext(true);
+    };
+    const tendFlowers = (): void => {
+        const i = flowersDue();
+        if (i < 0) return;
+        if (cutting || !present || mini) return putFlowers(i);
+        fade.classList.add("on");
+        window.setTimeout(() => {
+            putFlowers(i);
+            if (!leaving && !moving) fade.classList.remove("on");
+        }, 700);
+    };
     const begin = (a: RoomActivity, seconds: number): void => {
+        // (what she picked may have changed since: asked each time, used the next time she sees to them)
+        if (bunches.length > 1) void api.chat.flowers().then((p) => (flowerPick = p)).catch(() => {});
+        if (a === "flowers") tendFlowers();
         if (pointCut && a !== "point") {
             const back = pointCut;
             pointCut = null;
