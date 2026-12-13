@@ -225,6 +225,8 @@ export interface MemorySnapshot {
     seenOnline?: string;
     /** 别人眼里的我.md: what she makes of how people online write about her ("" until she has read any) */
     selfView?: string;
+    /** Their listening on Spotify, made by the program once a day ("" when not kept) */
+    music?: string;
 }
 
 /** The character card, with the overview of her past (when there is one) */
@@ -276,7 +278,15 @@ export function buildSystem(
                   "</how_others_see_me>"
               ]
             : []),
-        "</memory>"
+        "</memory>",
+        ...(memory.music?.trim()
+            ? [
+                  "<their_music>",
+                  "程序从这台 Mac 的 Spotify 记下的对方的听歌习惯（每天整理一次；「次」是放过半分钟以上的次数）。不是你自己记的，你知道就好，不用常提；对方问起、聊到音乐、或正好放到这些歌时，可以自然地用上。",
+                  memory.music.trim(),
+                  "</their_music>"
+              ]
+            : [])
     ].join("\n");
     return [
         {

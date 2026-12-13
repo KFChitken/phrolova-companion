@@ -48,6 +48,8 @@ export interface ListenEnd {
     finished: boolean;
     /** Played to the end from the top, most of it */
     whole: boolean;
+    /** About how many seconds of it played */
+    heardSec: number;
     /** When it ended (ms) */
     at: number;
 }
@@ -74,7 +76,7 @@ export function howItWent(l: Listen): string {
 }
 
 export function endOf(l: Listen): ListenEnd {
-    return { id: l.id, title: l.title, artist: l.artist, finished: !!l.end?.finished, whole: wasWhole(l), at: l.end?.at ?? l.lastAt };
+    return { id: l.id, title: l.title, artist: l.artist, finished: !!l.end?.finished, whole: wasWhole(l), heardSec: Math.round(l.heardSec), at: l.end?.at ?? l.lastAt };
 }
 
 export class ListenLog {

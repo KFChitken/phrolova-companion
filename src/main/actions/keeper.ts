@@ -20,7 +20,7 @@ import { BROWSERS, type BrowserInfo } from "../sense/probes";
 import { type ComputerDesk, describeTask } from "./desk";
 import { type BrowserTab, type Done, type MacHands, PAUSE_JS, PLAY_JS, RESUME_JS } from "./hands";
 import type { ListenEnd } from "../sense/listens";
-import { type MusicLibrary, norm, type SeenTrack, splitQuery } from "./library";
+import { listenTime, type MusicLibrary, norm, type SeenTrack, splitQuery } from "./library";
 
 export type ActionCommand = Extract<LifeCommand, { kind: "play" | "playlist" | "player" | "seek" | "volume" | "open" | "dnd" | "calendar" | "web_media" | "close_tab" | "computer" }>;
 const ACTION_KINDS = new Set<LifeCommand["kind"]>(["play", "playlist", "player", "seek", "volume", "open", "dnd", "calendar", "web_media", "close_tab", "computer"]);
@@ -169,6 +169,8 @@ export class ActionKeeper {
     private log: ActionLogEntry[] = [];
     /** Songs she chose for you lately (kept across days) */
     private picks: Pick[] = [];
+    /** Your listening, as it goes in her memory: made once a day, so her cached memory stays the same all day */
+    private summaryMemo: { key: string; text: string | null } | null = null;
     /** What came of her actions, for her next message */
     private notes: { at: number; text: string }[] = [];
     private lastCallAt = -Infinity;
@@ -813,8 +815,20 @@ export class ActionKeeper {
         return this.picks.some((p) => samePick(p, song));
     }
 
-    /** A song ended on Spotify: one she chose, heard through for the first time, is news for her (and her diary) */
+    /** Whether your listening is kept and told to her (music on, 「记听过的歌」 on) */
+    private keepsListening(): boolean {
+        return this.deps.supported && this.settings.music && this.settings.library;
+    }
+
+    /**
+     * A song ended on Spotify: its time goes into 「我们听过的歌」; one she chose, heard through for the first time, is
+     * news for her (and her diary)
+     */
     listenEnded(l: ListenEnd): void {
+        if (this.deps.supported && this.settings.library) {
+            this.deps.library.noteListen(l);
+            this.deps.changed();
+        }
         if (!l.whole) return;
         this.prunePicks();
         const p = this.picks.find((x) => !x.heardAt && samePick(x, l));
@@ -828,6 +842,14 @@ export class ActionKeeper {
         this.deps.logEvent?.(`对方把你挑的${song}完整听完了一遍。`);
         this.deps.log?.(`[放歌] 对方听完了她挑的${song}`);
         this.deps.changed();
+    }
+
+    /** Your listening for her memory (most played songs and artists, the last days' time), made once a day */
+    musicSummary(): string | null {
+        if (!this.keepsListening()) return null;
+        const key = dayKey(this.now());
+        if (this.summaryMemo?.key !== key) this.summaryMemo = { key, text: this.deps.library.summary() };
+        return this.summaryMemo.text;
     }
 
     // ---------- what she knows ----------
@@ -846,6 +868,10 @@ export class ActionKeeper {
         if (s.computer && s.computerOwn && this.deps.computer?.()) {
             this.rollDay();
             if (this.ownComputer > 0) lines.push(`今天你已经借过 ${this.ownComputer} 次电脑（每天最多 ${OWN_COMPUTER_PER_DAY} 次）。`);
+        }
+        if (this.keepsListening()) {
+            const sec = this.deps.library.todaySec();
+            if (sec >= 60) lines.push(`今天对方在 Spotify 上听了约 ${listenTime(sec)}（程序算的，不算正在放的这首）。`);
         }
         if (!s.music || !this.deps.supported || !talk || !aboutMusic(`${talk.text}\n${talk.lastReply}`)) return lines;
         const songs = this.deps.library.pick(8, 4);
@@ -869,6 +895,7 @@ export class ActionKeeper {
 
     clearLibrary(): void {
         this.deps.library.clear();
+        this.summaryMemo = null;
         this.deps.changed();
     }
 
