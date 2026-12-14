@@ -400,6 +400,9 @@ export function makeTestBedroom(dir) {
     // no rainy days here (the bedroom's checks go by its night and its lamps-out lighting)
     study.variants = study.variants.filter((v) => !v.weather);
     study.views[0].plates = study.views[0].plates.filter((p) => p.variant !== "下雨");
+    // (the camera at her dressing table is focused on it here: a view whose picture is a blur where she is does not
+    // show her, and the view would stay on the bed when she sits down there)
+    study.views[0].camera.focus = 1.96;
     const { bed, pillow } = TEST_BEDROOM;
     const plate = (name, base) =>
         writeFileSync(

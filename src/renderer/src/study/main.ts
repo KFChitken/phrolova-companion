@@ -65,6 +65,7 @@ import {
     type StudyRain,
     variantFor,
     viewFor,
+    nextView,
     herExposure,
     thingLeftOut,
     thingLight,
@@ -383,8 +384,8 @@ async function boot(): Promise<void> {
     const herParts = attachParts(stage, state.wear.parts);
     // her hair and clothes rest on her bed and on her seat (chair, bench, stool) instead of hanging through them
     {
-        const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes, scene.floor * U);
-        if (api.debug) console.info(`[书房] 床和座位 ${n} 块碰撞体（第 ${stage.looseGroup} 组）`);
+        const boxes = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes, scene.floor * U);
+        if (api.debug) console.info(`[书房] 床和座位 ${boxes.length} 块碰撞体（第 ${stage.looseGroup} 组）`);
     }
     if (config.renderStyle === "snowbreak") {
         try {
@@ -515,7 +516,8 @@ async function boot(): Promise<void> {
               top: ((a) => (a ? fromSpot(railSpot, anchorPose(a).pos) : new Vector3(0, 1.0 * U, -0.55 * U)))(anchorOf(scene, "railTop")),
               depth: 0.32 * U,
               sights: sights.map((x) => ({ name: x.name, at: fromSpot(railSpot, x.pos) })),
-              target: null
+              target: null,
+              gazing: null
           }
         : null;
     /** The space of a spot she stands at */
@@ -2321,8 +2323,9 @@ async function boot(): Promise<void> {
     viewBtn.addEventListener("click", () => {
         chatCut = null;
         pointCut = null;
-        const i = scene.views.indexOf(view);
-        const next = scene.views[(i + 1) % scene.views.length]!;
+        // (not a close view of another place: where she is its picture is a blur)
+        const next = nextView(scene.views, view, moving ? [chest().asArray() as V3] : spotBody(spot));
+        if (next === view) return toast(view.name);
         savePrefs({ view: next.id });
         void showView(next, 900);
         toast(next.name);
@@ -2523,6 +2526,7 @@ async function boot(): Promise<void> {
         const wantAttention = chatUi.talking() || herClock < attentionUntil ? 1 : 0;
         attention += (wantAttention - attention) * Math.min(1, dt * (wantAttention ? 3 : 1.2));
         poser.attention = attention;
+        if (stand) stand.talking = chatUi.talking();
         frameDt = dt;
         herClock += dt * 1000;
         if (spot === "bed" && bed) {
@@ -2725,6 +2729,8 @@ async function boot(): Promise<void> {
             chatCut: () => chatCut?.id ?? null,
             /** Tests: her reply is still being said (her pre-made lines wait for it) */
             talking: () => chatUi.talking(),
+            /** Tests and pictures: a look your way this long (ms), as she gives you now and then on her own */
+            lookAtYou,
             pointCut: () => pointCut?.id ?? null,
             /** Tests and pictures: hold one of the room's lightings (null: the hour's) */
             holdVariant: (id: string | null) => {
