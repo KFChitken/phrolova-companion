@@ -2753,6 +2753,7 @@ function exposeForTests(): void {
             comeOver,
             approach: (kind: ApproachKind | "mood") => approach?.come(kind, "test"),
             approachState: () => approach?.test.state() ?? null,
+            approachOverdue: () => approach?.test.overdue(),
             approachMenu: () =>
                 ((approach?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).filter((i) => i.type !== "separator").map((i) => i.label ?? ""),
             perch: () => perch?.kind ?? null

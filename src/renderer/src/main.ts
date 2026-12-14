@@ -656,6 +656,11 @@ async function boot(): Promise<void> {
         idle,
         armPose: () => armNow,
         inputOpen: () => chatUi.input.isOpen(),
+        typing: () => {
+            if (!chatUi.input.isOpen()) return false;
+            const text = document.getElementById("chat-text") as HTMLInputElement | null;
+            return !!text?.value.trim() || !!document.getElementById("chat-input")?.classList.contains("listening");
+        },
         talking: () => chatUi.talking(),
         seated: () => ledge?.active ?? false
     });
