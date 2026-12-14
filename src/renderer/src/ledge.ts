@@ -20,18 +20,18 @@ import { RigidBodyConstructionInfo } from "babylon-mmd/esm/Runtime/Optimized/Phy
 
 import { wrapDegrees } from "../../shared/config";
 import {
-    CATCH_RISE_SEC,
     CATCH_SEC,
+    caughtSeatLift,
     CHANGE_SEC,
     CROUCH_SHARE,
     DROP_SEC,
     isLedgePose,
     LEDGE_GRIP,
     LEDGE_HALF,
-    LEDGE_WIDE,
     LEDGE_POSE_LABELS,
     LEDGE_POSES,
     LEDGE_SPECS,
+    LEDGE_WIDE,
     type LedgeArm,
     type LedgeInfo,
     type LedgePhase,
@@ -52,14 +52,14 @@ import {
     toBodyFrame,
     type V3,
     WALL_DROP,
-    WALL_KEPT,
-    WALL_SLAB,
     WALL_STEP,
     WALL_THICK
 } from "../../shared/ledge";
+import { REST_PACE } from "../../shared/ledgeCloth";
 import type { FaceOverride, PoseContext } from "./behavior";
 import { type Arm, findArm, reach, restPos } from "./conduct";
 import type { IdleDirector } from "./idle";
+import { attachLedgeCloth } from "./ledgeCloth";
 import type { Motion } from "./motion";
 import type { Stage } from "./stage";
 
@@ -239,6 +239,8 @@ export interface Ledge {
         sit: (pose: LedgePose, span?: LedgeSpan) => void;
         change: (pose: LedgePose) => void;
         stand: () => void;
+        /** Her clothes drawn as the physics has them (false), or at rest and tucked behind the window (true, as always) */
+        cloth: (on: boolean) => void;
         /** Where bones are now, in her own space */
         bonesAt: (names: string[]) => Record<string, number[]>;
     };
@@ -588,6 +590,10 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         opts.metricsChanged();
     };
 
+    // ---- her clothes as they are drawn while the window's face is in her scene: at rest once she sits still, and
+    // gone behind the face from the first link that is behind it (ledgeCloth.ts) ----
+    const cloth = stage.physicsRuntime && stage.bodyModes ? attachLedgeCloth(model, scene, stage.bodyModes, s) : null;
+
     // ---- the window: what is behind its face and under its top is not drawn ----
     let span: LedgeSpan = { left: -1e4, right: 1e4, height: 1e4 };
     let holdOut: Mesh | null = null;
@@ -604,6 +610,7 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     const herMeshes = (): Mesh[] => [mesh, ...mesh.getChildMeshes(false)] as Mesh[];
     function showHoldOut(on: boolean): void {
         if (!on) {
+            cloth?.off();
             if (!holdOutOn) return;
             holdOutOn = false;
             holdOut?.setEnabled(false);
@@ -646,10 +653,9 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     }
     let seatBox: Box | null = null;
     let wallBox: Box | null = null;
-    /** Where they are now: this far above their place (her scale units; null: away) */
+    /** Where they are now: the face and the seat this far above their place (her scale units; null: away) */
     let bodiesLift: number | null = null;
-    /** The face came up under her from below: it stays thicker for as long as it is there (WALL_KEPT) */
-    let wallKept = false;
+    let seatUp: number | null = null;
     const rootWorld = new Matrix();
     const boxWorld = new Matrix();
     function makeBox(half: Vector3, friction: number, key: string, centre: Vector3): Box | null {
@@ -699,14 +705,19 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         seatBox = dropBox(seatBox);
         wallBox = dropBox(wallBox);
         bodiesLift = null;
-        wallKept = false;
+        seatUp = null;
     }
-    /** Seat and face where they belong, `lift` above that (her scale units); null = away */
-    function placeBodies(spec: LedgeSpec, lift: number | null): void {
+    /**
+     * The window's face `lift` above where it belongs and the seat `seat` above its place (her scale units); a face
+     * that is null = both away, a seat that is null = the face alone.
+     */
+    function placeBodies(spec: LedgeSpec, lift: number | null, seat: number | null = lift): void {
         if (lift === null || !stage.physicsRuntime || stage.looseGroup < 0 || !seatRoot) {
             if (seatBox || wallBox) removeBodies();
             return;
         }
+        bodiesLift = lift;
+        seatUp = seat;
         rootWorld.copyFrom(seatRoot.computeWorldMatrix(true));
         const below = BELOW * s;
         const up = lift * s;
@@ -716,18 +727,13 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         // the line itself shows as a pale band along it.
         const depth = spec.seat.depth * s;
         const seatHalf = V(SEAT_HALF * s, below / 2, depth / 2);
-        const seatAt = V(0, -SEAT_DROP * s + up - below / 2, depth / 2);
+        const seatAt = V(0, -SEAT_DROP * s + (seat ?? 0) * s - below / 2, depth / 2);
         const seatKey = `seat:${depth.toFixed(2)}`;
-        if (seatBox && seatBox.key !== seatKey) seatBox = dropBox(seatBox);
-        seatBox ??= makeBox(seatHalf, 0.8, seatKey, seatAt);
+        if (seatBox && (seat === null || seatBox.key !== seatKey)) seatBox = dropBox(seatBox);
+        if (seat !== null) seatBox ??= makeBox(seatHalf, 0.8, seatKey, seatAt);
         // The window's face, its whole width, up to just under the line: cloth beside the seat falls behind it and
         // stays out of sight, and cloth that comes over the front leaves the window at its top edge, not under it.
-        // While it comes up under her it is a thick slab: a panel hanging slanted across the face is lifted onto its
-        // top and ends up over the front or behind it as a whole (a thin wall comes up between two of its links and
-        // leaves it half in front, half behind: a loose piece cut off from her). Once up it is thinner again, though
-        // not as thin as a face that came down with her: what went behind it hangs against its back.
-        if (lift < 0) wallKept = true;
-        const thick = ((lift < 0 ? WALL_SLAB : wallKept ? WALL_KEPT : WALL_THICK) * s) / 2;
+        const thick = (WALL_THICK * s) / 2;
         // (as wide as the window, to the next WALL_STEP: resized under her, the window would otherwise have its face
         // rebuilt every frame, and cloth resting against a body that is new each frame never comes to rest. Where the
         // wall reaches past the window's end nothing shows: it only keeps cloth in front of a face that ends there)
@@ -774,7 +780,8 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     /**
      * Caught: let go with her legs still hanging in front of a window, she came down with her seat on its edge and
      * the pose comes back where she is (from this weight, her model from this height). `caughtSeat`: her clothes'
-     * seat then comes up under her from below (she did not come down onto it from standing).
+     * seat is still coming up under her from below (she did not come down onto it from standing), `caughtFor`
+     * seconds after she was let go.
      */
     let catching = false;
     /** Asked to get up while she was still coming back onto the edge: she does once she is on it (the request's id) */
@@ -782,6 +789,7 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     let catchW0 = 0;
     let catchY0 = 0;
     let caughtSeat = false;
+    let caughtFor = 0;
     /** Her own turn (degrees), given back when she stands; meanwhile her turn is the pose's and is not saved */
     let faced = 0;
     let turning = false;
@@ -1006,7 +1014,10 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         phase = "sitting";
         catching = true;
         standAfterCatch = null;
-        caughtSeat = false;
+        // the window's face is there from now on, for you and for her clothes: they hang in front of it, as she does
+        caughtSeat = true;
+        caughtFor = 0;
+        showHoldOut(true);
         u = 0;
         w = catchW0;
         seatedFor = 0;
@@ -1032,7 +1043,6 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         cur = solve(pose);
         change = 0;
         poseFor = 0;
-        caughtSeat = false;
         console.info(`[坐窗沿] 换个坐法：${LEDGE_POSE_LABELS[pose]}`);
     }
 
@@ -1156,16 +1166,14 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
             u = Math.min(1, u + dt / (catching ? CATCH_SEC : SIT_SEC));
             if (catching) {
                 // back onto the edge she hung in front of: the pose comes back as her model comes up under it, her
-                // hips staying where they landed; the window's face is there once her legs have swung out in front
+                // hips staying where they landed
                 const cw = smooth(u);
                 w = catchW0 + (1 - catchW0) * cw;
                 dropNode.position.y = catchY0 * (1 - cw);
-                if (cw >= 0.6) showHoldOut(true);
             } else w = smooth(u);
             if (u >= 1) {
                 if (catching) {
                     catching = false;
-                    caughtSeat = true;
                     setHung(0);
                 }
                 phase = "seated";
@@ -1248,16 +1256,22 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
 
         // her clothes' seat and the window's face
         if (phase === "sitting" || phase === "seated") {
-            const changing = change < 1;
-            // (caught on the edge, she did not come down onto a seat: it comes up under her afterwards, in any pose)
-            const rise = c.spec.seat.rise ?? (caughtSeat ? CATCH_RISE_SEC : 0);
-            bodiesLift = catching ? null : changing ? (rise ? null : 0) : seatLift(rise ? { depth: c.spec.seat.depth, rise } : c.spec.seat, phase === "seated" ? 1 : w, rise ? Math.min(seatedFor, poseFor) : seatedFor);
-            placeBodies(c.spec, bodiesLift);
+            if (caughtSeat) {
+                // let go onto the edge, she did not come down onto a seat: the face is where it belongs at once, the
+                // seat comes up under her from below (through a change of pose too)
+                caughtFor += ctx.dt;
+                const up = caughtSeatLift(caughtFor);
+                placeBodies(c.spec, 0, up);
+                if (up >= 0) caughtSeat = false;
+            } else placeBodies(c.spec, change < 1 ? 0 : seatLift(c.spec.seat, phase === "seated" ? 1 : w));
         } else if (phase === "rising") {
             // getting up, they stay where they were: her straps and ribbon come up over the window's edge with her
             // instead of swinging through its face (where they would not be drawn)
-            placeBodies(c.spec, bodiesLift);
+            placeBodies(c.spec, bodiesLift, seatUp);
         }
+        // …and as they are drawn: still once she has sat still for a moment (nothing moving her: the window, a
+        // change of pose, a seat still coming up under her, her walk up to you)
+        if (holdOutOn) cloth?.sitting(phase === "seated" && change >= 1 && !caughtSeat && pace < REST_PACE && Math.abs(lean) < 0.02 && grip < 0.02 && visitK < 0.02, -dropNode.position.y);
 
         // her hips: down onto the edge; a small dip and bow as she lands on it
         const landed = phase === "seated" && seatedFor < SETTLE_SEC ? Math.sin((seatedFor / SETTLE_SEC) * Math.PI) * (1 - seatedFor / SETTLE_SEC) : 0;
@@ -1401,7 +1415,8 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
                 grip,
                 startled,
                 pace,
-                bodies: { seat: seatBox?.key ?? null, wall: wallBox?.key ?? null },
+                bodies: { seat: seatBox?.key ?? null, wall: wallBox?.key ?? null, lift: bodiesLift, seatUp },
+                cloth: cloth ? { bones: cloth.bones, enabled: cloth.enabled, rest: cloth.rest, tucked: cloth.tucked } : null,
                 holdOut: holdOutOn && holdOut ? { x: holdOut.position.x, width: holdOut.scaling.x, down: holdOut.scaling.y } : null,
                 ik: ikWas === null,
                 faced,
@@ -1414,6 +1429,9 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
             sit: (pose, sp) => startSit(0, pose, sp ?? null),
             change: (pose) => startChange(pose),
             stand: () => startStand(0),
+            cloth: (on) => {
+                if (cloth) cloth.enabled = on;
+            },
             bonesAt(names: string[]): Record<string, number[]> {
                 const out: Record<string, number[]> = {};
                 const p = new Vector3();

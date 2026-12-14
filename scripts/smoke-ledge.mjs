@@ -117,6 +117,8 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
                     grip: st.grip,
                     startled: st.startled,
                     hung: st.hung,
+                    holdOut: st.holdOut !== null,
+                    wall: st.bodies.wall !== null,
                     walking: p.idle.walking,
                     visiting: p.approacher.active,
                     playing: p.idle.debug.playing(),
@@ -232,7 +234,8 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         if (shots) await run.pet.screenshot({ path: join(shots, "ledge-seated.png") });
 
         // ---- the four ways of sitting ----
-        const spec = { side: { up: 0.85, back: 1.2 }, lean: { up: 0.8, back: 0.8 }, front: { up: 0.85, back: 0.9 }, knee: { up: 0.9, back: 2.9 } };
+        // (all four at the front of the edge: what hangs from her hips hangs in front of the window in each of them)
+        const spec = { side: { up: 0.85, back: 1.2 }, lean: { up: 0.8, back: 0.8 }, front: { up: 0.85, back: 0.9 }, knee: { up: 0.9, back: 0.9 } };
         const order = ["side", "lean", "front", "knee"];
         const first = order.indexOf(md.pose);
         for (const pose of [...order.slice(first), ...order.slice(0, first)]) {
@@ -253,8 +256,9 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
                 b["右足首"][1] < -2.5 * s &&
                 b["右足首"][2] < 0 &&
                 b["右ひざ"][2] < 0 &&
-                // her left: over the right knee (① ③), hanging beside it (②), or its foot up on the edge (④)
-                (pose === "knee" ? b["左足首"][1] > 0 && b["左ひざ"][1] > 3 * s && b["左足首"][2] < 0.5 * s : b["左足首"][1] < -1.5 * s && b["左足首"][2] < 0) &&
+                // her left: over the right knee (① ③), hanging beside it (②), or its foot up where you see the edge,
+                // in front of it (④)
+                (pose === "knee" ? b["左足首"][1] > 0 && b["左ひざ"][1] > 3 * s && b["左足首"][2] < -1.5 * s : b["左足首"][1] < -1.5 * s && b["左足首"][2] < 0) &&
                 (pose === "side" || pose === "front" ? b["左ひざ"][1] > b["右ひざ"][1] + 0.8 * s : true) &&
                 b["頭"][1] > 6 * s;
             check(ok, `${pose}: hips ${hipY.map((y) => (y / s).toFixed(2)).join("/")} above the line and ${(hipZ / s).toFixed(2)} behind its edge (spec ${spec[pose].up}, ${spec[pose].back}); knees ${[b["左ひざ"], b["右ひざ"]].map((v) => v.map((x) => (x / s).toFixed(1)).join(",")).join(" | ")}; ankles ${[b["左足首"], b["右足首"]].map((v) => v.map((x) => (x / s).toFixed(1)).join(",")).join(" | ")}`);
@@ -413,6 +417,7 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         check((await seated()) && (await perchKind()) === "window", "a click on her leaves her sitting");
         // picked up: her legs let go, she is carried as always
         const from = (await state()).bounds;
+        const satAs = (await page()).pose;
         await run.pet.mouse.move(body.x + 2, body.y);
         await run.pet.mouse.move(body.x, body.y);
         await sleep(100);
@@ -441,10 +446,14 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         check(back && (await perchKind()) === "window" && near(feetY(st), high.y, 2) && near(st.bounds.x, from.x + 50, 2), `let go with her legs still in front of the window: she comes down on its edge and sits again (line ${feetY(st).toFixed(1)} vs ${high.y}, x ${st.bounds.x})`);
         const lifted = samples.findIndex((x) => x.hung > 0);
         check(lifted > 0 && samples.some((x) => x.phase === "dropping") && samples.slice(lifted).every((x) => x.h === from.height) && !samples.slice(lifted).some((x) => x.phase === "off" && x.hung === 0), "the pose let go over a moment and came back the same way: she never stood on the window in between, her window kept the room for her legs");
-        // (whichever way she sat: her clothes' seat has to come up under them now, and one way of sitting is made for that)
-        check(pg.hung === 0 && pg.drop === 0 && pg.holdOut !== null && pg.pose === "knee" && (await mind()).pose === "knee" && (await waitLogged("直接坐回窗沿")), `she sits the way that takes a seat from below (${pg.pose})`);
+        // (the way she sat when she was picked up; the window's face is there for her clothes at once, their seat comes up under her)
+        check(pg.hung === 0 && pg.drop === 0 && pg.holdOut !== null && pg.pose === satAs && (await mind()).pose === satAs && (await waitLogged("直接坐回窗沿")), `she sits the way she sat (${pg.pose}, before ${satAs})`);
+        const wayBack = samples.slice(lifted).filter((x) => x.phase === "sitting");
+        check(wayBack.length > 0 && wayBack.every((x) => x.holdOut) && (!pg.bodies.wall || wayBack.every((x) => x.wall)), `the window's face is there from the moment she is let go, for you and for her clothes (${wayBack.length} frames on her way back${pg.bodies.wall ? "" : "; this model has no loose clothes"})`);
         const b2 = await bones(["左足", "右足"]);
         check(near(b2["左足"][1], spec[pg.pose].up * s, 0.12 * s) && near(b2["右足"][1], spec[pg.pose].up * s, 0.12 * s), `her hips on the line (${(b2["左足"][1] / s).toFixed(2)} / ${(b2["右足"][1] / s).toFixed(2)})`);
+        const hipBack = (b2["左足"][2] + b2["右足"][2]) / 2;
+        check(near(hipBack, spec[pg.pose].back * s, 0.3 * s), `…at the front of the edge, where that way of sitting has her (hips ${(hipBack / s).toFixed(2)} behind the edge)`);
         // pulled down in front of the window and let go: nothing to sit on, she drops to the bottom of the screen
         await sleep(500);
         const from2 = (await state()).bounds;
@@ -553,6 +562,7 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         await sleep(1500);
         st = await state();
         const lineLow = Math.round(await p("return p.ledge.clickLine()"));
+        const satLow = (await page()).pose;
         const bodyLow = await p(`for (let y = a.line - 40; y > 40; y -= 6) for (let dx = 0; dx < 100; dx += 4) for (const x of [a.mid + dx, a.mid - dx]) if (p.onHer(x, y)) return { x, y }; return null`, { line: lineLow, mid: Math.round(st.bounds.width / 2) });
         const from3 = st.bounds;
         await h("h.setFakeCursor(a)", { x: from3.x + bodyLow.x, y: from3.y + bodyLow.y });
@@ -576,7 +586,7 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         const backLow = await waitFor(seated, 5000, 30);
         await sleep(400);
         st = await state();
-        check(backLow && (await perchKind()) === "window" && near(feetY(st), lowest.y, 2) && (await mind()).pose === "knee", `let go there: her feet are at the bottom of the screen first, and the edge takes her back all the same (line ${feetY(st).toFixed(1)} vs ${lowest.y}, on ${await perchKind()}, ${(await mind()).pose})`);
+        check(backLow && (await perchKind()) === "window" && near(feetY(st), lowest.y, 2) && (await mind()).pose === satLow, `let go there: her feet are at the bottom of the screen first, and the edge takes her back all the same, the way she sat (line ${feetY(st).toFixed(1)} vs ${lowest.y}, on ${await perchKind()}, ${(await mind()).pose})`);
         await h("h.setFakeCursor(a)", { x: area.x + 5, y: area.y + 5 });
 
         await setWindows([]);

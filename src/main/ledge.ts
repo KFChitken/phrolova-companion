@@ -22,7 +22,6 @@ import {
     type LedgeState,
     ON_WINDOW,
     ON_WINDOW_LABELS,
-    seatFromBelow,
     SHIFT_NEAR_PX,
     SIT_SEC
 } from "../shared/ledge";
@@ -284,8 +283,8 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         // her window still has the room under her feet (it was never taken back while she was carried)
         room = true;
         host.refit();
-        // her clothes hang loose and their seat has to come up under them: the way of sitting that takes that well
-        const cmd = mind.ask(Date.now(), fit.shift, seatFromBelow(mind.pose ?? LEDGE_POSES[0]));
+        // the way she sat when she was picked up
+        const cmd = mind.ask(Date.now(), fit.shift, mind.pose ?? LEDGE_POSES[0]);
         if (cmd.do !== "sit") return;
         pendingShift = Math.abs(cmd.shift) >= SHIFT_NEAR_PX ? cmd.shift : 0;
         const span = spanOf(on, pendingShift);

@@ -3,6 +3,8 @@ import { test } from "node:test";
 
 import { DEFAULT_CONFIG } from "../src/shared/config.ts";
 import {
+    CATCH_RISE_SEC,
+    caughtSeatLift,
     CHANGE_AFTER_MIN,
     changeDelay,
     FLING_SPEED,
@@ -23,7 +25,6 @@ import {
     ON_WINDOW_LABELS,
     RIDE_FULL_SPEED,
     RISE_FROM,
-    seatFromBelow,
     seatLift,
     SIT_AFTER_MS,
     SIT_RETRY_MS,
@@ -63,7 +64,7 @@ test("the four ways of sitting are all there, each with both legs and both arms"
         }
         assert.deepEqual([...s.order].sort(), ["L", "R"]);
         assert.deepEqual([...s.armOrder].sort(), ["L", "R"]);
-        assert.ok((s.seat.lead ?? 0) > 0 !== (s.seat.rise ?? 0) > 0, `${p}: the seat comes down with her, or comes up under her afterwards`);
+        assert.ok(s.seat.lead > 0, `${p}: the seat comes down with her`);
     }
     // a hand on the window's edge is right above its front, so the fingers hang in front of the window and are not cut off by it
     for (const p of LEDGE_POSES) for (const side of ["L", "R"] as const) if (LEDGE_SPECS[p].arms[side].wrist.of === "edge") assert.equal(LEDGE_SPECS[p].arms[side].wrist.add[2], 0, `${p} ${side}`);
@@ -100,25 +101,27 @@ test("the next way of sitting is never the one she sits in", () => {
     assert.ok(changeDelay(() => 0) === CHANGE_AFTER_MIN[0] * 60_000 && changeDelay(() => 1) === CHANGE_AFTER_MIN[1] * 60_000);
 });
 
-test("the seat under her clothes comes down with her, or comes up under her afterwards", () => {
-    const lead = LEDGE_SPECS.front.seat;
-    assert.equal(seatLift(lead, 0, 0), lead.lead, "standing: that far above where it ends up, under her skirt");
-    assert.equal(seatLift(lead, 0.5, 0), lead.lead! / 2);
-    assert.equal(seatLift(lead, 1, 3), 0);
-    const rise = LEDGE_SPECS.knee.seat;
-    assert.equal(seatLift(rise, 0.6, 0), null, "not there while she gets down");
-    assert.equal(seatLift(rise, 1, 0), -RISE_FROM, "from well below, the moment she is down");
-    assert.equal(seatLift(rise, 1, rise.rise! / 2), -RISE_FROM / 8, "fast at first: most of the way up at half time");
-    assert.ok(seatLift(rise, 1, rise.rise! * 0.9)! > -RISE_FROM / 500, "and slow as it arrives");
-    assert.equal(seatLift(rise, 1, rise.rise! + 1), 0);
+test("the seat under her clothes comes down with her; let go onto the edge, it comes up under her from below", () => {
+    const seat = LEDGE_SPECS.front.seat;
+    assert.equal(seatLift(seat, 0), seat.lead, "standing: that far above where it ends up, under her skirt");
+    assert.equal(seatLift(seat, 0.5), seat.lead / 2);
+    assert.equal(seatLift(seat, 1), 0);
+    assert.equal(seatLift(seat, 1.2), 0);
+    // let go onto the edge: from well below, counted from when she was let go
+    assert.equal(caughtSeatLift(0), -RISE_FROM);
+    assert.equal(caughtSeatLift(-1), -RISE_FROM);
+    assert.equal(caughtSeatLift(CATCH_RISE_SEC / 2), -RISE_FROM / 8, "fast at first: most of the way up at half time");
+    assert.ok(caughtSeatLift(CATCH_RISE_SEC * 0.9) > -RISE_FROM / 500, "and slow as it arrives");
+    assert.equal(caughtSeatLift(CATCH_RISE_SEC), 0);
+    assert.equal(caughtSeatLift(CATCH_RISE_SEC + 1), 0);
 });
 
-test("caught back on the edge, she sits a way whose seat comes up from below, however she sat before", () => {
-    assert.equal(seatFromBelow("knee"), "knee");
-    for (const p of ["side", "lean", "front"] as const) {
-        const to = seatFromBelow(p);
-        assert.equal(to, "knee", `${p} gets its seat from above`);
-        assert.ok(LEDGE_SPECS[to].seat.rise, "the pose she is caught in takes a seat from below");
+test("every way of sitting is at the front of the edge, on a seat that comes down with her", () => {
+    // what hangs from her hips hangs in front of the window and never has to get behind its face: sat down into,
+    // changed into, or let go back onto the edge (she sits again the way she sat)
+    for (const p of LEDGE_POSES) {
+        assert.ok(LEDGE_SPECS[p].seat.lead > 0, `${p}: its seat comes down with her`);
+        assert.ok(LEDGE_SPECS[p].hip.back < 1.5 && LEDGE_SPECS[p].hip.back < LEDGE_SPECS[p].seat.depth, `${p}: at the front of the edge, over the seat`);
     }
 });
 
