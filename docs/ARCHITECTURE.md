@@ -143,6 +143,36 @@ Two kinds of room:
   `tools/presets/build_catalog.py` adds mouth shapes. The recordings are generated on the Mac and stay there.
   Smoke 14b (`smoke-presets.mjs`).
 
+### How her voice is made
+
+Nothing has been trained in this project so far.
+
+- **Speech**: Richopera's community GPT-SoVITS v2 Pro+ models of Phrolova, Chinese (voice actor 张琦) and English
+  (voice actor Rae Lim), downloaded from Hugging Face by `phrolova-voice setup` (`voice-service/phrolova_voice/
+  assets.py`, `VOICE_REPO` / `VOICE_REPO_EN`) into `userData/voice/`. Licence (Richopera Voice Model License v2.0):
+  personal, non-commercial, local use; no redistribution of the weights, converted or quantized ones included; credit
+  the voice actor and "Voice model trained by: Richopera". Inference runs through gsv-tts-lite on the Mac's CPU with
+  BERT by default (the owner chose it by ear; GPU is in the 「声音」 menu).
+- **Her eight moods** (平静, 微笑, 轻笑, 害羞, 不悦, 惊讶, 哀伤, 思考) each have a reference clip cut from the official
+  voice lines on the Kuro wiki (库街区), listed in `assets.py` and downloaded at setup. Changing a clip changes how she
+  sounds in that mood: let the owner listen before and after.
+- **Hearing**: SenseVoice-Small (int8) through sherpa-onnx, downloaded from GitHub on first use; names she mishears are
+  corrected by pinyin afterwards (`terms.py`); the wake word is a sherpa-onnx keyword model; your voiceprint uses a
+  speaker-embedding model. All local.
+- **Preset lines**: the text is in `src/main/presets/lines-*.json` (`tools/presets/build_catalog.py` adds the mouth
+  shapes). The app records any line that has no recording yet, or failed its listening check, by itself while the Mac
+  is plugged in and left alone (`userData/voice/presets/`, `presets-en/`). Big batches were recorded with scripts on
+  the Mac (see LOCAL.md there). When writing lines: check each one for characters with several readings against the
+  engine's own text-to-pinyin (pypinyin + jieba), don't write lines of two characters or less or starting with
+  「……」, don't put a place name first, and expect the last character to come out weak (the batch script retries until
+  speech recognition hears it).
+- **Singing**: an experiment with SoulX-Singer outside the app, on the Mac only; the app plays finished songs from her
+  songbook (`renderer/src/voice/sing.ts`). Songs in her voice never leave the Mac.
+- **Training or fine-tuning a voice** is a decision for the owner: only for private use, only from the official voice
+  clips, never through a cloud voice-cloning service, and the weights never go into the repository or anywhere public.
+  The Mac has no CUDA, so training means renting a GPU, which costs money and puts the clips on someone else's
+  machine: ask first.
+
 ### Phone
 
 `main/phone/`: `server.ts` (HTTP + event stream on `127.0.0.1:47615`, reachable only through the user's Tailscale

@@ -36,7 +36,8 @@ over Tailscale. A separate workshop window poses and animates any model.
 3. **Her voice.** The TTS voice is a community model whose licence allows only personal, non-commercial, local use and
    forbids redistribution: the app downloads it onto the Mac (`userData/voice/`), never into the repository. Recorded
    preset lines and anything sung in her voice stay on the Mac and are never sent anywhere. No cloud voice cloning of
-   the game's voice actors.
+   the game's voice actors. How her voice is made, and what to do before training a new one: "How her voice is made"
+   in docs/ARCHITECTURE.md.
 4. **Secrets and personal data.** API keys are typed into the app and stored encrypted (Electron `safeStorage`) as
    `api-key.bin` / `bailian-key.bin` in the userData folder, or come from `ANTHROPIC_API_KEY` / `DASHSCOPE_API_KEY`.
    Never put keys, the owner's config, chat logs, memory files, screenshots of their screen or their personal paths
@@ -76,6 +77,23 @@ over Tailscale. A separate workshop window poses and animates any model.
 - The owner runs the app from `main` on the Mac (`git pull`, then `npm run app`). Anything that needs the real model,
   the real rooms or macOS APIs can only be confirmed there; say so in the PR. Long jobs on the Mac (renders, voice
   recording, screen recordings, full test runs) go one at a time.
+
+## Local resources (the owner's Mac)
+
+Models, motions, rooms, recordings and the tools that made them are on the owner's Mac only.
+
+- **Running on the owner's Mac** (the repository at `~/phrolova-companion`): read `LOCAL.md` next to this file. It is
+  not in git (`.gitignore`) and says where everything is on that Mac. Read freely; don't move, rename or delete the
+  owner's files; write new things into new folders; don't switch branches in `~/phrolova-companion` (the owner runs
+  the app from `main` there: use `git worktree add` and remove it when done). Ask before big downloads, long renders
+  or recordings, run one long job at a time, and check the battery first (`pmset -g batt`): it is a MacBook Air,
+  Apple M5, 16 GB, no CUDA.
+- **Running anywhere else** (a clone from GitHub, a cloud machine): none of it is reachable. Work with the synthetic
+  stand-ins the tests use (`scripts/make-test-*.mjs`); when a task really needs a real file, ask the owner to run your
+  script on the Mac or to give you that one file privately. Never ask for models, voice files or her memory to be put
+  anywhere public.
+- The owner's private data (`弗洛洛的记忆/`: her memory and their chat logs; `config.json`) is read only when a task
+  needs it, and never copied out of the Mac.
 
 ## Setup, run, test
 
@@ -131,6 +149,9 @@ These fail now and then for reasons unrelated to any PR. Run the same tree again
 - "what she can hear and look at" timing out on `#eye-intro`: only 200 ms between switching on 听 and 看.
 - "before sunset she wants to be on her terrace" plus ten more and a TypeError: `src/shared/whereabouts.ts` picks a
   room by weighted `Math.random`; about 3.6 % of runs pick the study.
+- The terrace's "a shooting star crosses it" (along 0, bright 0, fallen 0): `src/renderer/src/study/deck.ts`'s
+  `shoot()` tries 12 random spots in the picture for the star and gives up silently when none is 5–50° high. Fix:
+  call `shootingStar()` again until one is out.
 
 What keeps going wrong in new tests (each of these has failed a gate before):
 
