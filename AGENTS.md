@@ -164,6 +164,11 @@ What keeps going wrong in new tests (each of these has failed a gate before):
   because memory consolidation requests come in between.
 - Dragging: after `mouse.down()` wait for `state().dragging` before moving the fake cursor.
 - Reading pixels: wait until the canvas has caught up with the window's new size.
+- What a test sends to the main process through Playwright (`app.evaluate`, which goes through the Node inspector)
+  runs at the next JavaScript function entry, even in the middle of a timer callback or other synchronous code. So a
+  race that can't happen in the real app (there such inputs arrive as events between steps) can happen in the smoke.
+  Where a timer and a test touch the same state, call no function between reading that state and letting go of it
+  (see `glideTo` in `src/main/index.ts`), or have the test wait until it has settled.
 
 ## Code conventions
 
