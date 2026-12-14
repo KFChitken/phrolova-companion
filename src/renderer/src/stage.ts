@@ -1,5 +1,6 @@
 // 场景：透明背景 + 灯光 + 相机 + 加载 PMX/VMD + MMD 运行时（含物理）
 import { installBodyContact } from "./bodyContact";
+import { type PhysicsSmoothing, simulatedBodies, smoothPhysics } from "./physicsSmooth";
 import "@babylonjs/core/Loading/loadingScreen";
 import "@babylonjs/core/Rendering/depthRendererSceneComponent";
 
@@ -66,6 +67,8 @@ export interface Stage {
     chest: ChestSetup;
     /** Broken physics values of the model that were repaired when it loaded, in words ("" = none) */
     physicsFix: string;
+    /** Bones the physics moves are drawn without the step-to-step buzz (null without physics) */
+    physicsSmooth?: PhysicsSmoothing | null;
     /** How the camera frames her: visible scene height at her depth, its centre, the camera position and target */
     view: { height: number; centerY: number; position: Vector3; target: Vector3 } | null;
     /** Parts that can be hidden (one per material) and the model's own hide/show switches */
@@ -199,11 +202,13 @@ export async function loadModel(
     stage.looseGroup = looseCollisionGroup(mesh.metadata.rigidBodies);
     stage.forearmBodies = forearmBodies(mesh.metadata);
     const needsStrands = mesh.metadata.rigidBodies.length === 0;
+    const simulated = simulatedBodies(mesh.metadata);
     const model = stage.runtime.createMmdModel(mesh, {
         materialProxyConstructor: MmdStandardMaterialProxy,
         buildPhysics: physics
     });
     installBodyContact(model, () => physics, needsStrands, () => (bodyContact ? 1 - Math.min(1, Math.max(0, stage.armsPosed?.() ?? 0)) : 0));
+    stage.physicsSmooth = physics ? smoothPhysics(model, stage.scene, simulated) : null;
     const legIk = steadyLegIk(model);
     if (legIk) console.info(`[弗洛洛] 腿的 IK：每帧算 ${LEG_IK_ITERATIONS} 次（模型自己设的是 ${legIk} 次）`);
     // the chest's own physics, built MMD's way (otherwise a wide chest rig sits lifted while she stands still)
