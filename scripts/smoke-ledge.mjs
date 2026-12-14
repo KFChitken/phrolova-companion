@@ -608,6 +608,9 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         await h("h.idle.ask(a)", "big:跳舞/走来走去.vmd");
         const dancing = await waitFor(async () => String(await p("return p.idle.debug.playing()")).includes("走来走去"), 12_000, 50);
         samples = await stopSampling();
+        // (her window is resized for the dance as it starts, and where her feet are in it can be a moment behind: seen
+        // once 127 px off in the frame the dance began, on the ground all the same)
+        await waitFor(async () => near(feetY(await state()), ground, 2), 2000, 50);
         st = await state();
         check(dancing && (await perchKind()) === "ground" && near(feetY(st), ground, 2), `asked to dance while she sits: she hops down in front of the window to the bottom of the screen, then dances (feet ${feetY(st).toFixed(1)} vs ${ground})`);
         check(samples.filter((x) => String(x.playing).includes("走来走去")).every((x) => x.phase === "off") && (await mind()).state === "off", "not a step of it on the window");
