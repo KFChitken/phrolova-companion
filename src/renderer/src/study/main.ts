@@ -75,7 +75,7 @@ import {
 } from "../../../shared/study";
 import { type RoomView, roomThings } from "../../../shared/roomAbout";
 import { isFlame } from "../../../shared/living";
-import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
+import { isRain, nextCrossing, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, terraceWords, townLights, type Weather, weatherWords } from "../../../shared/sky";
 import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
@@ -287,9 +287,16 @@ async function boot(): Promise<void> {
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
     // her look in the room (set up with her, below): the room's picture lights her, fitted as the backdrop is
     let herLook: HerLook | null = null;
-    // the corner window shows the part of the picture round her: from the floor under her seat to above her head
-    const seatPos = anchorPose(homeAnchor).pos;
-    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => (mini ? cornerCrop(v, seatPos, scene.floor * U) : null);
+    // the corner window shows the part of the picture round her, where she is (her seat; on her feet at the basin,
+    // in the shower, at the balustrade; her bed): from the floor under her to above her head
+    let cropSpot: Spot = startSpot;
+    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => {
+        if (!mini) return null;
+        const own = isStandingSpot(cropSpot) ? anchorOf(scene, cropSpot) : cropSpot === "bed" ? anchorOf(scene, "bed") : null;
+        // on her feet there (a washroom's own place, its basin, is where she stands)
+        const standing = own ? isStandingSpot(cropSpot) : washroom;
+        return cornerCrop(v, anchorPose(own ?? homeAnchor).pos, scene.floor * U, standing);
+    };
     const fitView = (): void => {
         const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900, cropFor(view));
         backdrop.fit(fit.scale, fit.offset);
@@ -655,6 +662,7 @@ async function boot(): Promise<void> {
             offset.position.set(0, 0, 0);
             shoes?.off(false);
         }
+        cropSpot = spot;
         body.computeWorldMatrix(true);
     };
     placeAt(startSpot);
@@ -796,23 +804,24 @@ async function boot(): Promise<void> {
     let lastContext = "";
     // a washroom: she may decide to have a shower when you suggest it (or come out of it), by its name
     const washFurniture = washroom ? [...(showerSpot ? ["淋浴"] : []), "洗手台"] : null;
+    /** Today's sunset on the local clock ("16:21"): the next one in golden hour, the one just gone after; null: none */
+    const sunsetClock = (): string | null => {
+        if (skyHold) return null;
+        const now = Date.now();
+        const sun = sunNow();
+        const at = sun.elevation >= SUNSET_ELEVATION ? nextCrossing(now, skyPlace(), SUNSET_ELEVATION, true) : nextCrossing(now - 6 * 3_600_000, skyPlace(), SUNSET_ELEVATION, true);
+        if (at === null || Math.abs(at - now) > 6 * 3_600_000) return null;
+        const d = new Date(at);
+        return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    };
     /** Out of doors: the light of day, the weather and what is in front of her, for the chat */
     const skyWords = (): string => {
         const sky = skyNow();
         if (!sky) return "";
-        const w = weather ? weatherWords(weather) : sky.rain ? "下着雨" : "";
-        const seen =
-            sky.phase === "golden"
-                ? "太阳正往海里落，对岸小城被照成金色"
-                : sky.phase === "blue"
-                  ? "天刚暗下来，对岸小城的灯一盏盏亮起来"
-                  : sky.phase === "night"
-                    ? "对岸小城的灯火，岬角上灯塔的光一圈圈转"
-                    : sky.phase === "dawn"
-                      ? "海面刚亮起来，对岸小城还很安静"
-                      : "对岸山坡上的小城、钟楼和圆顶教堂，港口，岬角上的灯塔";
+        // what its picture shows (shared/sky.ts terraceWords), with today's sunset on the clock around the evening
+        const sun = sunNow();
         const pointing = doing === "point" && railPlaces?.target ? `；她正指着${railPlaces.target.name}给对方看` : "";
-        return `（${[SKY_PHASE_WORDS[sky.phase], w].filter(Boolean).join("，")}；眼前：${seen}${pointing}）`;
+        return `（${terraceWords({ ...sun, rain: sky.rain }, weather, sky.phase === "golden" || sky.phase === "blue" ? sunsetClock() : null)}${pointing}）`;
     };
     /** Her other rooms, for the chat (she may go there: 「去=…」) */
     const elsewhereCtx = state.elsewhere.length ? state.elsewhere.map((e) => ({ label: e.label, canDo: e.canDo })) : null;
@@ -1336,10 +1345,11 @@ async function boot(): Promise<void> {
     sound.setVariant(variant, 0);
     sound.setMusic(mini ? [] : state.music);
     sound.setParts(mini ? { room: false, her: true } : { room: true, her: true }, 2500);
-    // a washroom's water (made as it plays) and her songs in the shower
-    const water = washroom ? createWaterSounds(soundLevels) : null;
+    // a washroom's water (made as it plays) and her songs in the shower; in the corner window the water too, as
+    // quiet as her other sounds there (her songs only in the room itself)
+    const water = washroom ? createWaterSounds(soundLevels, mini ? 0.6 : 1, { shower: (scene.sounds?.her.shower ?? []).map(join) }) : null;
     water?.setSongs(mini ? [] : state.songs);
-    water?.setOn(!mini);
+    water?.setOn(true);
     /** When she starts singing in the shower (performance.now()), or 0 */
     let singAt = 0;
     // the clock strikes the hour, as many strokes as the hour (from the room you are in or studying in)

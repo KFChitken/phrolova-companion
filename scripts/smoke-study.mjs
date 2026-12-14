@@ -31,7 +31,7 @@
 //   light off the table round it; from the balustrade's camera (focused on her) it is not drawn at all
 // A washroom (washroomSmoke): a .study.json with a basin and a shower and no seat. She stands at the basin; her
 //   toothbrush comes up into her hand; she goes into the shower: nothing of her is drawn (only a blur on the frosted
-//   glass), the water runs and the room starts to steam up, the chat knows she is showering, dressed, you outside;
+//   glass), the water runs (the room's recording of it is heard) and the room starts to steam up, the chat knows she is showering, dressed, you outside;
 //   steamed up, the misted mirror can be wiped with the mouse; her memory says it was the washroom
 // Her pre-made lines in the rooms: coming in says the room's own line (in bed, in the shower: theirs); a real click on
 //   her while she writes gets her lines about writing; in bed a poke and waking her up get the bed's lines; on the
@@ -1410,11 +1410,18 @@ export async function washroomSmoke({ launch, check, sleep, configPath, writeFil
     check(st.spot === "shower" && st.doing === "shower", `into the shower (${st.spot}, ${st.doing})`);
     check(st.hidden && st.frosted === 1, `behind the frosted glass: nothing of her drawn in the room, only her blur on the glass (hidden ${st.hidden}, ${st.frosted} pane)`);
     check(st.steam.flow > 0.5 && st.steam.steam > 0, `the water runs, the room starts to steam up (water ${st.steam.flow.toFixed(2)}, steam ${st.steam.steam.toFixed(3)})`);
+    // and is heard: what the washroom's water sends out (its own meter), a moment later on the real clock
+    await sleep(600);
+    const heard = await page.evaluate(() => ({ loud: window.__study.water?.loudness() ?? -1, recorded: !!window.__study.water?.recorded }));
+    check(heard.loud > 0.01 && heard.recorded, `the shower is heard: the room's recording of it (${heard.loud.toFixed(3)} rms, recording ${heard.recorded})`);
     check(st.context.includes("淋浴") && st.context.includes("穿着衣服") && st.context.includes("不暧昧"), `the chat knows she is in the shower, dressed, you outside (${st.context})`);
     // you step out and come back while she showers: she answers through the door
     let from = await lastReaction(hooks);
     await hooks("h.home.away()");
-    await sleep(800);
+    await sleep(1300);
+    // (the room is no longer drawn while you are away: its water goes quiet of itself, not left running)
+    const awayHeard = await page.evaluate(() => window.__study.water?.loudness() ?? -1);
+    check(awayHeard >= 0 && awayHeard < 0.003, `away on another desktop: the room's water is not heard any more (${awayHeard.toFixed(4)} rms)`);
     await hooks("h.home.back()");
     const door = await waitReaction(hooks, (r) => r.what.what.kind === "arrive", from);
     const showerLines = new Set(LINES.filter((l) => l.cat === "arrive" && l.zone === "shower").map((l) => l.text));
@@ -1515,6 +1522,9 @@ export async function sunsetSmoke({ launch, check, sleep, configPath, writeFileS
     let sun = (await hooks("return h.home.state()")).sunset;
     check(!!sun && sun.present && sun.elevation === 3 && !sun.rising && !sun.sawSet, `golden hour on her terrace, you there (${JSON.stringify(sun)})`);
     check((await hooks("return h.home.atSunset()")) === true, "the sun going down: the chat may know about your sunsets");
+    // what she is told matches the picture: 3° up, the sun not set yet (not 「going into the sea」 for the whole hour)
+    let told = await page.evaluate(() => window.__study.context());
+    check(told.includes("太阳还没落") && !told.includes("正往海里落"), `the chat is told the sun is still up (${told})`);
     // there longer than the (shortened) stay round it, then it goes into the sea
     await sleep(3500);
     const before = await lastReaction(hooks);
@@ -1522,6 +1532,8 @@ export async function sunsetSmoke({ launch, check, sleep, configPath, writeFileS
     const said = await waitReaction(hooks, (r) => r.what.what.kind === "sunset", before, 8000);
     const firstLines = new Set(SUNSET_LINES.filter((l) => l.cat === "sunset" && l.zone === "first").map((l) => l.text));
     check(said?.what.what.zone === "first" && firstLines.has(said.reaction.text), `the moment it sets she says a line for your first sunset together (${said?.what.what.zone}: ${said?.reaction.text})`);
+    told = await page.evaluate(() => window.__study.context());
+    check(told.includes("日落后的蓝调时分") && told.includes("太阳已经落了"), `then that it has set (${told})`);
     sun = (await hooks("return h.home.state()")).sunset;
     check(sun?.sawSet && sun.counted, `you were there when it set, long enough: it counts (${JSON.stringify(sun)})`);
     const times = await hooks("return h.chat.sunsets()");
