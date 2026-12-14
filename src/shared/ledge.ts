@@ -1,29 +1,60 @@
 // Sitting on the top edge of another app's window. When she lands on a window she stands there for a moment, then
-// sits down on its edge with her legs hanging over the front, and changes how she sits every few minutes. The four
-// ways of sitting were drawn by Breeze (2026-12-13) and are written out here as data: where her hips are on the edge,
-// which way her thighs, shins and feet point, where her hands rest. The pet's page works them out for whatever model
-// she wears (renderer/ledge.ts); the main process decides when she sits and stands (main/ledge.ts).
+// sits down on its edge with her legs hanging over the front, and changes how she sits every few minutes. Left alone
+// there for a while she climbs up onto the window's top and kneels, squats or sits there, all of her on the window
+// and nothing in front of it, and later sits back on the edge. The ways of sitting were drawn by Breeze (2026-12-13)
+// and are written out here as data: where her hips are, which way her thighs, shins and feet point, where her hands
+// rest. The pet's page works them out for whatever model she wears (renderer/ledge.ts); the main process decides
+// when she sits and stands (main/ledge.ts).
 // No Electron or Babylon imports, so the rules can be unit-tested with plain Node (see tests/ledge.test.ts).
 
 // ---------- the setting ----------
 
-/** What she does on top of a window: as she likes (for now the same as sitting), on its edge, or standing as before */
-export type OnWindow = "auto" | "edge" | "stand";
-export const ON_WINDOW: readonly OnWindow[] = ["auto", "edge", "stand"];
-export const ON_WINDOW_LABELS: Record<OnWindow, string> = { auto: "随她", edge: "坐窗沿", stand: "站着" };
+/**
+ * What she does on top of a window: as she likes (on its edge, and up onto its top when she has been left alone
+ * there for a while), always on its edge, always on its top, or standing as before
+ */
+export type OnWindow = "auto" | "edge" | "top" | "stand";
+export const ON_WINDOW: readonly OnWindow[] = ["auto", "edge", "top", "stand"];
+export const ON_WINDOW_LABELS: Record<OnWindow, string> = { auto: "随她", edge: "坐窗沿", top: "在顶上", stand: "站着" };
 
 export function normalizeOnWindow(v: unknown): OnWindow {
-    return v === "edge" || v === "stand" ? v : "auto";
+    return v === "edge" || v === "top" || v === "stand" ? v : "auto";
 }
 
-// ---------- the four ways of sitting ----------
+// ---------- the ways of sitting ----------
 
-/** ① turned to her left, left leg over the right; ② legs together, leaning forward; ③ the same crossed legs, facing you; ④ left foot up on the edge, the knee in her arms */
-export type LedgePose = "side" | "lean" | "front" | "knee";
-export const LEDGE_POSES: readonly LedgePose[] = ["side", "lean", "front", "knee"];
-export const LEDGE_POSE_LABELS: Record<LedgePose, string> = { side: "侧身跷腿", lean: "并腿前倾", front: "正面跷腿", knee: "踩窗沿抱膝" };
+/**
+ * On the edge, her legs hanging over the front: ① turned to her left, left leg over the right; ② legs together,
+ * leaning forward; ③ the same crossed legs, facing you; ④ left foot up on the edge, the knee in her arms
+ */
+export type EdgePose = "side" | "lean" | "front" | "knee";
+/**
+ * On top of the window, all of her on it: ① kneeling, sitting on her heels, turned to her right, hands on her
+ * thighs; ② sitting between her feet (鸭子坐), facing you, arms straight, hands on her shins; ③ squatting on her
+ * toes, knees together, arms straight down in front of them; ④ sitting sideways, knees drawn up, her face to you
+ */
+export type TopPose = "kneel" | "duck" | "squat" | "profile";
+export type LedgePose = EdgePose | TopPose;
+export const EDGE_POSES: readonly EdgePose[] = ["side", "lean", "front", "knee"];
+export const TOP_POSES: readonly TopPose[] = ["kneel", "duck", "squat", "profile"];
+export const LEDGE_POSES: readonly LedgePose[] = [...EDGE_POSES, ...TOP_POSES];
+export const LEDGE_POSE_LABELS: Record<LedgePose, string> = {
+    side: "侧身跷腿",
+    lean: "并腿前倾",
+    front: "正面跷腿",
+    knee: "踩窗沿抱膝",
+    kneel: "正座",
+    duck: "鸭子坐",
+    squat: "踮脚蹲",
+    profile: "侧身屈膝坐"
+};
 
 export const isLedgePose = (v: unknown): v is LedgePose => typeof v === "string" && (LEDGE_POSES as readonly string[]).includes(v);
+
+/** Where on the window a way of sitting is: on its edge, or on its top */
+export type LedgePlace = "edge" | "top";
+export const placeOf = (pose: LedgePose): LedgePlace => ((TOP_POSES as readonly string[]).includes(pose) ? "top" : "edge");
+export const posesAt = (place: LedgePlace): readonly LedgePose[] => (place === "top" ? TOP_POSES : EDGE_POSES);
 
 export type V3 = readonly [number, number, number];
 export type Side = "L" | "R";
@@ -69,6 +100,8 @@ export interface LedgeArm {
     frame?: "body" | "model";
     /** How far her fingers curl (0 flat .. 1) */
     curl: number;
+    /** Her fingers fanned apart (radians at the knuckles of the outer ones; none: together) */
+    spread?: number;
     /** Her shoulder up / forward (degrees) */
     raise?: number;
     fwd?: number;
@@ -82,8 +115,11 @@ export interface LedgeTurn {
 }
 
 export interface LedgeSpec {
-    /** Her hip joints: how far behind the window's front edge, and how high above its top */
-    hip: { back: number; up: number };
+    /**
+     * Her hip joints: how far behind the window's front edge, and how high above its top; `x`: moved along the
+     * window toward her left from where she stood (a pose that lies out to one side stays in the middle of her picture)
+     */
+    hip: { back: number; up: number; x?: number };
     /** Her whole body turned (degrees, + = toward her left) */
     yaw: number;
     /** 上半身, 上半身1 (models that have one), 上半身2 */
@@ -96,15 +132,19 @@ export interface LedgeSpec {
     armOrder: readonly [Side, Side];
     legs: Record<Side, LedgeLeg>;
     arms: Record<Side, LedgeArm>;
+    /** The window's top she needs to each side of her middle (none: LEDGE_HALF) */
+    half?: number;
     /**
      * What her clothes sit on: how deep the seat under her goes behind the edge, and how far above the window's top
      * it starts: it comes down with her as she sits down (her straps and ribbon are pushed out over the front or
      * behind it on the way, instead of landing on top of it like sticks).
+     * None on top of the window: nothing of her is drawn below its line there, so what hangs from her falls through
+     * the top out of sight (see TOP_TUCK for the pieces that would cross her legs on the way).
      */
-    seat: { depth: number; lead: number };
+    seat?: { depth: number; lead: number };
 }
 
-/** The window's top is at her feet when she stands on it; sitting, this is how the four poses sit on it */
+/** The window's top is at her feet when she stands on it; sitting, this is how the poses sit on it */
 export const LEDGE_SPECS: Record<LedgePose, LedgeSpec> = {
     // ① turned toward her left (your right), her left leg over the right; right hand on the edge, left hand on her right thigh
     side: {
@@ -184,8 +224,110 @@ export const LEDGE_SPECS: Record<LedgePose, LedgeSpec> = {
             L: { wrist: { of: "kneeL", add: [0.75, 0.07, 0.27] }, pole: [0.1, -1, 0.1], along: [-0.5, 0.38, -0.78], palm: [-0.1, -1, 0], curl: 0.5 }
         },
         seat: { depth: 3.2, lead: 5.5 }
+    },
+
+    // On top of the window (looked at level, as she is in her own window: every knee, toe and heel that touches the
+    // top is on its line; the page tips the whole pose back by the little the camera looks down on that line).
+    // ① kneeling, sitting on her heels, turned toward her right (your left); chest out, head bowed, hands on her thighs
+    kneel: {
+        hip: { back: 3.9, up: 2.45 },
+        yaw: -34,
+        spine: [{ lean: 20, twist: 3, side: -2 }, { lean: 0, twist: 3, side: -2 }, { lean: -6, twist: 3, side: -2 }],
+        head: { yaw: -24, pitch: 20, roll: -5, jut: 0 },
+        eyes: { yaw: 0, pitch: -8 },
+        order: ["R", "L"],
+        armOrder: ["L", "R"],
+        legs: {
+            L: { thigh: [-0.045, -0.43, -0.92], shin: [0, 0, 1], foot: [0.05, -0.12, 1] },
+            R: { thigh: [0.045, -0.43, -0.92], shin: [0, 0, 1], foot: [-0.05, -0.12, 1] }
+        },
+        arms: {
+            L: { wrist: { of: "kneeL", add: [0, 2.28, 2.6] }, pole: [1, 0, 0.6], along: [0, -0.42, -0.9], palm: [0, -0.9, 0.42], curl: 0.18, fwd: 4, raise: 5 },
+            R: { wrist: { of: "kneeR", add: [0, 2.135, 2.28] }, pole: [-1, 0, 0.6], along: [0, -0.42, -0.9], palm: [0, -0.9, 0.42], curl: 0.18, fwd: 0, raise: 5 }
+        },
+        half: 3.7
+    },
+    // ② sitting between her feet, knees together in front and her shins out to the sides, facing you; arms straight,
+    // hands on her shins, chest out, her left shoulder up, head tilted to her left
+    duck: {
+        hip: { back: 4.9, up: 1.35 },
+        yaw: 0,
+        spine: [{ lean: 12, side: -3 }, { lean: 2, side: 1 }, { lean: -8, side: 2 }],
+        head: { yaw: 7, pitch: 6, roll: 17, jut: 0 },
+        eyes: { yaw: -7, pitch: -8 },
+        order: ["R", "L"],
+        armOrder: ["L", "R"],
+        legs: {
+            L: { thigh: [-0.055, -0.19, -1], shin: [0.44, -0.01, 0.9], foot: [0.85, -0.12, 0.5] },
+            R: { thigh: [0.055, -0.19, -1], shin: [-0.44, -0.01, 0.9], foot: [-0.85, -0.12, 0.5] }
+        },
+        arms: {
+            L: { wrist: { of: "kneeL", add: [1.3, 1.55, 2.25] }, pole: [1, 0, 0.8], along: [0.5, -0.8, -0.3], palm: [-0.7, -0.6, 0.2], curl: 0.25, spread: 0.15, raise: 13, fwd: 6 },
+            R: { wrist: { of: "kneeR", add: [-1.3, 1.55, 2.25] }, pole: [-1, 0, 0.8], along: [-0.5, -0.8, -0.3], palm: [0.7, -0.6, 0.2], curl: 0.25, spread: 0.15, raise: 7, fwd: 6 }
+        },
+        half: 4.7
+    },
+    // ③ squatting on her toes, turned toward her right, knees together and her heels apart (toes in); arms straight
+    // down over her knees, one hand in front of the other, shoulders up, head tilted to her left, looking at you
+    squat: {
+        hip: { back: 2.05, up: 3.85 },
+        yaw: -30,
+        spine: [{ lean: 36, twist: 4, side: -1 }, { lean: 20, twist: 4, side: -1 }, { lean: 13, twist: 4, side: -1 }],
+        head: { yaw: 4, pitch: 9, roll: 13, jut: 0 },
+        eyes: { yaw: -4, pitch: -4 },
+        order: ["R", "L"],
+        armOrder: ["L", "R"],
+        legs: {
+            L: { thigh: [-0.056, 0.11, -0.99], shin: [0.143, -0.494, 0.86], foot: [-0.35, -0.85, -0.38] },
+            R: { thigh: [0.056, 0.11, -0.99], shin: [-0.143, -0.494, 0.86], foot: [0.35, -0.85, -0.38] }
+        },
+        arms: {
+            L: { wrist: { of: "kneeR", add: [1.365, -0.94, -1.32] }, frame: "model", pole: [1.02, 0.3, -0.24], along: [-0.45, -0.88, -0.1], palm: [0.5, 0, 0.866], curl: 0.16, spread: 0.1, fwd: 10, raise: 12 },
+            R: { wrist: { of: "kneeR", add: [0.186, -1.354, -1.464] }, frame: "model", pole: [-0.72, 0.3, 0.76], along: [0.3, -0.9, -0.15], palm: [0.5, 0, 0.866], curl: 0.16, spread: 0.1, fwd: 10, raise: 12 }
+        },
+        half: 3.9
+    },
+    // ④ sitting sideways, facing your left, knees drawn up and both hands low on her shins; her back rounded, her
+    // head laid toward her knees and turned to you. She sits to one side of where she stood, so her feet stay in
+    // her picture.
+    profile: {
+        hip: { back: 2.53, up: 0.95, x: 5 },
+        yaw: -80,
+        spine: [{ lean: 9, twist: 10 }, { lean: 27, twist: 10 }, { lean: 38, twist: 10 }],
+        head: { yaw: -10, pitch: 8, roll: -40, jut: 6 },
+        eyes: { yaw: 8, pitch: -4 },
+        order: ["R", "L"],
+        armOrder: ["L", "R"],
+        legs: {
+            L: { thigh: [-0.05, 0.575, -0.82], shin: [0, -0.548, -0.836], foot: [0, 0.3, -0.95] },
+            R: { thigh: [0.05, 0.56, -0.83], shin: [0, -0.533, -0.846], foot: [0, 0.3, -0.95] }
+        },
+        arms: {
+            L: { wrist: { of: "kneeL", add: [0.15, -1.32, -3.08] }, pole: [0.6, -1, 0], along: [0, -0.548, -0.836], palm: [0, -0.836, 0.548], curl: 0.25, spread: 0.15, fwd: 20 },
+            R: { wrist: { of: "kneeL", add: [-0.3, -0.96, -2.6] }, pole: [-0.6, -1, 0], along: [0.41, -0.5, -0.76], palm: [-0.1, -0.84, 0.53], curl: 0.3, fwd: 20 }
+        },
+        half: 8
     }
 };
+
+/**
+ * On top of the window, what hangs from her waist is put away while she sits: nothing of her is drawn below the
+ * window's line, and a long piece left to the cloth simulation lies across her thighs or stands out over them like a
+ * board (seen on 弗洛洛 2026-12-13). Each chain of bones whose names match `bones` (a regular expression) is taken
+ * from the simulation and pointed along `dir` (as you see her: +X her left, +Y up, +Z away from you), straight from
+ * its root; it goes there as she sits down and comes back as she gets up, and then hangs by itself again.
+ * These are the names in 弗洛洛's official model: her long front ribbon goes down through her lap, out of sight under
+ * the line, and the five thin straps at her right hip go behind her (hanging down they show between her feet when
+ * she squats). On a model without bones of these names nothing is put away, and what hangs is cut at the line.
+ */
+export interface LedgeTuck {
+    bones: string;
+    dir: V3;
+}
+export const TOP_TUCK: readonly LedgeTuck[] = [
+    { bones: "^左DressC_", dir: [0.2, -1, 0.3] },
+    { bones: "^Belt_[A-E]_", dir: [0.1, -0.2, 1] }
+];
 
 /**
  * Both hands on the edge beside her, holding on (the window under her was flung): what her arms do for a moment on
@@ -232,6 +374,15 @@ export const LEDGE_WIDE = 9;
 export const SIT_AFTER_MS: readonly [number, number] = [1000, 2000];
 /** She sits some other way after this long (minutes) */
 export const CHANGE_AFTER_MIN: readonly [number, number] = [3, 6];
+/** 随她: left alone on the edge this long (minutes: nobody talked to her, touched her or carried her), she climbs up onto the window's top */
+export const TOP_AFTER_MIN: readonly [number, number] = [15, 20];
+/** …and sits back on its edge after this long there (minutes). Told to stay on top (在顶上), she sits some other way there after this long */
+export const TOP_STAY_MIN: readonly [number, number] = [6, 10];
+/**
+ * Between the edge and the top, and between two ways of sitting on top, she does not go straight from one to the
+ * other (her legs would pass through the window): she gets up, and sits down again after this long on her feet (ms)
+ */
+export const RESIT_AFTER_MS = 600;
 /** She could not sit down just now (busy, no room): she looks again after this long (ms) */
 export const SIT_RETRY_MS = 3000;
 /** Sitting down, getting up, and going from one way of sitting to another (seconds) */
@@ -280,9 +431,11 @@ export const LEDGE_ANSWER_MS = 8000;
 const between = (r: () => number, [a, b]: readonly [number, number]): number => a + (b - a) * r();
 export const sitDelay = (random: () => number = Math.random): number => between(random, SIT_AFTER_MS);
 export const changeDelay = (random: () => number = Math.random): number => between(random, CHANGE_AFTER_MIN) * 60_000;
+export const topDelay = (random: () => number = Math.random): number => between(random, TOP_AFTER_MIN) * 60_000;
+export const topStay = (random: () => number = Math.random): number => between(random, TOP_STAY_MIN) * 60_000;
 
-/** The next way to sit: any of them, not the one she sits in now */
-export function nextPose(last: LedgePose | null, random: () => number = Math.random, among: readonly LedgePose[] = LEDGE_POSES): LedgePose {
+/** The next way to sit: any of them (on the edge, unless told otherwise), not the one she sits in now */
+export function nextPose(last: LedgePose | null, random: () => number = Math.random, among: readonly LedgePose[] = EDGE_POSES): LedgePose {
     const choice = among.length > 1 ? among.filter((p) => p !== last) : among;
     return choice[Math.min(choice.length - 1, Math.floor(random() * choice.length))] ?? "front";
 }
@@ -301,6 +454,8 @@ export interface LedgeRoom {
     legs: number;
     /** The bottom of the screen she may use (above the Dock) */
     ground: number;
+    /** Ways of sitting that need more or less of the window's top to each side than `half` (px) */
+    halves?: Partial<Record<LedgePose, number>>;
 }
 
 export type LedgeFit =
@@ -317,6 +472,28 @@ export function ledgeFit(r: LedgeRoom): LedgeFit {
     if (r.top + r.legs > r.ground) return { ok: false, why: "low" };
     const mid = Math.min(Math.max(r.mid, r.left + r.half), r.right - r.half);
     return { ok: true, shift: mid - r.mid };
+}
+
+/**
+ * …sitting this way. On top of the window she needs the same height above the bottom of the screen as on its edge,
+ * though her legs do not hang there: her own window is the same for both (she is looked at from the same height, and
+ * it does not change size between the two).
+ */
+export function fitFor(r: LedgeRoom, pose: LedgePose): LedgeFit {
+    const half = r.halves?.[pose];
+    return ledgeFit(half === undefined ? r : { ...r, half });
+}
+
+/** The ways she could sit at that place on this window, each with how far she moves along it first; or why none */
+export function waysToSit(place: LedgePlace, r: LedgeRoom): { ways: { pose: LedgePose; shift: number }[]; why: "" | "narrow" | "low" } {
+    const ways: { pose: LedgePose; shift: number }[] = [];
+    let why: "" | "narrow" | "low" = "";
+    for (const pose of posesAt(place)) {
+        const fit = fitFor(r, pose);
+        if (fit.ok) ways.push({ pose, shift: fit.shift });
+        else why ||= fit.why;
+    }
+    return { ways, why: ways.length ? "" : why };
 }
 
 /** She sits down where she stands when that is this close to where she fits (px); further, she is slid along the edge as she goes down */
@@ -419,7 +596,7 @@ export class LedgeRide {
  * How far above where they belong the seat and the window's face are while she sits down (her scale units): they
  * come down with her. `k` is how far she has sat down (0 standing .. 1 seated).
  */
-export function seatLift(seat: LedgeSpec["seat"], k: number): number {
+export function seatLift(seat: NonNullable<LedgeSpec["seat"]>, k: number): number {
     return seat.lead * (1 - Math.min(1, Math.max(0, k)));
 }
 
@@ -438,6 +615,8 @@ export function caughtSeatLift(since: number): number {
 /** Told to the main process once her model is loaded: can she sit at all, and how much room that takes (scene units) */
 export interface LedgeInfo {
     ok: boolean;
+    /** …and on top of a window too */
+    top: boolean;
     /** Room below the window's line while she gets down or up, or is picked up from there (her legs straight under her) */
     hang: number;
     /** How far her legs hang below the line while she sits */
@@ -492,35 +671,76 @@ export interface LedgeEnv {
     visiting: boolean;
     /** The window she is on; null on the bottom of the screen, in the air, or left where you put her (松手后落下 off) */
     on: { id: number; room: LedgeRoom } | null;
+    /** Her model can sit on top of a window too (not told: it can) */
+    top?: boolean;
+    /** When you last talked to her, touched her or carried her (ms; not told: never) */
+    attendedAt?: number;
 }
 
 export type LedgeCommand =
     /** Sit down this way, after moving `shift` px along the edge (to where she fits) */
     | { do: "sit"; pose: LedgePose; shift: number }
     | { do: "pose"; pose: LedgePose }
-    | { do: "stand"; why: "setting" | "nowhere" | "narrow" | "low" }
+    /** On her feet; "change": only to sit down again some other way (see LedgeMind.again) */
+    | { do: "stand"; why: "setting" | "nowhere" | "narrow" | "low" | "change" }
     /** Her page never answered: everything off, start over */
     | { do: "reset" };
 
 /**
  * Decides when she sits down on the window she stands on, sits some other way, and gets up: looked at a few times a
  * second (`tick`), told what her page reports (`report`). Timers and windows are the main process's (main/ledge.ts).
+ *
+ * Where she sits: 坐窗沿 and 在顶上 keep her there. 随她: on the edge first; left alone there for a while she climbs
+ * up onto the top, and after a while there she sits back on the edge. On the edge she goes straight from one way of
+ * sitting to the next. Between the edge and the top, and between two ways of sitting on top, she gets up first and
+ * sits down again (`again`).
  */
 export class LedgeMind {
     state: LedgeState = "off";
-    pose: LedgePose | null = null;
     /** Why she is not sitting on the window she stands on ("" when she is, or nothing is in the way) */
     why = "";
+    /**
+     * She gets up, or is on her feet, only to sit down again some other way: her window keeps the room under her
+     * feet meanwhile, and she does not wait for all to be still again
+     */
+    again = false;
     private sig = "";
     private sitAt = 0;
     private retryAt = 0;
     private holdUntil = 0;
     private changeAt = 0;
+    private againAt = 0;
     private since = 0;
+    /** 随她: where she sits down next */
+    private place: LedgePlace = "edge";
+    /** …since when she has sat on the edge, and how long she sits there unnoticed before she climbs up (ms) */
+    private edgeSince = 0;
+    private topAfter = Infinity;
+    /** Time a test added to how long she has sat there unnoticed (see `age`) */
+    private aged = 0;
+    private poseNow: LedgePose | null = null;
+    private lastEdge: EdgePose = EDGE_POSES[0]!;
     private readonly random: () => number;
 
     constructor(random: () => number = Math.random) {
         this.random = random;
+    }
+
+    /** The way she sits, or sat last */
+    get pose(): LedgePose | null {
+        return this.poseNow;
+    }
+    set pose(pose: LedgePose | null) {
+        if (pose && placeOf(pose) === "edge") this.lastEdge = pose as EdgePose;
+        this.poseNow = pose;
+    }
+
+    /**
+     * The way she sits on the edge, or last sat there: let go in front of a window with her legs still over its edge
+     * she is caught on it this way (from on top of the window too: from below there is no top to land on)
+     */
+    get edgePose(): EdgePose {
+        return this.lastEdge;
     }
 
     /** Sitting down or seated: she needs her edge */
@@ -539,27 +759,42 @@ export class LedgeMind {
             if (!on) {
                 this.sig = "";
                 this.why = "";
+                this.again = false;
+                this.place = "edge";
                 return null;
             }
             const r = on.room;
-            const sig = [on.id, r.left, r.right, r.top, r.mid].map((v) => Math.round(v)).join(":");
+            const sig = sigOf(on);
             if (sig !== this.sig) {
                 // she just got here, or it moves under her: she sits once all has been still for a moment
                 this.sig = sig;
                 this.sitAt = now + sitDelay(this.random);
+                this.again = false;
                 return null;
             }
-            if (now < this.sitAt || now < this.retryAt || now < this.holdUntil) return null;
-            const fit = ledgeFit(r);
-            if (!fit.ok) {
-                this.why = fit.why;
+            if (now < this.retryAt || now < this.holdUntil) {
+                this.again = false;
+                return null;
+            }
+            if (now < (this.again ? this.againAt : this.sitAt)) return null;
+            this.again = false;
+            let place = this.placeFor(env);
+            let found = waysToSit(place, r);
+            if (!found.ways.length && place === "top" && env.mode === "auto") {
+                // no room on top for her after all: the edge, as before
+                place = this.place = "edge";
+                found = waysToSit(place, r);
+            }
+            const way = this.choose(found.ways);
+            if (!way) {
+                this.why = found.why;
                 return null;
             }
             this.why = "";
-            this.pose = nextPose(this.pose, this.random);
+            this.pose = way.pose;
             this.state = "asked";
             this.since = now;
-            return { do: "sit", pose: this.pose, shift: fit.shift };
+            return { do: "sit", pose: way.pose, shift: way.shift };
         }
         if (this.state === "asked" || this.state === "rising") {
             if (now - this.since < LEDGE_ANSWER_MS) return null;
@@ -570,13 +805,40 @@ export class LedgeMind {
         if (!env.free) return null;
         if (env.mode === "stand") return this.stand(now, "setting");
         if (!env.on) return this.stand(now, "nowhere");
-        const fit = ledgeFit(env.on.room);
+        const here = this.pose ?? "front";
+        const fit = fitFor(env.on.room, here);
         if (!fit.ok) return this.stand(now, fit.why);
-        if (this.state === "seated" && !env.visiting && now >= this.changeAt) {
+        if (this.state !== "seated" || env.visiting) return null;
+
+        // where she should be sitting by now
+        const at = placeOf(here);
+        let want = at;
+        if (env.top === false) want = "edge";
+        else if (env.mode === "edge" || env.mode === "top") want = env.mode;
+        else if (at === "edge") want = now - Math.max(this.edgeSince, env.attendedAt ?? 0) + this.aged >= this.topAfter ? "top" : "edge";
+        else want = now >= this.changeAt ? "edge" : "top";
+        if (want !== at) {
+            const there = waysToSit(want, env.on.room);
+            if (there.ways.length) {
+                this.place = want;
+                return this.resit(now, env.on);
+            }
+            // told to sit there, and there is no room for her there: on her feet, as when she first came
+            if (env.mode !== "auto") return this.stand(now, there.why || "narrow");
+            // 随她: she stays where she is, and thinks of it again later
+            if (at === "edge") this.sinceOnEdge(now);
+            else this.changeAt = now + topStay(this.random);
+            return null;
+        }
+        if (now < this.changeAt) return null;
+        if (at === "edge") {
             this.changeAt = now + changeDelay(this.random);
-            this.pose = nextPose(this.pose, this.random);
+            this.pose = nextPose(this.pose, this.random, EDGE_POSES);
             return { do: "pose", pose: this.pose };
         }
+        // on top to stay: some other way of sitting there, by way of her feet
+        this.changeAt = now + topStay(this.random);
+        if (waysToSit("top", env.on.room).ways.some((w) => w.pose !== here)) return this.resit(now, env.on);
         return null;
     }
 
@@ -585,23 +847,33 @@ export class LedgeMind {
         if (r.phase === "off") return this.off(now, !!r.refused);
         // asked to get up: an older "seated" still on its way does not undo that
         if (this.state === "rising" && r.phase !== "rising") return;
-        if (r.phase === "seated" && this.state !== "seated") this.changeAt = now + changeDelay(this.random);
+        if (r.pose) this.pose = r.pose;
+        if (r.phase === "seated" && this.state !== "seated") {
+            const top = !!this.pose && placeOf(this.pose) === "top";
+            this.changeAt = now + (top ? topStay(this.random) : changeDelay(this.random));
+            if (!top) {
+                this.sinceOnEdge(now);
+                this.topAfter = topDelay(this.random);
+            }
+        }
         if (this.state !== r.phase) this.since = now;
         this.state = r.phase;
-        if (r.pose) this.pose = r.pose;
     }
 
-    /** She sits down now, this way (a test, as if she had decided to): the command to carry out */
+    /** She sits down now, this way (a test, as if she had decided to; or caught on an edge): the command to carry out */
     ask(now: number, shift: number, pose?: LedgePose): LedgeCommand {
         this.pose = pose ?? nextPose(this.pose, this.random);
         this.state = "asked";
         this.since = now;
         this.why = "";
+        this.again = false;
         return { do: "sit", pose: this.pose, shift };
     }
 
     /** She was told to get up (for a walk, a motion on her feet): waiting for her page to say she is */
     standing(now: number): void {
+        // (whatever she was getting up for by herself: this comes first)
+        this.again = false;
         if (this.state === "off" || this.state === "rising") return;
         this.state = "rising";
         this.since = now;
@@ -612,22 +884,63 @@ export class LedgeMind {
         this.holdUntil = Math.max(this.holdUntil, now + ms);
     }
 
+    /** As if she had sat where she sits this much longer, with nobody noticing her meanwhile (tests) */
+    age(ms: number): void {
+        this.aged += ms;
+        this.changeAt -= ms;
+    }
+
     /** Her page started again, or she wears another model: nothing is left of where she was */
     forget(): void {
         this.state = "off";
         this.sig = "";
         this.why = "";
+        this.again = false;
+        this.place = "edge";
     }
 
-    private stand(now: number, why: "setting" | "nowhere" | "narrow" | "low"): LedgeCommand {
+    /** Where she sits down, as things are */
+    private placeFor(env: LedgeEnv): LedgePlace {
+        if (env.top === false) return "edge";
+        return env.mode === "edge" || env.mode === "top" ? env.mode : this.place;
+    }
+
+    /** Her time on the edge, unnoticed, counts from now */
+    private sinceOnEdge(now: number): void {
+        this.edgeSince = now;
+        this.aged = 0;
+    }
+
+    /** One of these ways, not the one she sat in last when there are others */
+    private choose(ways: { pose: LedgePose; shift: number }[]): { pose: LedgePose; shift: number } | null {
+        const others = ways.length > 1 ? ways.filter((w) => w.pose !== this.pose) : ways;
+        return others[Math.min(others.length - 1, Math.floor(this.random() * others.length))] ?? null;
+    }
+
+    private stand(now: number, why: "setting" | "nowhere" | "narrow" | "low" | "change"): LedgeCommand {
         this.state = "rising";
         this.since = now;
         return { do: "stand", why };
     }
 
+    /** Up, to sit down again some other way on the same window */
+    private resit(now: number, on: { id: number; room: LedgeRoom }): LedgeCommand {
+        this.again = true;
+        // (she may have been moved along the edge as she sat down: where she is now is where she sits down again)
+        this.sig = sigOf(on);
+        return this.stand(now, "change");
+    }
+
     private off(now: number, refused: boolean): void {
         this.state = "off";
-        this.sig = "";
+        if (this.again && !refused) this.againAt = now + RESIT_AFTER_MS;
+        else {
+            this.again = false;
+            this.sig = "";
+        }
         if (refused) this.retryAt = now + SIT_RETRY_MS;
     }
 }
+
+/** The window she is on and where she is on it, to tell when either changed */
+const sigOf = (on: { id: number; room: LedgeRoom }): string => [on.id, on.room.left, on.room.right, on.room.top, on.room.mid].map((v) => Math.round(v)).join(":");

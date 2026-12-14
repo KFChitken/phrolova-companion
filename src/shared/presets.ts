@@ -144,7 +144,7 @@ export type Happening =
     /** … or not (zone: asleep, busy, mood, again, any) */
     | { kind: "invite_no"; zone: string }
     /** Sitting on a window's edge on the desktop (the main process notices: main/ledge.ts) */
-    | { kind: "perch"; zone: PerchZone };
+    | { kind: "perch"; zone: PerchZone; /** All of her on top of the window, not on its edge (for her little book) */ top?: boolean };
 
 export interface ReactRequest {
     place: PresetPlace;

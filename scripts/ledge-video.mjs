@@ -1,6 +1,6 @@
 // A screen recording of her sitting on the edge of another app's window (macOS), for seeing it with her real model
 // on a real screen.
-//   node scripts/ledge-video.mjs <her .pmx> <out .mov> [--size S|M|L] [--seconds 96] [--backdrop] [--whole] [--talk] [--dry]
+//   node scripts/ledge-video.mjs <her .pmx> <out .mov> [--top] [--size S|M|L] [--seconds 96] [--backdrop] [--whole] [--talk] [--dry]
 // The other app's window is one this opens for her: a second Electron showing a page of plain text. To macOS, and so
 // to her app, it is a window like any other, and one this script can drag, fling, make narrower and close on cue.
 // She stands on it and sits down on its edge, each of the four ways; rides it as it is dragged; holds on when it is
@@ -8,6 +8,10 @@
 // front of it and let go (she drops to the bottom of the screen), carried back up over its top (she lands standing
 // and sits down by herself); gets up when 「站着」 is chosen and sits again with 「随她」; and falls when the window
 // closes. Each step is printed with its time in the recording.
+// --top: on top of the window instead (在顶上): she sits down there each of the four ways, getting up in between;
+// rides the window as it is dragged and shaken; is picked up and let go over it (its edge takes her, and she climbs
+// back up); under 「随她」 sits down on its edge when her time up there is over, and climbs up again when she has been
+// left alone; and falls when the window closes.
 // --backdrop: a plain sheet behind the window, so nothing else that is on the screen gets into the recording.
 // --whole: record the whole main screen, not just the part she is in.
 // --talk: she has a word about sitting there (her pre-made lines 「坐在窗口上」: sat down, the window carried or flung,
@@ -40,12 +44,13 @@ const flag = (name, fallback) => {
 const dry = has("--dry");
 const whole = has("--whole");
 const backdrop = has("--backdrop");
+const onTop = has("--top");
 const talk = has("--talk");
 const size = flag("--size", "M");
 const seconds = Number(flag("--seconds", "96")) || 96;
 const [model, out] = args.map((a) => resolve(a));
 if (!model || !existsSync(model) || (!dry && !out)) {
-    console.error("usage: node scripts/ledge-video.mjs <her .pmx> <out .mov> [--size S|M|L] [--seconds 96] [--backdrop] [--whole] [--talk] [--dry]");
+    console.error("usage: node scripts/ledge-video.mjs <her .pmx> <out .mov> [--top] [--size S|M|L] [--seconds 96] [--backdrop] [--whole] [--talk] [--dry]");
     process.exit(2);
 }
 if (!mac && !dry) {
@@ -82,7 +87,7 @@ const otherDir = join(work, "window");
 mkdirSync(userData, { recursive: true });
 mkdirSync(idleDir, { recursive: true });
 mkdirSync(otherDir, { recursive: true });
-writeFileSync(join(userData, "config.json"), JSON.stringify({ models: [{ name: basename(model, ".pmx"), path: model }], currentModel: model, rotation: 0, size, onWindow: "auto" }, null, 2));
+writeFileSync(join(userData, "config.json"), JSON.stringify({ models: [{ name: basename(model, ".pmx"), path: model }], currentModel: model, rotation: 0, size, onWindow: onTop ? "top" : "auto" }, null, 2));
 
 // ---- the other app: one ordinary window (and, with --backdrop, a plain sheet behind it) ----
 writeFileSync(join(otherDir, "package.json"), JSON.stringify({ name: "ledge-video-window", main: "main.js" }));
@@ -174,11 +179,13 @@ try {
     console.log(`screen ${display.bounds.width}×${display.bounds.height}, room for windows ${area.width}×${area.height} from y ${area.y}; size ${size}: she stands ${Math.round(foot)} px tall in her window, her legs hang ${Math.round(legs)} px, she needs ${Math.round(half)} px of edge to each side`);
     console.log(`she can sit on a window whose top is between y ${Math.round(highest)} and y ${Math.round(lowest)} on this screen`);
     if (!info.ok) throw new Error("this model cannot sit (her page found no legs to hang): see the app's log");
+    if (onTop && !info.top) throw new Error("this model cannot sit on top of a window (her page could not work out the poses): see the app's log");
     if (lowest < highest) throw new Error(`no window on this screen is both low enough for her to stand on and high enough for her legs at size ${size}: try --size S`);
     const top = Math.round(Math.min(lowest, Math.max(highest + 110, ground - 420)));
     const reach = 240; // how far the window is dragged, and room for it on the right
     const width = Math.round(Math.min(820, area.width - reach - 2 * 300));
-    if (width < 4 * half) throw new Error(`the screen is too narrow for this (${area.width} px)`);
+    // (on top of the window the widest way of sitting takes 8 of her units to each side, the edge 3)
+    if (width < (onTop ? 6 : 4) * half) throw new Error(`the screen is too narrow for this (${area.width} px)`);
     const left = area.x + Math.round((area.width - width - reach) / 2);
     const home = { x: left, y: top, width, height: Math.max(160, ground - top) };
     // her place on it: right of the middle, so the window's right end can come in past her
@@ -286,7 +293,7 @@ try {
             throw new Error(`screencapture stopped at once (exit ${recorderCode}): give the app this runs in Screen Recording permission, then try again`);
         }
     }
-    const names = { side: "侧身跷腿", lean: "并腿前倾", front: "正面跷腿", knee: "踩窗沿抱膝" };
+    const names = { side: "侧身跷腿", lean: "并腿前倾", front: "正面跷腿", knee: "踩窗沿抱膝", kneel: "正座", duck: "鸭子坐", squat: "踮脚蹲", profile: "侧身屈膝坐" };
     // what she says meanwhile (her pre-made lines), each with the kind of thing it was said about
     if (talk) await h("h.ledge.talk(true)");
     let heard = (await h("return h.presets.reactions()")).at(-1)?.n ?? 0;
@@ -310,77 +317,6 @@ try {
         return head === null ? null : line - head;
     };
 
-    // ---- she sits down, each of the four ways ----
-    say(`standing on the window (the top of her head ${await tall()} px above it)`);
-    await sleep(1200);
-    // (where frames are slow her landing takes longer to settle, and asked to sit before it has, her page says no)
-    await until(async () => await p("return p.motion.air < 0.01 && p.motion.held < 0.01"), 15_000, 100);
-    if (!(await h("return h.ledge.sit(a)", "side"))) throw new Error(`she cannot sit here: ${JSON.stringify(await mind())}`);
-    say(`sits down: ${names.side}`);
-    if (!(await until(seated, 10_000, 50))) throw new Error(`she did not sit down: ${JSON.stringify(await mind())}`);
-    // from here on as in real use: she sits down by herself, and is caught back on the edge
-    await h("h.ledge.setAuto(true)");
-    await sleep(5000);
-    say(`seated (the top of her head ${await tall()} px above the window's top)`);
-    await sleep(500);
-    for (const [pose, hold] of [
-        ["lean", 5000],
-        ["front", 4500]
-    ]) {
-        await h("h.ledge.pose(a)", pose);
-        say(`sits another way: ${names[pose]}`);
-        await sleep(1000 + hold - 500);
-        say(`seated (the top of her head ${await tall()} px above the window's top)`);
-        await sleep(500);
-    }
-
-    // ---- the window is dragged, flung, made narrower ----
-    // what her page makes of the window's movement meanwhile: how far she leans, how fast she takes it to go, her grip
-    const ride = { lean: 0, pace: 0, grip: false };
-    const watching = setInterval(
-        () =>
-            void page()
-                .then((s) => {
-                    ride.lean = Math.max(ride.lean, Math.abs(s.lean ?? 0));
-                    ride.pace = Math.max(ride.pace, s.pace ?? 0);
-                    ride.grip ||= !!s.grip;
-                })
-                .catch(() => undefined),
-        60
-    );
-    say(`the window is dragged ${reach} px to the right and back`);
-    await glide({ x: left + reach }, 2000);
-    await sleep(1200);
-    await glide({ x: left }, 2000);
-    await sleep(1500);
-    say(`she leaned against it, up to ${ride.lean.toFixed(2)} of her full lean (the window went ${ride.pace.toFixed(1)} of her heights a second at most${ride.grip ? "; she held on to the edge" : ""})`);
-    ride.pace = 0;
-    ride.grip = false;
-    say("the window is shaken hard");
-    for (let i = 0; i < 2; i++) {
-        await glide({ x: left + 380 }, 220);
-        await glide({ x: left }, 220);
-    }
-    await sleep(1200);
-    clearInterval(watching);
-    say(`${ride.grip ? "she held on to the edge" : "she did NOT hold on to the edge"} (the window went ${ride.pace.toFixed(1)} of her heights a second at most)`);
-    await sleep(1800);
-    const narrow = Math.round(mid - left + half - 120);
-    say(`the window gets narrower from the right (${width} → ${narrow} px): she moves along it`);
-    const before = (await state()).bounds;
-    await glide({ width: narrow }, 1500);
-    await sleep(1500);
-    const moved = Math.round((await state()).bounds.x - before.x);
-    say(`she moved ${moved} px along the edge`);
-    await glide({ width }, 1200);
-    await sleep(1000);
-
-    // ---- picked up from sitting ----
-    await h("h.ledge.pose(a)", "knee");
-    say(`sits another way: ${names.knee}`);
-    await sleep(1000 + 5500);
-    say(`seated (the top of her head ${await tall()} px above the window's top)`);
-    await sleep(500);
     /** A point on her body above the window's line (px in her window), to take hold of her by */
     const grip = async () => {
         const line = Math.round(await p("return p.ledge.clickLine()"));
@@ -426,81 +362,255 @@ try {
     const onGround = async () => (await perch()) === "ground" && !(await state()).falling;
     const onWindow = async () => (await perch()) === "window" && !(await state()).falling;
 
-    let hold = await grip();
-    say("picked up from sitting, a little up and to the right: her legs hang");
-    let letGo = hold ? await carry(hold, 40, -100, 800) : null;
-    if (letGo) {
-        await sleep(1300);
-        await letGo();
-        say("let go with her legs still in front of the window");
-        const caught = await until(seated, 6000, 30);
-        say(caught ? `she is caught back on its edge: ${names[(await mind()).pose] ?? (await mind()).pose}` : `she was NOT caught back on the edge (she is on: ${await perch()})`);
+    if (!onTop) {
+        // ---- she sits down, each of the four ways ----
+        say(`standing on the window (the top of her head ${await tall()} px above it)`);
+        await sleep(1200);
+        // (where frames are slow her landing takes longer to settle, and asked to sit before it has, her page says no)
+        await until(async () => await p("return p.motion.air < 0.01 && p.motion.held < 0.01"), 15_000, 100);
+        if (!(await h("return h.ledge.sit(a)", "side"))) throw new Error(`she cannot sit here: ${JSON.stringify(await mind())}`);
+        say(`sits down: ${names.side}`);
+        if (!(await until(seated, 10_000, 50))) throw new Error(`she did not sit down: ${JSON.stringify(await mind())}`);
+        // from here on as in real use: she sits down by herself, and is caught back on the edge
+        await h("h.ledge.setAuto(true)");
         await sleep(5000);
-    } else say(missed);
-
-    if (await seated()) {
-        hold = await grip();
-        say("picked up again and pulled down in front of the window");
-        letGo = hold ? await carry(hold, 0, 70, 600) : null;
-        if (letGo) {
-            await sleep(600);
-            await letGo();
-            say("let go there");
-            const down = await until(onGround, 8000, 50);
-            say(down ? "she drops to the bottom of the screen and lands on her feet" : `she did NOT come down to the bottom of the screen (she is on: ${await perch()})`);
-            await sleep(2200);
-        } else say(missed);
-    }
-    // (for what comes next she has to be at the bottom of the screen: where the pull was left out, she hops down)
-    if (!(await onGround())) {
-        await h("return h.ledge.stand()").catch(() => false);
-        await h("return h.ledge.toGround()").catch(() => false);
-        await until(onGround, 8000, 50);
-        await sleep(1000);
-    }
-
-    if (await onGround()) {
-        // carried back up over the window's top and let go above it: she lands standing, and sits down by herself
-        const b = (await state()).bounds;
-        const line = b.y + (await state()).footOffset;
-        const at = await p(`for (const up of [0.55, 0.45, 0.65, 0.35, 0.75]) for (let dx = 0; dx < 100; dx += 4) for (const x of [a.mid + dx, a.mid - dx]) if (p.onHer(x, Math.round(a.feet * (1 - up)))) return { x, y: Math.round(a.feet * (1 - up)) }; return null`, { feet: Math.round(line - b.y), mid: Math.round(b.width / 2) });
-        say("carried back up over the top of the window");
-        letGo = at ? await carry(at, mid - (b.x + b.width / 2), top - 60 - line, 1400) : null;
-        if (letGo) {
+        say(`seated (the top of her head ${await tall()} px above the window's top)`);
+        await sleep(500);
+        for (const [pose, hold] of [
+            ["lean", 5000],
+            ["front", 4500]
+        ]) {
+            await h("h.ledge.pose(a)", pose);
+            say(`sits another way: ${names[pose]}`);
+            await sleep(1000 + hold - 500);
+            say(`seated (the top of her head ${await tall()} px above the window's top)`);
             await sleep(500);
-            await letGo();
-            say("let go above it");
-            const landed = await until(onWindow, 6000, 50);
-            say(landed ? "she lands standing on the window" : `she did NOT land on the window (she is on: ${await perch()})`);
-            const sat = landed && (await until(seated, 10_000, 50));
-            say(sat ? `after a moment she sits down by herself: ${names[(await mind()).pose] ?? (await mind()).pose}` : "she did NOT sit down by herself");
-            await sleep(4000);
-        } else say(missed);
-    }
-    // (for the menu she sits on the window: where she was not carried there, she is put there)
-    if (!(await seated()) && (await noteBounds().catch(() => null)) !== null) {
-        if (!(await onWindow())) {
-            await petTo(mid, top - 40);
-            await sleep(200);
-            await h("h.startFall()");
-            await until(onWindow, 8000, 50);
         }
-        await until(seated, 10_000, 50);
-        await sleep(2500);
-    }
 
-    // ---- the menu ----
-    if (await seated()) {
-        await h("return h.ledge.menuClick(a)", "站着");
-        say("「在窗口上 → 站着」: she gets up");
-        const up = await until(standing, 8000, 50);
-        if (!up) say("she did NOT get up");
+        // ---- the window is dragged, flung, made narrower ----
+        // what her page makes of the window's movement meanwhile: how far she leans, how fast she takes it to go, her grip
+        const ride = { lean: 0, pace: 0, grip: false };
+        const watching = setInterval(
+            () =>
+                void page()
+                    .then((s) => {
+                        ride.lean = Math.max(ride.lean, Math.abs(s.lean ?? 0));
+                        ride.pace = Math.max(ride.pace, s.pace ?? 0);
+                        ride.grip ||= !!s.grip;
+                    })
+                    .catch(() => undefined),
+            60
+        );
+        say(`the window is dragged ${reach} px to the right and back`);
+        await glide({ x: left + reach }, 2000);
+        await sleep(1200);
+        await glide({ x: left }, 2000);
+        await sleep(1500);
+        say(`she leaned against it, up to ${ride.lean.toFixed(2)} of her full lean (the window went ${ride.pace.toFixed(1)} of her heights a second at most${ride.grip ? "; she held on to the edge" : ""})`);
+        ride.pace = 0;
+        ride.grip = false;
+        say("the window is shaken hard");
+        for (let i = 0; i < 2; i++) {
+            await glide({ x: left + 380 }, 220);
+            await glide({ x: left }, 220);
+        }
+        await sleep(1200);
+        clearInterval(watching);
+        say(`${ride.grip ? "she held on to the edge" : "she did NOT hold on to the edge"} (the window went ${ride.pace.toFixed(1)} of her heights a second at most)`);
+        await sleep(1800);
+        const narrow = Math.round(mid - left + half - 120);
+        say(`the window gets narrower from the right (${width} → ${narrow} px): she moves along it`);
+        const before = (await state()).bounds;
+        await glide({ width: narrow }, 1500);
+        await sleep(1500);
+        const moved = Math.round((await state()).bounds.x - before.x);
+        say(`she moved ${moved} px along the edge`);
+        await glide({ width }, 1200);
+        await sleep(1000);
+
+        // ---- picked up from sitting ----
+        await h("h.ledge.pose(a)", "knee");
+        say(`sits another way: ${names.knee}`);
+        await sleep(1000 + 5500);
+        say(`seated (the top of her head ${await tall()} px above the window's top)`);
+        await sleep(500);
+
+        let hold = await grip();
+        say("picked up from sitting, a little up and to the right: her legs hang");
+        let letGo = hold ? await carry(hold, 40, -100, 800) : null;
+        if (letGo) {
+            await sleep(1300);
+            await letGo();
+            say("let go with her legs still in front of the window");
+            const caught = await until(seated, 6000, 30);
+            say(caught ? `she is caught back on its edge: ${names[(await mind()).pose] ?? (await mind()).pose}` : `she was NOT caught back on the edge (she is on: ${await perch()})`);
+            await sleep(5000);
+        } else say(missed);
+
+        if (await seated()) {
+            hold = await grip();
+            say("picked up again and pulled down in front of the window");
+            letGo = hold ? await carry(hold, 0, 70, 600) : null;
+            if (letGo) {
+                await sleep(600);
+                await letGo();
+                say("let go there");
+                const down = await until(onGround, 8000, 50);
+                say(down ? "she drops to the bottom of the screen and lands on her feet" : `she did NOT come down to the bottom of the screen (she is on: ${await perch()})`);
+                await sleep(2200);
+            } else say(missed);
+        }
+        // (for what comes next she has to be at the bottom of the screen: where the pull was left out, she hops down)
+        if (!(await onGround())) {
+            await h("return h.ledge.stand()").catch(() => false);
+            await h("return h.ledge.toGround()").catch(() => false);
+            await until(onGround, 8000, 50);
+            await sleep(1000);
+        }
+
+        if (await onGround()) {
+            // carried back up over the window's top and let go above it: she lands standing, and sits down by herself
+            const b = (await state()).bounds;
+            const line = b.y + (await state()).footOffset;
+            const at = await p(`for (const up of [0.55, 0.45, 0.65, 0.35, 0.75]) for (let dx = 0; dx < 100; dx += 4) for (const x of [a.mid + dx, a.mid - dx]) if (p.onHer(x, Math.round(a.feet * (1 - up)))) return { x, y: Math.round(a.feet * (1 - up)) }; return null`, { feet: Math.round(line - b.y), mid: Math.round(b.width / 2) });
+            say("carried back up over the top of the window");
+            letGo = at ? await carry(at, mid - (b.x + b.width / 2), top - 60 - line, 1400) : null;
+            if (letGo) {
+                await sleep(500);
+                await letGo();
+                say("let go above it");
+                const landed = await until(onWindow, 6000, 50);
+                say(landed ? "she lands standing on the window" : `she did NOT land on the window (she is on: ${await perch()})`);
+                const sat = landed && (await until(seated, 10_000, 50));
+                say(sat ? `after a moment she sits down by herself: ${names[(await mind()).pose] ?? (await mind()).pose}` : "she did NOT sit down by herself");
+                await sleep(4000);
+            } else say(missed);
+        }
+        // (for the menu she sits on the window: where she was not carried there, she is put there)
+        if (!(await seated()) && (await noteBounds().catch(() => null)) !== null) {
+            if (!(await onWindow())) {
+                await petTo(mid, top - 40);
+                await sleep(200);
+                await h("h.startFall()");
+                await until(onWindow, 8000, 50);
+            }
+            await until(seated, 10_000, 50);
+            await sleep(2500);
+        }
+
+        // ---- the menu ----
+        if (await seated()) {
+            await h("return h.ledge.menuClick(a)", "站着");
+            say("「在窗口上 → 站着」: she gets up");
+            const up = await until(standing, 8000, 50);
+            if (!up) say("she did NOT get up");
+            await sleep(2500);
+            await h("return h.ledge.menuClick(a)", "随她");
+            say("「在窗口上 → 随她」");
+            const again = await until(seated, 10_000, 50);
+            say(again ? `she sits down again: ${names[(await mind()).pose] ?? (await mind()).pose}` : "she did NOT sit down again");
+            await sleep(3500);
+        }
+    } else {
+        // ---- on top of the window: she sits down there, each of the four ways, getting up in between ----
+        say(`standing on the window (the top of her head ${await tall()} px above it)`);
+        await sleep(1200);
+        // (where frames are slow her landing takes longer to settle, and asked to sit before it has, her page says no)
+        await until(async () => await p("return p.motion.air < 0.01 && p.motion.held < 0.01"), 15_000, 100);
+        for (const [pose, hold] of [
+            ["kneel", 6000],
+            ["duck", 5500],
+            ["squat", 5500],
+            ["profile", 6000]
+        ]) {
+            if (!(await standing())) {
+                await h("return h.ledge.stand()");
+                say("gets up");
+                await until(standing, 8000, 50);
+                await sleep(600);
+            }
+            if (!(await h("return h.ledge.sit(a)", pose))) throw new Error(`she cannot sit here this way (${pose}): ${JSON.stringify(await mind())}`);
+            say(`sits down on top of the window: ${names[pose]}`);
+            if (!(await until(seated, 10_000, 50))) throw new Error(`she did not sit down: ${JSON.stringify(await mind())}`);
+            await sleep(hold - 500);
+            const pg = await page();
+            say(`seated (the top of her head ${await tall()} px above the window's top; her picture is cut ${pg.cut} px from the top of her window, tipped back ${pg.tilt}°; put away: ${pg.tucked.join(", ") || "nothing"})`);
+            await sleep(500);
+        }
+        // from here on as in real use: she sits down by herself, and an edge takes her when she is let go over one
+        await h("h.ledge.setAuto(true)");
+
+        // ---- the window is dragged, shaken ----
+        const ride = { lean: 0, pace: 0 };
+        const watching = setInterval(
+            () =>
+                void page()
+                    .then((s) => {
+                        ride.lean = Math.max(ride.lean, Math.abs(s.lean ?? 0));
+                        ride.pace = Math.max(ride.pace, s.pace ?? 0);
+                    })
+                    .catch(() => undefined),
+            60
+        );
+        say(`the window is dragged ${reach} px to the right and back`);
+        await glide({ x: left + reach }, 2000);
+        await sleep(1200);
+        await glide({ x: left }, 2000);
+        await sleep(1500);
+        say(`she leaned against it, up to ${ride.lean.toFixed(2)} of her full lean (the window went ${ride.pace.toFixed(1)} of her heights a second at most)`);
+        ride.pace = 0;
+        say("the window is shaken hard (up there she has nothing to hold on to: she sways, startled)");
+        for (let i = 0; i < 2; i++) {
+            await glide({ x: left + 380 }, 220);
+            await glide({ x: left }, 220);
+        }
+        await sleep(1200);
+        clearInterval(watching);
+        say(`the window went ${ride.pace.toFixed(1)} of her heights a second at most; she is ${(await seated()) ? "still seated on top" : "NOT seated any more"}`);
         await sleep(2500);
-        await h("return h.ledge.menuClick(a)", "随她");
-        say("「在窗口上 → 随她」");
-        const again = await until(seated, 10_000, 50);
-        say(again ? `she sits down again: ${names[(await mind()).pose] ?? (await mind()).pose}` : "she did NOT sit down again");
-        await sleep(3500);
+
+        // ---- picked up from there, let go over the window: its edge takes her, then she climbs back up ----
+        const hold = await grip();
+        say("picked up from on top of the window, a little up: her legs hang");
+        const letGo = hold ? await carry(hold, 0, -100, 800) : null;
+        if (letGo) {
+            await sleep(1300);
+            await letGo();
+            say("let go over the window, her legs in front of it");
+            const caught = await until(async () => (await page()).phase !== "off" && !(await page()).top, 6000, 30);
+            say(caught ? `its edge takes her: ${names[(await page()).pose] ?? (await page()).pose}` : `its edge did NOT take her (she is on: ${await perch()})`);
+            const back = await until(async () => (await seated()) && (await page()).top, 15_000, 50);
+            say(back ? `「在顶上」: she gets up from there and sits back on top: ${names[(await mind()).pose] ?? (await mind()).pose}` : "she did NOT get back on top");
+            await sleep(5000);
+        } else say(missed);
+        // (for the rest she sits on the window: where she was not caught on it, she is put there)
+        if (!(await seated()) && (await noteBounds().catch(() => null)) !== null) {
+            if (!(await onWindow())) {
+                await petTo(mid, top - 40);
+                await sleep(200);
+                await h("h.startFall()");
+                await until(onWindow, 8000, 50);
+            }
+            await until(seated, 12_000, 50);
+            await sleep(2500);
+        }
+
+        // ---- 随她: down to the edge when her time up there is over, up again when she has been left alone ----
+        if (await seated()) {
+            await h("return h.ledge.menuClick(a)", "随她");
+            say("「在窗口上 → 随她」: she stays up there for now");
+            await sleep(3000);
+            await h("h.ledge.leftAlone(a)", 12);
+            say("(as if 12 minutes had passed) her time up there is over");
+            const down = await until(async () => (await seated()) && !(await page()).top, 12_000, 50);
+            say(down ? `she gets up and sits down on the window's edge: ${names[(await mind()).pose] ?? (await mind()).pose}` : "she did NOT sit down on the edge");
+            await sleep(6000);
+            await h("h.ledge.leftAlone(a)", 25);
+            say("(as if 25 minutes had passed with nobody talking to her or touching her)");
+            const up = await until(async () => (await seated()) && (await page()).top, 12_000, 50);
+            say(up ? `she climbs up onto the top again: ${names[(await mind()).pose] ?? (await mind()).pose}` : "she did NOT climb up again");
+            await sleep(6000);
+        }
     }
 
     // ---- the window closes under her ----
