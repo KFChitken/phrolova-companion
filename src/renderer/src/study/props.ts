@@ -25,7 +25,7 @@ import type { Node } from "@babylonjs/core/node";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
-import { flowerOfDay, THING_NEAR, THING_WHITE, type ThingLight, toHerSpace, type V3 } from "../../../shared/study";
+import { THING_NEAR, THING_WHITE, type ThingLight, toHerSpace, type V3 } from "../../../shared/study";
 import type { Stage } from "../stage";
 import { type DeskPoser, frameRotation } from "./desk";
 import { type Leaf, makeLeaf, measureLeaf } from "./page";
@@ -304,13 +304,16 @@ export function measureCup(points: Vector3[], minY: number, maxY: number): { bot
 /** The bunches of flowers of a room (top nodes named 花… or flowers…) */
 export const isFlowers = (name: string): boolean => /^(花|flowers?)/i.test(name);
 
-/** Shows one bunch of the room's flowers, the day's, and hides the others; returns it (none: null) */
-export function showFlowers(root: TransformNode, when: Date): TransformNode | null {
+/** A room's bunches of flowers, in a steady order (by name): each is one of the flowers she can put on her table */
+export function flowerBunches(root: TransformNode): TransformNode[] {
     const top = root.getChildren()[0]?.getChildren() ?? [];
-    const bunches = top.filter((n): n is TransformNode => isFlowers(n.name) && "getChildMeshes" in n).sort((a, b) => a.name.localeCompare(b.name));
-    const pick = flowerOfDay(bunches.length, when);
-    bunches.forEach((b, i) => b.setEnabled(i === pick));
-    const shown = bunches[pick] ?? null;
+    return top.filter((n): n is TransformNode => isFlowers(n.name) && "getChildMeshes" in n).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** Shows one of the bunches (-1: none) and hides the others; returns it */
+export function showBunch(bunches: readonly TransformNode[], i: number): TransformNode | null {
+    bunches.forEach((b, k) => b.setEnabled(k === i));
+    const shown = bunches[i] ?? null;
     for (const m of shown ? [shown, ...shown.getChildMeshes(false)] : []) {
         if (!("getTotalVertices" in m)) continue;
         (m as AbstractMesh).isPickable = false;
@@ -323,15 +326,41 @@ export function showFlowers(root: TransformNode, when: Date): TransformNode | nu
     return shown;
 }
 
-/** The lip of a bud vase standing at a node (its origin: the vase's foot), `height` up (world) */
-export function vaseLip(node: TransformNode, unit: number, height = 0.13): V3 {
+/** A bunch's vase (its material is vase_…), its stems and leaves, and its blooms: by the names of their materials */
+const VASE_PART = /^(vase|jug|bottle)|瓶|罐/i;
+const STEM_PART = /stem|leaf|茎|叶/i;
+
+/**
+ * Where a bunch's vase has its lip (the top of the vase, over its middle) and where its blooms are (their middle),
+ * world: her hand goes there to tend them. A bunch without a vase part: a bud vase `height` tall at its origin.
+ */
+export function flowerSpots(node: TransformNode, unit: number, height = 0.13): { lip: V3; blooms: V3 } {
     // where the room put it (just loaded, nothing drawn yet: its world matrix, and its parents', not worked out — the
-    // vase would be at its file position, unscaled, by her feet)
+    // vase would be at its file position, unscaled, by her feet): from the top down
     const chain: Node[] = [];
     for (let n: Node | null = node; n; n = n.parent) chain.unshift(n);
     for (const n of chain) n.computeWorldMatrix(true);
+    const parts = node.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0);
+    if ("getTotalVertices" in node && (node as AbstractMesh).getTotalVertices() > 0) parts.push(node as AbstractMesh);
+    const box = (ms: AbstractMesh[]): { min: Vector3; max: Vector3 } | null => {
+        if (!ms.length) return null;
+        const min = new Vector3(Infinity, Infinity, Infinity);
+        const max = new Vector3(-Infinity, -Infinity, -Infinity);
+        for (const m of ms) {
+            m.computeWorldMatrix(true);
+            const b = m.getBoundingInfo().boundingBox;
+            min.minimizeInPlace(b.minimumWorld);
+            max.maximizeInPlace(b.maximumWorld);
+        }
+        return { min, max };
+    };
+    const name = (m: AbstractMesh): string => m.material?.name ?? m.name;
+    const vase = box(parts.filter((m) => VASE_PART.test(name(m))));
+    const blooms = box(parts.filter((m) => !VASE_PART.test(name(m)) && !STEM_PART.test(name(m))));
     const p = node.getAbsolutePosition();
-    return [p.x, p.y + height * unit, p.z];
+    const lip: V3 = vase ? [(vase.min.x + vase.max.x) / 2, vase.max.y, (vase.min.z + vase.max.z) / 2] : [p.x, p.y + height * unit, p.z];
+    const mid: V3 = blooms ? [(blooms.min.x + blooms.max.x) / 2, (blooms.min.y + blooms.max.y) / 2, (blooms.min.z + blooms.max.z) / 2] : [lip[0], lip[1] + 0.1 * unit, lip[2]];
+    return { lip, blooms: mid };
 }
 
 /** The middle of a mesh's bounds (world) */

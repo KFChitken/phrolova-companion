@@ -1144,16 +1144,6 @@ export function anchorPose(a: StudyAnchor): { pos: V3; yaw: number } {
     return { pos, yaw: Math.abs(f[0]) + Math.abs(f[2]) > 1e-6 ? yawToward(f[0], f[2]) : 0 };
 }
 
-/** How many days her flowers last: a different bunch after that */
-export const FLOWER_DAYS = 3;
-
-/** Which of `count` bunches of flowers is on her table on a day (local time), changing every FLOWER_DAYS days */
-export function flowerOfDay(count: number, when: Date): number {
-    if (count <= 0) return -1;
-    const day = Math.floor((when.getTime() - when.getTimezoneOffset() * 60_000) / 86_400_000);
-    return Math.floor(day / FLOWER_DAYS) % count;
-}
-
 /** A point in app space, seen from her: x = her left, y = up from the floor under her, z = behind her (she faces -Z) */
 export function toHerSpace(origin: V3, yawDeg: number, p: V3): V3 {
     const t = (yawDeg * Math.PI) / 180;

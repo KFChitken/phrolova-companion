@@ -15,7 +15,8 @@ import {
     type SendMeta,
     withPicture
 } from "../../shared/chat";
-import { asksAboutRoom, elsewhereLine, roomCanDo, roomDetail, roomShort, validElsewhere, validRoom } from "../../shared/roomAbout";
+import { agoWords, flowerKind } from "../../shared/flowers";
+import { asksAboutRoom, elsewhereLine, roomCanDo, roomDetail, roomShort, type RoomView, validElsewhere, validRoom } from "../../shared/roomAbout";
 import type { HeardVoice } from "../../shared/listen";
 import { type LifeCommand, type LifeSettings, localDate, type SeenLink } from "../../shared/life";
 import { consolidate, type ConsolidationExtras } from "./consolidate";
@@ -268,6 +269,15 @@ export class ChatCore {
             : { place: null, furniture: null, room: null, elsewhere: null };
         // out of her rooms: the next room she is in is told whole again
         if (!this.context.room) this.roomToldFor = null;
+        // her bedroom says which flowers she can have on her dressing table: she picks them when she thinks it over
+        const room = this.context.room;
+        if (room?.kind === "bedroom" && room.flowers?.length) {
+            try {
+                this.deps.memory.setFlowerChoices([...new Set(room.flowers.map(flowerKind))]);
+            } catch (err) {
+                this.deps.log?.(`[对话] 记花出错：${(err as Error).message}`);
+            }
+        }
     }
 
     /** Voice playback progress; re-broadcast to every window */
@@ -438,6 +448,7 @@ export class ChatCore {
                 if (result) {
                     this.deps.ledger.charge("memory", model, result.usage);
                     this.deps.log?.("[记忆] 整理完成");
+                    if (result.flowers) this.deps.log?.(`[记忆] 她换了梳妆台上的花：${result.flowers}`);
                     try {
                         this.deps.onConsolidated?.(result.extras);
                     } catch (err) {
@@ -858,13 +869,24 @@ export class ChatCore {
      * there, what you wrote for her) the first time you write to her there and whenever you name something in it
      */
     private roomLines(text: string): string[] {
-        const room = this.context.room;
+        const room = this.withFlowerPick(this.context.room);
         if (!room) return [];
-        const key = `${room.kind}|${room.name}|${room.note}`;
+        const key = `${room.kind}|${room.name}|${room.note}|${room.flower ?? ""}|${room.flowerPick?.kind ?? ""}`;
         const whole = key !== this.roomToldFor || asksAboutRoom(room, text);
         // told in her answer to you (a turn she starts and then keeps quiet in is forgotten)
         if (whole && text) this.roomToldFor = key;
         return whole ? roomDetail(room) : [roomShort(room), roomCanDo(room)].filter(Boolean);
+    }
+
+    /** A room with flowers in it, and who picked them (her memory: shared/flowers.ts) */
+    private withFlowerPick(room: RoomView | null | undefined): RoomView | null {
+        if (!room?.flower) return room ?? null;
+        try {
+            const { pick, days } = this.deps.memory.flowers();
+            return { ...room, flowerPick: pick ? { kind: pick.kind, why: pick.why, ago: agoWords(days) } : null };
+        } catch {
+            return room;
+        }
     }
 
     /** Her other rooms, where she might go (when she picks where she is herself), every message */

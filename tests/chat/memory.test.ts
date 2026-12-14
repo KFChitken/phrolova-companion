@@ -220,3 +220,19 @@ describe("her past as shipped", () => {
         expect(ids("你喜欢吃什么")).toContain("红醋栗");
     });
 });
+
+describe("her flowers", () => {
+    it("keeps the kinds her bedroom has and the bunch she picked, each without losing the other", () => {
+        const { m, clock } = store();
+        expect(m.flowers()).toEqual({ choices: [], pick: null, days: null });
+        m.pickFlowers("雏菊", "他说喜欢");
+        m.setFlowerChoices(["满天星", "雏菊"]);
+        expect(m.flowers()).toEqual({ choices: ["满天星", "雏菊"], pick: { kind: "雏菊", why: "他说喜欢", at: clock.now.toISOString() }, days: 0 });
+        m.setFlowerChoices(["满天星"]);
+        clock.now = at("2026-12-09T09:00:00");
+        expect(m.flowers()).toMatchObject({ choices: ["满天星"], pick: { kind: "雏菊" }, days: 3 });
+        // the rest of her state stays
+        m.setStage("熟悉");
+        expect(m.flowers().pick?.kind).toBe("雏菊");
+    });
+});

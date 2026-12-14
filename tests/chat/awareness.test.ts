@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_CHAT_SETTINGS, type ChatEvent } from "../../src/shared/chat";
 import type { RoomView } from "../../src/shared/roomAbout";
 import { ChatCore } from "../../src/main/chat/core";
-import { buildConsolidationRequest } from "../../src/main/chat/consolidate";
+import { buildConsolidationRequest, consolidate } from "../../src/main/chat/consolidate";
 import { DOINGS_DIR, DoingsBook } from "../../src/main/chat/doings";
 import { MemoryStore } from "../../src/main/chat/memory";
 import { FakeProvider } from "../../src/main/chat/provider";
@@ -107,6 +107,47 @@ describe("what she did by herself", () => {
     });
 });
 
+describe("her flowers", () => {
+    const withBunches: RoomView = { ...bedroom, flower: "花_满天星", flowers: ["花_满天星", "花_雏菊"] };
+
+    it("are hers to pick when she thinks it over, from what her bedroom has; the room then says she picked them", async () => {
+        const t = setup(["〔平静〕嗯。", "〔平静〕是我挑的。"]);
+        // no bedroom yet: nothing to pick from, nothing asked
+        expect(buildConsolidationRequest(t.memory, [{ t: t.clock.now.toISOString(), role: "user", text: "你好" }]).user).not.toContain("<flowers>");
+        t.core.setContext({ place: "弗洛洛的卧室", furniture: null, room: withBunches });
+        expect(t.memory.flowers()).toMatchObject({ choices: ["满天星", "雏菊"], pick: null });
+        t.core.send("我来了", "home");
+        await waitFor(() => t.ends() === 1);
+        expect(t.lastSent()).toContain("插什么花由你自己挑（能插的有满天星、白色雏菊），你还没挑过");
+        const req = buildConsolidationRequest(t.memory, t.memory.unconsolidated());
+        expect(req.user).toContain("卧室梳妆台上的花由你自己挑，能插的有：满天星、雏菊。");
+        expect(req.user).toContain("现在插的是满天星，是先摆上的，你还没自己挑过。");
+        expect(req.system[0]!.text).toContain("11. flowers：");
+        t.provider.jsonReplies.push({ profile: "", relationship: "", thoughts: "", hobbies: "", diaries: [], signature: "", avatar_wish: "", mood: "", outing_wish: "", stage: "", flowers: "雏菊：他说喜欢" });
+        const done = await consolidate(t.memory, t.provider, "claude-opus-5-5");
+        expect(done?.flowers).toBe("雏菊：他说喜欢");
+        expect(t.memory.flowers().pick).toMatchObject({ kind: "雏菊", why: "他说喜欢" });
+        // not in yet (they go in when she sees to them): she knows she picked them
+        t.core.send("梳妆台上的花呢", "home");
+        await waitFor(() => t.ends() === 2);
+        expect(t.lastSent()).toContain("你今天已经挑好要换成白色雏菊：他说喜欢，还没换上");
+        // two days on, in: hers, and why
+        t.later(2 * 86_400_000);
+        t.core.setContext({ place: "弗洛洛的卧室", furniture: null, room: { ...withBunches, flower: "花_雏菊" } });
+        expect(buildConsolidationRequest(t.memory, [{ t: t.clock.now.toISOString(), role: "user", text: "嗯" }]).user).toContain("现在插的是白色雏菊，2 天前你自己挑的（他说喜欢）。");
+    });
+
+    it("stay as they are when she leaves it empty or names ones she cannot have", async () => {
+        const t = setup([]);
+        t.core.setContext({ place: "弗洛洛的卧室", furniture: null, room: withBunches });
+        t.memory.appendLog({ t: t.clock.now.toISOString(), role: "user", text: "晚安" });
+        t.provider.jsonReplies.push({ profile: "", relationship: "", thoughts: "", hobbies: "", diaries: [], signature: "", avatar_wish: "", mood: "", outing_wish: "", stage: "", flowers: "玫瑰：想要红的" });
+        const done = await consolidate(t.memory, t.provider, "claude-opus-5-5");
+        expect(done?.flowers).toBe("");
+        expect(t.memory.flowers().pick).toBeNull();
+    });
+});
+
 describe("the room she is in", () => {
     it("is told whole when you first write to her there, then in a line, and whole again when you name something in it", async () => {
         const t = setup(["〔平静〕嗯。", "〔平静〕好。", "〔平静〕是满天星。", "〔平静〕回来了。"]);
@@ -118,13 +159,13 @@ describe("the room she is in", () => {
         t.core.send("今天好累", "home");
         await waitFor(() => t.ends() === 2);
         expect(t.lastSent()).toContain("「弗洛洛的卧室」里有：四柱床");
-        expect(t.lastSent()).toContain("梳妆台上一小瓶满天星");
+        expect(t.lastSent()).toContain("梳妆台上一瓶满天星");
         expect(t.lastSent()).not.toContain("四柱床的床头靠着后墙");
         // what she does here, by the names 「做=…」 takes, with every message
         expect(t.lastSent()).toContain("你在这里会做的事：改谱子、梳头（平时由程序安排；想现在就去做，在标签里写「做=名字」）。");
         t.core.send("梳妆台上那瓶白花是什么？", "home");
         await waitFor(() => t.ends() === 3);
-        expect(t.lastSent()).toContain("现在插的是满天星");
+        expect(t.lastSent()).toContain("细长颈的青瓷瓶里插着满天星");
         // out of her home and back: whole again
         t.core.setContext(null);
         t.core.setContext({ place: "弗洛洛的卧室", furniture: null, room: bedroom });

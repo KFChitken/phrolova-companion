@@ -19,6 +19,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readF
 import { dirname, join } from "node:path";
 
 import type { LogEntry } from "../../shared/chat";
+import { type FlowerPick, flowerAge } from "../../shared/flowers";
 import { rankDocuments } from "./search";
 
 export const FILES = {
@@ -202,6 +203,8 @@ interface State {
     offered?: Record<string, string>;
     /** How close you two are, as she judged it the last time she reorganised her memory (初识/熟悉/亲近/很亲近) */
     stage?: string;
+    /** Her flowers: the kinds her dressing table can have (as her bedroom last told) and the one she picked */
+    flowers?: { choices?: string[]; pick?: FlowerPick };
 }
 
 export type ManagedOutcome = "created" | "unchanged" | "updated" | "offered" | "kept";
@@ -534,6 +537,31 @@ export class MemoryStore {
         const state = this.readState();
         if (state.stage === stage) return;
         this.writeState({ ...state, stage });
+    }
+
+    /**
+     * Her flowers: the kinds her dressing table can have, the bunch she picked (null: she has not yet) and how many days
+     * ago she put it in (by the calendar)
+     */
+    flowers(): { choices: string[]; pick: FlowerPick | null; days: number | null } {
+        const f = this.readState().flowers;
+        const pick = f?.pick && typeof f.pick.kind === "string" && f.pick.kind ? { kind: f.pick.kind, why: typeof f.pick.why === "string" ? f.pick.why : "", at: String(f.pick.at ?? "") } : null;
+        const choices = Array.isArray(f?.choices) ? f.choices.filter((c): c is string => typeof c === "string" && !!c) : [];
+        return { choices, pick, days: pick ? flowerAge(pick.at, this.now()) : null };
+    }
+
+    /** The kinds her bedroom has (its page tells, each time she is in it) */
+    setFlowerChoices(choices: readonly string[]): void {
+        const state = this.readState();
+        const now = this.flowers().choices;
+        if (now.length === choices.length && now.every((c, i) => c === choices[i])) return;
+        this.writeState({ ...state, flowers: { ...state.flowers, choices: [...choices] } });
+    }
+
+    /** She put these in (a fresh bunch of the same kind too) */
+    pickFlowers(kind: string, why: string, at: Date = this.now()): void {
+        const state = this.readState();
+        this.writeState({ ...state, flowers: { ...state.flowers, pick: { kind, why, at: at.toISOString() } } });
     }
 
     bumpProactive(): void {

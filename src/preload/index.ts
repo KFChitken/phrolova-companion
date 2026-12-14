@@ -18,6 +18,7 @@ import type {
 import type { ConsentState } from "../shared/actions";
 import type { AppConfig, ArmPose, PanelState, PetStatus } from "../shared/config";
 import type { ModelExtent, PetFrame } from "../shared/fit";
+import type { FlowerPick } from "../shared/flowers";
 import type { HomeSettings, RoomLayout } from "../shared/home";
 import type { IdleRoom, IdleState } from "../shared/idle";
 import type { LifeSettings, LifeStatus, ProfileView } from "../shared/life";
@@ -93,6 +94,8 @@ const chat = {
     /** Saves a key for Claude (default) or 阿里云百炼, after checking it with the smallest call there is */
     setKey: (key: string, provider: ProviderId = "claude"): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke("chat:set-key", key, provider),
     clearKey: (provider: ProviderId = "claude"): Promise<ChatStatus> => ipcRenderer.invoke("chat:clear-key", provider),
+    /** The flowers she picked for her dressing table (null: she has not yet) */
+    flowers: (): Promise<FlowerPick | null> => ipcRenderer.invoke("chat:flowers"),
     historyDays: (): Promise<string[]> => ipcRenderer.invoke("chat:history-days"),
     historyDay: (day: string): Promise<LogEntry[]> => ipcRenderer.invoke("chat:history-day", day),
     openMemory: (): void => ipcRenderer.send("chat:open-memory"),
