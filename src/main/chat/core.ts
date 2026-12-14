@@ -45,6 +45,8 @@ export interface CoreDeps {
      * means to tell you). `cue` is why she speaks first, or null when you wrote to her.
      */
     lifeContext?: (cue: ProactiveCue | null, viaPhone: boolean, talk: { text: string; lastReply: string } | null) => string[];
+    /** Your listening on Spotify, for her memory (made once a day, so the cached memory stays the same) */
+    musicSummary?: () => string | null;
     /** A spoken message: how it sounded, in lines for her context (src/main/chat/hearing.ts) */
     hearing?: (text: string, voice: HeardVoice, source: ChatSource) => string[];
     /** Songs you played that she may remember in her diary */
@@ -313,12 +315,22 @@ export class ChatCore {
                 thoughts: this.deps.memory.readThoughts(),
                 recentDiaries: this.deps.memory.recentDiaries(7),
                 seenOnline: this.deps.memory.seenDigest(7),
-                selfView: this.deps.memory.readSelfView()
+                selfView: this.deps.memory.readSelfView(),
+                music: this.musicSummary()
             },
             this.deps.memory.readPastOverview(),
             this.deps.getLife?.() ?? null,
             this.deps.language?.() ?? "zh"
         );
+    }
+
+    private musicSummary(): string {
+        try {
+            return this.deps.musicSummary?.() ?? "";
+        } catch (err) {
+            this.deps.log?.(`[对话] 读取听歌习惯出错：${(err as Error).message}`);
+            return "";
+        }
     }
 
     // ---------- the phone while the Mac is away ----------

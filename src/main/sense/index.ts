@@ -30,6 +30,7 @@ import { FileWatch } from "./fileview";
 import { Hearing, type Recognised, RATE } from "./hear";
 import { fakeHearHelper, macHearHelper } from "./hearHelper";
 import { type Capture, captureWindow, fakeCapture, screenPermission } from "./look";
+import type { ListenEnd } from "./listens";
 import { findLyrics, type Lyrics, type SongQuery } from "./lyrics";
 import { pictureFromBytes, pictureFromPath } from "./picture";
 import { type FakeSenseState, fakeProbes, macProbes, type SpotifyTrack } from "./probes";
@@ -63,6 +64,10 @@ export interface SenseHost {
     onSpotify?: (track: SpotifyTrack | null) => void;
     /** You switched to another app (only while she may see which app is in front) */
     onFrontApp?: (app: { name: string; bundleId: string | null }) => void;
+    /** A song she chose for you (her 「放歌」): marked in what she sees of Spotify */
+    herPick?: (song: { id: string; title: string; artist: string }) => boolean;
+    /** A time through a song on Spotify ended */
+    onListenEnd?: (l: ListenEnd) => void;
     /** Notes of the videos she watches: the cheap model, and the day's spending on them */
     notes: NoteDeps & { spent: () => number };
     /** A line in the chat log for her memory (`together`: time you two spent together) */
@@ -240,6 +245,8 @@ export function setupSense(host: SenseHost): SenseFeature {
         launcher: host.fake ? "终端" : launcherName(),
         onSpotify: (t) => host.onSpotify?.(t),
         onFrontApp: (a) => host.onFrontApp?.(a),
+        herPick: (song) => host.herPick?.(song) ?? false,
+        onListenEnd: (l) => host.onListenEnd?.(l),
         log: (m) => console.log(m)
     });
 

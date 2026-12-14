@@ -65,6 +65,16 @@ describe("her own judgment", () => {
         expect(system[1]!.text).toContain("<my_thoughts>\n# 我的心事\n\n- 想问问考试的事\n</my_thoughts>");
         expect(proactiveNote({ reason: "startup" })).toContain("心事");
     });
+
+    it("your listening, when the program keeps it, sits after her own memory in the cached block", () => {
+        const memory = { profile: "", relationship: "", thoughts: "", recentDiaries: [] };
+        const music = "- 最常听的歌（从 12月9日 开始记）：《晴天》— 周杰伦（5 次）";
+        const text = buildSystem("# 人设", { ...memory, music })[1]!.text;
+        expect(text).toMatch(/<\/memory>\n<their_music>\n程序从这台 Mac 的 Spotify 记下的对方的听歌习惯[^\n]*不用常提[^\n]*\n- 最常听的歌/);
+        expect(text.endsWith("</their_music>")).toBe(true);
+        expect(buildSystem("# 人设", memory)[1]!.text).not.toContain("their_music");
+        expect(buildSystem("# 人设", { ...memory, music: "" })[1]!.text).not.toContain("their_music");
+    });
 });
 
 describe("her temper and her rights", () => {

@@ -308,6 +308,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         lifeContext: (cue, viaPhone, talk) => life?.context(cue, viaPhone, talk) ?? [],
         hearing: (text, voice, source) => hearing.hear(text, voice, source, host.getConfig().voice.hearTone),
         listened: () => life?.listened() ?? [],
+        musicSummary: () => life?.musicSummary() ?? null,
         onCommands: (commands, turnId) => life?.onCommands(commands, turnId),
         takeShare: () => life?.takeShare() ?? null,
         onConsolidated: (extras) => life?.onConsolidated(extras),

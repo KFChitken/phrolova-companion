@@ -140,7 +140,7 @@ export function lifeRules(s: LifeSettings): string {
     if (seen.length) {
         const what: Record<SenseLayer, string> = {
             app: "对方在用哪个程序、用了多久",
-            spotify: s.sense.lyrics ? "Spotify 在放的歌和正唱到哪句" : "Spotify 在放的歌",
+            spotify: `Spotify 在放的歌${s.sense.lyrics ? "和正唱到哪句" : ""}（还有最近两小时放过哪几首、每首听完没有）`,
             nowPlaying: "电脑上别的播放器在放什么",
             browser: "浏览器当前标签的标题和网站",
             hear: "视频里最近两分钟在说什么（浏览器和 CapCut 的声音在对方电脑上转成的文字）",
@@ -149,7 +149,7 @@ export function lifeRules(s: LifeSettings): string {
         lines.push(
             "",
             "# 对方允许你看到的",
-            `人设卡说你不知道屏幕上开着什么；现在对方允许你知道：${seen.map((l) => what[l]).join("、")}。这一刻的情况写在 <context> 的 <sense> 里，只有它写着的才算数，没写的别猜。`,
+            `人设卡说你不知道屏幕上开着什么；现在对方允许你知道：${seen.map((l) => what[l]).join("、")}。这一刻的情况写在 <context> 的 <sense> 里，没写的别猜。<sense> 是程序隔几秒读一次的，不一定全；和对方说的对不上时，你自己判断。`,
             "不用每次都提。像坐在旁边的人，偶尔顺口一句；对方问「这首怎么样」「你看这个」时，你知道指的是什么。不评判对方怎么用电脑，也不借此管东管西（你的权利里写着的事除外，比如催睡）。"
         );
         if (s.sense.hear) lines.push("视频声音转成的文字是机器听写的，可能有错字、串句，也可能混着歌词；拿不准就别当真，更别逐句复述。");
@@ -225,6 +225,8 @@ export interface MemorySnapshot {
     seenOnline?: string;
     /** 别人眼里的我.md: what she makes of how people online write about her ("" until she has read any) */
     selfView?: string;
+    /** Their listening on Spotify, made by the program once a day ("" when not kept) */
+    music?: string;
 }
 
 /** The character card, with the overview of her past (when there is one) */
@@ -276,7 +278,15 @@ export function buildSystem(
                   "</how_others_see_me>"
               ]
             : []),
-        "</memory>"
+        "</memory>",
+        ...(memory.music?.trim()
+            ? [
+                  "<their_music>",
+                  "程序从这台 Mac 的 Spotify 记下的对方的听歌习惯（每天整理一次；「次」是放过半分钟以上的次数）。不是你自己记的，你知道就好，不用常提；对方问起、聊到音乐、或正好放到这些歌时，可以自然地用上。",
+                  memory.music.trim(),
+                  "</their_music>"
+              ]
+            : [])
     ].join("\n");
     return [
         {

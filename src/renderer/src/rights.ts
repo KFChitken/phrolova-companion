@@ -245,7 +245,7 @@ export function setupRights(): void {
     function renderSongsNote(s: LifeStatus): void {
         const to = chatSt?.provider === "bailian" ? "阿里云百炼" : "Claude";
         $("act-songs-note").textContent =
-            `这台 Mac 上 Spotify 放过半分钟的歌，记歌名、歌手、几次、常在什么时候听，存在她记忆文件夹的「听过的歌.json」；你们聊到音乐时，常听的十几首随那条消息发给${to}。要开着「她能看到的」→「Spotify 在放的歌」才记得到；她自己放的歌总会记。` +
+            `这台 Mac 上 Spotify 放过半分钟的歌，记歌名、歌手、几次、完整听完几次、常在什么时候听，还有每天听了多久，存在她记忆文件夹的「听过的歌.json」。你们聊到音乐时，常听的十几首随那条消息发给${to}；最常听的几首歌和歌手、最近 7 天每天听了多久每天整理一次，放进她的记忆随对话发给${to}；今天听了多久随每句话带上。要开着「她能看到的」→「Spotify 在放的歌」才记得到；她自己放的歌总会记。` +
             (s.actions.songs ? `现在记着 ${s.actions.songs} 首。` : "");
     }
 
