@@ -121,9 +121,9 @@
    "mood": "any",
    "feel": "平静",
    "emotion": "平静",
-   "text": "腿有点麻，换一下。",
+   "text": "腿都坐麻了，换个坐法吧。",
    "place": "pet",
-   "audio": "57208f83d0da"
+   "audio": "f5cf333c08c8"
   },
   {
    "id": "perch.shift.003",
@@ -205,9 +205,9 @@
    "mood": "any",
    "feel": "惊讶",
    "emotion": "惊讶",
-   "text": "抓稳了……刚才好险。",
+   "text": "抓稳了。刚才那一下，真危险。",
    "place": "pet",
-   "audio": "b382e6949b46"
+   "audio": "59f5d01ccf83"
   },
   {
    "id": "perch.fling.004",

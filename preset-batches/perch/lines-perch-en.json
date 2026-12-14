@@ -113,10 +113,10 @@
    "feel": "调侃",
    "emotion": "微笑",
    "place": "pet",
-   "text": "Not a bad seat at all. Front row, and free of charge.",
+   "text": "Not a bad seat at all. The best view in the house, and it costs nothing.",
    "lang": "en",
    "zh": "这个座位不错。前排，还免费。",
-   "audio": "82b055dc984a"
+   "audio": "e49293e99f33"
   },
   {
    "id": "en.perch.shift.001",
@@ -143,7 +143,7 @@
    "place": "pet",
    "text": "My legs are falling asleep. Let me move a little.",
    "lang": "en",
-   "zh": "腿有点麻，换一下。",
+   "zh": "腿都坐麻了，换个坐法吧。",
    "audio": "c5b390335a81"
   },
   {
@@ -241,7 +241,7 @@
    "place": "pet",
    "text": "Hold on tight... That was far too close.",
    "lang": "en",
-   "zh": "抓稳了……刚才好险。",
+   "zh": "抓稳了。刚才那一下，真危险。",
    "audio": "c6c1be45a2fa"
   },
   {
