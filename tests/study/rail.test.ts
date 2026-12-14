@@ -176,22 +176,22 @@ describe("her at the balustrade", () => {
         const starts = new Set<string>();
         for (let i = 0; i < 4; i++) {
             poser.start("gaze", 120);
-            run(poser, 6);
+            run(poser, 4);
             starts.add(bendOf(poser) > 0.8 ? "intent" : "easy");
             let last = bendOf(poser);
             let fastest = 0;
-            // how long she has been one way (bent under 42°: easy; over 50°: intent), and the shortest she kept to one
+            // how long she has been one way (bent under 44°: easy; over 50°: intent), and the shortest she kept to one
             let way = "";
             let since = 0;
             let shortest = Infinity;
             const kept: string[] = [];
-            let time = 6;
-            run(poser, 108, () => {
+            let time = 4;
+            run(poser, 110, () => {
                 time += 1 / 30;
                 const bend = bendOf(poser);
                 fastest = Math.max(fastest, Math.abs(bend - last) * 30);
                 last = bend;
-                const now = deg(bend) < 42 ? "easy" : deg(bend) > 50 ? "intent" : "";
+                const now = deg(bend) < 44 ? "easy" : deg(bend) > 50 ? "intent" : "";
                 if (now && now !== way) {
                     if (way) shortest = Math.min(shortest, time - since);
                     way = now;
