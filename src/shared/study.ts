@@ -229,9 +229,10 @@ export interface StudyPropLighting {
  * The sounds of what she does at her desk: the pen on the paper (a recording of writing, played while her pen moves
  * on the page), a page turned, the cup lifted off its saucer and put back, a sip, her fingers tapping the desk, the
  * book taken up and laid down, the clock striking the hour (one stroke of its bell: it is struck as many times as
- * the hour)
+ * the hour); in the washroom, the shower running behind its glass (looped while it runs, in place of the water the
+ * app makes itself)
  */
-export const HER_SOUNDS = ["pen", "page", "cupUp", "cupDown", "sip", "tap", "bookUp", "bookDown", "chime"] as const;
+export const HER_SOUNDS = ["pen", "page", "cupUp", "cupDown", "sip", "tap", "bookUp", "bookDown", "chime", "shower"] as const;
 export type HerSound = (typeof HER_SOUNDS)[number];
 
 export interface StudySounds {
@@ -267,7 +268,8 @@ export const HER_MIX: readonly { id: string; label: string; kinds: readonly HerS
     { id: "sip", label: "喝茶", kinds: ["sip"] },
     { id: "tap", label: "敲桌子", kinds: ["tap"] },
     { id: "book", label: "拿书放书", kinds: ["bookUp", "bookDown"] },
-    { id: "chime", label: "整点钟声", kinds: ["chime"] }
+    { id: "chime", label: "整点钟声", kinds: ["chime"] },
+    { id: "shower", label: "淋浴水声", kinds: ["shower"] }
 ];
 /** The bell's key in the mix */
 export const BELL_MIX = "her:bell";
@@ -776,14 +778,16 @@ export function cropFit(plateW: number, plateH: number, viewW: number, viewH: nu
 }
 
 /**
- * The corner window's part of the picture: from the floor under her seat to a little above her head (about 85 cm
- * above the seat), with some room round it, centred on her
+ * The corner window's part of the picture: from the floor under her to a little above her head, with some room
+ * round it, centred on her. Sitting, `at` is her seat and her head is about 85 cm above it; on her feet (`standing`:
+ * the washroom's basin, the shower, the terrace's balustrade), `at` is the mark on the floor where she stands and
+ * her head is about 1.75 m above it.
  */
-export function cornerCrop(view: Pick<StudyView, "camera" | "width" | "height">, seat: V3, floorY: number): { center: [number, number]; height: number } {
+export function cornerCrop(view: Pick<StudyView, "camera" | "width" | "height">, at: V3, floorY: number, standing = false): { center: [number, number]; height: number } {
     const U = METERS_TO_MMD;
-    const head = plateUv(view, [seat[0], seat[1] + 0.85 * U, seat[2]]);
-    const floor = plateUv(view, [seat[0], floorY, seat[2]]);
-    const chest = plateUv(view, [seat[0], seat[1] + 0.4 * U, seat[2]]);
+    const head = plateUv(view, [at[0], at[1] + (standing ? 1.75 : 0.85) * U, at[2]]);
+    const floor = plateUv(view, [at[0], Math.min(floorY, at[1]), at[2]]);
+    const chest = plateUv(view, [at[0], at[1] + (standing ? 1.25 : 0.4) * U, at[2]]);
     if (!head || !floor || !chest) return { center: [0.5, 0.5], height: 1 };
     // what is out of the picture anyway does not count
     const top = Math.min(1, head[1]);

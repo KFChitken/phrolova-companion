@@ -611,8 +611,14 @@ export function makeTestWashroom(dir) {
         },
         proxies: "proxies.glb",
         props: "props.glb",
-        floor: 0
+        floor: 0,
+        // a recording of its shower running (made-up water: noise, a little louder now and then)
+        sounds: { her: { shower: "sounds/shower.wav" } }
     };
+    mkdirSync(join(dir, "sounds"), { recursive: true });
+    let seed = 7;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    writeFileSync(join(dir, "sounds", "shower.wav"), wav(3, (i, r) => noise() * (0.25 + 0.1 * Math.sin((i / r) * 5))));
     const path = join(dir, "测试洗漱间.study.json");
     writeFileSync(path, JSON.stringify(study, null, 1));
     return path;

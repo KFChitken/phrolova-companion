@@ -288,9 +288,16 @@ async function boot(): Promise<void> {
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
     // her look in the room (set up with her, below): the room's picture lights her, fitted as the backdrop is
     let herLook: HerLook | null = null;
-    // the corner window shows the part of the picture round her: from the floor under her seat to above her head
-    const seatPos = anchorPose(homeAnchor).pos;
-    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => (mini ? cornerCrop(v, seatPos, scene.floor * U) : null);
+    // the corner window shows the part of the picture round her, where she is (her seat; on her feet at the basin,
+    // in the shower, at the balustrade; her bed): from the floor under her to above her head
+    let cropSpot: Spot = startSpot;
+    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => {
+        if (!mini) return null;
+        const own = isStandingSpot(cropSpot) ? anchorOf(scene, cropSpot) : cropSpot === "bed" ? anchorOf(scene, "bed") : null;
+        // on her feet there (a washroom's own place, its basin, is where she stands)
+        const standing = own ? isStandingSpot(cropSpot) : washroom;
+        return cornerCrop(v, anchorPose(own ?? homeAnchor).pos, scene.floor * U, standing);
+    };
     const fitView = (): void => {
         const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900, cropFor(view));
         backdrop.fit(fit.scale, fit.offset);
@@ -657,6 +664,7 @@ async function boot(): Promise<void> {
             offset.position.set(0, 0, 0);
             shoes?.off(false);
         }
+        cropSpot = spot;
         body.computeWorldMatrix(true);
     };
     placeAt(startSpot);
@@ -1339,10 +1347,11 @@ async function boot(): Promise<void> {
     sound.setVariant(variant, 0);
     sound.setMusic(mini ? [] : state.music);
     sound.setParts(mini ? { room: false, her: true } : { room: true, her: true }, 2500);
-    // a washroom's water (made as it plays) and her songs in the shower
-    const water = washroom ? createWaterSounds(soundLevels) : null;
+    // a washroom's water (made as it plays) and her songs in the shower; in the corner window the water too, as
+    // quiet as her other sounds there (her songs only in the room itself)
+    const water = washroom ? createWaterSounds(soundLevels, mini ? 0.6 : 1, { shower: (scene.sounds?.her.shower ?? []).map(join) }) : null;
     water?.setSongs(mini ? [] : state.songs);
-    water?.setOn(!mini);
+    water?.setOn(true);
     /** When she starts singing in the shower (performance.now()), or 0 */
     let singAt = 0;
     // the clock strikes the hour, as many strokes as the hour (from the room you are in or studying in)
