@@ -39,6 +39,8 @@ const LEGS = ["左ひざ", "右ひざ", "左足首", "右足首", "左つま先"
 const RIBBON = ["左DressC_1", "左DressC_2", "左DressC_3", "左DressC_4"];
 // TOP_TUCK: where the ribbon is laid while she sits on top (as you see her)
 const TUCK_DIR = [0.2, -1, 0.3];
+// her lines about sitting on a window that are only for its edge (「这里的边沿」, 「抓稳了」): not said on top
+const EDGE_LINES = new Set(JSON.parse(readFileSync(new URL("../src/main/presets/lines-perch.json", import.meta.url), "utf8")).lines.filter((l) => l.edge).map((l) => l.id));
 
 export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions, shots }) {
     console.log("Sitting on top of a window");
@@ -301,7 +303,7 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
         check(samples.every((x) => x.cut !== null && x.loose === 0), "her picture stays cut at the line all the while");
         check(samples.some((x) => x.rest === 0) && samples.at(-1).rest !== null, `…her clothes are the simulation's while the window moves (rest ${Math.min(...samples.map((x) => x.rest ?? 1))} at the least)`);
         let lines = await perchLines(saidAt);
-        check(lines.length === 1 && lines[0][0] === "fling" && lines[0][1] === "line" && lines[0][3] === true && logged("她在顶上晃了一下") && !logged("她抓住窗沿"), `…and has a word about being flung, from on top of the window (${JSON.stringify(lines)})`);
+        check(lines.length === 1 && lines[0][0] === "fling" && lines[0][1] === "line" && lines[0][3] === true && !EDGE_LINES.has(lines[0][2]) && logged("她在顶上晃了一下") && !logged("她抓住窗沿"), `…and has a word about being flung, from on top of the window, not one for its edge (${JSON.stringify(lines)})`);
         await h("h.ledge.talk(false)");
 
         // ---- she knows where she is: all of her on top of the window, not on its edge ----
