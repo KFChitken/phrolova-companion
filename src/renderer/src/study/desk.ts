@@ -458,7 +458,11 @@ export function createDeskPoser(stage: Stage, fromSeat: DeskPlaces): DeskPoser {
         seatY: fromSeat.seatY,
         cupShape: fromSeat.cupShape ?? null,
         bookShape: fromSeat.bookShape ?? null,
-        penShape: fromSeat.penShape ?? null
+        penShape: fromSeat.penShape ?? null,
+        // a dressing table's (without these she can't comb her hair, tidy it at the mirror or see to the flowers)
+        mirror: moved(fromSeat.mirror ?? null),
+        comb: moved(fromSeat.comb ?? null),
+        vase: moved(fromSeat.vase ?? null)
     };
 
     const findArm = (side: "左" | "右"): Arm | null => {

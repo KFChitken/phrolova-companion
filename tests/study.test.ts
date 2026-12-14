@@ -708,6 +708,8 @@ test("a visit to the bedroom is remembered the bedroom's way", async () => {
     assert.equal(visitEndText(v, t0 + 45 * MIN), "对方离开了卧室「弗洛洛的卧室」，在卧室陪你待了 45 分钟。你在卧室里：睡觉约 40 分钟、躺着发呆约 5 分钟。");
     assert.equal(isRoomActivity("sleep"), true);
     assert.equal(isRoomActivity("write"), true);
+    // up from her desk counts too (her violin, a new record, the window)
+    assert.equal(isRoomActivity("violin"), true);
     assert.equal(isRoomActivity("bedread"), false);
 });
 

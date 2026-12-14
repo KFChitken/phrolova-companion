@@ -199,7 +199,7 @@ export function attachWhereabouts(h: PlaceHost): Whereabouts {
             const answered = invited!.answered;
             invited = null;
             if (e.reason === "budget" || e.reason === "error") return answerBySelf(inv);
-            if (!answered && e.reason === "done") h.api.home.declined(inv.label);
+            if (!answered && e.reason === "done") h.api.home.declined(inv.label, inv.here ? inv.startLabel : null);
         }
         // she said she goes there: once her reply is said, the room goes dark
         if (e.type === "end" && pending) {

@@ -21,6 +21,7 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateLathe } from "@babylonjs/core/Meshes/Builders/latheBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Node } from "@babylonjs/core/node";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
@@ -324,6 +325,11 @@ export function showFlowers(root: TransformNode, when: Date): TransformNode | nu
 
 /** The lip of a bud vase standing at a node (its origin: the vase's foot), `height` up (world) */
 export function vaseLip(node: TransformNode, unit: number, height = 0.13): V3 {
+    // where the room put it (just loaded, nothing drawn yet: its world matrix, and its parents', not worked out — the
+    // vase would be at its file position, unscaled, by her feet)
+    const chain: Node[] = [];
+    for (let n: Node | null = node; n; n = n.parent) chain.unshift(n);
+    for (const n of chain) n.computeWorldMatrix(true);
     const p = node.getAbsolutePosition();
     return [p.x, p.y + height * unit, p.z];
 }
