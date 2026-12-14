@@ -129,6 +129,12 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
             for (let y = Math.max(0, Math.round(from * k)); y < Math.min(height, Math.round(to * k)); y++) for (let x = 0; x < width; x++) if (bitmap[(y * width + x) * 4 + 3] > 20) n++;
             return n;
         }, [y0, y1]);
+    /** Wait until her page has drawn `n` more frames (false: it did not within 3 s) */
+    const framesDrawn = (n) =>
+        p(
+            "return new Promise((done) => { let left = a; const scene = p.stage.scene; const o = scene.onAfterRenderObservable.add(() => { if (--left <= 0) { scene.onAfterRenderObservable.remove(o); done(true); } }); setTimeout(() => { scene.onAfterRenderObservable.remove(o); done(false); }, 3000); })",
+            n
+        );
     const bones = (names) => p("return p.ledge.debug.bonesAt(a)", names);
     /** How many of her ribbon's rigid bodies the cloth simulation moves (the others follow their bones) */
     const loose = () => p("return p.stage.model.runtimeBones.filter((b) => /^左DressC_/.test(b.name)).flatMap((b) => [...b.rigidBodyIndices]).filter((i) => p.stage.model.rigidBodyStates[i] !== 0).length");
@@ -218,6 +224,10 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
         let ribbon = await ribbonAlong([0, -1, 0]);
         check((await loose()) === RIBBON.length && near(ribbon.len, 3, 0.3) && ribbon.off < 12, `standing, her ribbon hangs from her hip, the cloth simulation's (${await loose()} bodies, ${ribbon.len.toFixed(2)} long, ${ribbon.off.toFixed(1)}° off straight down)`);
 
+        // (her little book is shared with the tests before this one in the same run: what they had her do, sitting on a
+        // window's edge among it, goes behind a reply of hers here, and only what she does from now on is looked at)
+        await ask("你好");
+
         // ---- on a window: she sits down on top of it ----
         // (at the left: there is room on the screen to fling it a long way to the right)
         const win = { id: 71, x: area.x + 10, y: ground - 420, width: 500, height: 420 };
@@ -229,6 +239,9 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
         await sleep(3200);
         const onWin = (await state()).bounds;
         check((await standing()) && onWin.height === stood.height && near(feetY(await state()), win.y, 2), `landed on the window she stands on its top (${JSON.stringify(onWin)})`);
+        // (her page measures how far she reaches 2 and 6 s after her model is in, put off while she sits: measured as she
+        // gets up later, with her ribbon still swinging from where it was laid, her window would stay that much wider)
+        await waitFor(async () => (await p("return performance.now()")) > 12_000, 15_000, 200);
         await startSampling();
         await h("h.ledge.setAuto(true)");
         const satDown = await waitFor(seatedOn("top"), 10_000, 50);
@@ -299,9 +312,10 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
         );
         let heard = await ask("你在哪儿");
         check(heard.includes("你现在在对方屏幕上一个窗口的顶上") && heard.includes(TOP_WORDS[poseWas]), "…with the message you send her");
+        const book = sinceReply(heard);
         check(
-            heard.includes("坐到了一个窗口的顶上") && heard.includes("晃了晃才坐稳") && heard.includes("坐着的窗口被对方猛甩时说了") && !heard.includes("上沿") && !heard.includes("抓住了窗沿"),
-            "her little book has that she sat down on top of a window, swayed when it was flung and what she said then; nothing of an edge"
+            book.includes("坐到了一个窗口的顶上") && book.includes("晃了晃才坐稳") && book.includes("坐着的窗口被对方猛甩时说了") && !book.includes("上沿") && !book.includes("抓住了窗沿"),
+            `her little book has that she sat down on top of a window, swayed when it was flung and what she said then; nothing of an edge (${book.slice(0, 400)})`
         );
         check(await seatedOn("top")(), "talked to, she stays as she is");
 
@@ -320,6 +334,9 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
                 // looked at on the way down: nothing under the line at any moment of it
                 for (let t = 0; t < 10_000 && !(await seated()); t += 50) {
                     if ((await page()).cut !== null) {
+                        // (two frames drawn since: the picture of her window taken next can be one drawn before she started
+                        // down, standing on the line with the edge of her soles a pixel under it)
+                        await framesDrawn(2);
                         shownUnder = Math.max(shownUnder, await opaqueRows(line + 1, 1e9));
                         looks++;
                     }
@@ -419,7 +436,14 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
         let went = course(samples);
         check(changed && TOP.includes(pg.pose) && pg.pose !== poseWas, `left alone up there for a while she sits some other way there (${poseWas} → ${pg.pose})`);
         check(went.join(" > ") === [`seated:${poseWas}`, `rising:${poseWas}`, "off", `sitting:${pg.pose}`, `seated:${pg.pose}`].join(" > "), `…by way of her feet (${went.join(" > ")})`);
-        check(again && samples.every((x) => x.h === before.height && x.w === before.width) && JSON.stringify((await state()).bounds) === JSON.stringify(before), "her window keeps its room while she is on her feet in between");
+        // (the same size and height on the screen; the new way may want more of the window's top to one side, and she
+        // moves along it as she sits down)
+        const after = (await state()).bounds;
+        const sizes = [...new Set(samples.map((x) => `${x.w}×${x.h}`))];
+        check(
+            again && sizes.length === 1 && sizes[0] === `${before.width}×${before.height}` && after.width === before.width && after.height === before.height && after.y === before.y,
+            `her window keeps its room while she is on her feet in between (${sizes.join(", ")}; ${before.width}×${before.height} at ${before.x},${before.y} → ${after.width}×${after.height} at ${after.x},${after.y})`
+        );
         check((await waitLogged("站起来（换个地方坐，先站起来）", mark)) && logged("站好了，这就换个地方坐下", mark), "the log says so");
         const onFeet = samples.filter((x) => x.phase === "off");
         check(onFeet.length >= 3 && onFeet.every((x) => x.cut === null && x.tucked === 0 && x.loose === RIBBON.length), `on her feet all of her is drawn and her ribbon hangs by itself (${onFeet.length} frames)`);
@@ -530,8 +554,14 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
         await sleep(3500);
         md = await mind();
         check(up && md.state === "off" && md.why === "narrow" && (await perchKind()) === "window" && (await waitLogged("这个窗口顶太窄，她照旧站着", mark)), `no room up there for any of the four (${none.width} px): under 「在顶上」 she stands on it`);
+        // (on her feet again her standing loop may start a motion, and her window has room for it until it ends)
+        const back = await waitFor(async () => {
+            const b = (await state()).bounds;
+            return b.height === stood.height && b.width === stood.width;
+        }, 15_000, 100);
         st = await state();
-        check(st.bounds.height === stood.height && st.bounds.width === stood.width, `her window is as it was before she sat (${st.bounds.width}×${st.bounds.height})`);
+        const motionRoom = await h("return h.idle.extent()");
+        check(back, `her window is as it was before she sat (${st.bounds.width}×${st.bounds.height}${motionRoom ? `; room for a motion: ${JSON.stringify(motionRoom)}` : ""})`);
         await h("return h.ledge.menuClick(a)", "随她");
         check(await waitFor(seatedOn("edge"), 10_000, 50), `under 「随她」 she sits on its edge (${(await page()).pose})`);
         await h("return h.ledge.menuClick(a)", "在顶上");
