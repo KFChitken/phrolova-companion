@@ -11,3 +11,5 @@ __pycache__/
 *.flac
 
 .venv/
+# the owner's Mac only: where its models, rooms and recordings are (see AGENTS.md)
+LOCAL.md
