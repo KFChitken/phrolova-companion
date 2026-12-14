@@ -80,10 +80,16 @@ export async function whereaboutsSmoke({ launch, check, sleep, configPath, write
     run.watch(page, "whereabouts");
     await ready(page);
     await sleep(1500);
-    let st = await page.evaluate(() => ({ kind: window.__study.scene.kind, arrival: window.__study.arrival, button: document.getElementById("btn-rooms").textContent }));
+    let st = await page.evaluate(() => ({
+        kind: window.__study.scene.kind,
+        arrival: window.__study.arrival,
+        button: document.getElementById("btn-rooms").textContent,
+        loading: document.getElementById("loading").firstElementChild.textContent
+    }));
     let hs = await homeState();
     check(st.kind === "deck" && hs.room === deck && hs.where.via === "start", `home is where she is: the terrace, not the study you chose last (${st.kind}, ${JSON.stringify(hs.where)})`);
     check(st.arrival?.via === "open" && st.arrival?.why === "sunset", `…and the page knows how she came to be there (${JSON.stringify(st.arrival)})`);
+    check(st.loading === "……她在观景台看海，稍等。", `while it comes up it says where she is and what she is at, not "her study" (${st.loading})`);
     check(st.button.includes("邀请她去"), `the rooms button invites her (${st.button})`);
     await catchMenu(run.app);
     await page.evaluate(() => window.companion.home.menu("rooms"));
@@ -93,6 +99,11 @@ export async function whereaboutsSmoke({ launch, check, sleep, configPath, write
     check(
         menu[0]?.label.includes("邀请她去") && !!studyItem && studyItem.sub[0] === "去那儿待会儿" && studyItem.sub.some((x) => x.includes("拉会儿琴")) && menu.some((i) => i.label.startsWith("就在")) && menu.some((i) => i.label.includes("添加房间")),
         `「邀请她去…」: the other room with what she can do there, something here, and adding rooms below (${menu.map((i) => `${i.label}${i.sub.length ? ` [${i.sub.join("/")}]` : ""}`).join(" | ")})`
+    );
+    // her violin without her violin motions (no motion folder here) is offered with why not; a new record is on the list
+    check(
+        !!studyItem && studyItem.sub.includes("(灰)拉会儿琴（还没选她的动作文件夹）") && studyItem.sub.includes("换张唱片"),
+        `in the study: her violin not without its motions (and why), a new record on the gramophone (${studyItem?.sub.join("/")})`
     );
 
     // ---------- at the end of something she did: she moves on by herself ----------
@@ -126,8 +137,9 @@ export async function whereaboutsSmoke({ launch, check, sleep, configPath, write
     check(/要不要去观景台|去观景台/.test(text) && text.includes("远眺") && text.includes("家里别的地方：观景台"), `the invitation goes into the chat, with her other rooms (${text.slice(-300)})`);
     await reloaded();
     hs = await homeState();
-    st = await page.evaluate(() => ({ kind: window.__study.scene.kind, arrival: window.__study.arrival }));
+    st = await page.evaluate(() => ({ kind: window.__study.scene.kind, arrival: window.__study.arrival, loading: document.getElementById("loading").firstElementChild.textContent }));
     check(st.kind === "deck" && hs.where.via === "invite" && st.arrival?.via === "invite" && st.arrival?.start === "gaze", `her 「去=观景台·做=远眺」 takes her there, to look at the sea (${JSON.stringify(st.arrival)})`);
+    check(st.loading === "……她答应了，起身去观景台看海。", `while it comes up: she said yes, and went (${st.loading})`);
     await sleep(2500);
     const doingThere = await page.evaluate(() => window.__study.doing());
     check(doingThere === "gaze", `…and that is what she does there (${doingThere})`);
@@ -141,6 +153,14 @@ export async function whereaboutsSmoke({ launch, check, sleep, configPath, write
     hs = await homeState();
     check(hs.room === deck && typeof hs.where.declinedAt === "number", `no 「去=」: she stays, and her no is kept (${hs.room === deck ? "terrace" : hs.room}, declinedAt ${hs.where.declinedAt})`);
     check(doings().includes("你没去"), "…in what she did today too");
+    // asked to do something right where she is, and not doing it: that is what is kept, not "she did not go"
+    from = (await hooks("return h.chat.requests()")).length;
+    await hooks("h.chat.script(a)", ["〔平静〕待会儿吧。"]);
+    await hooks("h.home.place.invite(a, 'breeze')", deck);
+    await askedSince(hooks, from, { ms: 15_000 });
+    await sleep(2500);
+    hs = await homeState();
+    check(doings().includes("对方请你吹风，你没做") && hs.room === deck, `asked to do something here and not doing it is kept as that (${doings().split("\n").slice(-3).join(" / ")})`);
 
     // ---------- turned off: the room you chose last, as before ----------
     const closed = page.waitForEvent("close", { timeout: 30_000 });

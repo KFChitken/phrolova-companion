@@ -91,7 +91,7 @@ import { attachMouth } from "../voice/mouth";
 import { reportSpeaking, VoicePlayer } from "../voice/player";
 import { attachPresets } from "../voice/presets";
 import { attachWhereabouts } from "../whereabouts";
-import { isMoveFreq } from "../../../shared/whereabouts";
+import { isMoveFreq, loadingLine } from "../../../shared/whereabouts";
 import { TouchBody, zoneAt } from "../touch";
 import { BUSY_ACTIVITIES, type EveningZone, type Happening, type HeldItem } from "../../../shared/presets";
 import { EVENING_BOTTOM, EVENING_TOP, SUNSET_ELEVATION } from "../../../shared/sunset";
@@ -165,8 +165,14 @@ async function boot(): Promise<void> {
     if (!state) return message("这不是书房。");
     const { config, room } = state;
     $("loading-sub").textContent = room.name;
-    // back after a change of clothes
-    if (wasChanging()) loading.firstElementChild!.textContent = "……她在换衣服，稍等。";
+    // which room this is (not always her study), how you came in, and what she is at, if known (back after a change of
+    // clothes: that)
+    {
+        const kind = state.scene?.kind ?? "study";
+        const came = state.mini ? null : state.arrival;
+        const start = came?.start && roomActivityNames(kind).includes(came.start) ? came.start : null;
+        loading.firstElementChild!.textContent = loadingLine({ kind, via: came?.via ?? null, start, carried: !state.mini && state.carried, changing: wasChanging() });
+    }
     if (!state.scene) return message(`书房打不开：<br />${state.error ?? "不知道为什么"}`);
     const scene = state.scene;
     for (const w of state.warnings) console.warn("[书房]", w);
@@ -288,9 +294,16 @@ async function boot(): Promise<void> {
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
     // her look in the room (set up with her, below): the room's picture lights her, fitted as the backdrop is
     let herLook: HerLook | null = null;
-    // the corner window shows the part of the picture round her: from the floor under her seat to above her head
-    const seatPos = anchorPose(homeAnchor).pos;
-    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => (mini ? cornerCrop(v, seatPos, scene.floor * U) : null);
+    // the corner window shows the part of the picture round her, where she is (her seat; on her feet at the basin,
+    // in the shower, at the balustrade; her bed): from the floor under her to above her head
+    let cropSpot: Spot = startSpot;
+    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => {
+        if (!mini) return null;
+        const own = isStandingSpot(cropSpot) ? anchorOf(scene, cropSpot) : cropSpot === "bed" ? anchorOf(scene, "bed") : null;
+        // on her feet there (a washroom's own place, its basin, is where she stands)
+        const standing = own ? isStandingSpot(cropSpot) : washroom;
+        return cornerCrop(v, anchorPose(own ?? homeAnchor).pos, scene.floor * U, standing);
+    };
     const fitView = (): void => {
         const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900, cropFor(view));
         backdrop.fit(fit.scale, fit.offset);
@@ -672,6 +685,7 @@ async function boot(): Promise<void> {
             offset.position.set(0, 0, 0);
             shoes?.off(false);
         }
+        cropSpot = spot;
         body.computeWorldMatrix(true);
     };
     placeAt(startSpot);
@@ -906,6 +920,35 @@ async function boot(): Promise<void> {
             return canDo(a) && (h >= 20 || h < 5);
         }
         return canDo(a);
+    };
+    /**
+     * Why this room can't have her do it at all, whenever you ask (null: it can, when the time is right): for the
+     * 「邀请她去…」 menu and the chat (main/home.ts leaves it out), and a word when she came here for it
+     */
+    const cannotDo = (a: RoomActivity): string | null => {
+        if (isUpActivity(a)) {
+            if (!getUpAt || !stand || !upSpots[UP_SPOT[a]]) return a === "record" ? "这里没有留声机" : a === "violin" ? "这里没有小提琴" : "这里走不到窗边";
+            if (a === "violin" && !violinThings) return "这里没有小提琴";
+            if (a === "violin" && !state.clips.violin) return "还没选她的动作文件夹";
+            if (a === "violin" && !fiddle) return "拉琴的动作读不了";
+            if (a === "record" && !state.music.length) return "还没有音乐";
+            return null;
+        }
+        if (isBedActivity(a)) return bedPlace ? null : "这里没有床";
+        if (isWashActivity(a)) {
+            if (!stand) return "这里没有洗手台";
+            if (a === "shower") return showerSpot ? null : "这里没有淋浴";
+            if (a === "brush") return brushProp ? null : "没有牙刷";
+            if (a === "mirror" || a === "wipe") return mirrorMeshes.length ? null : "没有镜子";
+            return null;
+        }
+        if (isRailActivity(a)) return railSpot && stand ? null : "这里没有栏杆";
+        if (washroom || !isDeskActivity(a) || poser.can(a)) return null;
+        if (a === "tea") return "桌上没有杯子";
+        if (a === "read") return "桌上没有书";
+        if (a === "flowers") return "没有花";
+        if (a === "comb" && mirrorMeshes.length) return "没有梳子";
+        return "没有镜子";
     };
     /** When she last said something about what she pointed at (performance.now()) */
     let lastSightLine = -Infinity;
@@ -1379,10 +1422,11 @@ async function boot(): Promise<void> {
     sound.setVariant(variant, 0);
     sound.setMusic(mini ? [] : state.music);
     sound.setParts(mini ? { room: false, her: true } : { room: true, her: true }, 2500);
-    // a washroom's water (made as it plays) and her songs in the shower
-    const water = washroom ? createWaterSounds(soundLevels) : null;
+    // a washroom's water (made as it plays) and her songs in the shower; in the corner window the water too, as
+    // quiet as her other sounds there (her songs only in the room itself)
+    const water = washroom ? createWaterSounds(soundLevels, mini ? 0.6 : 1, { shower: (scene.sounds?.her.shower ?? []).map(join) }) : null;
     water?.setSongs(mini ? [] : state.songs);
-    water?.setOn(!mini);
+    water?.setOn(true);
     /** When she starts singing in the shower (performance.now()), or 0 */
     let singAt = 0;
     // the clock strikes the hour, as many strokes as the hour (from the room you are in or studying in)
@@ -2210,6 +2254,19 @@ async function boot(): Promise<void> {
         songStatus(folder, files.length);
         water?.setSongs(files);
     });
+    // her motions (a study: her violin's — lifted, played, put down — from files in a folder you pick)
+    if (scene.kind === "study" && !mini) {
+        $("motion-settings").hidden = false;
+        const folder = home.motionFolder;
+        $("motions-status").textContent = !folder
+            ? "还没选。她拉小提琴要用「举起小提琴.vmd」「拉小提琴.vmd」「放下小提琴.vmd」，放在一个文件夹里，选那个文件夹。"
+            : `${folder}\n${state.clips.violin ? `拉小提琴：找到了${state.clips.violinUp && state.clips.violinDown ? "" : "（没有举起/放下，直接拉）"}` : "这个文件夹里没有「拉小提琴.vmd」，她不拉琴"}`;
+        $("set-motions").addEventListener("click", async () => {
+            if (!(await api.home.pick("motion-folder"))) return;
+            toast("换好了，书房重新开一下……", 1500);
+            window.setTimeout(() => location.reload(), 900);
+        });
+    }
     $("sing-now").addEventListener("click", () => {
         if (spot !== "shower") return toast("她在淋浴的时候才唱");
         if (water?.song) return toast(`在唱「${water.song}」`);
@@ -2599,6 +2656,20 @@ async function boot(): Promise<void> {
         window.setTimeout(() => {
             if (doing !== a && !moving && !walkingTo && !leaving && canDoAsked(a)) startActivity(a);
         }, 700);
+    }
+    // what this room can't have her do (main/home.ts: not offered in the menu, not in what the chat may pick)
+    if (!mini) {
+        const cannot: Partial<Record<RoomActivity, string>> = {};
+        for (const a of roomActivityNames(scene.kind)) {
+            const why = cannotDo(a);
+            if (why) cannot[a] = why;
+        }
+        api.home.cannot(state.room.path, cannot);
+    }
+    // she came here for something this room can't have her do just now: say why, rather than her quietly doing another
+    if (asked && !askedHere && roomActivityNames(scene.kind).includes(asked)) {
+        const why = cannotDo(asked) ?? (isUpActivity(asked) && clock.mode === "focus" ? "专注时间里她不起身" : null);
+        if (why) window.setTimeout(() => toast(`${activityInfo(asked, scene.kind).label}做不了：${why}`, 6000), 1500);
     }
 
     if (api.debug) {

@@ -434,8 +434,10 @@ const home = {
     move: (to: { path: string; via: "self" | "invite"; why?: string | null; start?: string | null }): void => ipcRenderer.send("home:move", to),
     /** You invited her and the chat can't answer for her: whether she goes, and why not */
     inviteAnswer: (info: { asleep: boolean; busy: boolean; label: string }): Promise<{ yes: boolean; zone: string | null } | null> => ipcRenderer.invoke("home:invite-answer", info),
-    /** You invited her in the chat and she said no */
-    declined: (label: string): void => ipcRenderer.send("home:declined", label),
+    /** You invited her in the chat and she said no (`doing`: to do that in the room she is in, not to go anywhere) */
+    declined: (label: string, doing: string | null = null): void => ipcRenderer.send("home:declined", label, doing),
+    /** What the room this page shows can't have her do, and why (left out of the menu and the chat's list) */
+    cannot: (room: string, why: Record<string, string>): void => ipcRenderer.send("home:cannot", room, why),
     /** 「邀请她去…」: you picked where (and what for) in the menu */
     onInvite: (cb: (invite: Invite) => void): void => {
         ipcRenderer.on("home:invite", (_e, invite: Invite) => cb(invite));

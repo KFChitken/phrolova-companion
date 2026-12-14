@@ -526,7 +526,9 @@ export function createSoundscape(
             if (!file || !lv.on || disposed || level <= 0) return;
             ringingUntil = Math.max(ringingUntil, performance.now() + 4000);
             if (ctx.state === "suspended") void ctx.resume();
-            void load(file, kind === "pen").then((buf) => {
+            // the pen and the shower are long recordings (of writing, of the water running): a moment of each
+            const moment = kind === "pen" ? 1.5 : kind === "shower" ? 3 : 0;
+            void load(file, moment > 0).then((buf) => {
                 if (!buf || disposed) return;
                 const src = ctx.createBufferSource();
                 src.buffer = buf;
@@ -534,8 +536,7 @@ export function createSoundscape(
                 g.gain.value = level;
                 src.connect(g);
                 g.connect(master);
-                // the pen is a long recording of writing: a moment of it
-                src.start(ctx.currentTime + 0.02, 0, kind === "pen" ? Math.min(1.5, buf.duration) : undefined);
+                src.start(ctx.currentTime + 0.02, 0, moment > 0 ? Math.min(moment, buf.duration) : undefined);
                 src.onended = () => g.disconnect();
             });
         },

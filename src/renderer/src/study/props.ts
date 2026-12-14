@@ -21,6 +21,7 @@ import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateLathe } from "@babylonjs/core/Meshes/Builders/latheBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Node } from "@babylonjs/core/node";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
 
@@ -334,9 +335,10 @@ const STEM_PART = /stem|leaf|茎|叶/i;
  * world: her hand goes there to tend them. A bunch without a vase part: a bud vase `height` tall at its origin.
  */
 export function flowerSpots(node: TransformNode, unit: number, height = 0.13): { lip: V3; blooms: V3 } {
-    // (just loaded, nothing drawn yet: its parents' world matrices are not worked out; from the top down, then it)
-    const chain: TransformNode[] = [];
-    for (let n: TransformNode | null = node; n; n = n.parent as TransformNode | null) chain.unshift(n);
+    // where the room put it (just loaded, nothing drawn yet: its world matrix, and its parents', not worked out — the
+    // vase would be at its file position, unscaled, by her feet): from the top down
+    const chain: Node[] = [];
+    for (let n: Node | null = node; n; n = n.parent) chain.unshift(n);
     for (const n of chain) n.computeWorldMatrix(true);
     const parts = node.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0);
     if ("getTotalVertices" in node && (node as AbstractMesh).getTotalVertices() > 0) parts.push(node as AbstractMesh);
