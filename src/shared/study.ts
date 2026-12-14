@@ -127,6 +127,20 @@ export interface StudyVariant {
      * in place of the plain one while the room is steamy, faded in and out slowly
      */
     steam?: boolean;
+    /** Outdoors: the whole sky round the terrace in this lighting, for its clouds to drift (null: they stay as rendered) */
+    sky?: StudySky | null;
+}
+
+/**
+ * A lighting's whole sky (study_export.py renders it from the room's world): an equirectangular picture, straight
+ * up at its top row, all round the room across it (its middle looks along the room's +X, its edges along -X: the
+ * bearing in the room, atan2(y, x), is π - 2πu), from `lat[0]` to `lat[1]` degrees up. `sun`: where its sun (or its brightest glow) is, a unit
+ * room direction, when there is one in it
+ */
+export interface StudySky {
+    file: string;
+    lat: [number, number];
+    sun: V3 | null;
 }
 
 export const VARIANT_WHEN = ["asleep"] as const;
@@ -381,6 +395,19 @@ const relFile = (v: unknown): string | null => {
     return f;
 };
 
+/** A lighting's whole sky, or null when it has none it can use */
+function skyOf(v: unknown): StudySky | null {
+    if (!isObj(v)) return null;
+    const file = relFile(v["file"]);
+    const l = v["lat"];
+    const lat: [number, number] =
+        Array.isArray(l) && l.length === 2 && l.every((x) => typeof x === "number" && Number.isFinite(x)) ? [Math.max(-90, l[0] as number), Math.min(90, l[1] as number)] : [-5, 90];
+    if (!file || lat[1] - lat[0] < 10) return null;
+    const s = vec3(v["sun"], [0, 0, 0]);
+    const len = Math.hypot(s[0], s[1], s[2]);
+    return { file, lat, sun: len > 0.5 ? [s[0] / len, s[1] / len, s[2] / len] : null };
+}
+
 export type StudyParse = { scene: StudyScene; warnings: string[] } | { error: string };
 
 /** Reads a .study.json; an error (in words, for her to say) when it cannot be used */
@@ -408,7 +435,8 @@ export function parseStudy(raw: unknown): StudyParse {
             const phase = (SKY_PHASES as readonly string[]).includes(v["phase"] as string) ? (v["phase"] as SkyPhase) : null;
             const weather = v["weather"] === "rain" ? "rain" : null;
             const steam = v["steam"] === true;
-            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when, phase, weather, steam });
+            const sky = skyOf(v["sky"]);
+            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when, phase, weather, steam, ...(sky ? { sky } : {}) });
         }
     }
 

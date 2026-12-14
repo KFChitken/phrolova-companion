@@ -9,6 +9,7 @@
 # Options:
 #   --out DIR         where to write (default: a folder "<blend name>-书房" next to the .blend)
 #   --only json       write the .study.json and the .glb files, render nothing (quick, to try a layout)
+#   --only skies      render only the skies all round (below; quick), then write the files
 #   --samples N       Cycles samples per picture (default: what the .blend says)
 #   --percent N       render at N % of the size the .blend says (a quick test at 50)
 #   --views a,b       only these cameras;  --lightings x,y  only these lightings
@@ -55,6 +56,11 @@
 #                  A washroom has 洗手台 (where she stands at the basin, on the floor, facing the empty's -Y: needed
 #                  instead of 座位), 水池 (the basin's middle, at its rim), 淋浴 (where she stands in the shower, on
 #                  the tray) and 花洒 (the shower head).
+#   Skies          a lighting whose World is a picture of a sky (an Environment Texture) and that has a phase (out of
+#                  doors: a roof terrace) also gets its sky alone, all round: plates/sky-<lighting>.jpg, a band from
+#                  5° under the horizon up to the zenith, tone-mapped as its pictures are. The app turns it slowly
+#                  so that the clouds drift past (where the picture of what is where is green), and keeps the sun
+#                  where it was rendered.
 #   Kind           scene custom property kind = "bedroom" for a bedroom (else one with a 床 is one too), "washroom"
 #                  for a washroom (else one with a 洗手台 is one too).
 #   A lighting for a moment, not an hour: the collection's custom property when = "asleep" (the lamps out while
@@ -385,7 +391,7 @@ def main():
             ext = ".mp4" if loops else ".png"
             rel = os.path.relpath(base + ext, out).replace(os.sep, "/")
             plates.append({"variant": v["id"], "file": rel})
-            if opt["only"] == "json" or (lightings and v["id"] not in lightings):
+            if opt["only"] in ("json", "skies") or (lightings and v["id"] not in lightings):
                 continue
             have = os.path.exists(base + ext) and not opt["force"]
             need_share = render.engine == "CYCLES" and chest and key_light(lights, v["id"], chest) and (not os.path.exists(base + "-share.png") or opt["force"])
@@ -431,7 +437,7 @@ def main():
             if groups and v["lights"] and not loops:
                 light_layers(scene, v, base, groups, excluded, opt["force"])
         mask_rel = None
-        if want_masks and opt["only"] != "json":
+        if want_masks and opt["only"] not in ("json", "skies"):
             mbase = os.path.join(plates_dir, f"{safe(cam.name)}-mask.png")
             if not os.path.exists(mbase) or opt["force"]:
                 scene.camera = cam
@@ -475,6 +481,19 @@ def main():
                 plate["share"] = share
                 plate["shareLight"] = key["name"]
 
+    # each outdoor lighting's sky alone, all round (the app moves its clouds)
+    skies = {}
+    for v in variants:
+        w = bpy.data.worlds.get(v["world"]) if v["world"] else world0
+        if not v["phase"] or not sky_picture(w) or (lightings and v["id"] not in lightings and opt["only"] != "skies"):
+            continue
+        path = os.path.join(plates_dir, f"sky-{safe(v['id'])}.jpg")
+        if opt["only"] != "json" and (not os.path.exists(path) or opt["force"]):
+            print(f"[书房] 天空 {v['name']} …", flush=True)
+            sky_render(scene, w, v["exposure"] if v["exposure"] is not None else exposure0, path)
+        if os.path.exists(path):
+            skies[v["id"]] = {"file": os.path.relpath(path, out).replace(os.sep, "/"), "lat": list(SKY_LAT), **sky_sun(path)}
+
     for c, h in hidden_colls:
         c.hide_render = h
     for lc, ex in excluded.values():
@@ -502,6 +521,8 @@ def main():
             d["grey"] = greys[v["id"]]
         if v["id"] in variant_sounds:
             d["sounds"] = variant_sounds[v["id"]]
+        if v["id"] in skies:
+            d["sky"] = skies[v["id"]]
         return d
 
     # what is in the room, by name: the app tells her only of what is really here (src/shared/roomAbout.ts)
@@ -905,6 +926,92 @@ def mask_render(scene, path):
         bpy.data.worlds.remove(sky)
 
 
+# The skies all round: from 5° under the horizon to the zenith, as wide as the 4k skies are (11.4 pixels a degree)
+SKY_LAT = (-5.0, 90.0)
+SKY_WIDTH = 4096
+
+
+def sky_picture(world):
+    """Whether a World is a picture of a sky (it has an Environment Texture with an image)"""
+    if not world or not world.node_tree:
+        return False
+    return any(n.type == "TEX_ENVIRONMENT" and n.image for n in world.node_tree.nodes)
+
+
+def sky_render(scene, world, exposure, path):
+    """The World alone all round, tone-mapped as the pictures are (the scene's view transform and look, the
+    lighting's exposure): an equirectangular band, SKY_LAT degrees, the top row the zenith, and across it
+    u = 0.5 - atan2(y, x) / 2π (x, y the room's). Rendered in a scene of its own that holds only the camera."""
+    tmp = bpy.data.scenes.new("_天空")
+    cd = bpy.data.cameras.new("_天空相机")
+    co = bpy.data.objects.new("_天空相机", cd)
+    try:
+        tmp.world = world
+        vs, ts = scene.view_settings, tmp.view_settings
+        for p in vs.bl_rna.properties:
+            if not p.is_readonly and p.type in ("BOOLEAN", "INT", "FLOAT", "ENUM", "STRING") and p.identifier != "exposure":
+                try:
+                    setattr(ts, p.identifier, getattr(vs, p.identifier))
+                except (TypeError, AttributeError):
+                    pass
+        ts.exposure = exposure
+        tmp.display_settings.display_device = scene.display_settings.display_device
+        r = tmp.render
+        r.engine = "CYCLES"
+        tmp.cycles.device = scene.cycles.device
+        tmp.cycles.samples = 16
+        tmp.cycles.use_denoising = False
+        if hasattr(scene.cycles, "film_exposure"):
+            tmp.cycles.film_exposure = scene.cycles.film_exposure
+        # (the sky picture's own pixels are its detail: no softening on top)
+        r.filter_size = 0.3
+        r.resolution_x = SKY_WIDTH
+        r.resolution_y = round(SKY_WIDTH * (SKY_LAT[1] - SKY_LAT[0]) / 360)
+        r.resolution_percentage = 100
+        r.film_transparent = False
+        cd.type = "PANO"
+        cd.panorama_type = "EQUIRECTANGULAR"
+        cd.latitude_min, cd.latitude_max = math.radians(SKY_LAT[0]), math.radians(SKY_LAT[1])
+        cd.longitude_min, cd.longitude_max = -math.pi, math.pi
+        # (turned so that the middle of the picture looks along the room's +X and its two edges along -X: u as above)
+        co.rotation_euler = (math.radians(90), 0, math.radians(-90))
+        tmp.collection.objects.link(co)
+        tmp.camera = co
+        s = r.image_settings
+        if hasattr(s, "media_type"):
+            s.media_type = "IMAGE"
+        s.file_format = "JPEG"
+        s.color_mode = "RGB"
+        s.quality = 92
+        r.filepath = path
+        bpy.ops.render.render(write_still=True, scene=tmp.name)
+    finally:
+        bpy.data.objects.remove(co)
+        bpy.data.cameras.remove(cd)
+        bpy.data.scenes.remove(tmp)
+
+
+def sky_sun(path):
+    """Where a sky picture's sun is (its brightest point, when it is all but white): {"sun": [x, y, z]} or {}"""
+    img = bpy.data.images.load(path, check_existing=False)
+    try:
+        w, h = img.size
+        import numpy as np
+        px = np.empty(w * h * 4, np.float32)
+        img.pixels.foreach_get(px)
+        lum = px.reshape(h, w, 4)[:, :, :3] @ np.array([0.2126, 0.7152, 0.0722], np.float32)
+        i = int(np.argmax(lum))
+        if lum.flat[i] < 0.9:
+            return {}
+        row, col = divmod(i, w)
+        # (Blender's pixels run from the bottom row up)
+        alt = math.radians(SKY_LAT[0] + (row + 0.5) / h * (SKY_LAT[1] - SKY_LAT[0]))
+        az = math.pi - 2 * math.pi * (col + 0.5) / w
+        return {"sun": [round(math.cos(alt) * math.cos(az), 4), round(math.cos(alt) * math.sin(az), 4), round(math.sin(alt), 4)]}
+    finally:
+        bpy.data.images.remove(img)
+
+
 def use_gpu(scene):
     """Cycles on the graphics card, the first kind of device Blender finds; says so, or that it stays on the CPU"""
     try:
@@ -973,4 +1080,5 @@ def render_loop(scene, base):
     shutil.rmtree(frames, ignore_errors=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

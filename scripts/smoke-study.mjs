@@ -1146,6 +1146,21 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     check(alive.shaders && alive.plates === 1 && alive.lights === 3 && alive.beams === 1, `the picture is drawn alive: the room's picture, its three groups of lights, the lighthouse's beam (${brief(alive)})`);
     check(alive.cut === 2 && alive.share === 1, `the windows' two pictures are cut into their lights (each shimmers on its own), the night's picture has the lantern's share of its light (${brief(alive)})`);
     check(alive.sea.wobble === 1 && alive.sea.level === TEST_DECK.sea[2] && alive.blur["栏杆边"] === 0, `the sea is where the room marks it, the view in focus (${JSON.stringify(alive.sea)}, ${JSON.stringify(alive.blur)})`);
+    // the night's real stars (stars.ts) drawn over its sky (the picture's own taken out), the Milky Way and now and
+    // then a shooting star: one sky for the view, every star down to the faintest on a dark night (the sun held 25° down)
+    let sky = (await state()).fx.sky;
+    for (let i = 0; i < 20 && !sky.drawn; i++) {
+        await run_(0.5);
+        sky = (await state()).fx.sky;
+    }
+    check(sky.layers === 1 && sky.level === 1 && sky.faintest >= 8 && sky.drawn > 30, `night: the real stars are drawn over the sky (${JSON.stringify(sky)})`);
+    await page.evaluate(() => window.__study.fx.shootingStar());
+    await run_(0.1, 0.05);
+    const meteor = await page.evaluate(() => {
+        const l = window.__study.stage.scene.layers.find((x) => x.name === "deck-stars");
+        return { on: !!l?.isEnabled, along: l?.meteors[0] ?? 0, bright: l?.meteors[1] ?? 0, sky: window.__study.fx.debug.sky };
+    });
+    check(meteor.on && meteor.sky.fallen >= 1 && meteor.along > 0 && meteor.along < 1 && meteor.bright > 0, `a shooting star crosses it (${JSON.stringify(meteor)})`);
     // … and what is on the screen (the film's grain off: it changes every pixel every frame)
     await page.evaluate(() => window.__study.film.setOn(false));
     const look = deckLook(page);
@@ -1159,6 +1174,7 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     // (her own soft shadow on the floor may come and go by a level or two there; the sea's changes are tens of levels)
     const still = Math.max(...seen.slice(1).map((l) => l.parts.still.max));
     check(still <= 6 && Math.abs(seen[0].parts.still.mean - seen[0].parts.still.want) < 3, `… the terrace itself keeps still, and is the room's own picture (changes by ${still} at most; ${seen[0].parts.still.mean.toFixed(1)} for ${seen[0].parts.still.want.toFixed(1)})`);
+    check(seen.slice(1).some((l) => l.parts.sky.changed >= 3), `… the stars over it twinkle (${seen.map((l) => `${l.parts.sky.changed}/${l.parts.sky.n}`).join(", ")})`);
     const lo = seen.reduce((a, b) => (b.flame < a.flame ? b : a));
     const hi = seen.reduce((a, b) => (b.flame > a.flame ? b : a));
     const waver = (1 + hi.flame) / (1 + lo.flame);
@@ -1170,11 +1186,18 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     // haze in front of the sky is lit by the lantern). A sky must not go dim with a flame, so only the terrace
     // wavers. Told with the flame held low, then high (the picture's own value for it, whatever the clock says):
     // the sky is dark and has stars and lights that shimmer on their own, the flame's few hundredths would not show
+    // (the stars held still meanwhile: they twinkle all over the sky)
     const holdFlame = (value) =>
         page.evaluate((f) => {
             const plate = window.__study.stage.scene.layers.filter((l) => l.name.startsWith("plate-") && l.texture).pop();
-            if (f === null) Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, writable: true, value: 0 });
-            else Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, get: () => f, set: () => undefined });
+            const stars = window.__study.stage.scene.layers.find((l) => l.name === "deck-stars");
+            if (f === null) {
+                Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, writable: true, value: 0 });
+                if (stars) Object.defineProperty(stars.stars, 1, { configurable: true, enumerable: true, writable: true, value: 0 });
+            } else {
+                Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, get: () => f, set: () => undefined });
+                if (stars) Object.defineProperty(stars.stars, 1, { configurable: true, enumerable: true, get: () => 0, set: () => undefined });
+            }
         }, value);
     await holdFlame(-0.25);
     const low = await look(0.25);
@@ -1201,6 +1224,18 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     const day = [await look(0.25, true), await look(0.6)];
     check(day[1].parts.seaLow.changed >= 12, `day: the sea's ripples travel (${parts(day[1])})`);
     check(day[1].parts.still.max <= 6 && Math.abs(day[0].parts.still.mean - day[0].parts.still.want) < 3, `… the terrace keeps still (${day[1].parts.still.max}; ${day[0].parts.still.mean.toFixed(1)} for ${day[0].parts.still.want.toFixed(1)})`);
+    // The day's clouds drift (its whole sky, study.json's sky): held where they were rendered the sky is the room's own
+    // picture; held a little way round it changes, and the terrace does not. No stars by day
+    for (let i = 0; i < 20 && !(await state()).fx.sky.drifting; i++) await run_(0.5);
+    sky = (await state()).fx.sky;
+    await page.evaluate(() => window.__study.fx.holdDrift(0));
+    const calm = [await look(0.25, true), await look(0.25)];
+    await page.evaluate(() => window.__study.fx.holdDrift(0.2));
+    const blown = await look(0.25);
+    await page.evaluate(() => window.__study.fx.holdDrift(null));
+    check(sky.drifting === 1 && sky.layers === 0 && sky.level === 0, `by day: the clouds drift, no stars (${JSON.stringify(sky)})`);
+    check(Math.abs(calm[0].parts.sky.mean - calm[0].parts.sky.want) < 3, `… held where they were rendered, the sky is the room's own picture (${calm[0].parts.sky.mean.toFixed(1)} for ${calm[0].parts.sky.want.toFixed(1)})`);
+    check(blown.parts.sky.changed >= 12 && blown.parts.still.max <= 6, `… a little way round, the sky changes and the terrace keeps still (${parts(blown)})`);
     await page.evaluate(() => window.__study.film.setOn(window.__study.prefs().film));
 
     // pointing at the lighthouse (she names it most times: here every time)
