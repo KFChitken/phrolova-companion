@@ -546,6 +546,24 @@ test("the corner window frames her from the floor to above her head", () => {
     assert.ok(fit.offset[0] <= head[0] && fit.offset[0] + fit.scale[0] >= head[0], "her inside");
 });
 
+test("the corner window frames her on her feet from the floor to above her head (the washroom's basin, the shower)", () => {
+    const parsed = parseStudy(minimal());
+    assert.ok("scene" in parsed);
+    const view = parsed.scene.views[0]!;
+    // the mark on the floor where she stands
+    const seat = anchorPose(parsed.scene.anchors["座位"]!).pos;
+    const mark: [number, number, number] = [seat[0], 0, seat[2]];
+    const crop = cornerCrop(view, mark, 0, true);
+    const head = plateUv(view, [mark[0], 1.75 * 12.5, mark[2]])!;
+    const knees = plateUv(view, [mark[0], 0.5 * 12.5, mark[2]])!;
+    const fit = cropFit(view.width, view.height, 320, 240, 0.6, crop.center, crop.height);
+    assert.ok(fit.offset[1] + fit.scale[1] >= Math.min(1, head[1]), "her head inside");
+    assert.ok(fit.offset[1] <= Math.max(0, knees[1]), "her legs inside");
+    assert.ok(fit.offset[0] <= head[0] && fit.offset[0] + fit.scale[0] >= head[0], "her inside");
+    // (framed as if she sat there, only her middle: what the washroom's corner window showed)
+    assert.ok(crop.height > cornerCrop(view, mark, 0).height);
+});
+
 test("the room's sounds: each lighting says how loud each is; hers are lists; files stay in the folder", () => {
     const parsed = parseStudy(
         minimal({
@@ -687,6 +705,8 @@ test("a visit to the bedroom is remembered the bedroom's way", async () => {
     assert.equal(visitEndText(v, t0 + 45 * MIN), "对方离开了卧室「弗洛洛的卧室」，在卧室陪你待了 45 分钟。你在卧室里：睡觉约 40 分钟、躺着发呆约 5 分钟。");
     assert.equal(isRoomActivity("sleep"), true);
     assert.equal(isRoomActivity("write"), true);
+    // up from her desk counts too (her violin, a new record, the window)
+    assert.equal(isRoomActivity("violin"), true);
     assert.equal(isRoomActivity("bedread"), false);
 });
 

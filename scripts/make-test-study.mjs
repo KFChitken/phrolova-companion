@@ -83,7 +83,7 @@ function boxMesh(boxes) {
     return { positions, normals, indices };
 }
 
-/** A GLB with one node per object: { name, boxes, color } */
+/** A GLB with one node per object: { name, boxes, color, at } (`at`: the node's origin; its boxes round it) */
 function glb(objects) {
     const chunks = [];
     const bufferViews = [];
@@ -122,7 +122,7 @@ function glb(objects) {
         asset: { version: "2.0", generator: "phrolova-companion test" },
         scene: 0,
         scenes: [{ nodes: objects.map((_, i) => i) }],
-        nodes: objects.map((o, i) => ({ name: o.name, mesh: i })),
+        nodes: objects.map((o, i) => ({ name: o.name, mesh: i, ...(o.at ? { translation: [o.at[0], o.at[2], -o.at[1]] } : {}) })),
         meshes,
         materials: objects.map((o) => ({ name: o.name, pbrMetallicRoughness: { baseColorFactor: o.color ?? [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 0.6 } })),
         accessors,
@@ -384,7 +384,11 @@ export function makeTestStudyUp(dir) {
 export const TEST_BEDROOM = {
     // the bed beside the desk, its head against the wall at +Y; she lies with her hips here, feet toward -Y
     bed: [-1.2, 0.2, 0.55],
-    pillow: [-1.2, 0.95, 0.65]
+    pillow: [-1.2, 0.95, 0.65],
+    // on her dressing table, as in her real bedroom (she faces +X, her right is -Y): her comb by her right hand,
+    // the bud vase of flowers further off to her left
+    comb: [0.407, -0.52, 0.75],
+    vase: [0.707, 0.27, 0.75]
 };
 
 /**
@@ -417,6 +421,27 @@ export function makeTestBedroom(dir) {
             // a mirror on the wall beside her desk: her reflection is drawn in it
             { name: "镜面", boxes: [[[0.2, 0.8, 0.9], [0.8, 0.805, 1.4]]] },
             { name: "floor", boxes: [[[-3, -3, -0.02], [3, 3, 0]]] }
+        ])
+    );
+    // her dressing table's things: her cup and book, her comb beside the mirror, a bud vase of daisies (its origin at
+    // the vase's foot)
+    const { cup, book } = TEST_STUDY;
+    const { comb, vase } = TEST_BEDROOM;
+    writeFileSync(
+        join(dir, "props.glb"),
+        glb([
+            { name: "杯子", boxes: [[[cup[0] - 0.04, cup[1] - 0.04, cup[2]], [cup[0] + 0.04, cup[1] + 0.04, cup[2] + 0.09]]], color: [0.9, 0.9, 0.88, 1] },
+            { name: "书", boxes: [[[book[0] - 0.15, book[1] - 0.1, book[2]], [book[0] + 0.15, book[1] + 0.1, book[2] + 0.03]]], color: [0.4, 0.1, 0.1, 1] },
+            { name: "梳子", boxes: [[[comb[0] - 0.02, comb[1] - 0.08, comb[2]], [comb[0] + 0.02, comb[1] + 0.08, comb[2] + 0.012]]], color: [0.3, 0.15, 0.07, 1] },
+            {
+                name: "花_雏菊",
+                at: vase,
+                boxes: [
+                    [[-0.025, -0.025, 0], [0.025, 0.025, 0.13]],
+                    [[-0.05, -0.05, 0.13], [0.05, 0.05, 0.2]]
+                ],
+                color: [0.92, 0.92, 0.85, 1]
+            }
         ])
     );
     study.name = "测试卧室";
@@ -610,8 +635,14 @@ export function makeTestWashroom(dir) {
         },
         proxies: "proxies.glb",
         props: "props.glb",
-        floor: 0
+        floor: 0,
+        // a recording of its shower running (made-up water: noise, a little louder now and then)
+        sounds: { her: { shower: "sounds/shower.wav" } }
     };
+    mkdirSync(join(dir, "sounds"), { recursive: true });
+    let seed = 7;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    writeFileSync(join(dir, "sounds", "shower.wav"), wav(3, (i, r) => noise() * (0.25 + 0.1 * Math.sin((i / r) * 5))));
     const path = join(dir, "测试洗漱间.study.json");
     writeFileSync(path, JSON.stringify(study, null, 1));
     return path;
