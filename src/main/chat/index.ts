@@ -308,6 +308,7 @@ export function setupChat(host: ChatHost): ChatFeature {
         lifeContext: (cue, viaPhone, talk) => life?.context(cue, viaPhone, talk) ?? [],
         hearing: (text, voice, source) => hearing.hear(text, voice, source, host.getConfig().voice.hearTone),
         listened: () => life?.listened() ?? [],
+        musicSummary: () => life?.musicSummary() ?? null,
         onCommands: (commands, turnId) => life?.onCommands(commands, turnId),
         takeShare: () => life?.takeShare() ?? null,
         onConsolidated: (extras) => life?.onConsolidated(extras),
@@ -559,6 +560,8 @@ export function setupChat(host: ChatHost): ChatFeature {
         statusChanged();
         return status();
     });
+    // the flowers she picked for her dressing table (the bedroom's page puts them in: shared/flowers.ts)
+    ipcMain.handle("chat:flowers", () => memory.flowers().pick);
     ipcMain.handle("chat:history-days", () => memory.listLogDays());
     ipcMain.handle("chat:history-day", (_e, day: string) => (/^\d{4}-\d{2}-\d{2}$/.test(String(day)) ? memory.readLog(day) : []));
     ipcMain.on("chat:open-memory", () => {

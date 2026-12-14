@@ -8,6 +8,9 @@ import {
     blenderDir,
     blenderPoint,
     blurAt,
+    blurredAtHer,
+    HER_BLUR,
+    nextView,
     lightToShown,
     shownToLight,
     THING_BLUR,
@@ -23,8 +26,6 @@ import {
     coverFit,
     cropFit,
     DESK_ACTIVITY_NAMES,
-    FLOWER_DAYS,
-    flowerOfDay,
     herExposure,
     isNightLighting,
     LOOK_DAY,
@@ -546,6 +547,24 @@ test("the corner window frames her from the floor to above her head", () => {
     assert.ok(fit.offset[0] <= head[0] && fit.offset[0] + fit.scale[0] >= head[0], "her inside");
 });
 
+test("the corner window frames her on her feet from the floor to above her head (the washroom's basin, the shower)", () => {
+    const parsed = parseStudy(minimal());
+    assert.ok("scene" in parsed);
+    const view = parsed.scene.views[0]!;
+    // the mark on the floor where she stands
+    const seat = anchorPose(parsed.scene.anchors["座位"]!).pos;
+    const mark: [number, number, number] = [seat[0], 0, seat[2]];
+    const crop = cornerCrop(view, mark, 0, true);
+    const head = plateUv(view, [mark[0], 1.75 * 12.5, mark[2]])!;
+    const knees = plateUv(view, [mark[0], 0.5 * 12.5, mark[2]])!;
+    const fit = cropFit(view.width, view.height, 320, 240, 0.6, crop.center, crop.height);
+    assert.ok(fit.offset[1] + fit.scale[1] >= Math.min(1, head[1]), "her head inside");
+    assert.ok(fit.offset[1] <= Math.max(0, knees[1]), "her legs inside");
+    assert.ok(fit.offset[0] <= head[0] && fit.offset[0] + fit.scale[0] >= head[0], "her inside");
+    // (framed as if she sat there, only her middle: what the washroom's corner window showed)
+    assert.ok(crop.height > cornerCrop(view, mark, 0).height);
+});
+
 test("the room's sounds: each lighting says how loud each is; hers are lists; files stay in the folder", () => {
     const parsed = parseStudy(
         minimal({
@@ -687,6 +706,8 @@ test("a visit to the bedroom is remembered the bedroom's way", async () => {
     assert.equal(visitEndText(v, t0 + 45 * MIN), "对方离开了卧室「弗洛洛的卧室」，在卧室陪你待了 45 分钟。你在卧室里：睡觉约 40 分钟、躺着发呆约 5 分钟。");
     assert.equal(isRoomActivity("sleep"), true);
     assert.equal(isRoomActivity("write"), true);
+    // up from her desk counts too (her violin, a new record, the window)
+    assert.equal(isRoomActivity("violin"), true);
     assert.equal(isRoomActivity("bedread"), false);
 });
 
@@ -719,6 +740,37 @@ test("the view follows her to where she is: kept when it shows her well, else th
     assert.equal(viewFor([near, side], body, side)!.id, "side");
     // a close view: her side nearest the camera is below its picture, which is fine (left to right she is in it)
     assert.equal(viewFor([side], [chest, blenderPoint([0.9, -1.2, 0.2])], side)!.id, "side");
+});
+
+test("a close view focused on another place does not show her there: the view moves on from it, and 换个角度 passes over it", () => {
+    const view = (id: string, x: number, y: number, z: number, dof: { focus?: number; fstop?: number } = {}) => ({
+        id,
+        camera: { matrix: lookAlongY(x, y, z), lens: 38, sensorWidth: 36, sensorHeight: 24, sensorFit: "AUTO" as const, ...dof },
+        width: 1920,
+        height: 1080
+    });
+    // all look along Blender +Y: a close view focused a metre ahead at f/2; two wider ones, sharp all over
+    const close = view("close", 0, 0, 1.3, { focus: 1, fstop: 2 });
+    const wide = view("wide", 0.3, -1, 1.3);
+    const other = view("other", -0.3, -1, 1.3);
+    const near = blenderPoint([0, 1, 1.3]);
+    const far = blenderPoint([0, 5, 1.3]);
+    // five metres off its picture is 1.7% of its width blurred (a metre off: sharp)
+    assert.ok(blurAt(close.camera, 5) > HER_BLUR && blurAt(close.camera, 1.3) < HER_BLUR);
+    assert.equal(blurredAtHer(close, [near]), false);
+    assert.equal(blurredAtHer(close, [far]), true);
+    assert.equal(blurredAtHer(wide, [far]), false, "no depth of field: sharp everywhere");
+    assert.equal(blurredAtHer(close, [blenderPoint([6, 5, 1.3])]), false, "she is not in its picture: nothing of her to blur");
+    // the view that shows her: the close one where it is focused, not across the room (though it is the nearest)
+    assert.equal(viewFor([close, wide], near, null)!.id, "close");
+    assert.equal(viewFor([close, wide], far, close)!.id, "wide");
+    assert.equal(viewFor([close, wide], far, null)!.id, "wide");
+    // the button: the next view in the room's order, but not the blurred one; no other: the one you are on
+    assert.equal(nextView([wide, close, other], wide, [near]).id, "close");
+    assert.equal(nextView([wide, close, other], wide, [far]).id, "other");
+    assert.equal(nextView([wide, close, other], other, [far]).id, "wide");
+    assert.equal(nextView([wide, close], wide, [far]).id, "wide");
+    assert.equal(nextView([wide], wide, [near]).id, "wide");
 });
 
 test("the mixer: the room's sounds have names, your own levels are kept, a soundtrack's mp3 and flac are one piece each", async () => {
@@ -797,25 +849,6 @@ test("at a dressing table: her hair at the mirror, combing it (mostly before bed
     }
     assert.ok(activityWeight("comb", 22, "free", "bedroom") > activityWeight("comb", 14, "free", "bedroom"));
     assert.equal(activityInfo("write", "bedroom").label, "改谱子");
-});
-
-test("her flowers: the same bunch all day and for a few days, then the next one", () => {
-    const day = (d: number, h = 12): Date => new Date(2026, 11, d, h);
-    assert.equal(flowerOfDay(0, day(1)), -1);
-    assert.equal(flowerOfDay(1, day(1)), 0);
-    assert.equal(flowerOfDay(2, day(10, 1)), flowerOfDay(2, day(10, 23)));
-    const seen = new Set<number>();
-    const runs: number[] = [];
-    let last = -1;
-    for (let d = 1; d <= 30; d++) {
-        const f = flowerOfDay(2, day(d));
-        seen.add(f);
-        if (f === last) runs[runs.length - 1]!++;
-        else runs.push(1);
-        last = f;
-    }
-    assert.deepEqual([...seen].sort(), [0, 1]);
-    assert.ok(runs.slice(1, -1).every((n) => n === FLOWER_DAYS));
 });
 
 test("a room's old model setting is still read (it moves to config.json)", () => {
@@ -1139,4 +1172,29 @@ test("her things are lit by what was measured where they rest: the lamp's part t
     nearV(noon.lamp!.at, [0, 1, 0]);
     nearV(noon.key, K, 1e-9);
     nearV(thingShade(noon, [0, 1, 0], [50, -3, 20], 0.8), thingShade(noon, [0, 1, 0], noon.at, 0.8), 1e-12);
+});
+
+test("an outdoor lighting's whole sky (its clouds drift): read when it is a file inside the room, the sun made a unit", () => {
+    const parsed = parseStudy(
+        minimal({
+            variants: [
+                { id: "day", name: "白天", phase: "day", ambient: [0.3, 0.3, 0.3], sky: { file: "plates/sky-day.jpg", lat: [-5, 90], sun: [0.68, -0.25, 0.69] } },
+                { id: "golden", name: "黄昏", phase: "golden", ambient: [0.3, 0.3, 0.3], sky: { file: "plates/sky-golden.jpg" } },
+                { id: "night", name: "夜里", phase: "night", ambient: [0.02, 0.03, 0.05], sky: { file: "../sky-night.jpg", lat: [-5, 90] } },
+                { id: "blue", name: "蓝调", phase: "blue", ambient: [0.1, 0.1, 0.1], sky: { file: "plates/sky-blue.jpg", lat: [40, 45] } },
+                { id: "dawn", name: "清晨", phase: "dawn", ambient: [0.2, 0.2, 0.2] }
+            ]
+        })
+    );
+    assert.ok("scene" in parsed, JSON.stringify(parsed));
+    const sky = Object.fromEntries(parsed.scene.variants.map((v) => [v.id, v.sky ?? null]));
+    assert.equal(sky["day"]!.file, "plates/sky-day.jpg");
+    assert.deepEqual(sky["day"]!.lat, [-5, 90]);
+    near(Math.hypot(...sky["day"]!.sun!), 1);
+    // no heights given: the exporter's; no sun: none
+    assert.deepEqual(sky["golden"], { file: "plates/sky-golden.jpg", lat: [-5, 90], sun: null });
+    // a file outside the room's folder, a band too thin to be a sky: not used; none given: none
+    assert.equal(sky["night"], null);
+    assert.equal(sky["blue"], null);
+    assert.equal(sky["dawn"], null);
 });

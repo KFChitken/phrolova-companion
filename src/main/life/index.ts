@@ -97,6 +97,8 @@ export interface LifeFeature {
     takeSenseCue: () => void;
     /** Songs you played that she may remember (when 「记住我常听的歌」 is on) */
     listened: () => string[];
+    /** Your listening for her memory: most played songs and artists, the last days' time (made once a day) */
+    musicSummary: () => string | null;
     /** A picture for a message that asks her to look (「你看这个」), when you let her see the screen */
     shotFor: (text: string) => Promise<Shot | null>;
     /** What a turn with a picture cost (pictures have their own daily cap) */
@@ -594,6 +596,8 @@ export function setupLife(host: LifeHost): LifeFeature {
         busy: host.busy,
         mark: host.mark,
         onSpotify: (t) => actions.observe(t ? { id: t.id, title: t.title, artist: t.artist, playing: t.playing, positionSec: t.positionSec, durationSec: t.durationSec } : null),
+        herPick: (song) => actions.isHerPick(song),
+        onListenEnd: (l) => actions.listenEnded(l),
         // you opened her own game: a word about it (now and then)
         onFrontApp: (a) => {
             if (isHerGame(a)) host.preset?.({ kind: "game" });
@@ -760,6 +764,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         senseCue: () => sense.pendingCue(),
         takeSenseCue: () => sense.takeCue(),
         listened: () => sense.listened(),
+        musicSummary: () => actions.musicSummary(),
         shotFor: (text) => sense.shotFor(text),
         addVisionCost: (usd) => sense.addVisionCost(usd),
         watchingFile: () => sense.watchingFile(),

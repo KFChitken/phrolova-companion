@@ -1,6 +1,6 @@
 // The roof terrace's living picture on the screen: full-window layers that draw a rendered picture (the room's, or
-// one group of the town's lights) or the lighthouse with deckGlsl's shaders in place of Babylon's plain one, and
-// the pictures' pixels read back for what the shaders need to know of them.
+// one group of the town's lights), the lighthouse or the night sky with deckGlsl's shaders in place of Babylon's plain
+// one, and the pictures' pixels read back for what the shaders need to know of them.
 import "@babylonjs/core/Layers/layerSceneComponent";
 
 import type { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
@@ -17,14 +17,15 @@ import type { Scene } from "@babylonjs/core/scene";
 
 import { isSoft, type Sight } from "../../../shared/living";
 import type { V3 } from "../../../shared/study";
-import { BEAM_FRAGMENT, PICTURE_FRAGMENT, PICTURE_VERTEX } from "./deckGlsl";
+import { BEAM_FRAGMENT, PICTURE_FRAGMENT, PICTURE_VERTEX, STARS_FRAGMENT } from "./deckGlsl";
 
 Effect.ShadersStore["deckPictureVertexShader"] = PICTURE_VERTEX;
 Effect.ShadersStore["deckPictureFragmentShader"] = PICTURE_FRAGMENT;
 Effect.ShadersStore["deckBeamFragmentShader"] = BEAM_FRAGMENT;
+Effect.ShadersStore["deckStarsFragmentShader"] = STARS_FRAGMENT;
 
-/** A picture of the room, one group of the town's lights (added to it), or the lighthouse's light (added too) */
-export type LivingKind = "picture" | "lights" | "beam";
+/** A picture of the room, one group of the town's lights (added to it), the lighthouse's light or the night sky (added too) */
+export type LivingKind = "picture" | "lights" | "beam" | "stars";
 
 /** A view's camera and what all its pictures share: read by every layer that draws one of them, as it is then */
 export interface LivingView {
@@ -51,8 +52,35 @@ export interface SeaNow {
     rough: number;
 }
 
-const UNIFORMS = ["textureMatrix", "color", "size", "time", "camPos", "camF", "camX", "camY", "sea", "wind", "blur", "lights", "life", "blink", "lampPos", "lampUv", "beam"];
-const SAMPLERS = ["textureSampler", "maskSampler", "idSampler", "shareSampler"];
+const UNIFORMS = [
+    "textureMatrix",
+    "color",
+    "size",
+    "time",
+    "camPos",
+    "camF",
+    "camX",
+    "camY",
+    "sea",
+    "wind",
+    "blur",
+    "lights",
+    "life",
+    "blink",
+    "night",
+    "pan",
+    "panLat",
+    "panSun",
+    "lampPos",
+    "lampUv",
+    "beam",
+    "stars",
+    "galaxy",
+    "meteorA",
+    "meteorB",
+    "meteors"
+];
+const SAMPLERS = ["textureSampler", "maskSampler", "idSampler", "shareSampler", "panSampler"];
 
 export interface LivingWants {
     kind: LivingKind;
@@ -61,6 +89,8 @@ export interface LivingWants {
     /** lights: they are cut one from another; picture: it has the lantern's share of its light */
     ids?: boolean;
     share?: boolean;
+    /** picture: it has its lighting's whole sky, for the clouds to drift */
+    pan?: boolean;
 }
 
 function definesOf(w: LivingWants): string {
@@ -69,6 +99,7 @@ function definesOf(w: LivingWants): string {
     if (w.mask) d.push("MASK");
     if (w.kind === "lights" && w.ids) d.push("IDS");
     if (w.kind === "picture" && w.share) d.push("SHARE");
+    if (w.kind === "picture" && w.pan) d.push("SKYPAN");
     if (w.mask && w.soft) d.push("SOFT");
     return d.map((x) => `#define ${x}`).join("\n");
 }
@@ -78,7 +109,7 @@ const broken = new WeakSet<Effect>();
 
 function effectFor(engine: AbstractEngine, kind: LivingKind, defines: string): Effect {
     return engine.createEffect(
-        { vertex: "deckPicture", fragment: kind === "beam" ? "deckBeam" : "deckPicture" },
+        { vertex: "deckPicture", fragment: kind === "beam" ? "deckBeam" : kind === "stars" ? "deckStars" : "deckPicture" },
         {
             attributes: ["position"],
             uniformsNames: UNIFORMS,
@@ -101,7 +132,7 @@ export function warmLiving(scene: Scene, wants: LivingWants[]): void {
     const engine = scene.getEngine();
     const seen = new Set<string>();
     for (const w of wants) {
-        const key = `${w.kind === "beam" ? "beam" : "picture"}|${definesOf(w)}`;
+        const key = `${w.kind === "beam" || w.kind === "stars" ? w.kind : "picture"}|${definesOf(w)}`;
         if (seen.has(key)) continue;
         seen.add(key);
         effectFor(engine, w.kind, definesOf(w));
@@ -124,6 +155,24 @@ export class LivingLayer extends Layer {
     ids: BaseTexture | null = null;
     /** picture: how much its stars twinkle, the lantern's flame now (round 0), how far its sea's ripples travel */
     readonly life: [number, number, number, number] = [0, 0, 0, 0];
+    /** picture of the night: how far its own stars are taken out (the real ones are drawn over it), how much darker its sky is made higher up */
+    readonly night: [number, number, number, number] = [0, 0, 0, 0];
+    /** picture: its lighting's whole sky (null: its clouds stay as rendered) */
+    pan: BaseTexture | null = null;
+    /** picture: how far round its clouds have drifted (radians), how much of its sky drifts, 1 = only its detail */
+    readonly panNow: [number, number, number, number] = [0, 0, 0, 0];
+    /** picture: the whole sky's heights at its bottom and top (radians), its pixels to a radian across */
+    readonly panLat: [number, number, number, number] = [0, Math.PI / 2, 4096 / (2 * Math.PI), 0];
+    /** picture: where the whole sky's sun is (w 0: none) */
+    readonly panSun: [number, number, number, number] = [0, 0, 1, 0];
+    /** stars: how far they are out, how much they twinkle, how bright the Milky Way is */
+    readonly stars: [number, number, number, number] = [0, 0, 0, 0];
+    /** stars: the turn from the room's directions to the galaxy's (its three axes, one after another) */
+    readonly galaxy = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    /** stars: two shooting stars (from and to in the picture's u, v), how far along each is and how bright */
+    readonly meteorA: [number, number, number, number] = [0, 0, 0, 0];
+    readonly meteorB: [number, number, number, number] = [0, 0, 0, 0];
+    readonly meteors: [number, number, number, number] = [0, 0, 0, 0];
     /** lights: how far the group is on, how much each light shimmers, how much one is dimmed when put out, how much the bright points of an uncut group shimmer */
     readonly lights: [number, number, number, number] = [1, 0, 0, 0];
     /** lights: the harbour light: where it is across the picture, how wide a strip is its own, how bright it is now */
@@ -160,7 +209,7 @@ export class LivingLayer extends Layer {
         const mask = !!v?.mask?.isReady();
         const soft = mask && isSoft(v!.blur, v!.sight.size[0]);
         // (lights that are out of focus run into one another: they are not told apart)
-        const defines = definesOf({ kind: this.kind, mask, soft, ids: !soft && !!this.ids?.isReady(), share: !!this.share?.isReady() });
+        const defines = definesOf({ kind: this.kind, mask, soft, ids: !soft && !!this.ids?.isReady(), share: !!this.share?.isReady(), pan: !!this.pan?.isReady() });
         if (defines !== this.defines) {
             this.defines = defines;
             this.coming = effectFor(this.inside._scene.getEngine(), this.kind, defines);
@@ -184,10 +233,11 @@ export class LivingLayer extends Layer {
 
     /**
      * Its shader could not be compiled on this machine: a picture or a group of lights is drawn plain, as before
-     * there were any (the lights' level is then for whoever fades the layer to put into its colour)
+     * there were any (the lights' level is then for whoever fades the layer to put into its colour). A beam or the
+     * stars are not drawn at all
      */
     get plain(): boolean {
-        return this.failed && this.kind !== "beam";
+        return this.failed && (this.kind === "picture" || this.kind === "lights");
     }
 
     /** beam: where the lamp is, in the room and in this view's picture (null: behind the camera) */
@@ -249,7 +299,20 @@ export class LivingLayer extends Layer {
         effect.setFloat3("wind", sea.run[0], sea.run[1], sea.rough);
         if (this.kind === "picture") {
             effect.setFloat4("life", this.life[0], this.life[1], this.life[2], this.life[3]);
+            effect.setFloat4("night", this.night[0], this.night[1], this.night[2], this.night[3]);
             if (this.share) effect.setTexture("shareSampler", this.share);
+            if (this.pan) {
+                effect.setTexture("panSampler", this.pan);
+                effect.setFloat4("pan", this.panNow[0], this.panNow[1], this.panNow[2], this.panNow[3]);
+                effect.setFloat4("panLat", this.panLat[0], this.panLat[1], this.panLat[2], this.panLat[3]);
+                effect.setFloat4("panSun", this.panSun[0], this.panSun[1], this.panSun[2], this.panSun[3]);
+            }
+        } else if (this.kind === "stars") {
+            effect.setFloat4("stars", this.stars[0], this.stars[1], this.stars[2], this.stars[3]);
+            effect.setMatrix3x3("galaxy", this.galaxy);
+            effect.setFloat4("meteorA", this.meteorA[0], this.meteorA[1], this.meteorA[2], this.meteorA[3]);
+            effect.setFloat4("meteorB", this.meteorB[0], this.meteorB[1], this.meteorB[2], this.meteorB[3]);
+            effect.setFloat4("meteors", this.meteors[0], this.meteors[1], this.meteors[2], this.meteors[3]);
         } else if (this.kind === "lights") {
             effect.setFloat4("lights", this.lights[0], this.lights[1], this.lights[2], this.lights[3]);
             effect.setFloat3("blink", this.blink[0], this.blink[1], this.blink[2]);

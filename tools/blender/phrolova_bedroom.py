@@ -159,9 +159,10 @@ print(f"[卧室] 凳面 {SEAT_Z:.3f}")
 things = K.desk_set(DESK_Z, (SEAT.x, SEAT.y), 90, props, furn, M, page="score")
 at = K.seat_frame((SEAT.x, SEAT.y), 90)
 model("standing_picture_frame_01", "相框", at(0.777, -0.63, DESK_Z), yaw=-90 - 20, scale=0.8, coll_=furn)
-# white wild flowers in a bud vase in front of the mirror's left side, and her wooden comb by her right hand: drawn
-# live (the app shows one bunch a day, she touches them, she combs her hair)
-F.daisies("花_雏菊", at(0.707, -0.27, DESK_Z), props)
+# white wild flowers in front of the mirror's left side, each kind in its own vase, and her wooden comb by her right
+# hand: drawn live (the app shows the bunch she picked, she sees to them, she combs her hair). The jug turned so its
+# handle shows on the left from the dressing table's camera, a little toward it (its spout to her hand)
+F.daisies("花_雏菊", at(0.707, -0.27, DESK_Z), props, yaw=-70)
 F.gypsophila("花_满天星", at(0.707, -0.27, DESK_Z), props)
 F.comb("梳子", at(0.407, 0.52, DESK_Z + 0.0001), 90 + 25, props)
 candles = model("brass_candleholders", "烛台", at(0.66, 0.40, DESK_Z), yaw=-90, scale=0.8, coll_=furn, only=["candleholder_01"])

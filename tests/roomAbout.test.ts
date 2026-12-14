@@ -84,14 +84,37 @@ test("she is told only of what is really in the room", () => {
     assert.deepEqual(roomThings("bedroom", "我的卧室", ["床"], []), ["床"]);
 });
 
-test("the short list, with today's flowers", () => {
+test("the short list, with the flowers on her dressing table", () => {
     const short = roomShort(bedroom());
     assert.match(short, /^「弗洛洛的卧室」里有：四柱床、/);
     assert.ok(short.includes("彼岸花"));
-    assert.ok(short.includes("梳妆台上一小瓶白色雏菊"), short);
+    assert.ok(short.includes("梳妆台上一瓶白色雏菊"), short);
     assert.ok(roomShort(bedroom({ flower: "花_满天星" })).includes("满天星"));
     assert.ok(Array.from(short).length < 140, `${Array.from(short).length} characters: ${short}`);
     assert.equal(roomShort(bedroom({ things: [] })), "");
+});
+
+test("her flowers are hers to pick: what stands there, in which vase, who picked it and why", () => {
+    const detail = (over: Partial<RoomView>): string => roomDetail(bedroom({ flowers: ["花_满天星", "花_雏菊"], ...over })).join("");
+    // not picked yet: she may, and from which
+    const first = detail({ flower: "花_满天星", flowerPick: null });
+    assert.ok(first.includes("细长颈的青瓷瓶里插着满天星"), first);
+    assert.ok(first.includes("插什么花由你自己挑（能插的有满天星、白色雏菊），你还没挑过"), first);
+    // picked: hers, and why
+    const mine = detail({ flower: "花_雏菊", flowerPick: { kind: "雏菊", why: "他说喜欢", ago: "昨天" } });
+    assert.ok(mine.includes("带把手的奶白小陶罐里插着白色雏菊，是你昨天自己挑的：他说喜欢"), mine);
+    assert.ok(!mine.includes("每隔几天"), "nothing changes them but her");
+    // picked others, not in yet (they go in when she sees to them)
+    const next = detail({ flower: "花_雏菊", flowerPick: { kind: "满天星", why: "", ago: "今天" } });
+    assert.ok(next.includes("你今天已经挑好要换成满天星，还没换上"), next);
+    // the vase and who picked them are for the whole picture; the short list stays short
+    assert.ok(!roomShort(bedroom({ flowerPick: { kind: "雏菊", why: "他说喜欢", ago: "昨天" } })).includes("他说喜欢"));
+});
+
+test("a page's bunches are checked, and her pick is never taken from a page", () => {
+    const v = validRoom({ ...bedroom(), flowers: ["花_满天星", 3, "花_雏菊"], flowerPick: { kind: "满天星", why: "x", ago: "今天" } });
+    assert.deepEqual(v?.flowers, ["花_满天星", "花_雏菊"]);
+    assert.equal(v?.flowerPick, undefined);
 });
 
 test("what she does there, by the names 「做=…」 takes (nothing in a room with none)", () => {
@@ -102,7 +125,7 @@ test("what she does there, by the names 「做=…」 takes (nothing in a room w
 test("the whole picture: where things are, what she does there, what you wrote", () => {
     const lines = roomDetail(bedroom({ note: "相框里是我们第一次看日落那天。" }));
     assert.ok(lines[0]!.includes("四柱床的床头靠着后墙"));
-    assert.ok(lines[0]!.includes("现在插的是白色雏菊"));
+    assert.ok(lines[0]!.includes("奶白小陶罐里插着白色雏菊"));
     assert.ok(lines.some((l) => l.startsWith("你在这里会做的事：改谱子、梳头、睡觉") && l.includes("做=")));
     assert.ok(lines.some((l) => l.includes("相框里是我们第一次看日落那天。")));
     const total = lines.join("").length;

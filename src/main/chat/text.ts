@@ -242,16 +242,35 @@ function readCommand(key: string, value: string, now: Date): LifeCommand | null 
     return null;
 }
 
+/** All of `short`'s characters in `long`, in order (「拉琴」 in 拉小提琴) */
+const inOrder = (short: string, long: string): boolean => {
+    let i = 0;
+    for (const ch of long) if (ch === short[i]) i++;
+    return i === short.length;
+};
+/** Of several names, the longest, if only one is that long */
+const longest = (names: readonly string[]): string | null => {
+    const top = Math.max(...names.map((n) => n.length));
+    const at = names.filter((n) => n.length === top);
+    return at.length === 1 ? at[0]! : null;
+};
+
 /**
- * 「做=…」: the name in the room's list it means. Exact, or one that holds the other (「做=小提琴」 → 拉小提琴,
- * 「做=去窗边看看」 → 去窗边); null when none or more than one does
+ * 「做=…」: the name in the room's list it means. Exact; or one that holds the other (「做=小提琴」 → 拉小提琴,
+ * 「做=去窗边看看」 → 去窗边); or, as she puts it in her own words, one whose characters are all in the other in
+ * order (「做=拉琴」/「拉会儿琴」 → 拉小提琴, 「做=摆弄花」 → 摆花). Where several do, the longest; null when none
+ * does, or two as long
  */
 export function matchDoing(value: string, canDo: readonly string[] | null): string | null {
     const v = value.trim();
     if (!v || !canDo?.length) return null;
     if (canDo.includes(v)) return v;
     const near = canDo.filter((n) => v.includes(n) || (v.length >= 2 && n.includes(v)));
-    return near.length === 1 ? near[0]! : null;
+    if (near.length) return longest(near);
+    // as she might put it: 「拉会儿琴」「摆弄一下花」「换张唱片」 (the little words out)
+    const w = v.replace(/一会儿|会儿|一下|一段|一曲|点儿|[一个张杯吧呀啊]/g, "");
+    const loose = w.length >= 2 ? canDo.filter((n) => n.length >= 2 && (inOrder(w, n) || inOrder(n, w))) : [];
+    return loose.length ? longest(loose) : null;
 }
 
 /**

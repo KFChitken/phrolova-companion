@@ -229,6 +229,43 @@ describe("我们听过的歌", () => {
         expect(again.size).toBe(0);
     });
 
+    it("how long you listened each day, songs heard through, and the summary for her memory", () => {
+        const dir = mkdtempSync(join(tmpdir(), "lib-"));
+        const clock = { now: new Date("2026-12-09T21:00:00") };
+        const lib = new MusicLibrary(join(dir, "听过的歌.json"), () => clock.now);
+        const heard = (id: string, title: string, artist: string, sec: number, whole: boolean) => lib.noteListen({ id, title, artist, heardSec: sec, whole, at: clock.now.getTime() });
+        expect(lib.summary()).toBeNull();
+        // plays: half a minute each time through
+        for (let i = 0; i < 5; i++) {
+            lib.observe(track("spotify:track:a", 3));
+            lib.observe(track("spotify:track:a", 40));
+        }
+        for (let i = 0; i < 2; i++) {
+            lib.observe(track("spotify:track:b", 3, true, "Lacrimosa", "Mozart"));
+            lib.observe(track("spotify:track:b", 40, true, "Lacrimosa", "Mozart"));
+        }
+        heard("spotify:track:a", "晴天", "周杰伦", 269, true);
+        heard("spotify:track:a", "晴天", "周杰伦", 100, false);
+        expect(lib.todaySec()).toBe(369);
+        // her day starts at 4 AM
+        clock.now = new Date("2026-12-10T05:00:00");
+        expect(lib.todaySec()).toBe(0);
+        heard("spotify:track:b", "Lacrimosa", "Mozart", 1800, false);
+        clock.now = new Date("2026-12-11T20:00:00");
+        const sum = lib.summary()!;
+        expect(sum).toContain("- 最常听的歌（从 12月9日 开始记）：《晴天》— 周杰伦（5 次，完整听完 1 次）；《Lacrimosa》— Mozart（2 次）");
+        // an artist needs a few plays to count
+        expect(sum).toContain("- 最常听的歌手：周杰伦（5 次）\n");
+        // today isn't in it (her memory is made once a day); days before the first one aren't either
+        expect(sum).toContain("- 最近 2 天（12月9日 才开始记）每天听了多久：12月10日 30 分钟、12月9日 6 分钟；一共 36 分钟，平均每天约 18 分钟");
+        expect(lib.describe(lib.find("晴天")!)).toBe("《晴天》— 周杰伦：放过 5 次（完整听完 1 次），多在晚上，最近 12月9日");
+        // read back after a restart; cleared with the songs
+        const again = new MusicLibrary(join(dir, "听过的歌.json"), () => clock.now);
+        expect(again.summary()).toBe(sum);
+        again.clear();
+        expect(again.summary()).toBeNull();
+    });
+
     it("splits what she wrote into a title and an artist", () => {
         expect(splitQuery("晴天 - 周杰伦")).toEqual({ title: "晴天", artist: "周杰伦" });
         expect(splitQuery("晴天—周杰伦")).toEqual({ title: "晴天", artist: "周杰伦" });
@@ -625,6 +662,50 @@ describe("what she does on her own", () => {
     });
 });
 
+describe("songs she chose for you: heard through or not", () => {
+    const ended = (t: ReturnType<typeof setup>, song: { id?: string; title: string; artist?: string }, whole: boolean) =>
+        t.keeper.listenEnded({ id: song.id ?? "spotify:track:zzzz", title: song.title, artist: song.artist ?? "Arvo Pärt", finished: true, whole, heardSec: whole ? 500 : 60, at: t.clock.now.getTime() });
+
+    it("one she picked that only opened Spotify's search page: she learns once when you heard it through, and her diary too", async () => {
+        const t = setup({ findNew: false });
+        await t.reply(["〔微笑·放歌=Spiegel im Spiegel - Arvo Pärt〕听这个。"]);
+        expect(t.state.calls).toEqual([`open spotify:search:${encodeURIComponent("Spiegel im Spiegel - Arvo Pärt")}`]);
+        t.keeper.contextLines(null); // how it went
+        // any version of it is hers to recognise
+        expect(t.keeper.isHerPick({ id: "spotify:track:a", title: "Spiegel im spiegel", artist: "Arvo Pärt" })).toBe(true);
+        expect(t.keeper.isHerPick({ id: "spotify:track:b", title: "Pärt: Spiegel im Spiegel", artist: "Arvo Pärt" })).toBe(true);
+        expect(t.keeper.isHerPick({ id: "spotify:track:c", title: "Spiegel im Spiegel", artist: "Someone Else" })).toBe(false);
+        expect(t.keeper.isHerPick({ id: "spotify:track:d", title: "Fratres", artist: "Arvo Pärt" })).toBe(false);
+        // skipped to the end: not heard through
+        ended(t, { title: "Spiegel im spiegel" }, false);
+        expect(t.keeper.contextLines(null).join("\n")).not.toContain("你挑的歌");
+        t.clock.now = new Date("2026-12-10T01:30:00");
+        ended(t, { title: "Spiegel im spiegel" }, true);
+        expect(t.keeper.contextLines(null).join("\n")).toContain("你挑的歌：对方把你挑的《Spiegel im spiegel》完整听完了一遍（01:30 放完）。");
+        expect(t.events.at(-1)).toBe("对方把你挑的《Spiegel im spiegel》完整听完了一遍。");
+        // once: the next time through is nothing new
+        const n = t.events.length;
+        ended(t, { title: "Pärt: Spiegel im Spiegel" }, true);
+        expect(t.events).toHaveLength(n);
+        expect(t.keeper.contextLines(null).join("\n")).not.toContain("你挑的歌");
+        // kept across days, with when you heard it
+        const saved = JSON.parse(readFileSync(join(t.dir, "actions-state.json"), "utf8")) as { picks: { title: string; heardAt: string | null }[] };
+        expect(saved.picks).toEqual([expect.objectContaining({ title: "Spiegel im Spiegel", heardAt: new Date("2026-12-10T01:30:00").toISOString() })]);
+    });
+
+    it("a song you named isn't hers; one she picked when you asked for any song is; a week on it is forgotten", async () => {
+        const t = setup();
+        t.keeper.onChatEvent({ type: "user", text: "放一下稻香吧", source: "pet" });
+        await t.reply(["〔平静·放歌=稻香 - 周杰伦〕好。"]);
+        expect(t.keeper.isHerPick({ id: "spotify:track:x", title: "稻香", artist: "周杰伦" })).toBe(false);
+        t.keeper.onChatEvent({ type: "user", text: "随便放首歌给我", source: "pet" });
+        await t.reply(["〔微笑·放歌=晴天 - 周杰伦〕这首。"]);
+        expect(t.keeper.isHerPick({ id: "spotify:track:y", title: "晴天", artist: "周杰伦" })).toBe(true);
+        t.clock.now = new Date(t.clock.now.getTime() + 8 * 24 * 60 * 60_000);
+        expect(t.keeper.isHerPick({ id: "spotify:track:y", title: "晴天", artist: "周杰伦" })).toBe(false);
+    });
+});
+
 describe("the music she chose: you pause or skip it", () => {
     const SONG = "spotify:track:aaaaaaaa1111";
     /** Spotify as 「她能看到的」 reads it, `after` seconds on */
@@ -641,7 +722,7 @@ describe("the music she chose: you pause or skip it", () => {
         expect(t.heard).toEqual([]);
         seen(t, 10, { pos: 20, playing: false });
         expect(t.heard).toEqual(["paused"]);
-        expect(t.keeper.contextLines(null).join("\n")).toContain("你放的歌：对方把你放的《她的歌》暂停了（才放到 0:20）");
+        expect(t.keeper.contextLines(null).join("\n")).toContain("你挑的歌：对方把你放的《她的歌》暂停了（才放到 0:20）");
         // once: playing it again and pausing again is nothing new
         seen(t, 10, { pos: 20 });
         seen(t, 10, { pos: 30, playing: false });
@@ -727,6 +808,31 @@ describe("what she knows about music", () => {
         expect(aboutMusic("明天几点起")).toBe(false);
         const off = setup({ music: false });
         expect(off.keeper.contextLines({ text: "放首歌", lastReply: "" })).toEqual([]);
+    });
+
+    it("today's listening comes along; her memory's summary is made once a day, only with music and 「记听过的歌」 on", () => {
+        const t = setup();
+        const end = (id: string, title: string, artist: string, sec: number) =>
+            t.keeper.listenEnded({ id, title, artist, finished: true, whole: true, heardSec: sec, at: t.clock.now.getTime() });
+        t.library.observe({ id: "spotify:track:sunny", title: "晴天", artist: "周杰伦", playing: true, positionSec: 40, durationSec: 269 });
+        end("spotify:track:sunny", "晴天", "周杰伦", 269);
+        expect(t.keeper.contextLines(null)).toContain("今天对方在 Spotify 上听了约 4 分钟（程序算的，不算正在放的这首）。");
+        const first = t.keeper.musicSummary();
+        expect(first).toContain("《晴天》— 周杰伦（1 次，完整听完 1 次）");
+        // more the same day: what is in her memory stays as it was (it is cached)
+        t.library.observe({ id: "spotify:track:rain", title: "下雨天", artist: "南拳妈妈", playing: true, positionSec: 40, durationSec: 250 });
+        end("spotify:track:rain", "下雨天", "南拳妈妈", 250);
+        expect(t.keeper.musicSummary()).toBe(first);
+        // made again the next day
+        t.clock.now = new Date(t.clock.now.getTime() + 24 * 60 * 60_000);
+        const next = t.keeper.musicSummary()!;
+        expect(next).toContain("《下雨天》— 南拳妈妈（1 次，完整听完 1 次）");
+        expect(next).toContain("每天听了多久：12月9日 9 分钟；");
+        // not keeping your songs, or no music: none of it
+        t.settings.library = false;
+        expect(t.keeper.musicSummary()).toBeNull();
+        expect(t.keeper.contextLines(null).join("\n")).not.toContain("今天对方");
+        expect(setup({ music: false }).keeper.musicSummary()).toBeNull();
     });
 
     it("her rules list only what you allowed", () => {

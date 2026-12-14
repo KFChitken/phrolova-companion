@@ -83,7 +83,7 @@ function boxMesh(boxes) {
     return { positions, normals, indices };
 }
 
-/** A GLB with one node per object: { name, boxes, color } */
+/** A GLB with one node per object: { name, boxes, color, at } (`at`: the node's origin; its boxes round it) */
 function glb(objects) {
     const chunks = [];
     const bufferViews = [];
@@ -122,7 +122,7 @@ function glb(objects) {
         asset: { version: "2.0", generator: "phrolova-companion test" },
         scene: 0,
         scenes: [{ nodes: objects.map((_, i) => i) }],
-        nodes: objects.map((o, i) => ({ name: o.name, mesh: i })),
+        nodes: objects.map((o, i) => ({ name: o.name, mesh: i, ...(o.at ? { translation: [o.at[0], o.at[2], -o.at[1]] } : {}) })),
         meshes,
         materials: objects.map((o) => ({ name: o.name, pbrMetallicRoughness: { baseColorFactor: o.color ?? [0.8, 0.8, 0.8, 1], metallicFactor: 0, roughnessFactor: 0.6 } })),
         accessors,
@@ -384,7 +384,11 @@ export function makeTestStudyUp(dir) {
 export const TEST_BEDROOM = {
     // the bed beside the desk, its head against the wall at +Y; she lies with her hips here, feet toward -Y
     bed: [-1.2, 0.2, 0.55],
-    pillow: [-1.2, 0.95, 0.65]
+    pillow: [-1.2, 0.95, 0.65],
+    // on her dressing table, as in her real bedroom (she faces +X, her right is -Y): her comb by her right hand,
+    // the bud vase of flowers further off to her left
+    comb: [0.407, -0.52, 0.75],
+    vase: [0.707, 0.27, 0.75]
 };
 
 /**
@@ -396,6 +400,9 @@ export function makeTestBedroom(dir) {
     // no rainy days here (the bedroom's checks go by its night and its lamps-out lighting)
     study.variants = study.variants.filter((v) => !v.weather);
     study.views[0].plates = study.views[0].plates.filter((p) => p.variant !== "下雨");
+    // (the camera at her dressing table is focused on it here: a view whose picture is a blur where she is does not
+    // show her, and the view would stay on the bed when she sits down there)
+    study.views[0].camera.focus = 1.96;
     const { bed, pillow } = TEST_BEDROOM;
     const plate = (name, base) =>
         writeFileSync(
@@ -417,6 +424,27 @@ export function makeTestBedroom(dir) {
             // a mirror on the wall beside her desk: her reflection is drawn in it
             { name: "镜面", boxes: [[[0.2, 0.8, 0.9], [0.8, 0.805, 1.4]]] },
             { name: "floor", boxes: [[[-3, -3, -0.02], [3, 3, 0]]] }
+        ])
+    );
+    // her dressing table's things: her cup and book, her comb beside the mirror, a bud vase of daisies (its origin at
+    // the vase's foot)
+    const { cup, book } = TEST_STUDY;
+    const { comb, vase } = TEST_BEDROOM;
+    writeFileSync(
+        join(dir, "props.glb"),
+        glb([
+            { name: "杯子", boxes: [[[cup[0] - 0.04, cup[1] - 0.04, cup[2]], [cup[0] + 0.04, cup[1] + 0.04, cup[2] + 0.09]]], color: [0.9, 0.9, 0.88, 1] },
+            { name: "书", boxes: [[[book[0] - 0.15, book[1] - 0.1, book[2]], [book[0] + 0.15, book[1] + 0.1, book[2] + 0.03]]], color: [0.4, 0.1, 0.1, 1] },
+            { name: "梳子", boxes: [[[comb[0] - 0.02, comb[1] - 0.08, comb[2]], [comb[0] + 0.02, comb[1] + 0.08, comb[2] + 0.012]]], color: [0.3, 0.15, 0.07, 1] },
+            {
+                name: "花_雏菊",
+                at: vase,
+                boxes: [
+                    [[-0.025, -0.025, 0], [0.025, 0.025, 0.13]],
+                    [[-0.05, -0.05, 0.13], [0.05, 0.05, 0.2]]
+                ],
+                color: [0.92, 0.92, 0.85, 1]
+            }
         ])
     );
     study.name = "测试卧室";
@@ -468,7 +496,7 @@ export const TEST_DECK = {
  * The test study made a roof terrace (into the same folder): a balustrade marked, a second camera on it, a
  * lighthouse to point at, its lightings by the light of day (the night one with the town's lights, three
  * pictures added to it), the sea marked and a picture of what is where in the view, and a lantern with the
- * picture of what it lights. Its stand-ins take her shadow on the face the camera sees only (a pot on the table is a
+ * picture of what it lights, and the day's whole sky (its clouds drift). Its stand-ins take her shadow on the face the camera sees only (a pot on the table is a
  * box in a box), the light where her cup rests was measured by day, and the balustrade's camera is focused on her
  * (the table behind is out of focus there), the one by the table on the table. Returns the .study.json path.
  */
@@ -492,6 +520,8 @@ export function makeTestDeck(dir) {
     plate("栏杆边-mask.png", (x, y) => (y < rows.far ? [0, 255, 0] : y < rows.sea ? [0, 0, 255] : y < rows.near ? [255, 0, 255] : [0, 0, 0]));
     // how much of the night's light is the lantern's: all of it at the left, none elsewhere
     plate("栏杆边-夜里-share.png", (x) => (x < lit ? [255, 255, 255] : [0, 0, 0]));
+    // the day's whole sky, for its clouds to drift: blue with white clouds in blocks (each some 11° across)
+    writeFileSync(join(dir, "plates", "sky-白天.png"), png(256, 64, (x, y) => (((x >> 3) + (y >> 3)) % 3 === 0 ? [235, 238, 242] : [110, 150, 200])));
     writeFileSync(
         join(dir, "proxies.glb"),
         glb([
@@ -511,7 +541,7 @@ export function makeTestDeck(dir) {
     ];
     study.variants = [
         { id: "夜里", name: "夜里", hours: [19, 5], ambient: [0.02, 0.02, 0.04], sounds: { rain: 0.3 }, phase: "night" },
-        { id: "白天", name: "白天", hours: [5, 19], ambient: [0.3, 0.3, 0.32], sounds: {}, phase: "day" }
+        { id: "白天", name: "白天", hours: [5, 19], ambient: [0.3, 0.3, 0.32], sounds: {}, phase: "day", sky: { file: "plates/sky-白天.png", lat: [-5, 90], sun: [0.6, -0.3, 0.742] } }
     ];
     study.views[0].plates.push({ variant: "白天", file: "plates/书桌旁-白天.png" });
     // (the camera by the table is focused on the table here: her cup is sharp in its picture)
@@ -608,8 +638,14 @@ export function makeTestWashroom(dir) {
         },
         proxies: "proxies.glb",
         props: "props.glb",
-        floor: 0
+        floor: 0,
+        // a recording of its shower running (made-up water: noise, a little louder now and then)
+        sounds: { her: { shower: "sounds/shower.wav" } }
     };
+    mkdirSync(join(dir, "sounds"), { recursive: true });
+    let seed = 7;
+    const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    writeFileSync(join(dir, "sounds", "shower.wav"), wav(3, (i, r) => noise() * (0.25 + 0.1 * Math.sin((i / r) * 5))));
     const path = join(dir, "测试洗漱间.study.json");
     writeFileSync(path, JSON.stringify(study, null, 1));
     return path;

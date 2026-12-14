@@ -285,7 +285,7 @@ export function goingText(why: Why, from: string | null, to: string): string {
 
 /** What you can invite her to do in a kind of room (the menu's list; the room decides on arrival what it really has) */
 export const INVITE_ACTIVITIES: Record<RoomKind, readonly RoomActivity[]> = {
-    study: ["write", "read", "violin", "lookout", "tea"],
+    study: ["write", "read", "violin", "record", "lookout", "tea"],
     bedroom: ["lie", "sleep", "comb", "write", "flowers"],
     washroom: ["shower", "wash", "brush"],
     deck: ["gaze", "lean", "stars", "breeze", "tea", "read"]
@@ -296,6 +296,7 @@ const INVITE_WORDS: Partial<Record<RoomActivity, string>> = {
     write: "写会儿谱子",
     read: "看会儿书",
     violin: "拉会儿琴",
+    record: "换张唱片",
     lookout: "到窗边看看",
     tea: "喝杯茶",
     lie: "躺一会儿",
@@ -321,13 +322,16 @@ export interface InviteOption {
     no: string | null;
 }
 
-/** What you may invite her to in a kind of room now: the stars only after dark, bed only in the evening, no shower straight after one */
-export function inviteOptions(kind: RoomKind, hour: number, showerAgo: number | null): InviteOption[] {
+/**
+ * What you may invite her to in a kind of room now: the stars only after dark, bed only in the evening, no shower
+ * straight after one; nothing that room can't have her do at all (`cannot`: why, as its page said)
+ */
+export function inviteOptions(kind: RoomKind, hour: number, showerAgo: number | null, cannot: Partial<Record<RoomActivity, string>> = {}): InviteOption[] {
     return INVITE_ACTIVITIES[kind].map((a) => {
-        let no: string | null = null;
-        if (a === "stars" && hour >= 5 && hour < 20) no = "天还亮着";
-        if (a === "sleep" && hour >= 8 && hour < 21) no = "还早";
-        if (a === "shower" && showerAgo !== null && showerAgo < 10) no = "刚洗过";
+        let no: string | null = cannot[a] ?? null;
+        if (!no && a === "stars" && hour >= 5 && hour < 20) no = "天还亮着";
+        if (!no && a === "sleep" && hour >= 8 && hour < 21) no = "还早";
+        if (!no && a === "shower" && showerAgo !== null && showerAgo < 10) no = "刚洗过";
         return { activity: a, label: activityInfo(a, kind).label, words: INVITE_WORDS[a] ?? activityInfo(a, kind).label, no };
     });
 }
@@ -392,6 +396,42 @@ export function roomByName<R extends { name: string; kind: PlaceKind }>(rooms: r
 export function activityByLabel(kind: PlaceKind, label: string | null, names: readonly RoomActivity[]): RoomActivity | null {
     if (!label || kind === "walk") return null;
     return names.find((a) => activityInfo(a, kind).label === label) ?? null;
+}
+
+// ---------- while the room comes up ----------
+
+/** How you come into a room (main/home.ts Arrival.via), or as the page was simply opened on it */
+export type ArrivalVia = "self" | "invite" | "open" | "back";
+
+/** Where she is in a kind of room, in words (书房里, 观景台上 …) */
+const IN_WORDS: Record<RoomKind, string> = { study: "书房里", bedroom: "卧室里", washroom: "洗漱间里", deck: "观景台上" };
+/** What she is doing, where the activity's own name does not read well after 「她在卧室…」 */
+const DOING_WORDS: Partial<Record<RoomActivity, string>> = { lookout: "看窗外", lie: "躺着", gaze: "看海" };
+
+/**
+ * The words on the dark screen while a room comes up: the room it is (not always her study), and, when she went
+ * there herself or because you asked, how you came to be there; when it is known what she is doing, that
+ */
+export function loadingLine(o: {
+    kind: RoomKind;
+    via: ArrivalVia | null;
+    start: RoomActivity | null;
+    /** You carried her in through the door (the pet dragged into the home) */
+    carried?: boolean;
+    /** Back after a change of clothes */
+    changing?: boolean;
+}): string {
+    const room = ROOM_KINDS[o.kind].label;
+    if (o.changing) return "……她在换衣服，稍等。";
+    if (o.carried) return `……你把她带进了${room}，稍等。`;
+    const a = o.start;
+    const doing = a ? (DOING_WORDS[a] ?? activityInfo(a, o.kind).label) : null;
+    if (a === "shower") return o.via === "invite" ? "……她答应了，先去洗个澡。" : "……她去洗澡了，稍等。";
+    if (a === "sleep" && o.via !== "invite") return `……她已经在${room}睡下了，轻一点。`;
+    if (o.via === "self") return doing ? `……她去${room}${doing}了，你跟了过去。` : `……她去了${room}，你跟了过去。`;
+    if (o.via === "invite") return doing ? `……她答应了，起身去${room}${doing}。` : `……她答应了，起身去了${room}。`;
+    if (doing) return `……她在${room}${doing}，稍等。`;
+    return `……她在${IN_WORDS[o.kind]}，稍等。`;
 }
 
 // ---------- the sun ----------

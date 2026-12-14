@@ -1,5 +1,6 @@
 // 场景：透明背景 + 灯光 + 相机 + 加载 PMX/VMD + MMD 运行时（含物理）
 import { installBodyContact } from "./bodyContact";
+import { type PhysicsSmoothing, physicsBodies, smoothPhysics } from "./physicsSmooth";
 import "@babylonjs/core/Loading/loadingScreen";
 import "@babylonjs/core/Rendering/depthRendererSceneComponent";
 
@@ -35,6 +36,7 @@ import type { PetFrame } from "../../shared/fit";
 import { isFaceOverlayMaterial } from "../../shared/faceOverlay";
 import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
 import { describeRepair, repairPhysics } from "../../shared/physicsRepair";
+import { pinSideLocks } from "../../shared/sideLocks";
 import { looseCollisionGroup } from "../../shared/roomCollision";
 import { type ChestSetup, NO_CHEST, prepareChest, useMmdChestJoints } from "./chest";
 import { classifyMaterial, PART_LABEL } from "./renderStyle";
@@ -66,6 +68,8 @@ export interface Stage {
     chest: ChestSetup;
     /** Broken physics values of the model that were repaired when it loaded, in words ("" = none) */
     physicsFix: string;
+    /** Bones the physics moves are drawn without the step-to-step buzz, and settle while she keeps still (null without physics) */
+    physicsSmooth?: PhysicsSmoothing | null;
     /** How the camera frames her: visible scene height at her depth, its centre, the camera position and target */
     view: { height: number; centerY: number; position: Vector3; target: Vector3 } | null;
     /** Parts that can be hidden (one per material) and the model's own hide/show switches */
@@ -194,6 +198,9 @@ export async function loadModel(
     // before the physics is built: values the engine cannot simulate (hair that vanishes or falls off) are repaired
     stage.physicsFix = describeRepair(repairPhysics(mesh.metadata));
     if (stage.physicsFix) console.info(`[弗洛洛] 物理：${stage.physicsFix}`);
+    // her side locks keep the fan of strands they were modelled with (the physics folds it into one edge across her cheek)
+    const sideLocks = physics ? pinSideLocks(mesh.metadata) : 0;
+    if (sideLocks) console.info(`[弗洛洛] 物理：鬓发跟着头走（${sideLocks} 块）`);
     // before the physics is built: a chest that is not left to the model's own physics follows its bones
     stage.chest = prepareChest(mesh.metadata, chest, physics);
     console.info(`[弗洛洛] 胸部：${stage.chest.why}`);
@@ -202,11 +209,19 @@ export async function loadModel(
     stage.looseGroup = looseCollisionGroup(mesh.metadata.rigidBodies);
     stage.forearmBodies = forearmBodies(mesh.metadata);
     const needsStrands = mesh.metadata.rigidBodies.length === 0;
+    const bodies = physicsBodies(mesh.metadata);
     const model = stage.runtime.createMmdModel(mesh, {
         materialProxyConstructor: MmdStandardMaterialProxy,
         buildPhysics: physics
     });
     installBodyContact(model, () => physics, needsStrands, () => (bodyContact ? 1 - Math.min(1, Math.max(0, stage.armsPosed?.() ?? 0)) : 0));
+    // (a wind is gravity turned sideways, see study/wind.ts: cloth sways then, and is left to)
+    const gravity = new Vector3();
+    const windy = (): boolean => {
+        stage.physicsRuntime?.getGravityToRef(gravity);
+        return Math.hypot(gravity.x, gravity.z) > 0.02 * Math.abs(gravity.y);
+    };
+    stage.physicsSmooth = physics ? smoothPhysics(model, stage.scene, bodies, windy) : null;
     const legIk = steadyLegIk(model);
     if (legIk) console.info(`[弗洛洛] 腿的 IK：每帧算 ${LEG_IK_ITERATIONS} 次（模型自己设的是 ${legIk} 次）`);
     // the chest's own physics, built MMD's way (otherwise a wide chest rig sits lifted while she stands still)

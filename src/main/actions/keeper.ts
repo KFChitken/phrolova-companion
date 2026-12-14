@@ -19,7 +19,8 @@ import type { FoundSong } from "./find";
 import { BROWSERS, type BrowserInfo } from "../sense/probes";
 import { type ComputerDesk, describeTask } from "./desk";
 import { type BrowserTab, type Done, type MacHands, PAUSE_JS, PLAY_JS, RESUME_JS } from "./hands";
-import { type MusicLibrary, norm, type SeenTrack } from "./library";
+import type { ListenEnd } from "../sense/listens";
+import { listenTime, type MusicLibrary, norm, type SeenTrack, splitQuery } from "./library";
 
 export type ActionCommand = Extract<LifeCommand, { kind: "play" | "playlist" | "player" | "seek" | "volume" | "open" | "dnd" | "calendar" | "web_media" | "close_tab" | "computer" }>;
 const ACTION_KINDS = new Set<LifeCommand["kind"]>(["play", "playlist", "player", "seek", "volume", "open", "dnd", "calendar", "web_media", "close_tab", "computer"]);
@@ -46,6 +47,9 @@ const OWN_OP_MS = 20_000;
 const ASKED_MS = 15 * 60_000;
 /** Music waits at most this long for her to finish speaking */
 const VOICE_WAIT_MS = 60_000;
+/** Songs she chose for you (her 「放歌」, also when Spotify's search page had to open) are remembered this long */
+const PICK_MS = 7 * 24 * 60 * 60_000;
+const MAX_PICKS = 30;
 
 /** Videos she paused in your browser can be started again by her this long after */
 const PAUSED_MS = 12 * 60 * 60_000;
@@ -119,8 +123,36 @@ interface TurnInfo {
     ended: boolean;
 }
 
+/** A song she chose for you: whether you have heard it through since */
+interface Pick {
+    title: string;
+    artist: string;
+    /** spotify:track:… when it came on; null when Spotify's search page opened instead */
+    id: string | null;
+    /** ISO */
+    at: string;
+    /** When you first heard it through (ISO), null until then */
+    heardAt: string | null;
+}
+
+/** The song she chose (title, artist or the exact track) is the one that played */
+function samePick(p: Pick, song: { id: string; title: string; artist: string }): boolean {
+    if (p.id && p.id === song.id) return true;
+    const a = norm(p.title);
+    const b = norm(song.title);
+    if (!a || !b) return false;
+    const short = a.length <= b.length ? a : b;
+    if (a !== b && !(short.length >= 2 && (a.includes(b) || b.includes(a)))) return false;
+    const pa = norm(p.artist);
+    const sa = norm(song.artist);
+    return !pa || !sa || pa.includes(sa) || sa.includes(pa);
+}
+
+const hhmm = (d: Date): string => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+
 interface Saved {
     day?: string;
+    picks?: Pick[];
     ownPlays?: number;
     /** Times she asked to borrow the computer for herself today (「借电脑」) */
     ownComputer?: number;
@@ -135,6 +167,10 @@ export class ActionKeeper {
     private ownPlays = 0;
     private ownComputer = 0;
     private log: ActionLogEntry[] = [];
+    /** Songs she chose for you lately (kept across days) */
+    private picks: Pick[] = [];
+    /** Your listening, as it goes in her memory: made once a day, so her cached memory stays the same all day */
+    private summaryMemo: { key: string; text: string | null } | null = null;
     /** What came of her actions, for her next message */
     private notes: { at: number; text: string }[] = [];
     private lastCallAt = -Infinity;
@@ -160,6 +196,12 @@ export class ActionKeeper {
         if (deps.statePath) {
             try {
                 const s = JSON.parse(readFileSync(deps.statePath, "utf8")) as Saved;
+                this.picks = Array.isArray(s.picks)
+                    ? s.picks
+                          .filter((p) => p && typeof p.title === "string" && typeof p.at === "string")
+                          .map((p) => ({ title: p.title, artist: typeof p.artist === "string" ? p.artist : "", id: typeof p.id === "string" ? p.id : null, at: p.at, heardAt: typeof p.heardAt === "string" ? p.heardAt : null }))
+                    : [];
+                this.prunePicks();
                 if (s.day === this.day) {
                     this.ownPlays = Math.max(0, Number(s.ownPlays) || 0);
                     this.ownComputer = Math.max(0, Number(s.ownComputer) || 0);
@@ -192,7 +234,7 @@ export class ActionKeeper {
     private save(): void {
         if (!this.deps.statePath) return;
         try {
-            writeFileSync(this.deps.statePath, JSON.stringify({ day: this.day, ownPlays: this.ownPlays, ownComputer: this.ownComputer, log: this.log } satisfies Saved, null, 2), "utf8");
+            writeFileSync(this.deps.statePath, JSON.stringify({ day: this.day, ownPlays: this.ownPlays, ownComputer: this.ownComputer, log: this.log, picks: this.picks } satisfies Saved, null, 2), "utf8");
         } catch (err) {
             this.deps.log?.(`[动手] 保存失败：${(err as Error).message}`);
         }
@@ -540,6 +582,9 @@ export class ActionKeeper {
 
     private async play(what: string, own: boolean, her = own): Promise<void> {
         if (own && (await this.playingNow())) return this.result(`放「${what}」`, { ok: false, why: "对方已经在听歌了" }, true);
+        const asked = splitQuery(what);
+        // her choice, unless you named the song yourself
+        const chosen = her || (!spotifyUri(what) && !!norm(asked.title) && !norm(this.lastUserText).includes(norm(asked.title)));
         const link = spotifyUri(what);
         let target: { uri: string; title: string; artist: string } | null = link ? { uri: link, title: "", artist: "" } : null;
         if (!target) {
@@ -556,6 +601,7 @@ export class ActionKeeper {
         if (!target) {
             // Spotify's own search page: you press play
             const opened = await this.deps.hands.openUrl(`spotify:search:${encodeURIComponent(what)}`);
+            if (opened.ok && chosen) this.addPick(asked.title, asked.artist, null);
             return this.result(
                 `放「${what}」`,
                 { ok: false, why: opened.ok ? "没找到能直接放的那一版，打开了 Spotify 的搜索页，对方点一下就能放" : `没找到这首，Spotify 的搜索页也没打开（${opened.why}）` },
@@ -581,6 +627,8 @@ export class ActionKeeper {
         }
         if (her) this.watchHerSong("error" in now ? null : now.track ? { id: now.track.id, title: now.track.title, playing: now.playing } : null);
         if (target.uri.startsWith("spotify:track:") && title) this.deps.library.noteByHer(target.uri, title, artist);
+        const named = title || (spotifyUri(what) ? "" : asked.title);
+        if (chosen && named) this.addPick(named, title ? artist : asked.artist, target.uri.startsWith("spotify:track:") ? target.uri : null);
         const what2 = title ? `放了${songName(title, artist)}` : target.uri.startsWith("spotify:playlist:") ? "放了一个歌单" : target.uri.startsWith("spotify:album:") ? "放了一张专辑" : "放了歌";
         this.deps.logEvent?.(`你${own ? "自己" : "给对方"}${what2}${own ? "给对方听" : ""}。`);
         return this.result(what2, note ? { ok: true, note } : { ok: true }, true);
@@ -744,6 +792,66 @@ export class ActionKeeper {
         this.askedAt = this.now().getTime();
     }
 
+    // ---------- songs she chose for you ----------
+
+    private prunePicks(): void {
+        const since = this.now().getTime() - PICK_MS;
+        this.picks = this.picks.filter((p) => Date.parse(p.at) >= since).slice(-MAX_PICKS);
+    }
+
+    private addPick(title: string, artist: string, id: string | null): void {
+        this.prunePicks();
+        const p: Pick = { title, artist, id, at: this.now().toISOString(), heardAt: null };
+        // the same song chosen again: once
+        const old = this.picks.findIndex((x) => samePick(x, { id: id ?? "", title, artist }));
+        if (old >= 0) this.picks.splice(old, 1);
+        this.picks.push(p);
+        this.save();
+    }
+
+    /** Whether she chose this song for you lately (「她能看到的」 marks it in what she sees of Spotify) */
+    isHerPick(song: { id: string; title: string; artist: string }): boolean {
+        this.prunePicks();
+        return this.picks.some((p) => samePick(p, song));
+    }
+
+    /** Whether your listening is kept and told to her (music on, 「记听过的歌」 on) */
+    private keepsListening(): boolean {
+        return this.deps.supported && this.settings.music && this.settings.library;
+    }
+
+    /**
+     * A song ended on Spotify: its time goes into 「我们听过的歌」; one she chose, heard through for the first time, is
+     * news for her (and her diary)
+     */
+    listenEnded(l: ListenEnd): void {
+        if (this.deps.supported && this.settings.library) {
+            this.deps.library.noteListen(l);
+            this.deps.changed();
+        }
+        if (!l.whole) return;
+        this.prunePicks();
+        const p = this.picks.find((x) => !x.heardAt && samePick(x, l));
+        if (!p) return;
+        const at = new Date(l.at);
+        p.heardAt = at.toISOString();
+        this.save();
+        const song = `《${l.title}》`;
+        this.heard.push({ at: this.now().getTime(), text: `对方把你挑的${song}完整听完了一遍（${hhmm(at)} 放完）` });
+        if (this.heard.length > 4) this.heard.shift();
+        this.deps.logEvent?.(`对方把你挑的${song}完整听完了一遍。`);
+        this.deps.log?.(`[放歌] 对方听完了她挑的${song}`);
+        this.deps.changed();
+    }
+
+    /** Your listening for her memory (most played songs and artists, the last days' time), made once a day */
+    musicSummary(): string | null {
+        if (!this.keepsListening()) return null;
+        const key = dayKey(this.now());
+        if (this.summaryMemo?.key !== key) this.summaryMemo = { key, text: this.deps.library.summary() };
+        return this.summaryMemo.text;
+    }
+
     // ---------- what she knows ----------
 
     /** Lines for her next message: what came of her actions, and your songs when you talk about music */
@@ -755,11 +863,15 @@ export class ActionKeeper {
         if (fresh.length) lines.push(`你刚才动手的结果：${fresh.join("；")}。`);
         const heard = this.heard.filter((n) => now - n.at < NOTE_MS).map((n) => n.text);
         this.heard = [];
-        if (heard.length) lines.push(`你放的歌：${heard.join("；")}。`);
+        if (heard.length) lines.push(`你挑的歌：${heard.join("；")}。`);
         const s = this.settings;
         if (s.computer && s.computerOwn && this.deps.computer?.()) {
             this.rollDay();
             if (this.ownComputer > 0) lines.push(`今天你已经借过 ${this.ownComputer} 次电脑（每天最多 ${OWN_COMPUTER_PER_DAY} 次）。`);
+        }
+        if (this.keepsListening()) {
+            const sec = this.deps.library.todaySec();
+            if (sec >= 60) lines.push(`今天对方在 Spotify 上听了约 ${listenTime(sec)}（程序算的，不算正在放的这首）。`);
         }
         if (!s.music || !this.deps.supported || !talk || !aboutMusic(`${talk.text}\n${talk.lastReply}`)) return lines;
         const songs = this.deps.library.pick(8, 4);
@@ -783,6 +895,7 @@ export class ActionKeeper {
 
     clearLibrary(): void {
         this.deps.library.clear();
+        this.summaryMemo = null;
         this.deps.changed();
     }
 

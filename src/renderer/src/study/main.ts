@@ -65,6 +65,7 @@ import {
     type StudyRain,
     variantFor,
     viewFor,
+    nextView,
     herExposure,
     thingLeftOut,
     thingLight,
@@ -73,9 +74,10 @@ import {
     probeOf,
     ROOM_KINDS
 } from "../../../shared/study";
+import { bunchFor, type FlowerPick } from "../../../shared/flowers";
 import { type RoomView, roomThings } from "../../../shared/roomAbout";
 import { isFlame } from "../../../shared/living";
-import { isRain, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, townLights, type Weather, weatherWords } from "../../../shared/sky";
+import { isRain, nextCrossing, phaseAt, placeForZone, SEA_BREEZE, SKY_PHASE_WORDS, type SkyPhase, type SkyPlace, terraceWords, townLights, type Weather, weatherWords } from "../../../shared/sky";
 import type { VoiceStatus } from "../../../shared/voice";
 import { attachBehavior } from "../behavior";
 import { setupChatUi } from "../chatUi";
@@ -90,7 +92,7 @@ import { attachMouth } from "../voice/mouth";
 import { reportSpeaking, VoicePlayer } from "../voice/player";
 import { attachPresets } from "../voice/presets";
 import { attachWhereabouts } from "../whereabouts";
-import { isMoveFreq } from "../../../shared/whereabouts";
+import { isMoveFreq, loadingLine } from "../../../shared/whereabouts";
 import { TouchBody, zoneAt } from "../touch";
 import { BUSY_ACTIVITIES, type EveningZone, type Happening, type HeldItem } from "../../../shared/presets";
 import { EVENING_BOTTOM, EVENING_TOP, SUNSET_ELEVATION } from "../../../shared/sunset";
@@ -99,7 +101,7 @@ import { createBedPoser } from "./bed";
 import { createDeckFx } from "./deck";
 import { attachShoes } from "./shoes";
 import { createDeskPoser, type DeskPlaces, type DeskPoser, QUIET } from "./desk";
-import { attachProps, centreOf, findProps, makePen, prepareProp, type Prop, showFlowers, vaseLip } from "./props";
+import { attachProps, centreOf, findProps, flowerBunches, flowerSpots, makePen, prepareProp, type Prop, showBunch } from "./props";
 import { type HerLook, setupHerLook } from "./look";
 import { createBackdrop, herCapsules, MAX_CAPSULES, MAX_SLABS, MAX_THINGS, placeCamera, setupFilm, setupHerLights, setupProxies } from "./room";
 import { addRestingFurniture } from "./furniture";
@@ -164,8 +166,14 @@ async function boot(): Promise<void> {
     if (!state) return message("这不是书房。");
     const { config, room } = state;
     $("loading-sub").textContent = room.name;
-    // back after a change of clothes
-    if (wasChanging()) loading.firstElementChild!.textContent = "……她在换衣服，稍等。";
+    // which room this is (not always her study), how you came in, and what she is at, if known (back after a change of
+    // clothes: that)
+    {
+        const kind = state.scene?.kind ?? "study";
+        const came = state.mini ? null : state.arrival;
+        const start = came?.start && roomActivityNames(kind).includes(came.start) ? came.start : null;
+        loading.firstElementChild!.textContent = loadingLine({ kind, via: came?.via ?? null, start, carried: !state.mini && state.carried, changing: wasChanging() });
+    }
     if (!state.scene) return message(`书房打不开：<br />${state.error ?? "不知道为什么"}`);
     const scene = state.scene;
     for (const w of state.warnings) console.warn("[书房]", w);
@@ -287,9 +295,16 @@ async function boot(): Promise<void> {
     let lastFit: { scale: [number, number]; offset: [number, number] } = { scale: [1, 1], offset: [0, 0] };
     // her look in the room (set up with her, below): the room's picture lights her, fitted as the backdrop is
     let herLook: HerLook | null = null;
-    // the corner window shows the part of the picture round her: from the floor under her seat to above her head
-    const seatPos = anchorPose(homeAnchor).pos;
-    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => (mini ? cornerCrop(v, seatPos, scene.floor * U) : null);
+    // the corner window shows the part of the picture round her, where she is (her seat; on her feet at the basin,
+    // in the shower, at the balustrade; her bed): from the floor under her to above her head
+    let cropSpot: Spot = startSpot;
+    const cropFor = (v: StudyView): { center: [number, number]; height: number } | null => {
+        if (!mini) return null;
+        const own = isStandingSpot(cropSpot) ? anchorOf(scene, cropSpot) : cropSpot === "bed" ? anchorOf(scene, "bed") : null;
+        // on her feet there (a washroom's own place, its basin, is where she stands)
+        const standing = own ? isStandingSpot(cropSpot) : washroom;
+        return cornerCrop(v, anchorPose(own ?? homeAnchor).pos, scene.floor * U, standing);
+    };
     const fitView = (): void => {
         const fit = placeCamera(camera, view, backdrop.size[0], backdrop.size[1], canvas.clientWidth || 1600, canvas.clientHeight || 900, cropFor(view));
         backdrop.fit(fit.scale, fit.offset);
@@ -332,8 +347,11 @@ async function boot(): Promise<void> {
     let propList: Prop[] = [];
     /** Her violin and its bow on their stand (a study: her things 小提琴 / 琴弓) */
     let violinThings: ReturnType<typeof findViolin> = null;
-    // flowers on her dressing table (花…, each in its own vase, all in one place): one at a time, a new one every few days
+    // flowers on her dressing table (花…, each in its own vase, all in one place): the bunch she picked (shared/flowers.ts)
+    let bunches: TransformNode[] = [];
     let flowers: TransformNode | null = null;
+    let flowerPick: FlowerPick | null = null;
+    const pickAsked = api.chat.flowers().catch(() => null);
     /** The names of the things drawn live (what she is told is here, in a room file that does not list its things) */
     let propNames: string[] = [];
     if (scene.props) {
@@ -344,7 +362,9 @@ async function boot(): Promise<void> {
             for (const [name, f] of found) propList.push(prepareProp(name, f.meshes, false, f.node));
             violinThings = findViolin(obj.root);
             for (const m of obj.meshes) m.renderingGroupId = 1;
-            flowers = showFlowers(obj.root, new Date());
+            bunches = flowerBunches(obj.root);
+            flowerPick = await pickAsked;
+            flowers = showBunch(bunches, bunchFor(bunches.map((b) => b.name), flowerPick?.kind ?? null));
         } catch (err) {
             console.warn("[书房] 道具读不了：", err);
         }
@@ -364,8 +384,8 @@ async function boot(): Promise<void> {
     const herParts = attachParts(stage, state.wear.parts);
     // her hair and clothes rest on her bed and on her seat (chair, bench, stool) instead of hanging through them
     {
-        const n = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes, scene.floor * U);
-        if (api.debug) console.info(`[书房] 床和座位 ${n} 块碰撞体（第 ${stage.looseGroup} 组）`);
+        const boxes = addRestingFurniture(stage.physicsRuntime, stage.looseGroup, proxyMeshes, scene.floor * U);
+        if (api.debug) console.info(`[书房] 床和座位 ${boxes.length} 块碰撞体（第 ${stage.looseGroup} 组）`);
     }
     if (config.renderStyle === "snowbreak") {
         try {
@@ -404,8 +424,11 @@ async function boot(): Promise<void> {
     look.setPicture(backdrop.source);
 
     // in the mirror: her and what she holds (the cup at her lips, the book, the pen)
-    const flowerMeshes = flowers ? flowers.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0) : [];
-    if (flowers && "getTotalVertices" in flowers && (flowers as AbstractMesh).getTotalVertices() > 0) flowerMeshes.push(flowers as AbstractMesh);
+    // (every bunch: the mirror draws only the one that is out)
+    const flowerMeshes = bunches.flatMap((b) => {
+        const ms = b.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0);
+        return "getTotalVertices" in b && (b as AbstractMesh).getTotalVertices() > 0 ? [...ms, b as AbstractMesh] : ms;
+    });
     const mirrors = setupMirrors(stage.scene, mirrorMeshes, () => [...herMeshes, ...propList.flatMap((p) => p.meshes), ...flowerMeshes], camera);
     // the shower's frosted glass: her picture, blurred past knowing, laid over it while she is behind it
     const frosted = frostedMeshes.length ? setupFrosted(stage.scene, frostedMeshes, () => herMeshes, camera) : null;
@@ -447,9 +470,17 @@ async function boot(): Promise<void> {
         // a dressing table: its mirror, her comb, the lip of the vase her flowers are in
         mirror: mirrorMeshes.length ? fromSeat(centreOf(mirrorMeshes[0]!)) : null,
         comb: propAt.comb ?? null,
-        vase: flowers ? fromSeat(vaseLip(flowers, U)) : null
+        vase: flowers ? fromSeat(flowerSpots(flowers, U).lip) : null
     };
     const poser: DeskPoser = createDeskPoser(stage, places);
+    /** Her hand goes to the vase that is out, its blooms */
+    const placeFlowers = (): void => {
+        const at = flowers ? flowerSpots(flowers, U) : null;
+        places.vase = at ? fromSeat(at.lip) : null;
+        places.blooms = at ? fromSeat(at.blooms) : null;
+        poser.setFlowers(places.vase, places.blooms);
+    };
+    placeFlowers();
     // her bed (a bedroom): where her hips lie on it and which way her head is, moved so her head is on the pillow
     const bedAnchor = scene.kind === "bedroom" ? anchorOf(scene, "bed") : null;
     const bed = bedAnchor ? createBedPoser(stage) : null;
@@ -485,7 +516,8 @@ async function boot(): Promise<void> {
               top: ((a) => (a ? fromSpot(railSpot, anchorPose(a).pos) : new Vector3(0, 1.0 * U, -0.55 * U)))(anchorOf(scene, "railTop")),
               depth: 0.32 * U,
               sights: sights.map((x) => ({ name: x.name, at: fromSpot(railSpot, x.pos) })),
-              target: null
+              target: null,
+              gazing: null
           }
         : null;
     /** The space of a spot she stands at */
@@ -655,6 +687,7 @@ async function boot(): Promise<void> {
             offset.position.set(0, 0, 0);
             shoes?.off(false);
         }
+        cropSpot = spot;
         body.computeWorldMatrix(true);
     };
     placeAt(startSpot);
@@ -796,23 +829,24 @@ async function boot(): Promise<void> {
     let lastContext = "";
     // a washroom: she may decide to have a shower when you suggest it (or come out of it), by its name
     const washFurniture = washroom ? [...(showerSpot ? ["淋浴"] : []), "洗手台"] : null;
+    /** Today's sunset on the local clock ("16:21"): the next one in golden hour, the one just gone after; null: none */
+    const sunsetClock = (): string | null => {
+        if (skyHold) return null;
+        const now = Date.now();
+        const sun = sunNow();
+        const at = sun.elevation >= SUNSET_ELEVATION ? nextCrossing(now, skyPlace(), SUNSET_ELEVATION, true) : nextCrossing(now - 6 * 3_600_000, skyPlace(), SUNSET_ELEVATION, true);
+        if (at === null || Math.abs(at - now) > 6 * 3_600_000) return null;
+        const d = new Date(at);
+        return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    };
     /** Out of doors: the light of day, the weather and what is in front of her, for the chat */
     const skyWords = (): string => {
         const sky = skyNow();
         if (!sky) return "";
-        const w = weather ? weatherWords(weather) : sky.rain ? "下着雨" : "";
-        const seen =
-            sky.phase === "golden"
-                ? "太阳正往海里落，对岸小城被照成金色"
-                : sky.phase === "blue"
-                  ? "天刚暗下来，对岸小城的灯一盏盏亮起来"
-                  : sky.phase === "night"
-                    ? "对岸小城的灯火，岬角上灯塔的光一圈圈转"
-                    : sky.phase === "dawn"
-                      ? "海面刚亮起来，对岸小城还很安静"
-                      : "对岸山坡上的小城、钟楼和圆顶教堂，港口，岬角上的灯塔";
+        // what its picture shows (shared/sky.ts terraceWords), with today's sunset on the clock around the evening
+        const sun = sunNow();
         const pointing = doing === "point" && railPlaces?.target ? `；她正指着${railPlaces.target.name}给对方看` : "";
-        return `（${[SKY_PHASE_WORDS[sky.phase], w].filter(Boolean).join("，")}；眼前：${seen}${pointing}）`;
+        return `（${terraceWords({ ...sun, rain: sky.rain }, weather, sky.phase === "golden" || sky.phase === "blue" ? sunsetClock() : null)}${pointing}）`;
     };
     /** Her other rooms, for the chat (she may go there: 「去=…」) */
     const elsewhereCtx = state.elsewhere.length ? state.elsewhere.map((e) => ({ label: e.label, canDo: e.canDo })) : null;
@@ -822,6 +856,7 @@ async function boot(): Promise<void> {
         name: scene.name,
         things: roomThings(scene.kind, scene.name, scene.things, propNames),
         flower: flowers?.name ?? null,
+        ...(bunches.length ? { flowers: bunches.map((b) => b.name) } : {}),
         // what this room lets her do (wiping the mirror and the shower count though not just now)
         canDo: [
             ...new Set(
@@ -888,6 +923,35 @@ async function boot(): Promise<void> {
         }
         return canDo(a);
     };
+    /**
+     * Why this room can't have her do it at all, whenever you ask (null: it can, when the time is right): for the
+     * 「邀请她去…」 menu and the chat (main/home.ts leaves it out), and a word when she came here for it
+     */
+    const cannotDo = (a: RoomActivity): string | null => {
+        if (isUpActivity(a)) {
+            if (!getUpAt || !stand || !upSpots[UP_SPOT[a]]) return a === "record" ? "这里没有留声机" : a === "violin" ? "这里没有小提琴" : "这里走不到窗边";
+            if (a === "violin" && !violinThings) return "这里没有小提琴";
+            if (a === "violin" && !state.clips.violin) return "还没选她的动作文件夹";
+            if (a === "violin" && !fiddle) return "拉琴的动作读不了";
+            if (a === "record" && !state.music.length) return "还没有音乐";
+            return null;
+        }
+        if (isBedActivity(a)) return bedPlace ? null : "这里没有床";
+        if (isWashActivity(a)) {
+            if (!stand) return "这里没有洗手台";
+            if (a === "shower") return showerSpot ? null : "这里没有淋浴";
+            if (a === "brush") return brushProp ? null : "没有牙刷";
+            if (a === "mirror" || a === "wipe") return mirrorMeshes.length ? null : "没有镜子";
+            return null;
+        }
+        if (isRailActivity(a)) return railSpot && stand ? null : "这里没有栏杆";
+        if (washroom || !isDeskActivity(a) || poser.can(a)) return null;
+        if (a === "tea") return "桌上没有杯子";
+        if (a === "read") return "桌上没有书";
+        if (a === "flowers") return "没有花";
+        if (a === "comb" && mirrorMeshes.length) return "没有梳子";
+        return "没有镜子";
+    };
     /** When she last said something about what she pointed at (performance.now()) */
     let lastSightLine = -Infinity;
     /** Something to point out across the bay: one she has not just pointed at */
@@ -913,7 +977,31 @@ async function boot(): Promise<void> {
         });
         return behind.length ? viewFor(behind, spotBody("rail"), null) : null;
     };
+    // her flowers: the ones she has picked go in when she sees to them (摆花): in the dark between two spots, at once
+    // if you are not watching, else the room goes dark a moment (she fetched them)
+    const flowersDue = (): number => {
+        const i = bunchFor(bunches.map((b) => b.name), flowerPick?.kind ?? null);
+        return i >= 0 && bunches[i] !== flowers ? i : -1;
+    };
+    const putFlowers = (i: number): void => {
+        flowers = showBunch(bunches, i);
+        placeFlowers();
+        updateContext(true);
+    };
+    const tendFlowers = (): void => {
+        const i = flowersDue();
+        if (i < 0) return;
+        if (cutting || !present || mini) return putFlowers(i);
+        fade.classList.add("on");
+        window.setTimeout(() => {
+            putFlowers(i);
+            if (!leaving && !moving) fade.classList.remove("on");
+        }, 700);
+    };
     const begin = (a: RoomActivity, seconds: number): void => {
+        // (what she picked may have changed since: asked each time, used the next time she sees to them)
+        if (bunches.length > 1) void api.chat.flowers().then((p) => (flowerPick = p)).catch(() => {});
+        if (a === "flowers") tendFlowers();
         if (pointCut && a !== "point") {
             const back = pointCut;
             pointCut = null;
@@ -1336,10 +1424,11 @@ async function boot(): Promise<void> {
     sound.setVariant(variant, 0);
     sound.setMusic(mini ? [] : state.music);
     sound.setParts(mini ? { room: false, her: true } : { room: true, her: true }, 2500);
-    // a washroom's water (made as it plays) and her songs in the shower
-    const water = washroom ? createWaterSounds(soundLevels) : null;
+    // a washroom's water (made as it plays) and her songs in the shower; in the corner window the water too, as
+    // quiet as her other sounds there (her songs only in the room itself)
+    const water = washroom ? createWaterSounds(soundLevels, mini ? 0.6 : 1, { shower: (scene.sounds?.her.shower ?? []).map(join) }) : null;
     water?.setSongs(mini ? [] : state.songs);
-    water?.setOn(!mini);
+    water?.setOn(true);
     /** When she starts singing in the shower (performance.now()), or 0 */
     let singAt = 0;
     // the clock strikes the hour, as many strokes as the hour (from the room you are in or studying in)
@@ -2167,6 +2256,19 @@ async function boot(): Promise<void> {
         songStatus(folder, files.length);
         water?.setSongs(files);
     });
+    // her motions (a study: her violin's — lifted, played, put down — from files in a folder you pick)
+    if (scene.kind === "study" && !mini) {
+        $("motion-settings").hidden = false;
+        const folder = home.motionFolder;
+        $("motions-status").textContent = !folder
+            ? "还没选。她拉小提琴要用「举起小提琴.vmd」「拉小提琴.vmd」「放下小提琴.vmd」，放在一个文件夹里，选那个文件夹。"
+            : `${folder}\n${state.clips.violin ? `拉小提琴：找到了${state.clips.violinUp && state.clips.violinDown ? "" : "（没有举起/放下，直接拉）"}` : "这个文件夹里没有「拉小提琴.vmd」，她不拉琴"}`;
+        $("set-motions").addEventListener("click", async () => {
+            if (!(await api.home.pick("motion-folder"))) return;
+            toast("换好了，书房重新开一下……", 1500);
+            window.setTimeout(() => location.reload(), 900);
+        });
+    }
     $("sing-now").addEventListener("click", () => {
         if (spot !== "shower") return toast("她在淋浴的时候才唱");
         if (water?.song) return toast(`在唱「${water.song}」`);
@@ -2221,8 +2323,9 @@ async function boot(): Promise<void> {
     viewBtn.addEventListener("click", () => {
         chatCut = null;
         pointCut = null;
-        const i = scene.views.indexOf(view);
-        const next = scene.views[(i + 1) % scene.views.length]!;
+        // (not a close view of another place: where she is its picture is a blur)
+        const next = nextView(scene.views, view, moving ? [chest().asArray() as V3] : spotBody(spot));
+        if (next === view) return toast(view.name);
         savePrefs({ view: next.id });
         void showView(next, 900);
         toast(next.name);
@@ -2385,7 +2488,21 @@ async function boot(): Promise<void> {
         const day = sun.phase === "day" || sun.phase === "dawn" ? 1 : sun.phase === "golden" ? 0.6 : 0;
         const speed = (weather?.wind ?? SEA_BREEZE.wind) + rain * 2;
         wind?.update(dt, SEA_BREEZE.windFrom, speed);
-        fx.update(dt, { view, lights: townLevels, gulls: day * (1 - rain), rain, wind: wind?.push ?? 0, phase: sun.phase, elevation: sun.elevation, windSpeed: speed });
+        fx.update(dt, {
+            view,
+            lights: townLevels,
+            gulls: day * (1 - rain),
+            rain,
+            wind: wind?.push ?? 0,
+            phase: sun.phase,
+            elevation: sun.elevation,
+            windSpeed: speed,
+            windFrom: weather?.windFrom ?? SEA_BREEZE.windFrom,
+            // the real stars where you are (a held sky for tests and pictures: a clear one)
+            at: Date.now(),
+            place: skyPlace(),
+            cloud: !skyHold && weather ? weather.cloud : null
+        });
         // the lanterns' light on her (her lights are made anew whenever the light changes: `study-<i>` is the i-th
         // lamp of this lighting). The one the picture has its share of first: the two waver as one
         if (lights.lights !== flamesOf) {
@@ -2423,6 +2540,7 @@ async function boot(): Promise<void> {
         const wantAttention = chatUi.talking() || herClock < attentionUntil ? 1 : 0;
         attention += (wantAttention - attention) * Math.min(1, dt * (wantAttention ? 3 : 1.2));
         poser.attention = attention;
+        if (stand) stand.talking = chatUi.talking();
         frameDt = dt;
         herClock += dt * 1000;
         if (spot === "bed" && bed) {
@@ -2557,6 +2675,20 @@ async function boot(): Promise<void> {
             if (doing !== a && !moving && !walkingTo && !leaving && canDoAsked(a)) startActivity(a);
         }, 700);
     }
+    // what this room can't have her do (main/home.ts: not offered in the menu, not in what the chat may pick)
+    if (!mini) {
+        const cannot: Partial<Record<RoomActivity, string>> = {};
+        for (const a of roomActivityNames(scene.kind)) {
+            const why = cannotDo(a);
+            if (why) cannot[a] = why;
+        }
+        api.home.cannot(state.room.path, cannot);
+    }
+    // she came here for something this room can't have her do just now: say why, rather than her quietly doing another
+    if (asked && !askedHere && roomActivityNames(scene.kind).includes(asked)) {
+        const why = cannotDo(asked) ?? (isUpActivity(asked) && clock.mode === "focus" ? "专注时间里她不起身" : null);
+        if (why) window.setTimeout(() => toast(`${activityInfo(asked, scene.kind).label}做不了：${why}`, 6000), 1500);
+    }
 
     if (api.debug) {
         (window as unknown as { __study: unknown }).__study = {
@@ -2611,6 +2743,8 @@ async function boot(): Promise<void> {
             chatCut: () => chatCut?.id ?? null,
             /** Tests: her reply is still being said (her pre-made lines wait for it) */
             talking: () => chatUi.talking(),
+            /** Tests and pictures: a look your way this long (ms), as she gives you now and then on her own */
+            lookAtYou,
             pointCut: () => pointCut?.id ?? null,
             /** Tests and pictures: hold one of the room's lightings (null: the hour's) */
             holdVariant: (id: string | null) => {

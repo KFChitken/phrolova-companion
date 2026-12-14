@@ -7,6 +7,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { type LayerView, MEETING_SITES, type SenseLayer, type SenseSettings, type SenseStatus } from "../../shared/sense";
 import { dayKey } from "../chat/memory";
 import type { Hearing, HearState } from "./hear";
+import { END_SLACK_SEC, endOf, howItWent, type Listen, type ListenEnd, ListenLog } from "./listens";
 import { lyricAt, type Lyrics, type SongQuery } from "./lyrics";
 import { BROWSERS, type BrowserInfo, type FrontApp, type NowPlaying, type Probe, type SenseProbes, SPOTIFY_ID, type SpotifyTrack, type TabInfo } from "./probes";
 
@@ -27,6 +28,9 @@ const CUE_TTL_MS = 10 * 60_000;
 const LAST_APP_MS = 30 * 60_000;
 /** A song counts as played (for her diary) after this long */
 const PLAYED_MS = 60_000;
+/** The songs played before the one in Spotify now that she is told about: this far back, at most this many */
+const LISTENS_MS = 2 * 60 * 60_000;
+const LISTENS_SHOWN = 5;
 const MAX_SENT = 200;
 const MAX_PLAYED = 60;
 
@@ -80,6 +84,10 @@ export interface SenseDeps {
     onSpotify?: (track: SpotifyTrack | null) => void;
     /** Another app came to the front (only while 「前台 App」 is on: she may know which app you use) */
     onFrontApp?: (app: { name: string; bundleId: string | null }) => void;
+    /** A song she chose or recommended (her 「放歌」), so she can tell it among the ones you played */
+    herPick?: (song: { id: string; title: string; artist: string }) => boolean;
+    /** A time through a song on Spotify ended (played to the end, or not) */
+    onListenEnd?: (l: ListenEnd) => void;
     log?: (m: string) => void;
     now?: () => Date;
 }
@@ -166,6 +174,8 @@ export function cleanTitle(title: string): string {
 }
 
 const clip = (s: string, n: number): string => (Array.from(s).length > n ? Array.from(s).slice(0, n).join("") + "…" : s);
+/** 「01:30」, local time */
+const clock = (d: Date): string => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 
 export function mmss(sec: number): string {
     const s = Math.max(0, Math.floor(sec));
@@ -198,6 +208,8 @@ export class SenseWatcher {
     private lastBrowser: BrowserInfo | null = null;
 
     private spotify: { track: SpotifyTrack; at: number } | null = null;
+    /** Each time through a song lately: how much played and how it ended */
+    private readonly listens = new ListenLog();
     private spotifyFail: LayerFail = null;
     private np: { item: NowPlaying; at: number } | null = null;
     private npFail: LayerFail = null;
@@ -308,6 +320,7 @@ export class SenseWatcher {
     private forget(): void {
         this.app = null;
         this.spotify = null;
+        this.listens.clear();
         this.np = null;
         this.tab = null;
         this.content = null;
@@ -409,11 +422,13 @@ export class SenseWatcher {
         if (!s.spotify) {
             this.spotify = null;
             this.spotifyFail = null;
+            this.listens.clear();
             return;
         }
         if (!(await this.deps.probes.isRunning(SPOTIFY_ID))) {
             this.spotify = null;
             this.spotifyFail = { state: "idle", note: "Spotify 没开" };
+            this.listenEnded(this.listens.observe(null, nowMs));
             return;
         }
         const r = await this.deps.probes.spotify();
@@ -424,6 +439,7 @@ export class SenseWatcher {
         }
         this.spotifyFail = r.value ? null : { state: "idle", note: "Spotify 没在放" };
         this.spotify = r.value ? { track: r.value, at: nowMs } : null;
+        this.listenEnded(this.listens.observe(r.value, nowMs));
         if (r.value && s.lyrics) this.fetchLyrics(r.value);
         try {
             this.deps.onSpotify?.(r.value);
@@ -549,6 +565,45 @@ export class SenseWatcher {
         if (!s.browser || !this.tab || this.hiddenTab(s)) return null;
         const host = hostOf(this.tab.info.url)!;
         return { browser: this.tab.browser.name, title: cleanTitle(this.tab.info.title), site: host.replace(/^www\./, ""), url: videoUrl(this.tab.info.url) };
+    }
+
+    private listenEnded(l: Listen | null): void {
+        if (!l) return;
+        try {
+            this.deps.onListenEnd?.(endOf(l));
+        } catch (err) {
+            this.deps.log?.(`[眼睛] 听完一首的回调出错：${(err as Error).message}`);
+        }
+    }
+
+    private herPick(l: { id: string; title: string; artist: string }): boolean {
+        try {
+            return this.deps.herPick?.({ id: l.id, title: l.title, artist: l.artist }) ?? false;
+        } catch {
+            return false;
+        }
+    }
+
+    /** What is known about the song in Spotify now, beyond where it is: 「01:30 上一首放完后接着放的，停了 6 分钟」 */
+    private spotifyNote(t: SpotifyTrack): string {
+        const bits: string[] = [];
+        const cur = this.listens.current();
+        const nowMs = this.now().getTime();
+        if (cur && cur.id === t.id) {
+            if (cur.after) bits.push(cur.after.same ? "上一遍放完，又从头放的" : `${clock(new Date(cur.startAt))} 上一首放完后接着放的`);
+            if (!t.playing && cur.pausedAt !== null && nowMs - cur.pausedAt >= 60_000) bits.push(`停了 ${howLong(nowMs - cur.pausedAt)}`);
+        }
+        if (!t.playing && t.durationSec > 0 && t.positionSec >= t.durationSec - END_SLACK_SEC) bits.push("已经放到头了");
+        if (this.herPick(t)) bits.push("是你挑给对方的歌");
+        return bits.length ? `（${bits.join("，")}）` : "";
+    }
+
+    /** 「- Spotify 之前放的…：01:21《…》听完了；…」 */
+    private listensLine(): string | null {
+        const past = this.listens.ended(this.now().getTime() - LISTENS_MS).slice(-LISTENS_SHOWN);
+        if (!past.length) return null;
+        const songs = past.map((l) => `${clock(new Date(l.startAt))}《${clip(l.title, 50)}》${l.artist ? `— ${clip(l.artist, 30)}` : ""} ${howItWent(l)}${this.herPick(l) ? "（你挑给对方的）" : ""}`);
+        return `- Spotify 在这之前放的（最近两小时，旧的在前；听没听完是程序按进度算的）：${songs.join("；")}`;
     }
 
     private spotifyPos(): number {
@@ -746,8 +801,10 @@ export class SenseWatcher {
                 const where = t.durationSec > 0 ? `，${mmss(this.spotifyPos())} / ${mmss(t.durationSec)}` : "";
                 const song = `《${clip(t.title, 60)}》${t.artist ? `— ${clip(t.artist, 40)}` : ""}${t.album && t.album !== t.title ? `（专辑《${clip(t.album, 40)}》）` : ""}`;
                 const lyric = this.lyric();
-                lines.push(`- Spotify：${t.playing ? "在放" : "暂停在"}${song}${where}${lyric && t.playing ? (lyric === "（纯音乐）" ? "，纯音乐" : `，正唱到「${clip(lyric, 60)}」`) : ""}`);
+                lines.push(`- Spotify：${t.playing ? "在放" : "暂停在"}${song}${where}${lyric && t.playing ? (lyric === "（纯音乐）" ? "，纯音乐" : `，正唱到「${clip(lyric, 60)}」`) : ""}${this.spotifyNote(t)}`);
             } else if (this.spotifyFail?.state === "idle") lines.push("- Spotify：没在放");
+            const before = this.listensLine();
+            if (before) lines.push(before);
         }
         const np = this.visibleNowPlaying(s);
         if (np) {

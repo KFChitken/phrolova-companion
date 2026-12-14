@@ -6,12 +6,16 @@
 // Every message from her home carries the short list; the whole picture comes when she enters a room, and again when
 // what you say names something in it.
 
+import { flowerKind, flowerVase, flowerWords } from "./flowers.ts";
 import { ROOM_KINDS, ROOM_NOTE_MAX, type RoomKind } from "./study.ts";
 
 export interface RoomThing {
-    /** In the short list (none: only in the whole picture; 「{flower}」: today's flowers) */
+    /** In the short list (none: only in the whole picture; 「{flower}」: the flowers on her dressing table) */
     short?: string;
-    /** In the whole picture: where it is and what it is like (「{flower}」: today's flowers) */
+    /**
+     * In the whole picture: where it is and what it is like (「{flower}」: her flowers, 「{vase}」: the vase they stand
+     * in, 「{picked}」: who picked them and why)
+     */
     more: string;
     /**
      * Object names in the build script that mean it is there (a name, or the start of one before 「_」 or 「.」: 床头柜
@@ -97,10 +101,10 @@ export const ROOM_ABOUT: Record<RoomKind, RoomAbout> = {
                 keys: ["梳妆台", "镜子", "梳子", "相框", "梳妆凳"]
             },
             {
-                short: "梳妆台上一小瓶{flower}",
-                more: "梳妆台镜子左边的小瓶里插着白色的小野花，每隔几天换一种（雏菊、满天星），现在插的是{flower}",
+                short: "梳妆台上一瓶{flower}",
+                more: "梳妆台镜子左边，一只{vase}里插着{flower}{picked}",
                 from: ["花_"],
-                keys: ["白花", "小花", "野花", "雏菊", "满天星", "花瓶"]
+                keys: ["白花", "小花", "野花", "雏菊", "满天星", "花瓶", "插花", "换花"]
             },
             { short: "衣柜", more: "左墙靠门是一只高大的哥特式衣柜，衣柜旁边地上放着一盏提灯", from: ["衣柜", "提灯"], keys: ["衣柜", "提灯"] }
         ],
@@ -161,8 +165,15 @@ export interface RoomView {
      * description holds)
      */
     things: string[] | null;
-    /** Today's flowers on her dressing table (an object name: 花_雏菊 …); null: none */
+    /** The flowers on her dressing table now (an object name: 花_雏菊 …); null: none */
     flower: string | null;
+    /** Every bunch her dressing table can have (object names: she picks which; shared/flowers.ts) */
+    flowers?: string[];
+    /**
+     * Who picked the flowers there now, from her memory (filled in by the chat core, never sent by a page): her pick
+     * (`kind`, why, how long ago); null: she has not picked yet
+     */
+    flowerPick?: { kind: string; why: string; ago: string } | null;
     /** What she does here (her activities, in words) */
     canDo: string[];
     /** What you wrote for her about this room (its settings) */
@@ -191,6 +202,7 @@ export function validRoom(raw: unknown): RoomView | null {
         name: typeof r["name"] === "string" ? r["name"].slice(0, 60) : "",
         things: r["things"] === null ? null : strs(r["things"], 2000),
         flower: typeof r["flower"] === "string" ? r["flower"].slice(0, 40) : null,
+        ...(Array.isArray(r["flowers"]) ? { flowers: strs(r["flowers"], 12).map((s) => s.slice(0, 40)) } : {}),
         canDo: strs(r["canDo"], 40).map((s) => s.slice(0, 20)),
         note: typeof r["note"] === "string" ? r["note"].slice(0, ROOM_NOTE_MAX) : ""
     };
@@ -232,17 +244,34 @@ export function thingsIn(v: Pick<RoomView, "kind" | "things">): RoomThing[] {
     return about.things.filter((t) => !t.from.length || t.from.some((f) => things.some((n) => namedBy(n, f))));
 }
 
-const FLOWER_WORDS: Record<string, string> = { 雏菊: "白色雏菊", 满天星: "满天星" };
-const flowerWords = (name: string | null): string => {
-    const k = name?.replace(/^(花|flowers?)[_\s]*/i, "") ?? "";
-    return k ? (FLOWER_WORDS[k] ?? k) : "白色小野花";
+const flowersOf = (name: string | null): string => {
+    const k = name ? flowerKind(name) : "";
+    return k ? flowerWords(k) : "白色小野花";
 };
+
+/** Who put her flowers in, in words: she did (and why), she has picked others to put in next, or not yet */
+function pickedWords(v: Pick<RoomView, "flower" | "flowers" | "flowerPick">): string {
+    const shown = v.flower ? flowerKind(v.flower) : "";
+    const kinds = (v.flowers ?? []).map(flowerKind);
+    const p = v.flowerPick;
+    const why = p?.why ? `：${p.why}` : "";
+    if (p && p.kind === shown) return `，是你${p.ago}自己挑的${why}`;
+    if (p) return `；你${p.ago}已经挑好要换成${flowerWords(p.kind)}${why}，还没换上`;
+    return `；插什么花由你自己挑${kinds.length > 1 ? `（能插的有${kinds.map(flowerWords).join("、")}）` : ""}，你还没挑过，这瓶是先摆上的`;
+}
+
+/** A thing's words with her flowers in them */
+const withFlowers = (text: string, v: RoomView): string =>
+    text
+        .replace("{flower}", flowersOf(v.flower))
+        .replace("{vase}", flowerVase(v.flower ? flowerKind(v.flower) : ""))
+        .replace("{picked}", () => pickedWords(v));
 const roomLabel = (v: Pick<RoomView, "name" | "kind">): string => v.name || v.kind;
 
 /** Every message from the room: what is in it, in a line (empty: nothing known) */
 export function roomShort(v: RoomView): string {
     const shorts = thingsIn(v)
-        .map((t) => t.short?.replace("{flower}", flowerWords(v.flower)))
+        .map((t) => (t.short ? withFlowers(t.short, v) : undefined))
         .filter((s): s is string => !!s);
     if (!shorts.length) return "";
     return `「${roomLabel(v)}」里有：${shorts.join("、")}。`;
@@ -262,7 +291,7 @@ export function roomDetail(v: RoomView): string[] {
     const things = thingsIn(v);
     const lines: string[] = [];
     if (about && things.length) {
-        const more = things.map((t) => t.more.replace("{flower}", flowerWords(v.flower)));
+        const more = things.map((t) => withFlowers(t.more, v));
         // the layout is the build script's: for its own room only, not for one of yours
         const ours = v.things === null || about.names.includes(v.name);
         lines.push(`「${roomLabel(v)}」的样子（你家里真有的，都可以自然地提起）：${ours ? about.layout : ""}${more.join("；")}。`);

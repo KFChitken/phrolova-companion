@@ -127,6 +127,20 @@ export interface StudyVariant {
      * in place of the plain one while the room is steamy, faded in and out slowly
      */
     steam?: boolean;
+    /** Outdoors: the whole sky round the terrace in this lighting, for its clouds to drift (null: they stay as rendered) */
+    sky?: StudySky | null;
+}
+
+/**
+ * A lighting's whole sky (study_export.py renders it from the room's world): an equirectangular picture, straight
+ * up at its top row, all round the room across it (its middle looks along the room's +X, its edges along -X: the
+ * bearing in the room, atan2(y, x), is π - 2πu), from `lat[0]` to `lat[1]` degrees up. `sun`: where its sun (or its brightest glow) is, a unit
+ * room direction, when there is one in it
+ */
+export interface StudySky {
+    file: string;
+    lat: [number, number];
+    sun: V3 | null;
 }
 
 export const VARIANT_WHEN = ["asleep"] as const;
@@ -229,9 +243,10 @@ export interface StudyPropLighting {
  * The sounds of what she does at her desk: the pen on the paper (a recording of writing, played while her pen moves
  * on the page), a page turned, the cup lifted off its saucer and put back, a sip, her fingers tapping the desk, the
  * book taken up and laid down, the clock striking the hour (one stroke of its bell: it is struck as many times as
- * the hour)
+ * the hour); in the washroom, the shower running behind its glass (looped while it runs, in place of the water the
+ * app makes itself)
  */
-export const HER_SOUNDS = ["pen", "page", "cupUp", "cupDown", "sip", "tap", "bookUp", "bookDown", "chime"] as const;
+export const HER_SOUNDS = ["pen", "page", "cupUp", "cupDown", "sip", "tap", "bookUp", "bookDown", "chime", "shower"] as const;
 export type HerSound = (typeof HER_SOUNDS)[number];
 
 export interface StudySounds {
@@ -267,7 +282,8 @@ export const HER_MIX: readonly { id: string; label: string; kinds: readonly HerS
     { id: "sip", label: "喝茶", kinds: ["sip"] },
     { id: "tap", label: "敲桌子", kinds: ["tap"] },
     { id: "book", label: "拿书放书", kinds: ["bookUp", "bookDown"] },
-    { id: "chime", label: "整点钟声", kinds: ["chime"] }
+    { id: "chime", label: "整点钟声", kinds: ["chime"] },
+    { id: "shower", label: "淋浴水声", kinds: ["shower"] }
 ];
 /** The bell's key in the mix */
 export const BELL_MIX = "her:bell";
@@ -379,6 +395,19 @@ const relFile = (v: unknown): string | null => {
     return f;
 };
 
+/** A lighting's whole sky, or null when it has none it can use */
+function skyOf(v: unknown): StudySky | null {
+    if (!isObj(v)) return null;
+    const file = relFile(v["file"]);
+    const l = v["lat"];
+    const lat: [number, number] =
+        Array.isArray(l) && l.length === 2 && l.every((x) => typeof x === "number" && Number.isFinite(x)) ? [Math.max(-90, l[0] as number), Math.min(90, l[1] as number)] : [-5, 90];
+    if (!file || lat[1] - lat[0] < 10) return null;
+    const s = vec3(v["sun"], [0, 0, 0]);
+    const len = Math.hypot(s[0], s[1], s[2]);
+    return { file, lat, sun: len > 0.5 ? [s[0] / len, s[1] / len, s[2] / len] : null };
+}
+
 export type StudyParse = { scene: StudyScene; warnings: string[] } | { error: string };
 
 /** Reads a .study.json; an error (in words, for her to say) when it cannot be used */
@@ -406,7 +435,8 @@ export function parseStudy(raw: unknown): StudyParse {
             const phase = (SKY_PHASES as readonly string[]).includes(v["phase"] as string) ? (v["phase"] as SkyPhase) : null;
             const weather = v["weather"] === "rain" ? "rain" : null;
             const steam = v["steam"] === true;
-            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when, phase, weather, steam });
+            const sky = skyOf(v["sky"]);
+            variants.push({ id, name: str(v["name"]) ?? id, hours: when ? null : hours, ambient: vec3(v["ambient"], [0.05, 0.05, 0.06]), grey, sounds, when, phase, weather, steam, ...(sky ? { sky } : {}) });
         }
     }
 
@@ -697,6 +727,8 @@ export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">
     const frames = (v: V): boolean => {
         const uv = plateUv(v, first);
         if (!uv || uv[0] <= 0.1 || uv[0] >= 0.9 || uv[1] <= 0.08 || uv[1] >= 0.92) return false;
+        // a close view focused on another place: its picture is a blur where she is
+        if (blurAt(v.camera, depthIn(v, first)) > HER_BLUR) return false;
         return rest.every((p) => {
             const q = plateUv(v, p);
             return !!q && q[0] > 0.02 && q[0] < 0.98;
@@ -714,6 +746,40 @@ export function viewFor<V extends Pick<StudyView, "camera" | "width" | "height">
 }
 
 const isPoint = (a: V3 | V3[]): a is V3 => typeof a[0] === "number";
+
+/** How far in front of a view's camera a point (app space) is, in metres */
+function depthIn(view: Pick<StudyView, "camera">, p: V3): number {
+    const cam = cameraPose(view.camera);
+    return dot(sub(p, cam.pos), cam.forward) / METERS_TO_MMD;
+}
+
+/**
+ * She is not shown in a picture more blurred than this where she is (a share of its width). The terrace's close view
+ * of the balustrade is 0.5% blurred where she leans on it, and 1.8% at the bench across the terrace: there everything
+ * in it but her (drawn sharp, and small) is out of focus.
+ */
+export const HER_BLUR = 0.012;
+
+/** Whether she is in a view's picture (any of the points of her body, app space) where it is too blurred to show her */
+export function blurredAtHer(view: Pick<StudyView, "camera" | "width" | "height">, at: V3[]): boolean {
+    return at.some((p) => {
+        const uv = plateUv(view, p);
+        return !!uv && uv[0] > 0 && uv[0] < 1 && uv[1] > 0 && uv[1] < 1 && blurAt(view.camera, depthIn(view, p)) > HER_BLUR;
+    });
+}
+
+/**
+ * The view after `current` in the room's order (the 换个角度 button), passing over the ones whose picture is a blur
+ * where she is; `current` again when there is no other.
+ */
+export function nextView<V extends Pick<StudyView, "camera" | "width" | "height">>(views: V[], current: V, at: V3[]): V {
+    const i = views.indexOf(current);
+    for (let k = 1; k < views.length; k++) {
+        const v = views[(i + k) % views.length]!;
+        if (!blurredAtHer(v, at)) return v;
+    }
+    return current;
+}
 
 export interface CropFit extends CoverFit {
     /** The view of the whole picture squeezed onto the part shown: clip x' = sx·x + tx·w, y' = sy·y + ty·w */
@@ -740,14 +806,16 @@ export function cropFit(plateW: number, plateH: number, viewW: number, viewH: nu
 }
 
 /**
- * The corner window's part of the picture: from the floor under her seat to a little above her head (about 85 cm
- * above the seat), with some room round it, centred on her
+ * The corner window's part of the picture: from the floor under her to a little above her head, with some room
+ * round it, centred on her. Sitting, `at` is her seat and her head is about 85 cm above it; on her feet (`standing`:
+ * the washroom's basin, the shower, the terrace's balustrade), `at` is the mark on the floor where she stands and
+ * her head is about 1.75 m above it.
  */
-export function cornerCrop(view: Pick<StudyView, "camera" | "width" | "height">, seat: V3, floorY: number): { center: [number, number]; height: number } {
+export function cornerCrop(view: Pick<StudyView, "camera" | "width" | "height">, at: V3, floorY: number, standing = false): { center: [number, number]; height: number } {
     const U = METERS_TO_MMD;
-    const head = plateUv(view, [seat[0], seat[1] + 0.85 * U, seat[2]]);
-    const floor = plateUv(view, [seat[0], floorY, seat[2]]);
-    const chest = plateUv(view, [seat[0], seat[1] + 0.4 * U, seat[2]]);
+    const head = plateUv(view, [at[0], at[1] + (standing ? 1.75 : 0.85) * U, at[2]]);
+    const floor = plateUv(view, [at[0], Math.min(floorY, at[1]), at[2]]);
+    const chest = plateUv(view, [at[0], at[1] + (standing ? 1.25 : 0.4) * U, at[2]]);
     if (!head || !floor || !chest) return { center: [0.5, 0.5], height: 1 };
     // what is out of the picture anyway does not count
     const top = Math.min(1, head[1]);
@@ -1140,16 +1208,6 @@ export function anchorPose(a: StudyAnchor): { pos: V3; yaw: number } {
     return { pos, yaw: Math.abs(f[0]) + Math.abs(f[2]) > 1e-6 ? yawToward(f[0], f[2]) : 0 };
 }
 
-/** How many days her flowers last: a different bunch after that */
-export const FLOWER_DAYS = 3;
-
-/** Which of `count` bunches of flowers is on her table on a day (local time), changing every FLOWER_DAYS days */
-export function flowerOfDay(count: number, when: Date): number {
-    if (count <= 0) return -1;
-    const day = Math.floor((when.getTime() - when.getTimezoneOffset() * 60_000) / 86_400_000);
-    return Math.floor(day / FLOWER_DAYS) % count;
-}
-
 /** A point in app space, seen from her: x = her left, y = up from the floor under her, z = behind her (she faces -Z) */
 export function toHerSpace(origin: V3, yawDeg: number, p: V3): V3 {
     const t = (yawDeg * Math.PI) / 180;
@@ -1469,7 +1527,7 @@ export interface StudyVisit {
 }
 
 export const isDeskActivity = (a: unknown): a is DeskActivity => typeof a === "string" && Object.hasOwn(DESK_ACTIVITIES, a);
-export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a) || isWashActivity(a) || isRailActivity(a);
+export const isRoomActivity = (a: unknown): a is RoomActivity => isDeskActivity(a) || isBedActivity(a) || isWashActivity(a) || isRailActivity(a) || isUpActivity(a);
 
 export function startVisit(path: string, name: string, now: number, kind: RoomKind = "study"): StudyVisit {
     return { path, name, kind, startedAt: now, activeMs: 0, since: now, logged: false, current: null, spent: {} };

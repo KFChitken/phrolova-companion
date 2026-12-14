@@ -4,6 +4,8 @@
 // Pure (no Babylon, no Electron), so the tests can check it.
 // .ts extensions: the Node test runner loads these files directly
 
+import { SUNSET_ELEVATION } from "./sunset.ts";
+
 export const SKY_PHASES = ["dawn", "day", "golden", "blue", "night"] as const;
 export type SkyPhase = (typeof SKY_PHASES)[number];
 
@@ -171,10 +173,9 @@ export function isSnow(code: number): boolean {
     return (code >= 71 && code <= 77) || code === 85 || code === 86;
 }
 
-/** In words, for her to know */
-export function weatherWords(w: Weather): string {
-    const c = w.code;
-    const sky =
+/** The sky by the WMO code, in a word or two (晴, 阴天, 下雨 …) */
+export function skyWord(c: number): string {
+    return (
         c === 0
             ? "晴"
             : c <= 2
@@ -195,9 +196,51 @@ export function weatherWords(w: Weather): string {
                               : "下雨"
                           : isSnow(c)
                             ? "下雪"
-                            : "多云";
-    const wind = w.wind < 1.5 ? "几乎没风" : w.wind < 4 ? "微风" : w.wind < 8 ? "海风有点大" : w.wind < 13 ? "风很大" : "狂风";
-    return `${sky}，${wind}`;
+                            : "多云"
+    );
+}
+
+/** The wind (metres per second) in words */
+export function windWord(wind: number): string {
+    return wind < 1.5 ? "几乎没风" : wind < 4 ? "微风" : wind < 8 ? "海风有点大" : wind < 13 ? "风很大" : "狂风";
+}
+
+/** In words, for her to know */
+export function weatherWords(w: Weather): string {
+    return `${skyWord(w.code)}，${windWord(w.wind)}`;
+}
+
+/**
+ * What she sees from her terrace, in words: what its picture shows just now. Its lighting follows the sun, and of
+ * the weather only rain shows (a dry day looks the same clear or cloudy, foggy or snowing), with the wind in her hair
+ * and the lanterns. Golden hour lasts an hour or more (from 10° up, its hazy picture the same throughout), so the words
+ * say the sun is still up until it is low, and when it goes into the sea: she knows the evening moves on, and does
+ * not see it set over and over. `sunsetAt`: today's sunset on the local clock ("16:21"), or null.
+ */
+export function terraceWords(sky: { phase: SkyPhase; elevation: number; rain: boolean }, weather: Pick<Weather, "code" | "wind"> | null, sunsetAt: string | null): string {
+    const wind = weather ? windWord(weather.wind) : "";
+    const rainWord = sky.rain ? (weather && isRain(weather.code) ? skyWord(weather.code) : "下着雨") : "";
+    const dark = sky.phase === "blue" || sky.phase === "night";
+    let seen: string;
+    if (sky.rain) {
+        seen = dark
+            ? "雨夜，对岸小城的灯火在雨里晕开，头顶的串灯亮着"
+            : sky.phase === "golden"
+              ? `雨里看不到太阳，天和海都灰蒙蒙的，地上湿漉漉的${sunsetAt ? `（太阳大约 ${sunsetAt} 落）` : ""}`
+              : "雨里，天和海都灰蒙蒙的，对岸小城也看不太清，地上湿漉漉的";
+    } else if (sky.phase === "golden") {
+        const at = sunsetAt ? `（大约 ${sunsetAt} 落）` : "";
+        seen =
+            sky.elevation >= 3
+                ? `太阳还没落，斜挂在西边海面上方，隔着一层薄雾发着暖光${at}，对岸小城被照得暖暖的`
+                : sky.elevation >= SUNSET_ELEVATION
+                  ? `太阳低低地挂在海面上方，快落进海里了${at}，对岸小城被照成金色`
+                  : "太阳正落下去，天边还亮着暖光";
+    } else if (sky.phase === "blue") seen = `太阳已经落了${sunsetAt ? `（${sunsetAt} 落的）` : ""}，天边粉紫，对岸小城和头顶的串灯一盏盏亮起来`;
+    else if (sky.phase === "night") seen = "对岸小城的灯火，岬角上灯塔的光一圈圈转，头顶的串灯亮着";
+    else if (sky.phase === "dawn") seen = "海上起着薄雾，天刚亮，对岸小城还很安静";
+    else seen = "蓝天白云，海面很平，对岸山坡上的小城、钟楼和圆顶教堂，港口，岬角上的灯塔";
+    return `${[SKY_PHASE_WORDS[sky.phase], rainWord, wind].filter(Boolean).join("，")}；眼前：${seen}`;
 }
 
 /** Open-Meteo's forecast for a place (what is asked: only the place, nothing about you) */

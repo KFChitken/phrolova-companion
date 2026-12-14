@@ -1,6 +1,7 @@
 // The roof terrace's picture, alive: the shaders that draw its rendered pictures (the room's picture, the town's
-// night lights) with the sea moving under them, each light shimmering on its own, the lantern's flame wavering, and
-// the lighthouse's beam going round in the haze. Plain strings (no Babylon), so a test page can run them as well.
+// night lights) with the sea moving under them, each light shimmering on its own, the lantern's flame wavering, the
+// clouds drifting, the lighthouse's beam going round in the haze, and the night's real stars, the Milky Way and
+// shooting stars over it all. Plain strings (no Babylon), so a test page can run them as well.
 //
 // Everything is worked out from what the room's file already has: the camera each picture was rendered with, a
 // picture of what is where (red the sea, green the sky, blue anything far off), and the sea's height.
@@ -167,7 +168,8 @@ void water(vec2 uv, vec3 at, out vec2 off, out float glint, out float seen, out 
 /**
  * A picture of the room, or (LIGHTS) one group of the town's lights on black, added over it.
  * Defines: MASK (it has the picture of what is where), LIGHTS, IDS (the lights are cut one from another: living.ts mapLights),
- * SHARE (the picture of how much of the light is the lantern's).
+ * SHARE (the picture of how much of the light is the lantern's), SKYPAN (the lighting's whole sky, for its clouds to
+ * drift: study.ts StudySky).
  */
 export const PICTURE_FRAGMENT = `
 ${COMMON}
@@ -189,6 +191,20 @@ uniform vec4 life;
 // LIGHTS, the harbour light: x where it is across the picture (u), y how wide a strip of the picture is its own,
 // z how bright it is now (0..1; 1 = as rendered)
 uniform vec3 blink;
+// a picture of the night: x how far the stars it was rendered with are taken out (the real ones are drawn over it),
+// y how much darker its sky is made higher up (so that they show)
+uniform vec4 night;
+#ifdef SKYPAN
+// the lighting's whole sky (study.ts StudySky): straight up at its top, all round across it
+uniform sampler2D panSampler;
+// x how far round the zenith its clouds have drifted (radians), y how much of the sky drifts, z 1: only its detail
+// (a glow round the sun stays where the sun is)
+uniform vec4 pan;
+// x, y the heights (radians) at its bottom and top, z its pixels to a radian across
+uniform vec4 panLat;
+// where its sun is (a unit room direction; w 0: it has none): the sky round it stays still
+uniform vec4 panSun;
+#endif
 
 // The picture at a place worked out here (not the pixel's own). Its level of detail is given, the one the pixel's
 // own place has: inside a branch that only some pixels take, the GPU cannot tell it from their neighbours
@@ -368,7 +384,33 @@ void main(void) {
     c *= mix(1.0, blink.z, red);
 #else
     float sky = m.g * (1.0 - wet);
-    if (life.x > 0.0 && sky > 0.5) {
+#ifdef SKYPAN
+    if (pan.y > 0.0 && sky > 0.0) {
+        // The clouds drift: the sky here as it was rendered is swapped for the sky that far round the zenith, in the
+        // whole sky's picture (which the room's picture was rendered from: the two are all but the same). Only the
+        // difference is added, so where the two pictures differ (the haze in front of the sky) stays as it was
+        vec3 d = normalize(camF + camX * (2.0 * vUV.x - 1.0) + camY * (2.0 * vUV.y - 1.0));
+        float v = (asin(clamp(d.z, -1.0, 1.0)) - panLat.x) / (panLat.y - panLat.x);
+        float u = 0.5 - atan(d.y, d.x) / 6.2831853;
+        // its level of detail: how many of its pixels one pixel of the window covers (worked out, not left to the
+        // GPU: it would see the jump where its two edges meet)
+        float tpp = panLat.z * 2.0 * length(camY) / size.y * exp2(lod);
+        float pl = log2(max(tpp, 1.0));
+#ifdef SOFT
+        pl = max(pl, log2(max(tpp * blur * 0.5, 1.0)));
+#endif
+        vec2 was = vec2(u, v);
+        vec2 from = vec2(u + pan.x / 6.2831853, v);
+        vec3 moved = texture2DLodEXT(panSampler, from, pl).rgb - texture2DLodEXT(panSampler, was, pl).rgb;
+        if (pan.z > 0.5) moved -= texture2DLodEXT(panSampler, from, pl + 5.0).rgb - texture2DLodEXT(panSampler, was, pl + 5.0).rgb;
+        float still = panSun.w * smoothstep(0.94, 0.985, dot(d, panSun.xyz));
+        c = max(c + moved * sky * pan.y * (1.0 - still), 0.0);
+    }
+#endif
+    if (night.x > 0.0 && sky > 0.5) {
+        // the stars the picture was rendered with are taken out: the real ones are drawn over it
+        c = mix(c, min(c, texture2DLodEXT(textureSampler, vUV, 2.5).rgb), night.x);
+    } else if (life.x > 0.0 && sky > 0.5) {
         // a star is what stands out from the sky round it: it twinkles
         vec3 about = texture2DLodEXT(textureSampler, vUV, 2.5).rgb;
         vec3 star = max(c - about, 0.0);
@@ -377,6 +419,15 @@ void main(void) {
         float tw = 1.0 + life.x * 1.5 * (drift(time * (2.5 + 4.0 * seed) + seed * 50.0, seed * 11.0) - 0.5);
         c = min(c, about) + star * max(tw, 0.0);
     }
+    // the far hills under it go dark with it, all of them alike (a silhouette against the haze over the sea), but
+    // not what the town's lights light
+    float hill = m.b * (1.0 - smoothstep(0.25, 0.5, max(c.r, max(c.g, c.b))));
+    if (night.y > 0.0 && max(sky, hill) > 0.0) {
+        // the night sky darker higher up, away from the haze over the sea (from and to how high: z, w)
+        float up = normalize(camF + camX * (2.0 * vUV.x - 1.0) + camY * (2.0 * vUV.y - 1.0)).z;
+        // (added up: where the two meet, the picture's mask has some of each)
+        c *= 1.0 - night.y * min(1.0, sky * smoothstep(night.z, night.w, up) + hill * 0.9);
+    }
 #ifdef SHARE
     // The lantern's flame wavers: what it lights wavers with it. That is the terrace and what stands on it, not
     // the sky, the sea or anything far off (the picture of shares gives it those as well: by night nearly all the
@@ -384,6 +435,107 @@ void main(void) {
     c *= 1.0 + life.y * texture2D(shareSampler, vUV).r * (1.0 - max(m.r, max(m.g, m.b)));
 #endif
 #endif
+    gl_FragColor = vec4(c, 1.0) * color;
+}`;
+
+/**
+ * The night sky, added over the picture of the room: the real stars where you are (deck.ts draws them for the view,
+ * each one's own number in the alpha), each twinkling on its own, more and in colours low down where there is more
+ * air in the way; the Milky Way; and shooting stars. Only on the sky: the town, the hills and the sea stand in front.
+ * Defines: MASK, SOFT.
+ */
+export const STARS_FRAGMENT = `
+${COMMON}
+uniform sampler2D textureSampler;
+uniform vec4 color;
+// x how far the stars are out (0..1: the dusk, clouds), y how much they twinkle, z how bright the Milky Way is
+uniform vec4 stars;
+// from the room's directions to the galaxy's: (dir * galaxy) has x toward its centre, z toward its north pole
+uniform mat3 galaxy;
+// two shooting stars: where each runs from (xy) and to (zw), in the picture's (u, v); x, z how far along each is
+// (0..1), y, w how bright (0: none)
+uniform vec4 meteorA;
+uniform vec4 meteorB;
+uniform vec4 meteors;
+
+float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+// a level (0..1) that changes smoothly through space, a new one every unit
+float noise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(mix(hash13(i), hash13(i + vec3(1.0, 0.0, 0.0)), f.x), mix(hash13(i + vec3(0.0, 1.0, 0.0)), hash13(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+        mix(mix(hash13(i + vec3(0.0, 0.0, 1.0)), hash13(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash13(i + vec3(0.0, 1.0, 1.0)), hash13(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+        f.z
+    );
+}
+
+// A shooting star running from a to b (the picture's u, v) at the pixel p (pixels): its head along of the way, the
+// trail behind it, brightest at the head
+float streak(vec4 seg, float along, vec2 p) {
+    vec2 a = seg.xy * size;
+    vec2 ab = seg.zw * size - a;
+    float len = max(length(ab), 1.0);
+    vec2 w = ab / len;
+    vec2 ap = p - a;
+    float t = dot(ap, w);
+    float d = ap.x * w.y - ap.y * w.x;
+    float head = along * len;
+    float tail = head - max(0.5 * len * min(along * 1.8, 1.0), 3.0);
+    float wide = 0.75;
+#ifdef SOFT
+    wide = max(wide, 0.35 * blur);
+#endif
+    float k = clamp((t - tail) / max(head - tail, 1.0), 0.0, 1.0);
+    float trail = k * k * step(tail, t) * step(t, head + wide) * exp(-d * d / (2.0 * wide * wide));
+    vec2 h = p - (a + w * head);
+    float bloom = exp(-dot(h, h) / (2.0 * 2.6 * wide * wide));
+    float life = smoothstep(0.0, 0.12, along) * (1.0 - smoothstep(0.7, 1.0, along));
+    return (trail + 0.7 * bloom) * life * min(1.0, 0.75 / wide);
+}
+
+void main(void) {
+    vec3 m = vec3(0.0, 1.0, 0.0);
+#ifdef MASK
+    m = texture2D(maskSampler, vUV).rgb;
+#endif
+    float sky = m.g * (1.0 - m.r);
+    vec3 c = vec3(0.0);
+    if (sky > 0.0 && stars.x > 0.0) {
+        vec3 dir = normalize(camF + camX * (2.0 * vUV.x - 1.0) + camY * (2.0 * vUV.y - 1.0));
+        // low down there is more air in the way: the stars twinkle more, faster, and in colours
+        float low = 1.0 - smoothstep(0.08, 0.6, dir.z);
+        vec4 s = texture2D(textureSampler, vUV);
+        if (s.r + s.g + s.b > 0.0) {
+            float seed = s.a;
+            float rate = mix(1.4, 3.6, seed) * (1.0 + 1.2 * low);
+            float amp = stars.y * (0.3 + 0.9 * low);
+            float tw = 1.0 + amp * (1.4 * (drift(time * rate + seed * 50.0, seed * 11.0) - 0.5) + 0.8 * (drift(time * rate * 2.3 + seed * 70.0, seed * 13.0 + 5.0) - 0.5));
+            vec3 hue = vec3(drift(time * 6.0 + seed * 31.0, seed * 3.0), drift(time * 6.5 + seed * 37.0, seed * 5.0), drift(time * 7.0 + seed * 41.0, seed * 7.0)) - 0.5;
+            c = s.rgb * max(tw, 0.0) * (1.0 + hue * (low * stars.y * 0.6));
+        }
+        // the Milky Way: a band along the galaxy's middle, wider and brighter toward its centre, in clouds, with dark
+        // lanes of dust along it
+        if (stars.z > 0.0 && dir.z > 0.0) {
+            vec3 g = dir * galaxy;
+            float b = asin(clamp(g.z, -1.0, 1.0));
+            float centre = 0.5 + 0.5 * g.x / max(length(g.xy), 1e-4);
+            float w = 0.075 + 0.12 * centre * centre;
+            float band = exp(-b * b / (w * w));
+            if (band > 0.01) {
+                vec3 q = g * 7.0;
+                float clouds = 0.5 * noise3(q) + 0.3 * noise3(q * 2.3 + 4.1) + 0.2 * noise3(q * 5.3 + 9.7);
+                float dust = smoothstep(0.45, 0.8, noise3(g * 11.0 + 2.3)) * exp(-b * b / (0.0012 + 0.15 * w * w));
+                float glow = band * (0.45 + 0.55 * centre) * (0.3 + 1.4 * clouds) * (1.0 - 0.7 * dust);
+                c += mix(vec3(0.78, 0.84, 1.0), vec3(1.0, 0.94, 0.84), centre * centre) * glow * smoothstep(0.02, 0.25, dir.z) * stars.z;
+            }
+        }
+        vec2 p = vUV * size;
+        if (meteors.y > 0.0) c += vec3(0.86, 1.0, 0.9) * streak(meteorA, meteors.x, p) * meteors.y;
+        if (meteors.w > 0.0) c += vec3(0.86, 1.0, 0.9) * streak(meteorB, meteors.z, p) * meteors.w;
+        c *= stars.x * sky;
+    }
     gl_FragColor = vec4(c, 1.0) * color;
 }`;
 

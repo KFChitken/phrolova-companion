@@ -31,7 +31,7 @@
 //   light off the table round it; from the balustrade's camera (focused on her) it is not drawn at all
 // A washroom (washroomSmoke): a .study.json with a basin and a shower and no seat. She stands at the basin; her
 //   toothbrush comes up into her hand; she goes into the shower: nothing of her is drawn (only a blur on the frosted
-//   glass), the water runs and the room starts to steam up, the chat knows she is showering, dressed, you outside;
+//   glass), the water runs (the room's recording of it is heard) and the room starts to steam up, the chat knows she is showering, dressed, you outside;
 //   steamed up, the misted mirror can be wiped with the mouse; her memory says it was the washroom
 // Her pre-made lines in the rooms: coming in says the room's own line (in bed, in the shower: theirs); a real click on
 //   her while she writes gets her lines about writing; in bed a poke and waking her up get the bed's lines; on the
@@ -875,6 +875,27 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
         return { count: S.mirrors.count, on: !!m?.isEnabled(), drawn: S.stage.scene.customRenderTargets.length, group: m?.renderingGroupId };
     });
     check(mirror.count === 1 && mirror.on && mirror.drawn === 1 && mirror.group === 1, `the mirror over her desk shows her reflection (${JSON.stringify(mirror)})`);
+    // her dressing table's three: the mirror, her comb and the vase are where her hands go (they were left out once,
+    // and she never did any of them)
+    const table = await page.evaluate(() => ({ hair: window.__study.poser.can("hair"), comb: window.__study.poser.can("comb"), flowers: window.__study.poser.can("flowers") }));
+    check(table.hair && table.comb && table.flowers, `at her dressing table she can tidy her hair, comb it and see to the flowers (${JSON.stringify(table)})`);
+    await page.evaluate(() => window.__study.start("flowers", 20));
+    await run_(1);
+    st = await state();
+    check(st.doing === "flowers" && st.spot === "desk", `she sees to the flowers (${st.doing}, ${st.spot})`);
+    // …her left hand at them (the vase where the room put it, not at its file position by her feet)
+    await run_(2.5);
+    const atFlowers = await page.evaluate(() => {
+        const S = window.__study;
+        const V = S.stage.camera.position.constructor;
+        const b = S.stage.model.runtimeBones.find((x) => x.name === "左手首");
+        const m = b.worldMatrix;
+        const wrist = V.TransformCoordinates(new V(m[12], m[13], m[14]), S.stage.mesh.getWorldMatrix());
+        const bunch = S.stage.scene.meshes.find((x) => /^花_/.test(x.name) && x.isEnabled() && x.getTotalVertices() > 0);
+        bunch.computeWorldMatrix(true);
+        return V.Distance(wrist, bunch.getBoundingInfo().boundingBox.centerWorld);
+    });
+    check(atFlowers < 4, `…her left hand at them (wrist ${atFlowers.toFixed(1)} from the bunch)`);
 
     // she says she will lie down a while (「做=…」, by a name from what she does here): she does, once she has said
     // it; one this room does not have (her violin) is nothing
@@ -891,7 +912,10 @@ export async function bedroomSmoke({ launch, check, sleep, configPath, writeFile
     await page.evaluate(() => window.__study.freeze(true));
     st = await state();
     const toldDo = String((await askedSince(hooks, doAsked))[0]?.messages.at(-1)?.content ?? "");
-    check(toldDo.includes("你在这里会做的事：") && toldDo.includes("躺着发呆") && toldDo.includes("做=名字"), `with your message she is told what she does here, by the names 「做=…」 takes (${toldDo.match(/你在这里会做的事：[^\n]{0,40}/)?.[0]})`);
+    check(
+        toldDo.includes("你在这里会做的事：") && toldDo.includes("躺着发呆") && toldDo.includes("梳头") && toldDo.includes("摆花") && toldDo.includes("做=名字"),
+        `with your message she is told what she does here (combing her hair and the flowers too), by the names 「做=…」 takes (${toldDo.match(/你在这里会做的事：[^\n]{0,60}/)?.[0]})`
+    );
     check(asked, `she says she will lie down (「做=躺着发呆」) and goes to bed (${st.spot}, ${st.doing})`);
 
     await page.evaluate(() => window.__study.freeze(false));
@@ -1122,6 +1146,21 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     check(alive.shaders && alive.plates === 1 && alive.lights === 3 && alive.beams === 1, `the picture is drawn alive: the room's picture, its three groups of lights, the lighthouse's beam (${brief(alive)})`);
     check(alive.cut === 2 && alive.share === 1, `the windows' two pictures are cut into their lights (each shimmers on its own), the night's picture has the lantern's share of its light (${brief(alive)})`);
     check(alive.sea.wobble === 1 && alive.sea.level === TEST_DECK.sea[2] && alive.blur["栏杆边"] === 0, `the sea is where the room marks it, the view in focus (${JSON.stringify(alive.sea)}, ${JSON.stringify(alive.blur)})`);
+    // the night's real stars (stars.ts) drawn over its sky (the picture's own taken out), the Milky Way and now and
+    // then a shooting star: one sky for the view, every star down to the faintest on a dark night (the sun held 25° down)
+    let sky = (await state()).fx.sky;
+    for (let i = 0; i < 20 && !sky.drawn; i++) {
+        await run_(0.5);
+        sky = (await state()).fx.sky;
+    }
+    check(sky.layers === 1 && sky.level === 1 && sky.faintest >= 8 && sky.drawn > 30, `night: the real stars are drawn over the sky (${JSON.stringify(sky)})`);
+    await page.evaluate(() => window.__study.fx.shootingStar());
+    await run_(0.1, 0.05);
+    const meteor = await page.evaluate(() => {
+        const l = window.__study.stage.scene.layers.find((x) => x.name === "deck-stars");
+        return { on: !!l?.isEnabled, along: l?.meteors[0] ?? 0, bright: l?.meteors[1] ?? 0, sky: window.__study.fx.debug.sky };
+    });
+    check(meteor.on && meteor.sky.fallen >= 1 && meteor.along > 0 && meteor.along < 1 && meteor.bright > 0, `a shooting star crosses it (${JSON.stringify(meteor)})`);
     // … and what is on the screen (the film's grain off: it changes every pixel every frame)
     await page.evaluate(() => window.__study.film.setOn(false));
     const look = deckLook(page);
@@ -1135,6 +1174,7 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     // (her own soft shadow on the floor may come and go by a level or two there; the sea's changes are tens of levels)
     const still = Math.max(...seen.slice(1).map((l) => l.parts.still.max));
     check(still <= 6 && Math.abs(seen[0].parts.still.mean - seen[0].parts.still.want) < 3, `… the terrace itself keeps still, and is the room's own picture (changes by ${still} at most; ${seen[0].parts.still.mean.toFixed(1)} for ${seen[0].parts.still.want.toFixed(1)})`);
+    check(seen.slice(1).some((l) => l.parts.sky.changed >= 3), `… the stars over it twinkle (${seen.map((l) => `${l.parts.sky.changed}/${l.parts.sky.n}`).join(", ")})`);
     const lo = seen.reduce((a, b) => (b.flame < a.flame ? b : a));
     const hi = seen.reduce((a, b) => (b.flame > a.flame ? b : a));
     const waver = (1 + hi.flame) / (1 + lo.flame);
@@ -1146,11 +1186,18 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     // haze in front of the sky is lit by the lantern). A sky must not go dim with a flame, so only the terrace
     // wavers. Told with the flame held low, then high (the picture's own value for it, whatever the clock says):
     // the sky is dark and has stars and lights that shimmer on their own, the flame's few hundredths would not show
+    // (the stars held still meanwhile: they twinkle all over the sky)
     const holdFlame = (value) =>
         page.evaluate((f) => {
             const plate = window.__study.stage.scene.layers.filter((l) => l.name.startsWith("plate-") && l.texture).pop();
-            if (f === null) Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, writable: true, value: 0 });
-            else Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, get: () => f, set: () => undefined });
+            const stars = window.__study.stage.scene.layers.find((l) => l.name === "deck-stars");
+            if (f === null) {
+                Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, writable: true, value: 0 });
+                if (stars) Object.defineProperty(stars.stars, 1, { configurable: true, enumerable: true, writable: true, value: 0 });
+            } else {
+                Object.defineProperty(plate.life, 1, { configurable: true, enumerable: true, get: () => f, set: () => undefined });
+                if (stars) Object.defineProperty(stars.stars, 1, { configurable: true, enumerable: true, get: () => 0, set: () => undefined });
+            }
         }, value);
     await holdFlame(-0.25);
     const low = await look(0.25);
@@ -1177,6 +1224,18 @@ export async function deckSmoke({ launch, check, sleep, configPath, writeFileSyn
     const day = [await look(0.25, true), await look(0.6)];
     check(day[1].parts.seaLow.changed >= 12, `day: the sea's ripples travel (${parts(day[1])})`);
     check(day[1].parts.still.max <= 6 && Math.abs(day[0].parts.still.mean - day[0].parts.still.want) < 3, `… the terrace keeps still (${day[1].parts.still.max}; ${day[0].parts.still.mean.toFixed(1)} for ${day[0].parts.still.want.toFixed(1)})`);
+    // The day's clouds drift (its whole sky, study.json's sky): held where they were rendered the sky is the room's own
+    // picture; held a little way round it changes, and the terrace does not. No stars by day
+    for (let i = 0; i < 20 && !(await state()).fx.sky.drifting; i++) await run_(0.5);
+    sky = (await state()).fx.sky;
+    await page.evaluate(() => window.__study.fx.holdDrift(0));
+    const calm = [await look(0.25, true), await look(0.25)];
+    await page.evaluate(() => window.__study.fx.holdDrift(0.2));
+    const blown = await look(0.25);
+    await page.evaluate(() => window.__study.fx.holdDrift(null));
+    check(sky.drifting === 1 && sky.layers === 0 && sky.level === 0, `by day: the clouds drift, no stars (${JSON.stringify(sky)})`);
+    check(Math.abs(calm[0].parts.sky.mean - calm[0].parts.sky.want) < 3, `… held where they were rendered, the sky is the room's own picture (${calm[0].parts.sky.mean.toFixed(1)} for ${calm[0].parts.sky.want.toFixed(1)})`);
+    check(blown.parts.sky.changed >= 12 && blown.parts.still.max <= 6, `… a little way round, the sky changes and the terrace keeps still (${parts(blown)})`);
     await page.evaluate(() => window.__study.film.setOn(window.__study.prefs().film));
 
     // pointing at the lighthouse (she names it most times: here every time)
@@ -1410,11 +1469,18 @@ export async function washroomSmoke({ launch, check, sleep, configPath, writeFil
     check(st.spot === "shower" && st.doing === "shower", `into the shower (${st.spot}, ${st.doing})`);
     check(st.hidden && st.frosted === 1, `behind the frosted glass: nothing of her drawn in the room, only her blur on the glass (hidden ${st.hidden}, ${st.frosted} pane)`);
     check(st.steam.flow > 0.5 && st.steam.steam > 0, `the water runs, the room starts to steam up (water ${st.steam.flow.toFixed(2)}, steam ${st.steam.steam.toFixed(3)})`);
+    // and is heard: what the washroom's water sends out (its own meter), a moment later on the real clock
+    await sleep(600);
+    const heard = await page.evaluate(() => ({ loud: window.__study.water?.loudness() ?? -1, recorded: !!window.__study.water?.recorded }));
+    check(heard.loud > 0.01 && heard.recorded, `the shower is heard: the room's recording of it (${heard.loud.toFixed(3)} rms, recording ${heard.recorded})`);
     check(st.context.includes("淋浴") && st.context.includes("穿着衣服") && st.context.includes("不暧昧"), `the chat knows she is in the shower, dressed, you outside (${st.context})`);
     // you step out and come back while she showers: she answers through the door
     let from = await lastReaction(hooks);
     await hooks("h.home.away()");
-    await sleep(800);
+    await sleep(1300);
+    // (the room is no longer drawn while you are away: its water goes quiet of itself, not left running)
+    const awayHeard = await page.evaluate(() => window.__study.water?.loudness() ?? -1);
+    check(awayHeard >= 0 && awayHeard < 0.003, `away on another desktop: the room's water is not heard any more (${awayHeard.toFixed(4)} rms)`);
     await hooks("h.home.back()");
     const door = await waitReaction(hooks, (r) => r.what.what.kind === "arrive", from);
     const showerLines = new Set(LINES.filter((l) => l.cat === "arrive" && l.zone === "shower").map((l) => l.text));
@@ -1515,6 +1581,9 @@ export async function sunsetSmoke({ launch, check, sleep, configPath, writeFileS
     let sun = (await hooks("return h.home.state()")).sunset;
     check(!!sun && sun.present && sun.elevation === 3 && !sun.rising && !sun.sawSet, `golden hour on her terrace, you there (${JSON.stringify(sun)})`);
     check((await hooks("return h.home.atSunset()")) === true, "the sun going down: the chat may know about your sunsets");
+    // what she is told matches the picture: 3° up, the sun not set yet (not 「going into the sea」 for the whole hour)
+    let told = await page.evaluate(() => window.__study.context());
+    check(told.includes("太阳还没落") && !told.includes("正往海里落"), `the chat is told the sun is still up (${told})`);
     // there longer than the (shortened) stay round it, then it goes into the sea
     await sleep(3500);
     const before = await lastReaction(hooks);
@@ -1522,6 +1591,8 @@ export async function sunsetSmoke({ launch, check, sleep, configPath, writeFileS
     const said = await waitReaction(hooks, (r) => r.what.what.kind === "sunset", before, 8000);
     const firstLines = new Set(SUNSET_LINES.filter((l) => l.cat === "sunset" && l.zone === "first").map((l) => l.text));
     check(said?.what.what.zone === "first" && firstLines.has(said.reaction.text), `the moment it sets she says a line for your first sunset together (${said?.what.what.zone}: ${said?.reaction.text})`);
+    told = await page.evaluate(() => window.__study.context());
+    check(told.includes("日落后的蓝调时分") && told.includes("太阳已经落了"), `then that it has set (${told})`);
     sun = (await hooks("return h.home.state()")).sunset;
     check(sun?.sawSet && sun.counted, `you were there when it set, long enough: it counts (${JSON.stringify(sun)})`);
     const times = await hooks("return h.chat.sunsets()");

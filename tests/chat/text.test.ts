@@ -105,6 +105,12 @@ describe("parseSentence", () => {
         expect(parseSentence("〔平静·做=小提琴〕好。", null, new Date(), study).doIt).toBe("拉小提琴");
         expect(parseSentence("〔平静·做＝去窗边看看〕嗯。", null, new Date(), study).doIt).toBe("去窗边");
         expect(parseSentence("〔平静·做=窗〕嗯。", null, new Date(), study).doIt).toBeNull();
+        // in her own words: every character of one in the other, in order (as you put it when you invite her)
+        expect(parseSentence("〔开心·做=拉琴〕好呀。", null, new Date(), study).doIt).toBe("拉小提琴");
+        expect(parseSentence("〔开心·做=拉会儿琴〕好呀。", null, new Date(), study).doIt).toBe("拉小提琴");
+        expect(parseSentence("〔平静·做=换张唱片〕嗯。", null, new Date(), study).doIt).toBe("换唱片");
+        expect(parseSentence("〔平静·做=看会儿书〕嗯。", null, new Date(), study).doIt).toBe("看书");
+        expect(parseSentence("〔平静·做=写〕嗯。", null, new Date(), study).doIt).toBeNull();
         // not in this room, or no room
         expect(parseSentence("〔平静·做=躺着发呆〕嗯。", null, new Date(), study).doIt).toBeNull();
         expect(parseSentence("〔平静·做=拉小提琴〕嗯。", null).doIt).toBeNull();
@@ -115,7 +121,7 @@ describe("parseSentence", () => {
     it("reads 「去=…」 as another of her rooms, and 「做=…」 with it as what she does there", () => {
         const study = ["写谱子", "看书", "拉小提琴"];
         const places = [
-            { label: "卧室", canDo: ["躺着发呆", "睡觉", "梳头"] },
+            { label: "卧室", canDo: ["躺着发呆", "睡觉", "梳头", "改谱子", "摆花"] },
             { label: "观景台", canDo: ["远眺", "看星星", "喝茶"] }
         ];
         expect(parseSentence("〔微笑·去=观景台·做=看星星〕好，去看看。", null, new Date(), study, places)).toMatchObject({
@@ -127,6 +133,8 @@ describe("parseSentence", () => {
         // near enough, as 做=; what she does is looked up in that room, not this one
         expect(parseSentence("〔平静·去=去观景台吧·做=星星〕嗯。", null, new Date(), study, places)).toMatchObject({ goRoom: "观景台", doIt: "看星星" });
         expect(parseSentence("〔平静·去=卧室·做=拉小提琴〕嗯。", null, new Date(), study, places)).toMatchObject({ goRoom: "卧室", doIt: null });
+        expect(parseSentence("〔开心·去=卧室·做=梳梳头〕好。", null, new Date(), study, places)).toMatchObject({ goRoom: "卧室", doIt: "梳头" });
+        expect(parseSentence("〔开心·去=卧室·做=摆弄一下花〕好。", null, new Date(), study, places)).toMatchObject({ goRoom: "卧室", doIt: "摆花" });
         // no such room: neither (and 做= stays with the room she is in)
         expect(parseSentence("〔平静·去=阁楼〕嗯。", null, new Date(), study, places).goRoom).toBeNull();
         expect(parseSentence("〔平静·做=拉小提琴〕嗯。", null, new Date(), study, places)).toMatchObject({ goRoom: null, doIt: "拉小提琴" });

@@ -9,6 +9,7 @@ import { DEFAULT_SENSE, normalizeSense, type SenseSettings } from "../../src/sha
 import { findLyrics, lyricAt, parseLrc } from "../../src/main/sense/lyrics";
 import { BROWSERS, fakeProbes, parseAppInfo, parseNowPlaying, parseSpotify, parseTab, scriptFailure, SEP, SPOTIFY_ID, SPOTIFY_SCRIPT, tabScript } from "../../src/main/sense/probes";
 import { cleanTitle, CUE_GAP_MS, howLong, matchesApp, matchesSite, SenseWatcher, SLOW_MS, videoUrl } from "../../src/main/sense/watcher";
+import type { ListenEnd } from "../../src/main/sense/listens";
 import { lifeRules, proactiveNote } from "../../src/main/chat/prompt";
 import { ProactiveScheduler } from "../../src/main/chat/proactive";
 import { buildConsolidationRequest } from "../../src/main/chat/consolidate";
@@ -17,7 +18,7 @@ import { MemoryStore } from "../../src/main/chat/memory";
 const SELF = 4242;
 const MIN = 60_000;
 
-function setup(over: Partial<SenseSettings> = {}, opts: { supported?: boolean } = {}) {
+function setup(over: Partial<SenseSettings> = {}, opts: { supported?: boolean; herPick?: (song: { id: string; title: string; artist: string }) => boolean } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "sense-"));
     const settings: SenseSettings = { ...DEFAULT_SENSE, ...over };
     const clock = { now: new Date("2026-12-07T15:00:00") };
@@ -32,8 +33,11 @@ function setup(over: Partial<SenseSettings> = {}, opts: { supported?: boolean } 
     };
     let changes = 0;
     const fronts: { name: string; bundleId: string | null }[] = [];
+    const ends: ListenEnd[] = [];
     const w = new SenseWatcher({
         onFrontApp: (a) => fronts.push(a),
+        onListenEnd: (l) => ends.push(l),
+        ...(opts.herPick ? { herPick: opts.herPick } : {}),
         settings: () => settings,
         probes: counted,
         supported: opts.supported ?? true,
@@ -49,13 +53,13 @@ function setup(over: Partial<SenseSettings> = {}, opts: { supported?: boolean } 
         await w.poll(idle);
         await new Promise((r) => setTimeout(r, 0)); // lyrics lookups settle
     };
-    return { w, settings, state, clock, calls, tick, dir, fronts, changes: () => changes };
+    return { w, settings, state, clock, calls, tick, dir, fronts, ends, changes: () => changes };
 }
 
 const chrome = BROWSERS[0]!;
-const track = (title: string, extra: Partial<{ positionSec: number; playing: boolean; id: string }> = {}) => ({
+const track = (title: string, extra: Partial<{ positionSec: number; playing: boolean; id: string; durationSec: number; album: string }> = {}) => ({
     ok: true as const,
-    value: { title, artist: "Mozart", album: "Requiem", durationSec: 190, positionSec: extra.positionSec ?? 10, playing: extra.playing ?? true, id: extra.id ?? `spotify:track:${title}` }
+    value: { title, artist: "Mozart", album: extra.album ?? "Requiem", durationSec: extra.durationSec ?? 190, positionSec: extra.positionSec ?? 10, playing: extra.playing ?? true, id: extra.id ?? `spotify:track:${title}` }
 });
 
 describe("reading the Mac's answers", () => {
@@ -232,6 +236,87 @@ describe("what she sees", () => {
         expect(t.w.status().layers.spotify.note).toContain("允许「终端」控制 Spotify");
     });
 
+    describe("what played on Spotify before the song in it now", () => {
+        /** Spotify shows this `after` ms on (the fake doesn't move by itself) */
+        const at = async (t: ReturnType<typeof setup>, after: number, title: string, pos: number, o: { playing?: boolean; dur?: number; album?: string } = {}) => {
+            t.state.spotify = track(title, { positionSec: pos, playing: o.playing ?? true, durationSec: o.dur ?? 190, ...(o.album ? { album: o.album } : {}) });
+            await t.tick(after);
+        };
+        const spotifyLines = (t: ReturnType<typeof setup>) => t.w.contextLines().filter((l) => l.startsWith("- Spotify"));
+
+        it("a song heard out, then another version that came on and stopped at 0:41: she sees both, not only the pause", async () => {
+            const picks = (song: { title: string }) => song.title.includes("Spiegel");
+            const t = setup({ spotify: true }, { herPick: picks });
+            t.state.running = [SPOTIFY_ID];
+            await at(t, SLOW_MS, "Spiegel im spiegel", 5, { dur: 503, album: "Portrait" });
+            await at(t, 60_000, "Spiegel im spiegel", 65, { dur: 503 });
+            await at(t, 415_000, "Spiegel im spiegel", 480, { dur: 503 }); // the Mac slept a while: what moved still counts
+            await at(t, 20_000, "Spiegel im spiegel", 500, { dur: 503 });
+            // a minute later (you were away: one reading a minute) the album has moved on
+            await at(t, 60_000, "Pärt: Spiegel im Spiegel", 38, { dur: 544, album: "Tabula Rasa" });
+            expect(t.ends).toEqual([expect.objectContaining({ title: "Spiegel im spiegel", finished: true, whole: true })]);
+            await at(t, SLOW_MS, "Pärt: Spiegel im Spiegel", 41, { dur: 544, playing: false, album: "Tabula Rasa" });
+            await at(t, 6 * MIN, "Pärt: Spiegel im Spiegel", 41, { dur: 544, playing: false, album: "Tabula Rasa" });
+            const [now, before] = spotifyLines(t);
+            expect(now).toMatch(/^- Spotify：暂停在《Pärt: Spiegel im Spiegel》— Mozart（专辑《Tabula Rasa》），0:41 \/ 9:04（\d\d:\d\d 上一首放完后接着放的，停了 6 分钟，是你挑给对方的歌）$/);
+            expect(before).toMatch(/^- Spotify 在这之前放的（最近两小时，旧的在前；听没听完是程序按进度算的）：\d\d:\d\d《Spiegel im spiegel》— Mozart 听完了（你挑给对方的）$/);
+            // the list goes in today's list of what was sent, like the rest
+            expect(JSON.parse(readFileSync(join(t.dir, "sense-state.json"), "utf8")).sent.at(-1).text).toContain("在这之前放的");
+        });
+
+        it("left part way, Spotify stopping, heard from the middle; two hours on, and with the layer off, nothing", async () => {
+            const t = setup({ spotify: true });
+            t.state.running = [SPOTIFY_ID];
+            await at(t, SLOW_MS, "Lacrimosa", 100); // already playing when she started watching
+            await at(t, 80_000, "Lacrimosa", 180);
+            await at(t, 15_000, "Dies irae", 5);
+            await at(t, SLOW_MS, "Dies irae", 15);
+            await at(t, SLOW_MS, "Tuba mirum", 3); // skipped
+            t.state.spotify = { ok: true, value: null }; // stopped
+            await t.tick();
+            expect(t.ends.map((e) => [e.title, e.finished, e.whole])).toEqual([
+                ["Lacrimosa", true, false],
+                ["Dies irae", false, false],
+                ["Tuba mirum", false, false]
+            ]);
+            const lines = spotifyLines(t);
+            expect(lines[0]).toBe("- Spotify：没在放");
+            expect(lines[1]).toContain("《Lacrimosa》— Mozart 从 1:40 起听到了结尾；");
+            expect(lines[1]).toContain("《Dies irae》— Mozart 放到 0:22 / 3:10 就换了；");
+            expect(lines[1]).toMatch(/《Tuba mirum》— Mozart 放到 0:1\d \/ 3:10，Spotify 停了$/);
+            // only the last two hours
+            await t.tick(2 * 60 * MIN + MIN);
+            expect(spotifyLines(t)).toEqual(["- Spotify：没在放"]);
+            // the layer turned off forgets them at once
+            await at(t, SLOW_MS, "Lacrimosa", 5);
+            await at(t, SLOW_MS, "Dies irae", 2);
+            expect(spotifyLines(t)).toHaveLength(2);
+            t.settings.spotify = false;
+            await t.tick();
+            t.settings.spotify = true;
+            await t.tick();
+            expect(spotifyLines(t)).toHaveLength(1);
+        });
+
+        it("on repeat: the time before counts as played to the end, and she knows it started over", async () => {
+            const t = setup({ spotify: true });
+            t.state.running = [SPOTIFY_ID];
+            await at(t, SLOW_MS, "Lacrimosa", 5);
+            await at(t, 60_000, "Lacrimosa", 65);
+            await at(t, 60_000, "Lacrimosa", 125);
+            await at(t, 60_000, "Lacrimosa", 185);
+            await at(t, 30_000, "Lacrimosa", 25);
+            expect(t.ends).toEqual([expect.objectContaining({ title: "Lacrimosa", finished: true, whole: true })]);
+            const [now, before] = spotifyLines(t);
+            expect(now).toContain("（上一遍放完，又从头放的）");
+            expect(before).toContain("《Lacrimosa》— Mozart 听完了");
+            // going back a bit by hand is the same time through
+            await at(t, 60_000, "Lacrimosa", 85);
+            await at(t, SLOW_MS, "Lacrimosa", 40);
+            expect(t.ends).toHaveLength(1);
+        });
+    });
+
     it("the system's now playing stops itself when macOS doesn't let it read; off and on tries again", async () => {
         const t = setup({ nowPlaying: true });
         t.state.nowPlaying = { ok: true, value: { title: "某个视频", artist: "某 UP 主", album: "", durationSec: 600, elapsedSec: 60, atMs: null, playing: true, bundleId: "com.apple.Music" } };
@@ -386,7 +471,7 @@ describe("her rules and her diary", () => {
         expect(lifeRules(DEFAULT_LIFE)).not.toContain("对方允许你看到的");
         const on = lifeRules({ ...DEFAULT_LIFE, sense: { ...DEFAULT_SENSE, spotify: true, browser: true } });
         expect(on).toContain("# 对方允许你看到的");
-        expect(on).toContain("Spotify 在放的歌和正唱到哪句、浏览器当前标签的标题和网站");
+        expect(on).toContain("Spotify 在放的歌和正唱到哪句（还有最近两小时放过哪几首、每首听完没有）、浏览器当前标签的标题和网站");
         expect(on).toContain("<sense>");
     });
 
