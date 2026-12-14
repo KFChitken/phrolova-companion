@@ -419,10 +419,14 @@ void main(void) {
         float tw = 1.0 + life.x * 1.5 * (drift(time * (2.5 + 4.0 * seed) + seed * 50.0, seed * 11.0) - 0.5);
         c = min(c, about) + star * max(tw, 0.0);
     }
-    if (night.y > 0.0 && sky > 0.0) {
-        // the night sky darker higher up, away from the haze over the sea
+    // the far hills under it go dark with it, all of them alike (a silhouette against the haze over the sea), but
+    // not what the town's lights light
+    float hill = m.b * (1.0 - smoothstep(0.25, 0.5, max(c.r, max(c.g, c.b))));
+    if (night.y > 0.0 && max(sky, hill) > 0.0) {
+        // the night sky darker higher up, away from the haze over the sea (from and to how high: z, w)
         float up = normalize(camF + camX * (2.0 * vUV.x - 1.0) + camY * (2.0 * vUV.y - 1.0)).z;
-        c *= 1.0 - night.y * sky * smoothstep(0.07, 0.45, up);
+        // (added up: where the two meet, the picture's mask has some of each)
+        c *= 1.0 - night.y * min(1.0, sky * smoothstep(night.z, night.w, up) + hill * 0.9);
     }
 #ifdef SHARE
     // The lantern's flame wavers: what it lights wavers with it. That is the terrace and what stands on it, not

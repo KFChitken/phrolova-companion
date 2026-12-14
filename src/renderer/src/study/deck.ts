@@ -52,8 +52,13 @@ const STARS_EVERY = 1;
 /** How much the stars twinkle, and how bright the Milky Way is on a dark night */
 const TWINKLE = 0.55;
 const MILKY_WAY = 0.1;
-/** How much darker the night's sky is made higher up, away from the haze, so that the stars show */
-const DEEPEN = 0.35;
+/**
+ * How much darker the night's sky is made higher up, away from the haze, so that the stars show (and the far hills
+ * with it): from no darker at the first height (the sine of how high) to all of it at the second
+ */
+const DEEPEN = 0.72;
+const DEEPEN_FROM = -0.02;
+const DEEPEN_TO = 0.22;
 const RAD = Math.PI / 180;
 
 export interface DeckState {
@@ -815,6 +820,8 @@ export function createDeckFx(scene: Scene, dir: string, room: Pick<StudyScene, "
                 l.life[2] = seaMark ? 1 : 0;
                 l.night[0] = night ? Math.min(1, real * 4) : 0;
                 l.night[1] = night ? DEEPEN * real : 0;
+                l.night[2] = DEEPEN_FROM;
+                l.night[3] = DEEPEN_TO;
                 l.panNow[0] = drift;
                 l.panNow[1] = of && l.pan?.isReady() ? of.drift.amount : 0;
                 l.panNow[2] = of?.drift.detail ? 1 : 0;
