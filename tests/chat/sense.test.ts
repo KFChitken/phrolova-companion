@@ -188,6 +188,28 @@ describe("what she sees", () => {
         expect(t.w.status().layers.app.state).toBe("hidden");
     });
 
+    it("whose window she sits on: its app is hers to know only while she may see the app in front", async () => {
+        // (off, as it is until you switch it on; not on a computer she cannot look at; not while her eyes are closed)
+        expect(setup().w.mayName("便签")).toBe(false);
+        expect(setup({ app: true }, { supported: false }).w.mayName("便签")).toBe(false);
+        const t = setup({ app: true });
+        expect(t.w.mayName("便签")).toBe(true);
+        t.w.pause(60);
+        expect(t.w.mayName("便签")).toBe(false);
+        t.w.pause(0);
+        expect(t.w.mayName("便签")).toBe(true);
+        // never the apps she never looks at: by the name on the window …
+        expect(t.w.mayName("1Password")).toBe(false);
+        expect(t.w.mayName("钥匙串访问")).toBe(false);
+        // … and the app in front also where the list has only what macOS calls it
+        t.settings.neverApps = ["com.example.ledger"];
+        expect(t.w.mayName("账本")).toBe(true);
+        t.state.front = { name: "账本", bundleId: "com.example.ledger", pid: 9 };
+        await t.tick();
+        expect(t.w.mayName("账本")).toBe(false);
+        expect(t.w.mayName("便签")).toBe(true);
+    });
+
     it("Spotify: the song, where it is, and the line being sung", async () => {
         const t = setup({ spotify: true });
         await t.tick();

@@ -5,6 +5,7 @@
 import { type BrowserWindow, ipcMain, type MenuItemConstructorOptions } from "electron";
 
 import type { AppConfig } from "../shared/config";
+import type { Doing } from "../shared/doings";
 import {
     CATCH_SEC,
     isLedgePose,
@@ -25,6 +26,8 @@ import {
     SHIFT_NEAR_PX,
     SIT_SEC
 } from "../shared/ledge";
+import { PerchTalk } from "../shared/perchTalk";
+import type { PerchZone } from "../shared/presets";
 
 export interface LedgeHost {
     getConfig: () => AppConfig;
@@ -55,6 +58,14 @@ export interface LedgeHost {
     rewatch: () => void;
     /** She is not where she was put (her page would not take her back onto the edge): let her fall from where her feet are */
     settle: () => void;
+    /** One of her pre-made lines about sitting here (main/presets): what she said, or null (she could not, or made a face) */
+    say?: (zone: PerchZone) => string | null;
+    /** When she last started a pre-made line of any kind (epoch ms; 0: not yet) */
+    lastLineAt?: () => number;
+    /** Into her little book of what she did (shared/doings.ts) */
+    noteDoing?: (d: Omit<Doing, "t">) => void;
+    /** The app whose window this is, as she may be told it (「她能看到的」 前台 App on, not an app she never looks at); else null */
+    appOf?: (windowId: number) => string | null;
 }
 
 export interface LedgeFeature {
@@ -80,6 +91,8 @@ export interface LedgeFeature {
     caught: () => void;
     /** Another model, or her page starts again: nothing is left of where she was */
     reset: () => void;
+    /** For the chat, with every message: that she is on a window right now, sitting (and how) or standing */
+    contextLines: () => string[];
     menuItems: () => MenuItemConstructorOptions[];
     dispose: () => void;
     test: {
@@ -94,6 +107,10 @@ export interface LedgeFeature {
         /** As her page would ask, sitting, for a motion that needs her feet ("stand") or the bottom of the screen ("ground") */
         need: (kind: "stand" | "ground", clipId: string) => void;
         tick: () => void;
+        /** As her page would tell while she sits: the window was flung, or is being carried somewhere */
+        ride: (what: "fling" | "carried") => void;
+        /** She speaks about it on her own, as outside the tests, and every time her shares would let her (off: not at all) */
+        talk: (on: boolean) => void;
     };
 }
 
@@ -151,6 +168,33 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         for (const w of waiters.splice(0)) w(true);
     };
 
+    // ---------- a word about it, now and then ----------
+
+    let talk = new PerchTalk();
+    /**
+     * Automated tests (PHROLOVA_DEBUG): she says nothing about it on her own (a line in the middle of some other
+     * check), until a test asks with test.talk; then every share comes up
+     */
+    let chatty = !process.env["PHROLOVA_DEBUG"];
+    let later: ReturnType<typeof setTimeout> | null = null;
+    /** Something happened while she sits here: most of the time nothing, sometimes one of her lines (shared/perchTalk.ts) */
+    const speak = (zone: PerchZone, again = false): void => {
+        if (!host.say || !chatty) return;
+        const now = Date.now();
+        const last = host.lastLineAt?.() ?? 0;
+        const answer = talk.ask(zone, now, last > 0 ? now - last : Infinity, again);
+        if (answer.say) {
+            if (host.say(zone) !== null) talk.said(zone, now);
+        } else if (answer.retryIn !== undefined) {
+            // she is still saying something (put down again while she complains of being picked up): once that is said
+            if (later) clearTimeout(later);
+            later = setTimeout(() => {
+                later = null;
+                if (mind.state === "seated") speak(zone, true);
+            }, answer.retryIn);
+        }
+    };
+
     /** The window under her, as the rules need it */
     const under = (): { id: number; height: number; room: LedgeRoom } | null => {
         const p = host.perch();
@@ -188,6 +232,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         } else if (cmd.do === "pose") {
             send("ledge:pose", { pose: cmd.pose });
             log(`换个坐法：${LEDGE_POSE_LABELS[cmd.pose]}`);
+            speak("shift");
         } else if (cmd.do === "stand") {
             if (host.visiting()) host.endVisit("要站起来");
             send("ledge:stand", { id: nextId++ });
@@ -240,7 +285,16 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         if (!r || typeof r !== "object" || (r.phase !== "off" && r.phase !== "sitting" && r.phase !== "seated" && r.phase !== "rising")) return;
         const before = mind.state;
         const report: LedgeReport = { phase: r.phase, pose: isLedgePose(r.pose) ? r.pose : null, id: typeof r.id === "number" ? r.id : 0, ...(typeof r.refused === "string" && r.refused ? { refused: r.refused } : {}) };
+        const putBack = caughtId !== 0 && report.id === caughtId;
         mind.report(report, Date.now());
+        if (report.phase === "seated" && before !== "seated" && mind.state === "seated") {
+            // down on the edge: put back there by hand, or by herself (which goes into her little book)
+            if (putBack) speak("back");
+            else {
+                host.noteDoing?.({ text: "坐到了一个窗口的上沿", group: "在桌面上" });
+                speak("sit");
+            }
+        }
         if (report.phase === "sitting" && before !== "sitting" && mind.state === "sitting") {
             if (pendingShift) host.slide(pendingShift, (report.id === caughtId ? CATCH_SEC : SIT_SEC) * 1000);
             pendingShift = 0;
@@ -311,10 +365,34 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     const onNeed = (_e: unknown, kind: unknown, clipId: unknown): void => {
         if ((kind === "stand" || kind === "ground") && typeof clipId === "string" && clipId) need(kind, clipId);
     };
+    /** Seated, the window under her was flung (she holds on), or is being carried somewhere (told once a drag) */
+    const ride = (what: unknown): void => {
+        if (mind.state !== "seated") return;
+        if (what === "fling") {
+            host.noteDoing?.({ text: "坐着的窗口被对方猛甩了一下，抓住了窗沿", group: "在桌面上" });
+            speak("fling");
+        } else if (what === "carried") speak("ride");
+    };
+    const onRide = (_e: unknown, what: unknown): void => ride(what);
+
+    /**
+     * Where she is, for the chat: on a window, sitting (and how) or standing. The window's app only when she may know
+     * it. (How she came to be on the window is not said here: put there by hand, mostly. Sitting down was her idea.)
+     */
+    const contextLines = (): string[] => {
+        const p = host.perch();
+        if (!p) return [];
+        const app = host.appOf?.(p.id) ?? null;
+        const where = app ? `「${app}」的窗口` : "一个窗口";
+        if (mind.down && mind.pose) return [`你现在坐在对方屏幕上${where}的上沿，坐法是「${LEDGE_POSE_LABELS[mind.pose]}」，是你自己想坐下的。知道就好，不用每次都提。`];
+        if (mind.state === "off") return [`你现在站在对方屏幕上${where}的顶上。知道就好，不用每次都提。`];
+        return [];
+    };
 
     ipcMain.on("ledge:info", onInfo);
     ipcMain.on("ledge:report", onReport);
     ipcMain.on("ledge:need", onNeed);
+    ipcMain.on("ledge:ride", onRide);
 
     const menuItems = (): MenuItemConstructorOptions[] => [
         {
@@ -358,12 +436,15 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             room = false;
             release();
         },
+        contextLines,
         menuItems,
         dispose: () => {
             clearInterval(timer);
+            if (later) clearTimeout(later);
             ipcMain.removeListener("ledge:info", onInfo);
             ipcMain.removeListener("ledge:report", onReport);
             ipcMain.removeListener("ledge:need", onNeed);
+            ipcMain.removeListener("ledge:ride", onRide);
             release();
         },
         test: {
@@ -388,7 +469,12 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             },
             stand: () => standUp("test"),
             need,
-            tick
+            tick,
+            ride,
+            talk: (on) => {
+                chatty = on;
+                talk = new PerchTalk(on ? () => 0 : Math.random);
+            }
         }
     };
 }

@@ -1223,7 +1223,12 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
             pace = r.pace;
             grip += ((r.grip ? 1 : 0) - grip) * Math.min(1, dt * (r.grip ? 14 : 4));
             startled += ((r.startled ? 1 : 0) - startled) * Math.min(1, dt * (r.startled ? 16 : 5));
-            if (r.flung) console.info(`[坐窗沿] 窗口被猛地甩了一下（每秒 ${r.pace.toFixed(1)} 个身高），她抓住窗沿`);
+            if (r.flung) {
+                console.info(`[坐窗沿] 窗口被猛地甩了一下（每秒 ${r.pace.toFixed(1)} 个身高），她抓住窗沿`);
+                api.ledge.ride("fling");
+            }
+            // (walking up to you her own window grows about her: that is not the other app's window being carried)
+            else if (r.carried && !visiting) api.ledge.ride("carried");
         } else {
             lean *= Math.exp(-dt * 6);
             grip *= Math.exp(-dt * 6);

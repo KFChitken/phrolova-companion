@@ -344,6 +344,14 @@ export const STARTLED_SEC = 0.9;
  */
 export const RIDE_SMOOTH_SEC = 0.25;
 export const FLING_SMOOTH_SEC = 0.25;
+/**
+ * The window is being carried somewhere with her on it once it has gone at least this fast (her own heights a second)
+ * for this long (s) without being flung; that drag is over once it has been slower for CARRIED_END_SEC. Told once a
+ * drag (she may say something about the ride: shared/perchTalk.ts).
+ */
+export const CARRIED_SPEED = 0.12;
+export const CARRIED_AFTER_SEC = 0.8;
+export const CARRIED_END_SEC = 0.6;
 
 /**
  * Riding a window that moves: fed its speed every frame (her own heights a second, + = toward the right of the screen
@@ -358,12 +366,28 @@ export class LedgeRide {
     /** Which way the window goes (sideways), and how fast it goes whichever way, both taken over a moment */
     private drift = 0;
     private pace = 0;
+    /** This drag: how long the window has been going, how long it has been still since, and whether it was told (or flung) */
+    private goingFor = 0;
+    private stillFor = 0;
+    private told = false;
 
-    feed(dt: number, vx: number, vy: number): { lean: number; grip: boolean; startled: boolean; flung: boolean; pace: number } {
+    /** `flung` and `carried` are true for the one frame it becomes so */
+    feed(dt: number, vx: number, vy: number): { lean: number; grip: boolean; startled: boolean; flung: boolean; carried: boolean; pace: number } {
         this.drift += (vx - this.drift) * (1 - Math.exp(-dt / RIDE_SMOOTH_SEC));
         this.pace += (Math.hypot(vx, vy) - this.pace) * (1 - Math.exp(-dt / FLING_SMOOTH_SEC));
         const fast = this.pace > FLING_SPEED;
         const flung = fast && this.gripLeft <= 0;
+        if (this.pace > CARRIED_SPEED) {
+            this.goingFor += dt;
+            this.stillFor = 0;
+        } else if ((this.stillFor += dt) >= CARRIED_END_SEC) {
+            this.goingFor = 0;
+            this.told = false;
+        }
+        // flung, it is not a ride: that drag has had its fright
+        if (fast) this.told = true;
+        const carried = !this.told && this.goingFor >= CARRIED_AFTER_SEC;
+        if (carried) this.told = true;
         if (fast) {
             if (this.gripLeft <= 0) this.startledLeft = STARTLED_SEC;
             this.gripLeft = GRIP_HOLD_SEC;
@@ -378,12 +402,14 @@ export class LedgeRide {
             this.lean = 0;
             this.leanV = 0;
         }
-        return { lean: Math.max(-1.3, Math.min(1.3, this.lean)), grip: this.gripLeft > 0, startled: this.startledLeft > 0, flung, pace: this.pace };
+        return { lean: Math.max(-1.3, Math.min(1.3, this.lean)), grip: this.gripLeft > 0, startled: this.startledLeft > 0, flung, carried, pace: this.pace };
     }
 
     reset(): void {
         this.lean = this.leanV = this.gripLeft = this.startledLeft = 0;
         this.drift = this.pace = 0;
+        this.goingFor = this.stillFor = 0;
+        this.told = false;
     }
 }
 
@@ -433,6 +459,9 @@ export interface LedgeReport {
     /** She could not (carried, the input bar is open, no room in her window yet) */
     refused?: string;
 }
+
+/** What her page tells of the window moving under her while she sits: it was flung (she holds on), it is being carried somewhere */
+export type LedgeRideEvent = "fling" | "carried";
 
 /**
  * Sitting, she was asked for a motion she cannot do there: one that needs her on her feet ("stand": a standing gesture

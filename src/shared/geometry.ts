@@ -11,7 +11,7 @@ export interface Rect {
 /** Another app's window, as macOS reports it (screen coordinates, front-to-back order) */
 export interface ScreenWindow extends Rect {
     id: number;
-    /** Name of the app that owns it (for the log only) */
+    /** Name of the app that owns it (for the log; she is told which app's window she sits on only where 「她能看到的」 lets her) */
     app?: string;
 }
 

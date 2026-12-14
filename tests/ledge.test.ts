@@ -3,6 +3,9 @@ import { test } from "node:test";
 
 import { DEFAULT_CONFIG } from "../src/shared/config.ts";
 import {
+    CARRIED_AFTER_SEC,
+    CARRIED_END_SEC,
+    CARRIED_SPEED,
     CATCH_RISE_SEC,
     caughtSeatLift,
     CHANGE_AFTER_MIN,
@@ -129,7 +132,7 @@ test("riding a window that moves: she leans against it, and holds on when it is 
     const ride = new LedgeRide();
     const dt = 1 / 60;
     let r = ride.feed(dt, 0, 0);
-    assert.deepEqual(r, { lean: 0, grip: false, startled: false, flung: false, pace: 0 });
+    assert.deepEqual(r, { lean: 0, grip: false, startled: false, flung: false, carried: false, pace: 0 });
     // carried slowly to the right for a second: she leans to the left (against the movement), no grabbing
     for (let i = 0; i < 60; i++) r = ride.feed(dt, RIDE_FULL_SPEED / 2, 0);
     assert.ok(r.lean < -0.3 && r.lean > -0.7, `leans left: ${r.lean}`);
@@ -179,6 +182,56 @@ test("riding a window that moves: she leans against it, and holds on when it is 
     let most = 0;
     for (let i = 0; i < 240; i++) most = Math.max(most, brisk.feed(dt, i % 15 < 6 ? 4.5 : 0, 0).pace);
     assert.ok(most > 1.6 && most < FLING_SPEED, `a brisk drag reads as about its speed: ${most.toFixed(2)}`);
+});
+
+test("a window carried somewhere with her on it is told once a drag, a little after it set off; flung, it is no ride", () => {
+    const dt = 1 / 60;
+    const frames = (sec: number): number => Math.round(sec * 60);
+    /** Feeds `sec` of the window going at `v` (her heights a second); how many frames said "carried" */
+    const go = (ride: LedgeRide, sec: number, v: number): number => {
+        let told = 0;
+        for (let i = 0; i < frames(sec); i++) if (ride.feed(dt, v, 0).carried) told++;
+        return told;
+    };
+    // a steady drag at a third of her height a second: nothing for the first moments, then told once, however long it goes on
+    const ride = new LedgeRide();
+    assert.equal(go(ride, CARRIED_AFTER_SEC * 0.8, 0.35), 0, "not at once");
+    assert.equal(go(ride, 1, 0.35), 1, "once it has gone on for a moment");
+    assert.equal(go(ride, 5, 0.35), 0, "and not again in the same drag");
+    // a pause shorter than the drag's end is the same drag; a longer one ends it, and the next drag is told again
+    assert.equal(go(ride, CARRIED_END_SEC * 0.5, 0), 0);
+    assert.equal(go(ride, 2, 0.35), 0, "the same drag after a short pause");
+    assert.equal(go(ride, CARRIED_END_SEC + 1, 0), 0);
+    assert.equal(go(ride, 2, 0.35), 1, "another drag");
+    // a nudge (the window moved for a quarter of a second) is not a ride; nor is a window that creeps
+    const nudged = new LedgeRide();
+    assert.equal(go(nudged, 0.25, 0.8) + go(nudged, 2, 0), 0);
+    const creeping = new LedgeRide();
+    assert.equal(go(creeping, 5, CARRIED_SPEED * 0.6), 0);
+    // up and down counts as much as sideways
+    const lifted = new LedgeRide();
+    let told = 0;
+    for (let i = 0; i < frames(2); i++) if (lifted.feed(dt, 0, 0.4).carried) told++;
+    assert.equal(told, 1);
+    // flung at the start of a drag: she holds on, and the rest of that drag is not told as a ride
+    const flung = new LedgeRide();
+    let flings = 0;
+    let rides = 0;
+    for (let i = 0; i < frames(0.4); i++) {
+        const r = flung.feed(dt, FLING_SPEED * 2.5, 0);
+        if (r.flung) flings++;
+        if (r.carried) rides++;
+    }
+    rides += go(flung, 3, 0.5);
+    assert.deepEqual([flings, rides], [1, 0]);
+    // … but the next drag, after it has come to rest, is
+    assert.equal(go(flung, CARRIED_END_SEC + 2, 0), 0);
+    assert.equal(go(flung, 2, 0.5), 1);
+    // forgotten with everything else when she gets up
+    const again = new LedgeRide();
+    assert.equal(go(again, 2, 0.35), 1);
+    again.reset();
+    assert.equal(go(again, 2, 0.35), 1);
 });
 
 test("she sits down a moment after she came to stand still on a window", () => {

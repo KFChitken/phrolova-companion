@@ -284,6 +284,36 @@ describe("the second batch: by the clock, the room, what she is doing", () => {
     });
 });
 
+describe("sitting on a window's edge", () => {
+    it("says a line for what happened there (in the language she speaks); no touch, and nothing the chat is told as a touch", () => {
+        const w = world();
+        for (const zone of ["sit", "shift", "fling", "ride", "back"] as const) {
+            w.clock.t += 60_000;
+            const r = w.brain.react({ place: "pet", what: { kind: "perch", zone } });
+            expect(r.kind).toBe("line");
+            if (r.kind !== "line") continue;
+            const line = PRESET_LINES.find((l) => l.id === r.id);
+            expect([line?.cat, line?.zone, line?.lang ?? "zh"]).toEqual(["perch", zone, "zh"]);
+            expect(r.followUp).toBe(false);
+            expect(r.turnAwayMs).toBeUndefined();
+        }
+        expect(w.brain.today()).toEqual({});
+        expect(w.brain.contextLines().join("\n")).not.toContain("碰了你");
+        // strangers get no teasing line; in a meeting the line is text only; with the lines off, only a face
+        w.set({ stage: "初识" });
+        for (let i = 0; i < 12; i++) {
+            w.clock.t += 60_000;
+            const r = w.brain.react({ place: "pet", what: { kind: "perch", zone: "ride" } });
+            if (r.kind === "line") expect(r.feel).not.toBe("调侃");
+        }
+        w.set({ meeting: true });
+        const quiet = w.brain.react({ place: "pet", what: { kind: "perch", zone: "fling" } });
+        expect(quiet.kind === "line" && quiet.sound).toBe(false);
+        w.set({ meeting: false, enabled: false });
+        expect(w.brain.react({ place: "pet", what: { kind: "perch", zone: "fling" } }).kind).toBe("silent");
+    });
+});
+
 describe("her own say in how close you are", () => {
     it("reorganising memory: she names the stage (or leaves it), and sees the touches since last time", async () => {
         const dir = mkdtempSync(join(tmpdir(), "phrolova-stage-"));

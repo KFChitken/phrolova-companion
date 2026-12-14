@@ -1039,8 +1039,9 @@ function stepFall(): void {
             perch = on.perch;
             logDrop(`let go with her legs still in front of a window (${describeWindow(on.perch.bounds)}): she is back on its edge, seat y=${on.footY}`);
             movePet(nx, on.footY - seat);
-            // (a small bounce: she lands on her seat, not on her feet)
-            pet.webContents.send("pet:land", speed * 0.35, { on: "window", cause });
+            // (a small bounce: she lands on her seat, not on her feet; what she says about being put back is hers to
+            // choose once she sits: main/ledge.ts)
+            pet.webContents.send("pet:land", speed * 0.35, { on: "window", cause, seated: true });
             updateWatcher();
             if (cause === "drop" || !config.walkSpot) walker?.noteSpot();
             walker?.landed("window");
@@ -2405,7 +2406,8 @@ app.whenReady().then(() => {
         },
         preload: join(here, "../preload/index.cjs"),
         loadPage,
-        touches: () => [...(presets?.contextLines() ?? []), ...(walker?.contextLines() ?? [])],
+        // (hidden or at home she is not on the window she was on, though she comes back to it)
+        touches: () => [...(presets?.contextLines() ?? []), ...(walker?.contextLines() ?? []), ...(hidden ? [] : (ledge?.contextLines() ?? []))],
         aboutToSpeak: (reason) => walker?.aboutToSpeak(reason === "bedtime"),
         touchSummary: (upTo) => presets?.summarySince(upTo) ?? "",
         presetSay: (what) => {
@@ -2641,7 +2643,14 @@ app.whenReady().then(() => {
         play: (clipId) => pet?.webContents.send("idle:do", clipId),
         toGround: hopToGround,
         rewatch: updateWatcher,
-        settle: () => startFall(0, 0, "settle")
+        settle: () => startFall(0, 0, "settle"),
+        say: (zone) => presets?.say({ kind: "perch", zone }) ?? null,
+        lastLineAt: () => presets?.lastLineAt() ?? 0,
+        noteDoing: (d) => chat?.noteDoing(d),
+        appOf: (id) => {
+            const app = (watcher.latest ?? []).find((w) => w.id === id)?.app;
+            return app && chat?.life.mayNameApp(app) ? app : null;
+        }
     });
     createPetWindow();
     createTray();
@@ -2756,6 +2765,9 @@ function exposeForTests(): void {
             stand: () => ledge?.test.stand() ?? Promise.resolve(false),
             need: (kind: "stand" | "ground", clipId: string) => ledge?.test.need(kind, clipId),
             tick: () => ledge?.test.tick(),
+            ride: (what: "fling" | "carried") => ledge?.test.ride(what),
+            talk: (on: boolean) => ledge?.test.talk(on),
+            context: () => ledge?.contextLines() ?? [],
             set: (mode: unknown) => {
                 config.onWindow = normalizeOnWindow(mode);
                 saveConfig();
@@ -2834,7 +2846,8 @@ function exposeForTests(): void {
             say: (what: Happening) => presets?.say(what) ?? null,
             back: (awayMs: number) => presets?.back(awayMs) ?? null,
             mumble: () => presets?.test.mumbleNow() ?? null,
-            askMusic: () => presets?.test.askMusicNow() ?? null
+            askMusic: () => presets?.test.askMusicNow() ?? null,
+            lastLineAt: () => presets?.lastLineAt() ?? 0
         },
         voiceStatus: () => voiceStatus(),
         /** As if the listening shortcut was pressed */

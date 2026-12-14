@@ -1,6 +1,6 @@
 // A screen recording of her sitting on the edge of another app's window (macOS), for seeing it with her real model
 // on a real screen.
-//   node scripts/ledge-video.mjs <her .pmx> <out .mov> [--size S|M|L] [--seconds 96] [--backdrop] [--whole] [--dry]
+//   node scripts/ledge-video.mjs <her .pmx> <out .mov> [--size S|M|L] [--seconds 96] [--backdrop] [--whole] [--talk] [--dry]
 // The other app's window is one this opens for her: a second Electron showing a page of plain text. To macOS, and so
 // to her app, it is a window like any other, and one this script can drag, fling, make narrower and close on cue.
 // She stands on it and sits down on its edge, each of the four ways; rides it as it is dragged; holds on when it is
@@ -10,6 +10,9 @@
 // closes. Each step is printed with its time in the recording.
 // --backdrop: a plain sheet behind the window, so nothing else that is on the screen gets into the recording.
 // --whole: record the whole main screen, not just the part she is in.
+// --talk: she has a word about sitting there (her pre-made lines 「坐在窗口上」: sat down, the window carried or flung,
+// put back) every time her rules let her, where in real use she mostly says nothing; in a run like this one she is
+// silent about it otherwise. Whatever pre-made line she says is printed with the steps.
 // --dry: no recording (to try the steps). On other systems than macOS, where her app cannot see other apps'
 // windows, the window is told to her app the way tests do it.
 // Builds nothing: run `npm run build` first. Needs Playwright, which the project doesn't install
@@ -37,11 +40,12 @@ const flag = (name, fallback) => {
 const dry = has("--dry");
 const whole = has("--whole");
 const backdrop = has("--backdrop");
+const talk = has("--talk");
 const size = flag("--size", "M");
 const seconds = Number(flag("--seconds", "96")) || 96;
 const [model, out] = args.map((a) => resolve(a));
 if (!model || !existsSync(model) || (!dry && !out)) {
-    console.error("usage: node scripts/ledge-video.mjs <her .pmx> <out .mov> [--size S|M|L] [--seconds 96] [--backdrop] [--whole] [--dry]");
+    console.error("usage: node scripts/ledge-video.mjs <her .pmx> <out .mov> [--size S|M|L] [--seconds 96] [--backdrop] [--whole] [--talk] [--dry]");
     process.exit(2);
 }
 if (!mac && !dry) {
@@ -128,6 +132,7 @@ const app = await electron.launch({
 let other = null;
 let recorder = null;
 let mirror = null;
+let listening = null;
 try {
     const pet = await app.firstWindow();
     pet.on("console", (m) => {
@@ -282,6 +287,21 @@ try {
         }
     }
     const names = { side: "侧身跷腿", lean: "并腿前倾", front: "正面跷腿", knee: "踩窗沿抱膝" };
+    // what she says meanwhile (her pre-made lines), each with the kind of thing it was said about
+    if (talk) await h("h.ledge.talk(true)");
+    let heard = (await h("return h.presets.reactions()")).at(-1)?.n ?? 0;
+    listening = setInterval(() => {
+        h("return h.presets.reactions()")
+            .then((all) => {
+                for (const r of all) {
+                    if (r.n <= heard) continue;
+                    heard = r.n;
+                    const what = r.what.what;
+                    if (r.reaction.kind === "line") say(`        she says 「${r.reaction.text}」 (${[what.kind, what.zone ?? what.event].filter(Boolean).join(" · ")})`);
+                }
+            })
+            .catch(() => undefined);
+    }, 300);
     /** How far the top of her head is above the line she stands or sits on (px), as drawn right now */
     const tall = async () => {
         const b = (await state()).bounds;
@@ -293,6 +313,8 @@ try {
     // ---- she sits down, each of the four ways ----
     say(`standing on the window (the top of her head ${await tall()} px above it)`);
     await sleep(1200);
+    // (where frames are slow her landing takes longer to settle, and asked to sit before it has, her page says no)
+    await until(async () => await p("return p.motion.air < 0.01 && p.motion.held < 0.01"), 15_000, 100);
     if (!(await h("return h.ledge.sit(a)", "side"))) throw new Error(`she cannot sit here: ${JSON.stringify(await mind())}`);
     say(`sits down: ${names.side}`);
     if (!(await until(seated, 10_000, 50))) throw new Error(`she did not sit down: ${JSON.stringify(await mind())}`);
@@ -490,6 +512,8 @@ try {
         await sleep(2500);
     }
     say("end");
+    clearInterval(listening);
+    listening = null;
 
     if (recorder) {
         const left = seconds * 1000 - (Date.now() - t0);
@@ -502,6 +526,7 @@ try {
     }
 } finally {
     if (mirror) clearInterval(mirror);
+    if (listening) clearInterval(listening);
     if (recorder) recorder.kill("SIGINT");
     await other?.close().catch(() => undefined);
     await app.close().catch(() => undefined);

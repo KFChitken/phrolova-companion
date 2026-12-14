@@ -15,8 +15,13 @@
 //   sits; a gesture from the menu gets her up; a dance takes her down to the bottom of the screen first; hidden she
 //   lets go, shown she sits again
 //   the menu 「在窗口上」: 随她 / 坐窗沿 / 站着, saved
+//   she knows: every message tells her that she sits on a window and how (whose window only where 「她能看到的」 lets
+//   her), and sitting down there is in her little book; a word about it now and then (her pre-made lines 「坐在窗口上」;
+//   off in automated tests until a test asks): the window carried somewhere with her on it, flung, sitting down by
+//   herself, picked up and put back
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { askedSince } from "./smoke-requests.mjs";
 
 export async function ledgeSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions, shots }) {
     console.log("Sitting on a window's edge");
@@ -65,6 +70,10 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
     const seated = async () => (await mind()).state === "seated" && (await page()).phase === "seated";
     const standing = async () => (await mind()).state === "off" && (await page()).phase === "off" && !(await page()).offPending;
     const setWindows = (list) => h("h.setFakeWindows(a)", list);
+    /** Her pre-made lines about sitting on a window that were asked for after the `n`th reaction: [zone, what she did, the line's id] */
+    const lastReaction = async () => (await h("return h.presets.reactions()")).at(-1)?.n ?? 0;
+    const perchLines = async (n) => (await h("return h.presets.reactions()")).filter((r) => r.n > n && r.what.what.kind === "perch").map((r) => [r.what.what.zone, r.reaction.kind, r.reaction.id ?? ""]);
+    const POSE_WORDS = { side: "侧身跷腿", lean: "并腿前倾", front: "正面跷腿", knee: "踩窗沿抱膝" };
     /**
      * Her window put where her middle is at `mid` on the screen (its top at y). By her middle, not its left edge: a
      * small idle motion that happens to be playing makes her window wider for a moment, about her middle.
@@ -166,7 +175,8 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
 
         // ---- on a window: standing, until sitting is switched on ----
         // (at the left: there is room on the screen to fling it a long way to the right)
-        const win = { id: 61, x: area.x + 10, y: ground - 420, width: 500, height: 420 };
+        // (it has an app's name, as on a Mac: she is not told it, 「她能看到的」 being off)
+        const win = { id: 61, x: area.x + 10, y: ground - 420, width: 500, height: 420, app: "便签" };
         await setWindows([win]);
         await petTo(win.x + Math.round(win.width / 2), 0);
         await sleep(100);
@@ -266,6 +276,23 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         }
         check((await mind()).pose === "front" || (await mind()).pose === (await page()).pose, "the main process knows how she sits");
 
+        // ---- she knows where she is ----
+        const told = await h("return h.ledge.context()");
+        check(
+            told.length === 1 && told[0].includes("你现在坐在对方屏幕上一个窗口的上沿") && told[0].includes(`「${POSE_WORDS[(await mind()).pose]}」`) && !told[0].includes("便签"),
+            `she is told that she sits on a window and how, not whose window it is (${told[0]})`
+        );
+        const asked = (await h("return h.chat.requests()")).length;
+        await h(`h.chat.script(["〔平静〕在你的窗口上。"])`);
+        await run.pet.evaluate(() => window.companion.chat.send("你在哪儿", "pet"));
+        const heard = JSON.stringify((await askedSince(h, asked)).at(-1)?.messages?.at(-1)?.content ?? "");
+        check(heard.includes("你现在坐在对方屏幕上一个窗口的上沿") && heard.includes(POSE_WORDS[(await mind()).pose]), "…with the message you send her");
+        check(heard.includes("坐到了一个窗口的上沿"), "sitting down there is in her little book of what she did");
+        // her answer is over before the window moves (and her bubble gone)
+        await sleep(500);
+        await run.pet.waitForFunction(() => !window.__phrolova.chatUi.talking() && !window.__phrolova.voice.speaking, null, { timeout: 30_000 }).catch(() => undefined);
+        check(await seated(), "talked to, she sits on");
+
         // ---- the window moves under her ----
         await sleep(500);
         let before = (await state()).bounds;
@@ -278,6 +305,23 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         st = await state();
         check(st.bounds.x === before.x + 40 && (await seated()), `the window moved 40 px: she rides along, still seated (x ${before.x} → ${st.bounds.x})`);
         check(samples.every((x) => x.grip < 0.3) && !logged("猛地甩"), `a slow move does not make her grab the edge (grip at most ${Math.max(...samples.map((x) => x.grip)).toFixed(2)}, lean at most ${Math.max(...samples.map((x) => Math.abs(x.lean))).toFixed(2)})`);
+
+        // carried somewhere with her on it (there and back, a quarter of the screen a second): a word about the ride, once
+        // (she says nothing about sitting here in automated tests until one asks; asked, every time her shares would let her)
+        check((await perchLines(0)).length === 0, "in automated tests she says nothing about sitting there until a test lets her");
+        await h("h.ledge.talk(true)");
+        let said0 = await lastReaction();
+        for (let i = 1; i <= 16; i++) {
+            await setWindows([{ ...moved, x: moved.x + 25 * (i <= 8 ? i : 16 - i) }]);
+            await sleep(90);
+        }
+        await waitFor(async () => (await perchLines(said0)).length > 0 && (await state()).bounds.x === st.bounds.x, 3000, 100);
+        let lines = await perchLines(said0);
+        check(lines.length === 1 && lines[0][0] === "ride" && lines[0][1] === "line" && /^perch\.ride\.\d+$/.test(lines[0][2]), `the window carried about with her on it: one line about the ride (${JSON.stringify(lines)})`);
+        check((await state()).bounds.x === st.bounds.x && (await seated()) && !logged("猛地甩"), "…and she is where she was, seated, not having grabbed the edge");
+        // (that line is said before the next thing happens)
+        await sleep(3000);
+        said0 = await lastReaction();
 
         before = st.bounds;
         await startSampling();
@@ -294,6 +338,9 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         check(grip > 0.6 && logged("猛地甩"), `…holding on to its edge with both hands (grip ${grip.toFixed(2)}; ${mid.grip.toFixed(2)} a moment after)`);
         check(Math.max(...samples.map((x) => x.face)) > 0.3, `…startled (惊 ${Math.max(...samples.map((x) => x.face)).toFixed(2)})`);
         check(samples.at(-1).grip < 0.1 && samples.at(-1).face < 0.05, `and lets go again once it is still (grip ${samples.at(-1).grip.toFixed(2)})`);
+        lines = await perchLines(said0);
+        check(lines.length === 1 && lines[0][0] === "fling" && lines[0][1] === "line" && /^perch\.fling\.\d+$/.test(lines[0][2]), `…and has a word to say about being flung (${JSON.stringify(lines)})`);
+        await h("h.ledge.talk(false)");
 
         // ---- narrower: she moves along to what is left; too narrow: she stands up ----
         before = st.bounds;
@@ -379,9 +426,19 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         await sleep(300);
         await petTo(high.x + 250 + w / 2, 0);
         await sleep(100);
+        // (sitting down is her own doing: a word about it only when she has said nothing for a while; the window that
+        // closed under her got a word a moment ago)
+        await sleep(Math.max(0, 21_000 - (Date.now() - (await h("return h.presets.lastLineAt()")))));
+        await h("h.ledge.talk(true)");
+        said0 = await lastReaction();
         await h("h.startFall()");
         await waitFor(async () => (await perchKind()) === "window", 5000);
         check(await waitFor(seated, 10_000, 50), "on a window high enough she sits down");
+        await waitFor(async () => (await perchLines(said0)).length > 0, 2000, 100);
+        lines = await perchLines(said0);
+        check(lines.length === 1 && lines[0][0] === "sit" && lines[0][1] === "line" && /^perch\.sit\.\d+$/.test(lines[0][2]), `having sat down by herself she says so (${JSON.stringify(lines)})`);
+        await h("h.ledge.talk(false)");
+        await sleep(2500);
         check(await h("return h.ledge.menuClick(a)", "站着"), "「站着」 picked in the menu");
         check((await waitFor(standing, 8000, 50)) && readConfig().onWindow === "stand", `she gets up, and it is saved (${readConfig().onWindow})`);
         await sleep(4000);
@@ -418,6 +475,8 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         // picked up: her legs let go, she is carried as always
         const from = (await state()).bounds;
         const satAs = (await page()).pose;
+        await h("h.ledge.talk(true)");
+        const saidBack = await lastReaction();
         await run.pet.mouse.move(body.x + 2, body.y);
         await run.pet.mouse.move(body.x, body.y);
         await sleep(100);
@@ -454,6 +513,12 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         check(near(b2["左足"][1], spec[pg.pose].up * s, 0.12 * s) && near(b2["右足"][1], spec[pg.pose].up * s, 0.12 * s), `her hips on the line (${(b2["左足"][1] / s).toFixed(2)} / ${(b2["右足"][1] / s).toFixed(2)})`);
         const hipBack = (b2["左足"][2] + b2["右足"][2]) / 2;
         check(near(hipBack, spec[pg.pose].back * s, 0.3 * s), `…at the front of the edge, where that way of sitting has her (hips ${(hipBack / s).toFixed(2)} behind the edge)`);
+        // (once she has said what she had to say about being picked up)
+        await waitFor(async () => (await perchLines(saidBack)).length > 0, 6000, 100);
+        lines = await perchLines(saidBack);
+        check(lines.length === 1 && lines[0][0] === "back" && lines[0][1] === "line" && /^perch\.back\.\d+$/.test(lines[0][2]), `put back on the edge, she has a word about that (${JSON.stringify(lines)})`);
+        await h("h.ledge.talk(false)");
+        await sleep(2500);
         // pulled down in front of the window and let go: nothing to sit on, she drops to the bottom of the screen
         await sleep(500);
         const from2 = (await state()).bounds;
