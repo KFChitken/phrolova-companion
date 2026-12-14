@@ -50,6 +50,8 @@ export interface Approacher {
     readonly active: boolean;
     /** Her turns belong to the visit: not the way she faces, so not saved */
     readonly turning: boolean;
+    /** Where the visit is (tests): turning to you, walking up, there, turning away, walking back, home; null: none */
+    readonly phase: string | null;
     /** Her head, eyes, upper body and the hand that says hello (the behavior's pose layer) */
     poseLayer(ctx: PoseContext): void;
     /** The visit's face on top of hers (the behavior's face layer) */
@@ -64,8 +66,13 @@ export interface ApproachOptions {
     motion: Motion;
     idle: IdleDirector | null;
     armPose: () => ArmPose;
-    /** The input bar is open: you are talking to her */
+    /** The input bar is open (opening it starts a chat she stays near for) */
     inputOpen: () => boolean;
+    /**
+     * You are saying something to her right now: words in the input bar, or the bar listening to your voice. The bar
+     * itself stays open after you send until you press Esc or click elsewhere, so it being open is not enough
+     */
+    typing: () => boolean;
     /** She is answering (or saying something of her own) */
     talking: () => boolean;
     /**
@@ -101,6 +108,10 @@ interface Visit {
     chatting: boolean;
     /** Last time you were talking with her (performance.now()) */
     talkAt: number;
+    /** The input bar was open on the last frame (opening it is what starts a chat) */
+    barOpen: boolean;
+    /** Sent back (the mouse busy on her, or the main process asked): nothing holds her any longer */
+    hurried: boolean;
     /** Her body's turn (radians) when she began turning back: the head lags behind it */
     backFrom: number;
     walkStarted: boolean;
@@ -112,6 +123,11 @@ interface Visit {
 const TURN_MS = 900;
 /** After a chat while she is near, she waits this long before walking back (s) */
 const TALK_STAY_SEC = 15;
+/**
+ * However the chat goes on (or the pokes), she walks back this long after she arrived at most (s): Breeze, talking with
+ * her as she stood there staring, saw her never walk back (2026-12-14)
+ */
+const STAY_MAX_SEC = 60;
 /** A poke while she is near keeps her this much longer (s) */
 const POKE_STAY_SEC = 3;
 /** The window takes this long at most to come back to her own size before the camera hands back (ms) */
@@ -246,6 +262,17 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
 
     function step(v: Visit, now: number): void {
         const t = (now - v.since) / 1000;
+        // a chat you start holds her near, and only while it goes on: you open the input bar (she waits a while for
+        // your words), words in it, her answer. The bar stays open after you send, so an open bar with nothing in it
+        // doesn't keep her: she used to wait for as long as it was open, which could be for good
+        if (!v.hurried) {
+            const bar = opts.inputOpen();
+            if ((bar && !v.barOpen) || opts.typing()) {
+                v.chatting = true;
+                v.talkAt = now;
+            } else if (v.chatting && opts.talking()) v.talkAt = now;
+            v.barOpen = bar;
+        }
         switch (v.phase) {
             case "turn": {
                 if (v.walkStarted) return;
@@ -265,11 +292,9 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             }
             case "there": {
                 const tt = (now - v.arrived) / 1000;
-                // only a chat you start holds her here (not a line of her own she happens to be saying)
-                if (opts.inputOpen()) v.chatting = true;
-                if (v.chatting && (opts.inputOpen() || opts.talking())) v.talkAt = now;
-                const talkHold = v.talkAt > 0 ? (v.talkAt - v.arrived) / 1000 + TALK_STAY_SEC : 0;
-                if (tt < Math.max(v.leaveAt, talkHold)) return;
+                // (not a line of her own she happens to be saying: only a chat you started)
+                const talkHold = v.talkAt > 0 && !v.hurried ? (v.talkAt - v.arrived) / 1000 + TALK_STAY_SEC : 0;
+                if (tt < Math.min(STAY_MAX_SEC, Math.max(v.leaveAt, talkHold))) return;
                 v.backFrom = opts.motion.yaw;
                 v.walkStarted = false;
                 if (v.req.stay || v.plan.scale <= 1) {
@@ -354,6 +379,8 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
             faced: degreesNow(),
             chatting: false,
             talkAt: 0,
+            barOpen: opts.inputOpen(),
+            hurried: false,
             backFrom: 0,
             walkStarted: false,
             begun: performance.now()
@@ -392,6 +419,7 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
         else if (v.phase === "turn" || v.phase === "in") v.leaveAt = 0.3;
         v.talkAt = 0;
         v.chatting = false;
+        v.hurried = true;
     }
 
     // ---- the mouse working on her or behind her ----
@@ -471,6 +499,9 @@ export function attachApproach(stage: Stage, opts: ApproachOptions): Approacher 
         },
         get turning(): boolean {
             return visit !== null || performance.now() < turningUntil;
+        },
+        get phase(): string | null {
+            return visit?.phase ?? null;
         },
         poseLayer(ctx: PoseContext): void {
             const v = visit;

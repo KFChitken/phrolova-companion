@@ -5,6 +5,8 @@
 //   arrives as big as planned with her eyes on the eye line, shows the visit's face (卖萌: the wink), turns away,
 //   walks back, turns back the way she faced (not saved), and her window is exactly as it was
 //   盯着你: the closest one, the bottom of the window cuts her just under the chest
+//   talking to her as she stands there: words in the bar hold her, the bar left open with nothing in it doesn't;
+//   held too long, the main process asks her to walk back and she does (her side of the visit ends too)
 //   on a window's top she does it where she is: no zoom, the window stays as it is
 //   hidden while near: back at once, the window as it was
 //   the menu has 「过来一点」 with her five; walking (and the walking menu) waits while she is near
@@ -171,6 +173,47 @@ export async function approachSmoke({ launch, check, sleep, near, configPath, wo
         check(stareSamples.some((s) => s.playing === "walk:fast") && !stareSamples.some((s) => s.playing === "walk:happy"), `a cross one: her quick walk (${[...new Set(stareSamples.map((s) => s.playing))].join(", ")})`);
         st = await state();
         check(JSON.stringify(st.bounds) === JSON.stringify(before), "back home after the stare, her window as it was");
+        await sleep(1500);
+
+        // ---- a cross one while you talk to her: the chat holds her, the open bar alone doesn't (Breeze 2026-12-14:
+        // talking to her as she stood there staring, she never walked back), and asked to go back she does ----
+        const upClose = () => waitFor(async () => (await p("return p.approacher.phase")) === "there", 15_000, 100);
+        const typeText = (text) => run.pet.evaluate((t) => (document.getElementById("chat-text").value = t), text);
+        const talked = h("return h.walk.approach(a)", "stare");
+        let talkedDone = null;
+        void talked.then((ok) => (talkedDone = ok));
+        check(await upClose(), "staring, she has come up close");
+        await p("p.chatUi.input.open()");
+        await typeText("你在生什么气");
+        await sleep(6000);
+        check((await p("return p.approacher.phase")) === "there", "while you type to her she stays");
+        // sent: the bar is empty and stays open, as it does after a message
+        await typeText("");
+        const typedAt = Date.now();
+        await waitFor(async () => talkedDone !== null, 30_000, 200);
+        const stayed = (Date.now() - typedAt) / 1000;
+        check(talkedDone === true && stayed > 12 && stayed < 26, `the bar left open with nothing in it, she walks back after a while (${stayed.toFixed(1)} s after your last word)`);
+        check((await p("return p.chatUi.input.isOpen()")) && JSON.stringify((await state()).bounds) === JSON.stringify(before), "the bar still open, her window as it was");
+        await p("p.chatUi.input.close()");
+        await sleep(1500);
+
+        const sulk = h("return h.walk.approach(a)", "sulk");
+        let sulkDone = null;
+        void sulk.then((ok) => (sulkDone = ok));
+        check(await upClose(), "sulking, she has come up close");
+        await p("p.chatUi.input.open()");
+        await typeText("别生气了嘛");
+        await sleep(1000);
+        // held too long (as if two minutes had gone by): she is asked to walk back, and does, not just her window
+        const asked = Date.now();
+        await h("h.walk.approachOverdue()");
+        await waitFor(async () => sulkDone !== null, 15_000, 200);
+        check(sulkDone === true && Date.now() - asked < 12_000, `asked to go back while you are still typing, she walks back (${((Date.now() - asked) / 1000).toFixed(1)} s)`);
+        // (her side lets go once her window is small again and her face has faded back: well under 2 s)
+        const ended = await waitFor(async () => !(await p("return p.approacher.active")), 3000, 100);
+        check(ended && JSON.stringify((await state()).bounds) === JSON.stringify(before), "her visit is over on her side too, her window as it was");
+        await typeText("");
+        await p("p.chatUi.input.close()");
         await sleep(1500);
 
         // ---- hidden while she is near: back at once ----

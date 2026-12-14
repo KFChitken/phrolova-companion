@@ -39,13 +39,21 @@ export interface ApproachFeature {
     abort: (why: string) => void;
     menuItems: () => MenuItemConstructorOptions[];
     dispose: () => void;
-    test: { state: () => { active: boolean; kind: ApproachKind | null; bounds: ScreenRect | null; big: ScreenRect | null } };
+    test: {
+        state: () => { active: boolean; kind: ApproachKind | null; bounds: ScreenRect | null; big: ScreenRect | null };
+        /** As if the visit had held her window for LONGEST_MS: she is asked to walk back */
+        overdue: () => void;
+    };
 }
 
 /** The pet answers with the window it needs within this long (ms) */
 const WINDOW_MS = 2500;
-/** A visit never holds her window longer than this (ms), whatever happens in the page */
+/**
+ * A visit never holds her window longer than this (ms), whatever happens in the page: she is asked to walk back then,
+ * and if she still hasn't LEAVE_GRACE_MS later, the visit ends on both sides at once
+ */
 const LONGEST_MS = 120_000;
+const LEAVE_GRACE_MS = 20_000;
 
 export function setupApproach(host: ApproachHost): ApproachFeature {
     const log = (m: string): void => console.log(`[走近] ${m}`);
@@ -64,24 +72,39 @@ export function setupApproach(host: ApproachHost): ApproachFeature {
         done: (ok: boolean) => void;
     } | null = null;
 
-    /** Her window back as it was, the visit over */
-    const finish = (ok: boolean, why: string): void => {
+    /**
+     * Her window back as it was, the visit over. Ended here rather than by the page (it didn't answer, or took too
+     * long): the page is told to stop too, or it would go on drawing her up close in her small window, the visit
+     * still keeping her from walking about
+     */
+    const finish = (ok: boolean, why: string, tellPage = false): void => {
         const c = cur;
         if (!c) return;
         cur = null;
         if (c.timer) clearTimeout(c.timer);
         if (c.big) host.setBounds(c.saved);
+        if (tellPage) send("approach:stop", "abort");
         log(ok ? "回到原位" : `停下（${why}）`);
         // anything that wanted another size meanwhile (a new model, the walking room) gets it now
         setTimeout(() => host.refit(), 300);
         c.done(ok);
     };
 
+    /** Held her window too long: walk back now (the page ends it with approach:done), or the visit ends here */
+    const overdue = (id: number): void => {
+        const c = cur;
+        if (!c || c.id !== id) return;
+        if (c.timer) clearTimeout(c.timer);
+        log("太久没回来，叫她走回去");
+        send("approach:stop", "leave");
+        c.timer = setTimeout(() => finish(false, "太久没回来", true), LEAVE_GRACE_MS);
+    };
+
     const onWindow = (_e: unknown, id: unknown, rect: unknown): void => {
         const c = cur;
         if (!c || c.id !== id) return;
         if (c.timer) clearTimeout(c.timer);
-        c.timer = setTimeout(() => finish(false, "太久没回来"), LONGEST_MS);
+        c.timer = setTimeout(() => overdue(c.id), LONGEST_MS);
         if (!isScreenRect(rect)) return;
         const r = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
         // never bigger than her screen's work area
@@ -120,7 +143,7 @@ export function setupApproach(host: ApproachHost): ApproachFeature {
         log(`${why}：${APPROACH_LABEL[kind]}${req.stay ? "（站在窗口上，原地做）" : ""}`);
         return new Promise<boolean>((resolve) => {
             cur = { id, kind, saved: req.bounds, big: null, timer: null, done: resolve };
-            cur.timer = setTimeout(() => finish(false, "她没回应"), WINDOW_MS);
+            cur.timer = setTimeout(() => finish(false, "她没回应", true), WINDOW_MS);
             send("approach:start", req);
         });
     };
@@ -158,6 +181,11 @@ export function setupApproach(host: ApproachHost): ApproachFeature {
             ipcMain.removeListener("approach:window", onWindow);
             ipcMain.removeListener("approach:done", onDone);
         },
-        test: { state: () => ({ active: cur !== null, kind: cur?.kind ?? null, bounds: cur?.saved ?? null, big: cur?.big ?? null }) }
+        test: {
+            state: () => ({ active: cur !== null, kind: cur?.kind ?? null, bounds: cur?.saved ?? null, big: cur?.big ?? null }),
+            overdue: () => {
+                if (cur) overdue(cur.id);
+            }
+        }
     };
 }
