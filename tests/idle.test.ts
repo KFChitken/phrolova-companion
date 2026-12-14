@@ -18,6 +18,7 @@ import {
     type IdleCommand,
     type IdleEnv,
     IdlePlanner,
+    isConducting,
     isLipMorph,
     isNight,
     keepInPlace,
@@ -33,7 +34,8 @@ import {
     normalizeIdle,
     onCue,
     PACE,
-    type PositionTrack
+    type PositionTrack,
+    seatedClip
 } from "../src/shared/idle.ts";
 
 /** A fixed sequence of "random" numbers, repeating */
@@ -493,4 +495,54 @@ test("room for a dance never makes her smaller: it stops where the screen does",
     assert.ok(lots.top > 21 && lots.top < 40);
     assert.ok(Math.abs(scale(lots) - scale(own)) / scale(own) < 0.004, "drawn the same size");
     assert.ok(fitPetWindow(lots, preset, screen).height <= 875 * 0.92 + 1);
+});
+
+test("sitting on a window's edge: she keeps the way she sits, does none of her standing gestures, and of her big pieces only conducts", () => {
+    const p = new IdlePlanner(clips, DEFAULT_IDLE, 0, seq(0.1, 0.7, 0.4, 0.9, 0.2));
+    for (const c of clips) p.setSeconds(c.id, 3);
+    p.setSeconds(CONDUCT.id, 18);
+    const stands: string[] = [];
+    const played: IdleClip[] = [];
+    for (let s = 0; s <= 2 * 3600; s++)
+        for (const cmd of p.tick(env(s * 1000, { seated: true }))) {
+            if (cmd.type === "stand") stands.push(cmd.clip.name);
+            if (cmd.type === "play") played.push(cmd.clip);
+        }
+    assert.deepEqual(stands, [], "no other way of standing while she sits");
+    assert.ok(played.length >= 3, `${played.length} pieces in two hours`);
+    assert.ok(played.every((c) => c === CONDUCT), played.map((c) => c.name).join(" "));
+    // standing again, her gestures and standing loops come back
+    const after = run(p, 2 * 3600 + 1, 2 * 3600 + 600);
+    assert.ok(after.some((x) => x.clip.kind === "gesture"));
+    // manual big pieces: nothing at all on her own while she sits
+    const q = new IdlePlanner(clips, { ...DEFAULT_IDLE, big: "manual" }, 0, seq(0.5));
+    assert.equal(run(q, 0, 3600, { seated: true }).length, 0);
+});
+
+test("what plays as she sits: conducting only, and always the one made in code", () => {
+    assert.equal(seatedClip(CONDUCT), CONDUCT);
+    assert.equal(seatedClip(CONDUCT_SHORT), CONDUCT_SHORT);
+    for (const c of clips) assert.equal(seatedClip(c), null, c.name);
+    assert.equal(seatedClip(CHIN_THINK_CLIP), null, "her chin on her hand is a standing pose for now");
+    // a motion file of conducting may move her hips and feet: the built-in one of the same kind plays instead
+    const own = idleClipsFrom(["小动作/抬手指挥.vmd", "跳舞/指挥.vmd"], (r) => `/idle/${r}`);
+    const short = own.find((c) => c.kind === "gesture")!;
+    const long = own.find((c) => c.kind === "big")!;
+    assert.ok(isConducting(short) && short.path !== null);
+    assert.equal(seatedClip(short), CONDUCT_SHORT);
+    assert.ok(isConducting(long) && long.path !== null);
+    assert.equal(seatedClip(long), CONDUCT);
+    assert.ok(!isConducting(byName("华尔兹")) && !isConducting(byName("看手")));
+});
+
+test("which motion a request means can be asked without starting it", () => {
+    const p = new IdlePlanner(clips, DEFAULT_IDLE, 0, seq(0.5));
+    const big = p.choose("big");
+    assert.ok(big && (big.kind === "big" || big === CONDUCT));
+    const gesture = p.choose("gesture");
+    assert.ok(gesture && gesture.kind === "gesture" && !onCue(gesture) && !gesture.night);
+    assert.equal(p.choose(byName("芭蕾")), byName("芭蕾"));
+    assert.equal(p.action, null, "nothing started");
+    assert.equal(new IdlePlanner([], DEFAULT_IDLE, 0).choose("gesture"), null);
+    assert.equal(new IdlePlanner([], DEFAULT_IDLE, 0).choose("big"), CONDUCT);
 });

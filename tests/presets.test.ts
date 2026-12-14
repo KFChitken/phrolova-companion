@@ -23,6 +23,7 @@ import {
     BUSY_ACTIVITIES,
     dayZone,
     isHerGame,
+    PERCH_ZONES,
     PRESET_GROUPS,
     shippedLines,
     showZone,
@@ -625,4 +626,72 @@ test("her choosing where she is: the lines for going, yes and no, and which of t
     assert.ok(texts(needFor({ kind: "invite_yes", zone: "shower" }, 21)).some((t) => t.includes("洗完")));
     assert.ok(texts(needFor({ kind: "invite_no", zone: "busy" }, 15)).some((t) => t.includes("做完")));
     assert.ok(texts(needFor({ kind: "invite_no", zone: "asleep" }, 2)).length >= 2);
+});
+
+test("sitting on a window's edge: the lines for sitting down, another way of sitting, the window flung or carried, put back", async () => {
+    const { createHash } = await import("node:crypto");
+    const batch = readBatch("lines-perch.json");
+    const en = readBatch("lines-perch-en.json");
+    assert.ok(batch.length >= 35 && en.length === batch.length);
+    const earlier = new Set(shippedLines([STEP1, STEP2]).map((l) => l.id));
+    const grouped = new Set(PRESET_GROUPS.flatMap((g) => g.cats));
+    assert.ok(grouped.has("perch"), "the settings page lists them");
+    batch.forEach((l, i) => {
+        assert.ok(!earlier.has(l.id), l.id);
+        assert.equal(l.cat, "perch", l.id);
+        assert.ok((PERCH_ZONES as readonly string[]).includes(l.zone), l.id);
+        assert.equal(l.place, "pet", l.id);
+        assert.equal(l.mood, "any", l.id);
+        assert.match(l.id, new RegExp(`^perch\\.${l.zone}\\.\\d{3}$`));
+        assert.equal(l.audio, createHash("sha1").update(`${l.emotion}\0${l.text}`).digest("hex").slice(0, 12), l.id);
+        assert.equal(Array.from(l.mouth).length, Array.from(l.text).length, l.id);
+        assert.match(l.mouth, /^[aiueonAIUEON-]+$/);
+        // the lesson of the earlier batches: no very short lines, none that start with 「……」
+        assert.ok(Array.from(l.text).length > 4 && !l.text.startsWith("……"), l.id);
+        // the English one: the same line, in English
+        const e = en[i]!;
+        assert.equal(e.id, `en.${l.id}`);
+        assert.equal(e.lang, "en", e.id);
+        for (const k of ["cat", "zone", "stage", "mood", "feel", "emotion", "place"] as const) assert.deepEqual(e[k], l[k], `${e.id} ${k}`);
+        assert.doesNotMatch(e.text, /[\u3400-\u9fff]/, e.id);
+        assert.equal(e.audio, createHash("sha1").update(`${e.emotion}\0${e.text}`).digest("hex").slice(0, 12), e.id);
+        assert.equal(Array.from(e.mouth).length, Array.from(e.text).length, e.id);
+    });
+    const all = shippedLines([STEP1, STEP2, batch]);
+    for (const zone of PERCH_ZONES) {
+        const need = needFor({ kind: "perch", zone });
+        assert.deepEqual(need, { cat: "perch", zone, touch: false });
+        // its own row of the table, with no share of saying nothing (whether she speaks is decided before: shared/perchTalk.ts)
+        const row = rowFor(need, ctx(), FEEL_TABLE, false, all);
+        assert.equal(row.key, `perch.${zone}`);
+        assert.ok(FEEL_TABLE[row.key] && FEEL_TABLE[row.key]!["不出声"] === undefined, row.key);
+        // only that zone's lines, and at least five of them once you know each other
+        const pool = candidates(all, need, ctx(), "any").map((c) => c.line);
+        assert.ok(pool.length >= 5 && pool.every((l) => l.cat === "perch" && l.zone === zone), `${zone}: ${pool.length}`);
+        // every feeling of the row has a line (so the shares are what she shows)
+        for (const feel of Object.keys(FEEL_TABLE[row.key]!)) assert.ok(pool.some((l) => l.feel === feel), `${zone} has no ${feel} line`);
+        // strangers: the teasing ones are for later
+        const strange = candidates(all, need, ctx({ stage: "初识" }), "any").map((c) => c.line);
+        assert.ok(strange.length >= 4 && strange.every((l) => l.feel !== "调侃"), zone);
+        // a line always comes of it
+        const rand = seeded(zone.length + 3);
+        const memory = fresh();
+        const said = new Set<string>();
+        for (let i = 0; i < 40; i++) {
+            const got = pick(all, need, ctx(), memory, rand);
+            assert.ok(got && "line" in got, `${zone}: ${JSON.stringify(got)}`);
+            said.add(got.line.id);
+            notePlayed(memory, got.line);
+        }
+        assert.equal(said.size, pool.length, `${zone}: every line comes up`);
+    }
+    // flung, she is startled or cross (or, friends, makes light of it): never a calm word or a smile
+    assert.ok(batch.filter((l) => l.zone === "fling").every((l) => ["惊讶", "不悦", "调侃"].includes(l.feel)));
+    // angry, no teasing here either (the ordinary rows lean with her mood)
+    const cross = rowFor(needFor({ kind: "perch", zone: "ride" }), ctx({ mood: { tone: "cold", strength: 2 } }), FEEL_TABLE, false, all);
+    assert.equal(cross.key, "perch.ride");
+    assert.equal(cross.weights["调侃"], 0);
+    // the two first-batch lines about standing on a window fit sitting on it as well
+    const onWindow = STEP1.filter((l) => l.cat === "drag" && l.zone === "on_window").map((l) => l.text);
+    assert.ok(onWindow.length >= 3 && !onWindow.some((t) => t.includes("站")), onWindow.join(" / "));
 });

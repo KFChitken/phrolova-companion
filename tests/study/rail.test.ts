@@ -86,7 +86,9 @@ function applied(poser: StandPoser, look: Record<string, Quaternion>): Map<strin
         rotate: (b, extra) => void (b && rot.set(b.name, now(b).multiply(extra))),
         rotateAfter: (b, extra) => void (b && rot.set(b.name, extra.multiply(now(b)))),
         move: () => undefined,
-        set: (b, q, w = 1) => void (b && rot.set(b.name, Quaternion.Slerp(now(b), q, w)))
+        set: (b, q, w = 1) => void (b && rot.set(b.name, Quaternion.Slerp(now(b), q, w))),
+        // under her look (the motion under it is her rest pose here), as behavior.ts
+        under: (b, q, w = 1) => void (b && rot.set(b.name, Quaternion.Slerp(Quaternion.Identity(), q, w).multiply(now(b))))
     };
     poser.apply(ctx);
     return rot;

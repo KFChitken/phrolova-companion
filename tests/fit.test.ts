@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { extentChanged, fitPetWindow, footRatioOf, isModelExtent, type ModelExtent, unionExtent } from "../src/shared/fit.ts";
+import { extentChanged, fitPetWindow, footRatioOf, hangBelow, isModelExtent, type ModelExtent, unionExtent } from "../src/shared/fit.ts";
 import { DEFAULT_CONFIG, removeModel } from "../src/shared/config.ts";
 
 const M = { width: 340, height: 600 };
@@ -82,4 +82,40 @@ test("removing a model from the wardrobe forgets its measured size too", () => {
     };
     const next = removeModel(config, "/a.pmx");
     assert.deepEqual(Object.keys(next.modelExtents), ["/b.pmx"]);
+});
+
+test("room below her feet for legs hanging off a window's edge: same scale, same width, only the bottom grows", () => {
+    const fit = fitPetWindow(ordinary, M, screen);
+    const pxPerUnit = fit.height / (fit.frame!.top - fit.frame!.bottom);
+    const hung = hangBelow(fit, 9.5);
+    assert.equal(hung.width, fit.width, "never narrower or wider");
+    assert.equal(hung.frame!.top, fit.frame!.top);
+    assert.equal(hung.frame!.half, fit.frame!.half);
+    assert.ok(Math.abs(hung.frame!.bottom - (fit.frame!.bottom - 9.5)) < 1e-9);
+    assert.equal(hung.height, Math.round((hung.frame!.top - hung.frame!.bottom) * pxPerUnit), "she is drawn at the size she was");
+    // the line she stood on is the same number of pixels from the top of the window
+    assert.ok(Math.abs(footRatioOf(hung.frame) * hung.height - footRatioOf(fit.frame) * fit.height) < 1);
+    // taller than the screen is fine: the window may reach past the bottom of it
+    const big = hangBelow(fitPetWindow(ordinary, { width: 480, height: 840 }, screen), 9.5);
+    assert.ok(big.height > screen.height);
+    // nothing to add, or nothing measured to add to
+    assert.equal(hangBelow(fit, 0), fit);
+    assert.equal(hangBelow(fit, -3), fit);
+    assert.equal(hangBelow(fit, Number.NaN), fit);
+    const plain = fitPetWindow(null, M, screen);
+    assert.equal(hangBelow(plain, 9.5), plain);
+});
+
+test("…and to her sides: what hangs from her hips lies out along the edge beside her", () => {
+    const fit = fitPetWindow(ordinary, M, screen);
+    const pxPerUnit = fit.height / (fit.frame!.top - fit.frame!.bottom);
+    const wide = hangBelow(fit, 9.5, 8.1);
+    assert.equal(wide.frame!.half, 8.1);
+    assert.equal(wide.width, Math.round(2 * 8.1 * pxPerUnit), "wider at the size she was drawn at");
+    assert.equal(wide.height, hangBelow(fit, 9.5).height, "as tall as without");
+    // a model whose window is that wide already (wings) keeps its width; side room alone, standing, adds nothing
+    assert.equal(hangBelow(fit, 9.5, 3).width, fit.width);
+    assert.equal(hangBelow(fit, 9.5, 3).frame!.half, fit.frame!.half);
+    assert.equal(hangBelow(fit, 0, 8.1), fit);
+    assert.equal(hangBelow(fit, 9.5, Number.NaN).width, fit.width);
 });

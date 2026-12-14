@@ -3879,10 +3879,10 @@
    "mood": "any",
    "feel": "平静",
    "emotion": "平静",
-   "text": "站在这里，风景不一样。",
-   "audio": "ab7d2e6ea9f6",
+   "text": "在这上面，风景不一样。",
+   "audio": "e606b53b4c8c",
    "place": "pet",
-   "mouth": "aaei-eiUia-"
+   "mouth": "aeaE-eiUia-"
   },
   {
    "id": "drag.on_window.002",
@@ -3905,10 +3905,10 @@
    "mood": "any",
    "feel": "调侃",
    "emotion": "微笑",
-   "text": "我站在你的工作上了。不介意吧。",
-   "audio": "d432d6e850b2",
+   "text": "我占了你的窗口。不介意吧。",
+   "audio": "f52d1858e96d",
    "place": "pet",
-   "mouth": "oaaieuoae-UeiA-"
+   "mouth": "oaeieao-UeiA-"
   },
   {
    "id": "drag.on_window.004",

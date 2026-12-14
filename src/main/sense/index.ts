@@ -99,6 +99,8 @@ export interface SenseFeature {
     watchingFile: () => string | null;
     /** 陪你看 is on */
     watchingTogether: () => boolean;
+    /** May she know that this app (its name as macOS shows it) has a window on the screen (see SenseWatcher.mayName) */
+    mayNameApp: (app: string) => boolean;
     /**
      * Something you hand her: a picture she looks at and answers (it counts toward the day's cap on pictures), or a
      * video file she watches by herself. `notify`: say why not in a notification (nowhere else shows it)
@@ -807,6 +809,7 @@ export function setupSense(host: SenseHost): SenseFeature {
         flash: (kind) => flash(kind),
         watchingFile: () => files.path(),
         watchingTogether: () => watching,
+        mayNameApp: (app) => watcher.mayName(app),
         give,
         phoneVideo: {
             check: (name, size) => {

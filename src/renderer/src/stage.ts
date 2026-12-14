@@ -84,6 +84,8 @@ export interface Stage {
     materialFlags: Map<unknown, number>;
     /** How thick her forearms' rigid bodies are (null: none), read before createMmdModel trims the metadata */
     forearmBodies?: Record<"R" | "L", number | null>;
+    /** Each rigid body's physicsMode as the physics is built (0 = it follows its bone), read before that too */
+    bodyModes?: readonly number[];
     /**
      * How much a pose made in code holds her arms now (0..1, e.g. 托腮): it keeps them off her own skin itself, so keeping
      * her arms out of her body (right-click → 手臂不穿进身体, rough shells round her body) gives way to it this much
@@ -203,6 +205,7 @@ export async function loadModel(
     stage.chest = prepareChest(mesh.metadata, chest, physics);
     console.info(`[弗洛洛] 胸部：${stage.chest.why}`);
     recordParts(stage, mesh);
+    stage.bodyModes = mesh.metadata.rigidBodies.map((b) => b.physicsMode);
     stage.looseGroup = looseCollisionGroup(mesh.metadata.rigidBodies);
     stage.forearmBodies = forearmBodies(mesh.metadata);
     const needsStrands = mesh.metadata.rigidBodies.length === 0;

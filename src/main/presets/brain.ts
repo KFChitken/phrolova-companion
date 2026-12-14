@@ -22,6 +22,7 @@ import {
     notePlayed,
     pick,
     type PickContext,
+    type PerchZone,
     type PlayMemory,
     PRESET_GROUPS,
     type PresetLine,
@@ -549,6 +550,14 @@ function topFeel(w: Weights): Exclude<keyof Weights, typeof SILENT> {
 }
 
 const ROOM_WORDS: Record<string, string> = { study: "书房", bedroom: "卧室", deck: "观景台", washroom: "洗漱间" };
+/** When she said a line about sitting on a window's edge, for her little book */
+const PERCH_WHEN: Record<PerchZone, string> = {
+    sit: "在窗口上沿坐下时",
+    shift: "在窗口上沿换坐法时",
+    fling: "坐着的窗口被对方猛甩时",
+    ride: "坐着的窗口被对方拖着走时",
+    back: "被对方拎起来又放回窗沿时"
+};
 const ARRIVE_WORDS: Record<string, string> = { bed: "对方进卧室时（你在床上）", shower: "对方进洗漱间时（你在淋浴）" };
 
 /**
@@ -581,6 +590,8 @@ export function doingOf(what: Happening, text: string): Omit<Doing, "t"> | null 
                 return "对方请你去别处，你答应时";
             case "invite_no":
                 return "对方请你去别处，你没去时";
+            case "perch":
+                return PERCH_WHEN[what.zone];
             default:
                 return saidWhy(what) ? `${saidWhy(what)!.split("：")[0]}，` : "";
         }

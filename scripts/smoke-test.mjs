@@ -26,6 +26,11 @@
 //       closes in around her eyes as far as planned while her 走近 walk plays, a wink, back home turned the way she
 //       was with her window as before; a stare brings her eyes to the eye line, legs out of the window; hiding ends
 //       a visit at once; on a window's top she does it where she is
+//  9f. sitting on a window's edge (scripts/smoke-ledge.mjs): landed on another app's window she sits down on its
+//       edge after a moment, her window growing under her feet without her moving; the four ways of sitting; the
+//       window moved, flung (she holds on), narrower, closed; her legs let the mouse through, her body is hers; let
+//       go with her legs still in front of the window she is seated again; a walk, a gesture or a dance gets her up
+//       first, walking up to you and conducting she stays seated; the 「在窗口上」 menu
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -79,6 +84,7 @@ import { phoneSmoke } from "./smoke-phone.mjs";
 import { presetsSmoke } from "./smoke-presets.mjs";
 import { walkSmoke } from "./smoke-walk.mjs";
 import { approachSmoke } from "./smoke-approach.mjs";
+import { ledgeSmoke } from "./smoke-ledge.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, studyUpSmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
 import { whereaboutsSmoke } from "./smoke-whereabouts.mjs";
@@ -713,6 +719,11 @@ try {
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 
+    // ---------- sitting on a window's edge ----------
+    await ledgeSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions, shots });
+    rmSync(idleDir, { recursive: true, force: true });
+    mkdirSync(idleDir, { recursive: true });
+
     // ---------- turning, hiding, falling, wardrobe ----------
     console.log("Turning, hiding, falling, wardrobe");
     const model2Dir = join(work, "model2");
@@ -838,6 +849,9 @@ try {
     await run.pet.mouse.move(local.x, local.y);
     await sleep(100);
     await run.pet.mouse.down();
+    // (her page tells the main process between two of its frames: the cursor moves on only once it is known there, or
+    // she would be taken hold of at a later point of the way than the press)
+    for (let t = 0; t < 60 && !(await state()).dragging; t++) await sleep(50);
     // up and a little to the right: on xvfb the real X cursor rests mid-screen with no button down, and a window
     // sliding under it gets real button-less mouse moves (on a real computer the button is down during a drag)
     for (let i = 1; i <= 10; i++) {
@@ -864,6 +878,8 @@ try {
         const p = { x: at.x - from.x, y: at.y - from.y };
         await run.pet.mouse.move(p.x, p.y);
         await run.pet.mouse.down();
+        // (as above: the cursor moves on once the main process knows of the press)
+        for (let t = 0; t < 60 && !(await state()).dragging; t++) await sleep(50);
         for (let i = 1; i <= 6; i++) {
             await hooks("h.setFakeCursor(a)", { x: at.x + 5 * i, y: at.y - 40 * i });
             await run.pet.mouse.move(p.x + 1 * i, p.y - 3 * i);

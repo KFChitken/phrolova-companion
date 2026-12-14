@@ -50,6 +50,13 @@ export type SunsetZone = "first" | "again" | "plain";
 export type BackZone = "short" | "hours" | "long";
 export type BedtimeStepZone = "soon" | "now" | "late";
 export type MusicEvent = "ask" | "paused" | "skipped";
+/**
+ * Sitting on the top edge of another app's window (shared/ledge.ts): she has sat down there by herself; she sits some
+ * other way; the window was flung and she holds on; the window is being carried somewhere with her on it; she was
+ * picked up and put back on the edge
+ */
+export type PerchZone = "sit" | "shift" | "fling" | "ride" | "back";
+export const PERCH_ZONES: readonly PerchZone[] = ["sit", "shift", "fling", "ride", "back"];
 
 /** One written line, as in src/main/presets/lines-*.json */
 export interface PresetLine {
@@ -135,7 +142,9 @@ export type Happening =
     /** You invited her somewhere and the chat could not answer for her: she goes (zone: where to, here, or shower = once she is out) … */
     | { kind: "invite_yes"; zone: string }
     /** … or not (zone: asleep, busy, mood, again, any) */
-    | { kind: "invite_no"; zone: string };
+    | { kind: "invite_no"; zone: string }
+    /** Sitting on a window's edge on the desktop (the main process notices: main/ledge.ts) */
+    | { kind: "perch"; zone: PerchZone };
 
 export interface ReactRequest {
     place: PresetPlace;
@@ -243,7 +252,16 @@ export const FEEL_TABLE: Record<string, Weights> = {
     /** (app) you invited her somewhere: yes … */
     invite_yes: { 平静: 40, 微笑: 40, 调侃: 20 },
     /** (app) … no */
-    invite_no: { 平静: 45, 不悦: 25, 思考: 20, 调侃: 10 }
+    invite_no: { 平静: 45, 不悦: 25, 思考: 20, 调侃: 10 },
+    /**
+     * (app) sitting on a window's edge. No share of saying nothing here: whether she says anything at all is decided
+     * before a line is asked for (shared/perchTalk.ts)
+     */
+    "perch.sit": { 平静: 45, 微笑: 30, 思考: 10, 调侃: 15 },
+    "perch.shift": { 平静: 50, 微笑: 20, 思考: 15, 调侃: 15 },
+    "perch.fling": { 惊讶: 45, 不悦: 40, 调侃: 15 },
+    "perch.ride": { 平静: 35, 微笑: 35, 惊讶: 10, 调侃: 20 },
+    "perch.back": { 平静: 45, 微笑: 20, 不悦: 20, 调侃: 15 }
 };
 
 /** 部位微调: a pat on the head and holding hands are more often shy or smiling; a poke on the cheek more often not welcome */
@@ -404,6 +422,8 @@ export function rowFor(
         key = `bedtime.${need.zone}`;
     } else if (need.cat === "arrive" && need.zone === "shower") {
         key = "arrive.shower";
+    } else if (need.cat === "perch") {
+        key = `perch.${need.zone}`;
     } else key = need.cat;
     const base = table[key] ?? FEEL_TABLE[key] ?? { 平静: 1 };
     const w: Weights = { ...base };
@@ -651,6 +671,8 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
             return { cat: "music", zone: what.event, touch: false };
         case "sight":
             return { cat: "sight", zone: what.name, dark: what.dark, touch: false };
+        case "perch":
+            return { cat: "perch", zone: what.zone, touch: false };
         default:
             return { cat: what.kind, zone: "any", touch: false };
     }
@@ -784,6 +806,7 @@ export const PRESET_GROUPS: { label: string; cats: string[] }[] = [
     { label: "连着点", cats: ["poke_repeat"] },
     { label: "按住、盯着", cats: ["hold"] },
     { label: "拖、甩、放下", cats: ["drag"] },
+    { label: "坐在窗口上", cats: ["perch"] },
     { label: "藏起和叫回", cats: ["hide", "show"] },
     { label: "换衣服", cats: ["outfit"] },
     { label: "见面和你回来", cats: ["greet", "back"] },

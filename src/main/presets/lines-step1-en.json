@@ -4465,7 +4465,7 @@
    "place": "pet",
    "text": "The view is different from up here.",
    "lang": "en",
-   "zh": "站在这里，风景不一样。",
+   "zh": "在这上面，风景不一样。",
    "audio": "99fd1bae7a39",
    "mouth": "aaa-uuuu-ii-iiiiiiiii-aaaa-aa-iiii-"
   },
@@ -4493,11 +4493,11 @@
    "feel": "调侃",
    "emotion": "微笑",
    "place": "pet",
-   "text": "I'm standing on your work now. You don't mind, do you?",
+   "text": "I have taken over your window. You don't mind, do you?",
    "lang": "en",
-   "zh": "我站在你的工作上了。不介意吧。",
-   "audio": "a63bb196e0d0",
-   "mouth": "aaa-aaaaaaaa-aa-oooo-uuuu-aaa--uuu-ooooo-Aaaa--uu-uuu-"
+   "zh": "我占了你的窗口。不介意吧。",
+   "audio": "572afeee803f",
+   "mouth": "a-aaaa-eeeee-oooo-oooo-iiiiii--uuu-ooooo-Aaaa--uu-uuu-"
   },
   {
    "id": "en.drag.on_window.004",
@@ -4553,11 +4553,11 @@
    "feel": "不悦",
    "emotion": "不悦",
    "place": "pet",
-   "text": "Before you close a window, check whether I'm standing on it.",
+   "text": "Before you close a window, check whether I am up on it.",
    "lang": "en",
    "zh": "关窗之前，先看看我在不在上面。",
-   "audio": "15819f666c25",
-   "mouth": "Oooooo-uuu-ooooo-a-iiiiii--eeeee-eeeeeee-aaa-aaaaaaaa-aa-ii-"
+   "audio": "0bee2dabe959",
+   "mouth": "Oooooo-uuu-ooooo-a-iiiiii--eeeee-eeeeeee-a-aa-aa-aa-ii-"
   },
   {
    "id": "en.drag.window_gone.004",

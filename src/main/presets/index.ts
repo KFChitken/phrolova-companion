@@ -76,6 +76,8 @@ export interface PresetsFeature {
     say: (what: Happening) => string | null;
     /** You are back at the computer after `awayMs` and her live voice didn't greet you: a line, if it is time for one */
     back: (awayMs: number) => string | null;
+    /** When she last started one of her pre-made lines (epoch ms; 0: not yet) */
+    lastLineAt: () => number;
     /** For the chat's context: recent touches and today's count */
     contextLines: () => string[];
     /** For her diary: the touches since her memory was last reorganised */
@@ -106,6 +108,8 @@ const MUMBLE_QUIET_MS = 10 * 60_000;
 const GAME_GAP_MS = 4 * 3600_000;
 /** Things she says on her own, not answers: not in a meeting, not while you focus */
 const UNASKED = new Set<Happening["kind"]>(["back", "mumble", "game", "music"]);
+/** …and so are sitting down on a window's edge and sitting some other way there (the rest of 「坐在窗口上」 answers what you did to her window) */
+const unasked = (what: Happening): boolean => UNASKED.has(what.kind) || (what.kind === "perch" && (what.zone === "sit" || what.zone === "shift"));
 /** Asking whether you want music: once a day at most, at a quiet moment (each such minute has this chance) */
 const ASK_MUSIC_CHANCE = 1 / 90;
 /** …after you haven't talked to her for this long */
@@ -290,7 +294,7 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
     function say(what: Happening): string | null {
         const win = host.petWindow();
         if (!win || win.isDestroyed() || !settings().enabled || host.talking()) return null;
-        if (UNASKED.has(what.kind) && (host.meeting() || host.focusing())) return null;
+        if (unasked(what) && (host.meeting() || host.focusing())) return null;
         if (what.kind === "game") {
             if (Date.now() - lastGameAt < GAME_GAP_MS) return null;
             lastGameAt = Date.now();
@@ -409,6 +413,7 @@ export function setupPresets(host: PresetsHost): PresetsFeature {
     return {
         say,
         back,
+        lastLineAt: () => lastLineAt,
         contextLines: () => brain.contextLines(),
         summarySince: (upTo) => brain.summarySince(upTo),
         menuItems: () => {

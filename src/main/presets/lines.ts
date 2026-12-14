@@ -15,6 +15,9 @@ import carriedEn from "./lines-carried-en.json";
 // her choosing where she is at home: off to another room by herself, yes or no when you invite her somewhere
 import whereabouts from "./lines-whereabouts.json";
 import whereaboutsEn from "./lines-whereabouts-en.json";
+// sitting on the top edge of another app's window: sat down, sits some other way, the window flung or carried, put back
+import perch from "./lines-perch.json";
+import perchEn from "./lines-perch-en.json";
 
 export const PRESET_LINES: PresetLine[] = shippedLines([
     catalog(step1),
@@ -22,9 +25,11 @@ export const PRESET_LINES: PresetLine[] = shippedLines([
     catalog(sunset),
     catalog(carried),
     catalog(whereabouts),
+    catalog(perch),
     catalog(step1en),
     catalog(step2en),
     catalog(sunsetEn),
     catalog(carriedEn),
-    catalog(whereaboutsEn)
+    catalog(whereaboutsEn),
+    catalog(perchEn)
 ]);

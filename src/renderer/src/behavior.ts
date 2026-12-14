@@ -94,6 +94,12 @@ export interface PoseContext {
     move(bone: IMmdRuntimeBone | null, extra: Vector3): void;
     /** Sets a rotation outright (an arm placed by IK), blended with what is there by `weight` (0..1) */
     set(bone: IMmdRuntimeBone | null, rotation: Quaternion, weight?: number): void;
+    /**
+     * Sets a rotation UNDER what this frame has already added to the bone (her look at the mouse, her breathing):
+     * the motion's own rotation gives way to it by `weight`, and those small movements stay on top. For a pose of
+     * her spine and head that she should still look about and breathe in (sitting on a window's edge).
+     */
+    under(bone: IMmdRuntimeBone | null, rotation: Quaternion, weight?: number): void;
 }
 
 /** Morphs set outright on top of her own face for a while (each name: at least this weight) */
@@ -238,14 +244,20 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
     // A second change to the same bone in one frame goes on top of the first one
     let frameNo = 0;
     const written = new Map<IMmdRuntimeBone, { base: Quaternion; out: Quaternion; frame: number }>();
-    function apply(bone: IMmdRuntimeBone | null, extra: Quaternion, after: boolean | "set" = false, weight = 1): void {
+    function apply(bone: IMmdRuntimeBone | null, extra: Quaternion, after: boolean | "set" | "under" = false, weight = 1): void {
         if (!bone) return;
         const cur = bone.linkedBone.rotationQuaternion.clone();
         const prev = written.get(bone);
         const sameFrame = prev?.frame === frameNo;
         const base = sameFrame ? prev!.base : prev && cur.equalsWithEpsilon(prev.out, 1e-6) ? prev.base : cur;
         const from = sameFrame ? cur : base;
-        const out = after === "set" ? Quaternion.Slerp(from, extra, clamp(weight, 0, 1)) : after ? extra.multiply(from) : from.multiply(extra);
+        let out: Quaternion;
+        if (after === "set") out = Quaternion.Slerp(from, extra, clamp(weight, 0, 1));
+        else if (after === "under") {
+            // what this frame added so far (in the bone's own frame) goes on top of the new rotation
+            out = Quaternion.Slerp(base, extra, clamp(weight, 0, 1));
+            if (sameFrame) out = out.multiply(Quaternion.Inverse(base)).multiply(cur);
+        } else out = after ? extra.multiply(from) : from.multiply(extra);
         bone.linkedBone.rotationQuaternion = out;
         written.set(bone, { base, out: out.clone(), frame: frameNo });
     }
@@ -284,7 +296,8 @@ export function attachBehavior(stage: Stage, opts: BehaviorOptions): Behavior {
         rotate: (bone, extra) => apply(bone, extra),
         rotateAfter: (bone, extra) => apply(bone, extra, true),
         move: applyPosition,
-        set: (bone, rotation, weight = 1) => apply(bone, rotation, "set", weight)
+        set: (bone, rotation, weight = 1) => apply(bone, rotation, "set", weight),
+        under: (bone, rotation, weight = 1) => apply(bone, rotation, "under", weight)
     };
     let eyesClosed = false;
     let closedAmount = 0;

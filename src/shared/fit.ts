@@ -106,6 +106,24 @@ export function footRatioOf(frame: PetFrame | null): number {
     return frame.top / (frame.top - frame.bottom);
 }
 
+/**
+ * A fitted window with room below her feet: sitting on a window's edge (shared/ledge.ts) her legs hang under the line
+ * she stood on. `wide`: and at least this much to each side of her middle (what hangs from her hips lies out along
+ * the edge beside her). Added after the fit, at the same scale, so she is never drawn smaller for it (the window may
+ * reach past the edges of the screen). Without a measured frame there is nothing to add to.
+ */
+export function hangBelow(fit: PetFit, hang: number, wide = 0): PetFit {
+    if (!fit.frame || !(hang > 0) || !Number.isFinite(hang)) return fit;
+    const pxPerUnit = fit.height / (fit.frame.top - fit.frame.bottom);
+    const half = Number.isFinite(wide) && wide > fit.frame.half ? wide : fit.frame.half;
+    const frame = { ...fit.frame, bottom: fit.frame.bottom - hang, half };
+    return {
+        width: half > fit.frame.half ? Math.max(1, Math.round(2 * half * pxPerUnit)) : fit.width,
+        height: Math.max(1, Math.round((frame.top - frame.bottom) * pxPerUnit)),
+        frame
+    };
+}
+
 /** Both extents together (a model measured again later keeps what it reached before) */
 export function unionExtent(a: ModelExtent | null, b: ModelExtent): ModelExtent {
     if (!a) return b;

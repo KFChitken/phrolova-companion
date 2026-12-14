@@ -104,6 +104,10 @@ describe("what she did by herself", () => {
         expect(doingOf({ kind: "arrive", zone: "bedroom" }, "回卧室？我现在还不困呢。")).toEqual({ text: "对方来卧室看你时说了「回卧室？我现在还不困呢。」", gist: "说了句话" });
         // one the app had her say on her own: told with the touches' lines already
         expect(doingOf({ kind: "mumble" }, "……今天的风有点大。")).toMatchObject({ told: true, text: "自言自语，说了「……今天的风有点大。」" });
+        // sitting on a window's edge: when it was, and not told some other way
+        expect(doingOf({ kind: "perch", zone: "sit" }, "我在这儿坐一会儿。")).toEqual({ text: "在窗口上沿坐下时说了「我在这儿坐一会儿。」", gist: "说了句话" });
+        expect(doingOf({ kind: "perch", zone: "fling" }, "你是想把我甩下去吗？")).toEqual({ text: "坐着的窗口被对方猛甩时说了「你是想把我甩下去吗？」", gist: "说了句话" });
+        expect(doingOf({ kind: "perch", zone: "back" }, "又回到这里了。")?.text).toBe("被对方拎起来又放回窗沿时说了「又回到这里了。」");
     });
 });
 

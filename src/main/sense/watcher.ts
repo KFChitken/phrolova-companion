@@ -300,6 +300,17 @@ export class SenseWatcher {
         return this.deps.supported && this.deps.settings()[layer] && !this.paused();
     }
 
+    /**
+     * May she know that this app has a window on the screen (she sits on it: main/ledge.ts): 「前台 App」 is on and
+     * not paused, and it is not one of the apps she never looks at
+     */
+    mayName(app: string): boolean {
+        if (!this.on("app")) return false;
+        // (a window's owner is known by name only; the app in front by its bundle id too, which the list may hold)
+        const known = this.app && this.app.name === app ? this.app : { name: app, bundleId: null };
+        return !matchesApp(known, this.deps.settings().neverApps);
+    }
+
     private anyOn(): boolean {
         const s = this.deps.settings();
         return this.deps.supported && (s.app || s.spotify || s.nowPlaying || s.browser || s.hear || s.look);

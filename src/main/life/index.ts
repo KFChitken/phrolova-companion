@@ -142,6 +142,8 @@ export interface LifeFeature {
     meeting: () => boolean;
     /** 陪你看 is on: she doesn't walk about meanwhile */
     watchingTogether: () => boolean;
+    /** May she know that this app has a window on the screen (「她能看到的」 前台 App, not paused, not one she never looks at) */
+    mayNameApp: (app: string) => boolean;
     /** Her settings were changed elsewhere (the pet's menu): the rights page shows them again */
     settingsChanged: () => void;
     /** She is using the mouse and keyboard for you right now (level 3) */
@@ -817,6 +819,7 @@ export function setupLife(host: LifeHost): LifeFeature {
         focusing: () => engine.focusing(new Date()),
         meeting: () => lastMeeting,
         watchingTogether: () => sense.watchingTogether(),
+        mayNameApp: (app) => sense.mayNameApp(app),
         settingsChanged: broadcast,
         working: () => !!desk?.running(),
         onStatus: (l) => {

@@ -1,0 +1,1455 @@
+// She sits on the top edge of another app's window (the rules and the four ways of sitting: shared/ledge.ts; when
+// she sits and stands: main/ledge.ts). Here: the poses worked out for the model she wears, the way down onto the edge
+// and back up, and the window itself, which is not in her scene: what of her is behind its face and under its top is
+// not drawn (you see the real window there), and her clothes rest on a seat under her and stay behind or in front of
+// the window's face instead of hanging through it.
+//
+// Everything is in her own space as she stands on the window: she faces -Z, +X is her left, the window's top is at
+// y = 0 (where her feet stood) and its front edge runs along z = 0. Sitting, her hips come down onto that line and a
+// little behind it, and her legs hang over the front.
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
+import { MotionType } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/motionType";
+import { PhysicsBoxShape } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/physicsShape";
+import { RigidBody } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/rigidBody";
+import { RigidBodyConstructionInfo } from "babylon-mmd/esm/Runtime/Optimized/Physics/Bind/rigidBodyConstructionInfo";
+
+import { wrapDegrees } from "../../shared/config";
+import {
+    CATCH_SEC,
+    caughtSeatLift,
+    CHANGE_SEC,
+    CROUCH_SHARE,
+    DROP_SEC,
+    isLedgePose,
+    LEDGE_GRIP,
+    LEDGE_HALF,
+    LEDGE_POSE_LABELS,
+    LEDGE_POSES,
+    LEDGE_SPECS,
+    LEDGE_WIDE,
+    type LedgeArm,
+    type LedgeInfo,
+    type LedgePhase,
+    type LedgePoint,
+    type LedgePose,
+    type LedgeReport,
+    LedgeRide,
+    type LedgeSpan,
+    type LedgeSpec,
+    type LedgeTurn,
+    RIDE_LEAN_DEG,
+    SEAT_DROP,
+    SEAT_HALF,
+    seatLift,
+    type Side,
+    SIT_SEC,
+    STAND_SEC,
+    toBodyFrame,
+    type V3,
+    WALL_DROP,
+    WALL_STEP,
+    WALL_THICK
+} from "../../shared/ledge";
+import { REST_PACE } from "../../shared/ledgeCloth";
+import type { FaceOverride, PoseContext } from "./behavior";
+import { type Arm, findArm, reach, restPos } from "./conduct";
+import type { IdleDirector } from "./idle";
+import { attachLedgeCloth } from "./ledgeCloth";
+import type { Motion } from "./motion";
+import type { Stage } from "./stage";
+
+const DEG = Math.PI / 180;
+const V = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z);
+const v3 = (a: V3): Vector3 => new Vector3(a[0], a[1], a[2]);
+const qX = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Right(), a);
+const qY = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Up(), a);
+const qZ = (a: number): Quaternion => Quaternion.RotationAxis(Vector3.Forward(), a);
+const rot = (v: Vector3, q: Quaternion): Vector3 => v.rotateByQuaternionToRef(q, new Vector3());
+const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v));
+const smooth = (t: number): number => {
+    const k = clamp(t, 0, 1);
+    return k * k * (3 - 2 * k);
+};
+/** Part of `v` square to unit `axis`, unit length */
+const orth = (v: Vector3, axis: Vector3): Vector3 => v.subtract(axis.scale(Vector3.Dot(v, axis))).normalize();
+/** The rotation that takes direction `from` to `to` and, around it, the plane normal `n0` to `n1` */
+function frameRot(from: Vector3, to: Vector3, n0: Vector3, n1: Vector3): Quaternion {
+    const q1 = new Quaternion();
+    Quaternion.FromUnitVectorsToRef(from, to, q1);
+    const turned = rot(n0, q1);
+    const angle = Math.atan2(Vector3.Dot(Vector3.Cross(turned, n1), to), Vector3.Dot(turned, n1));
+    return Quaternion.RotationAxis(to, angle).multiply(q1);
+}
+/** The part of `q` that turns about unit `axis` */
+function twistOf(q: Quaternion, axis: Vector3): Quaternion {
+    const d = q.x * axis.x + q.y * axis.y + q.z * axis.z;
+    const tw = new Quaternion(axis.x * d, axis.y * d, axis.z * d, q.w);
+    const len = Math.hypot(tw.x, tw.y, tw.z, tw.w);
+    return len < 1e-6 ? Quaternion.Identity() : tw.scaleInPlace(1 / len);
+}
+const turnOf = (a: LedgeTurn): Quaternion => qY(-(a.twist ?? 0) * DEG).multiply(qX(-(a.lean ?? 0) * DEG)).multiply(qZ(-(a.side ?? 0) * DEG));
+
+/** How far each finger curls beside the middle one (the index a little less, the little finger a little more) */
+const FINGER_GAIN: Record<string, number> = { 人指: -1, 中指: 0, 薬指: 0.5, 小指: 1 };
+const FINGER_CASCADE = 0.25;
+const THUMB_CURL = 0.35;
+/** Surprise on her face while she holds on to a window that was flung */
+const STARTLED_MORPHS = ["びっくり", "驚き", "惊讶", "惊", "surprised"];
+/** How far the seat's box and the window's face reach down (her scale units) */
+const BELOW = 40;
+/** Her window has to show this much of the room her legs need before she sits down */
+const ROOM_SHARE = 0.9;
+/** She waits this long (s) for her standing motion to fade and her window to grow before she gives up sitting down */
+const WAIT_SEC = 1.6;
+/** After she lands on the edge: how far her hips dip (her scale units), how far she bows (degrees), for how long (s) */
+const SETTLE_DIP = 0.14;
+const SETTLE_BOW = 2.5;
+const SETTLE_SEC = 0.38;
+/** Going from one way of sitting to another, a knee that changes its height lifts this much on the way (her scale units) */
+const KNEE_LIFT = 0.9;
+/** Her turn is the pose's (facing you) within this many degrees; a turn back this small goes with getting up */
+const TURN_NEAR_DEG = 2;
+const TURN_EARLY_DEG = 50;
+/** On her feet, she is "off" once she has turned back to where she faced, at the latest after this long (s) */
+const TURN_BACK_MAX_SEC = 1.5;
+/** Her turn is hers again this long after that (ms): the turn back settles first and is not saved as a new one */
+const TURN_GRACE_MS = 700;
+/** Picked up from sitting and put down, with her window never fitted again: she stands where she stands after this long (s) */
+const HUNG_MAX_SEC = 4;
+/** Walking up to you from where she sits, her legs swing this much more */
+const VISIT_SWING = 1.6;
+/** The input bar's bottom is this far (px) below her feet while she sits */
+const BAR_BELOW_PX = 58;
+/** Her legs for the mouse: this far to each side of her middle (her scale units) */
+const LEGS_HALF = 2.8;
+/**
+ * From crouching on the window's top to sitting (0..1 of that part, see CROUCH_SHARE): her feet have left the top
+ * forward by FEET_OUT_BY and only start down at FEET_DOWN_FROM (so no heel sinks into the window's top); her legs
+ * turn from what that takes into the pose's own from LEGS_POSE_FROM on. A foot the pose keeps up on the edge steps
+ * over to its place, lifted this much (her scale units).
+ */
+const FEET_OUT_BY = 0.6;
+const FEET_DOWN_FROM = 0.25;
+const LEGS_POSE_FROM = 0.4;
+const STEP_LIFT = 0.3;
+/** Between two ways of sitting, keeping her arms out of her body comes back this much at the middle of the change */
+const ARMS_GUARD_IN_CHANGE = 0.85;
+const NO_ARMS: Record<Side, number> = { L: 0, R: 0 };
+
+interface LegRig {
+    leg: IMmdRuntimeBone;
+    knee: IMmdRuntimeBone;
+    ankle: IMmdRuntimeBone;
+    /** Hip joint at rest, thigh / shin / foot lengths */
+    H: Vector3;
+    l1: number;
+    l2: number;
+    foot: number;
+    /** Rest directions: thigh, shin, foot; the axis the knee bends around */
+    d1: Vector3;
+    d2: Vector3;
+    f0: Vector3;
+    e2: Vector3;
+}
+
+interface SolvedArm {
+    arm: Quaternion;
+    upTwist: Quaternion;
+    elbow: Quaternion;
+    foreTwist: Quaternion;
+    wrist: Quaternion;
+}
+
+/** A way of sitting worked out for this model: every bone's rotation, in the order of `slots` */
+interface Solved {
+    pose: LedgePose;
+    spec: LedgeSpec;
+    /** Her centre moved from where it is when she stands on the line */
+    move: Vector3;
+    rot: Quaternion[];
+    /** Her arms holding on to the edge instead (the arm slots only; null elsewhere) */
+    grip: (Quaternion | null)[];
+    neck: Quaternion;
+    head: Quaternion;
+    /** …and her head when she looks straight at you instead */
+    neckFront: Quaternion;
+    headFront: Quaternion;
+    eyes: Quaternion;
+    curl: Record<Side, number>;
+    /** Knee heights (her body's frame), for the lift on the way to another pose */
+    kneeY: Record<Side, number>;
+    /** Lowest point of her feet (below the line: negative) */
+    low: number;
+    /** Where her ankles are, as you see her (the window's own space) */
+    ankleAt: Record<Side, Vector3>;
+}
+
+export interface LedgeOptions {
+    motion: Motion;
+    /** Her standing motions (null: none loaded, she only stands in her arm pose) */
+    idle: IdleDirector | null;
+    /** Why she cannot sit down just now (the input bar is open, she is at home, her back is turned), null when she can */
+    refuse: () => string | null;
+    /** How much she looks at the mouse now (0..1) */
+    lookWeight: () => number;
+    /** Walking up to you, which she does from where she sits: her head to you, her legs swinging more */
+    visiting: () => boolean;
+    /** Where her feet are in the window changed (picked up from sitting, her legs hang straight under her) */
+    metricsChanged: () => void;
+}
+
+export interface Ledge {
+    /** Sitting down, sitting, or getting up */
+    readonly active: boolean;
+    readonly seated: boolean;
+    /** Sitting down or getting up: nothing else starts on her just now */
+    readonly moving: boolean;
+    /** Her turn is the pose's for now: not saved */
+    readonly turning: boolean;
+    /** How much of the sitting pose is on her (0..1) */
+    readonly weight: number;
+    readonly pose: LedgePose | null;
+    readonly phase: LedgePhase | "waiting" | "dropping";
+    poseLayer(ctx: PoseContext): void;
+    face(): FaceOverride | null;
+    /** How much the pose holds her arms (keeping them out of her body gives way: her hands rest on her own legs) */
+    armsPosed(): number;
+    /** How far below the line she stood on her feet hang, after she was picked up from sitting (scene units) */
+    below(): number;
+    /** Under this height in the window (px) clicks go through her: her legs hang over the window's title bar (null: none) */
+    clickLine(): number | null;
+    /** The cursor (window px) is over her hanging legs */
+    overLegs(p: { x: number; y: number }): boolean;
+    /** 转身 from the menu while she sits: kept for when she stands again; true when taken */
+    turnLater(degrees: number): boolean;
+    /** The pointer moved her: she is carried off the edge, her legs let go and hang */
+    lifted(): void;
+    /** Off at once, nothing left behind (her window is hidden) */
+    reset(): void;
+    /** Tests and looking at her in the console */
+    debug: {
+        info: LedgeInfo;
+        state: () => Record<string, unknown>;
+        /** Sit / change / stand without the main process */
+        sit: (pose: LedgePose, span?: LedgeSpan) => void;
+        change: (pose: LedgePose) => void;
+        stand: () => void;
+        /** Her clothes drawn as the physics has them (false), or at rest and tucked behind the window (true, as always) */
+        cloth: (on: boolean) => void;
+        /** Where bones are now, in her own space */
+        bonesAt: (names: string[]) => Record<string, number[]>;
+    };
+}
+
+export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
+    const api = window.companion;
+    const model = stage.model!;
+    const mesh = stage.mesh!;
+    const scene = stage.scene;
+    const bones = model.runtimeBones;
+    const find = (...ns: string[]): IMmdRuntimeBone | null => {
+        for (const n of ns) {
+            const b = bones.find((x) => x.name === n);
+            if (b) return b;
+        }
+        return null;
+    };
+    const B = {
+        center: find("センター", "center"),
+        lower: find("下半身", "lower body"),
+        upper: find("上半身", "upper body"),
+        upper1: find("上半身1", "上半身１"),
+        upper2: find("上半身2", "上半身２"),
+        neck: find("首"),
+        head: find("頭", "头"),
+        eyes: find("両目"),
+        shoulderL: find("左肩"),
+        shoulderR: find("右肩")
+    };
+    const rp = (b: IMmdRuntimeBone | null, fallback: Vector3): Vector3 => (b ? restPos(b) : fallback);
+    const s = rp(B.head, V(0, 18, 0)).y / 18 || 1;
+
+    // ---- her skeleton at rest ----
+    const legRest = (side: "左" | "右"): LegRig | null => {
+        const leg = find(side + "足");
+        const knee = find(side + "ひざ", side + "膝");
+        const ankle = find(side + "足首");
+        const toe = find(side + "つま先");
+        if (!leg || !knee || !ankle) return null;
+        const H = restPos(leg);
+        const K = restPos(knee);
+        const A = restPos(ankle);
+        const T = toe ? restPos(toe) : A.add(V(0, -1.6 * s, -1.8 * s));
+        const d1 = K.subtract(H).normalize();
+        return { leg, knee, ankle, H, l1: Vector3.Distance(H, K), l2: Vector3.Distance(K, A), foot: Vector3.Distance(A, T), d1, d2: A.subtract(K).normalize(), f0: T.subtract(A).normalize(), e2: orth(V(-1, 0, 0), d1) };
+    };
+    const legs: Record<Side, LegRig | null> = { L: legRest("左"), R: legRest("右") };
+    const arms: Record<Side, Arm | null> = { L: findArm(bones, "左"), R: findArm(bones, "右") };
+    const upperTwist: Record<Side, IMmdRuntimeBone | null> = { L: find("左腕捩"), R: find("右腕捩") };
+    const shoulders: Record<Side, IMmdRuntimeBone | null> = { L: B.shoulderL, R: B.shoulderR };
+    const handRest = (side: "左" | "右"): { along: Vector3; palm: Vector3 } | null => {
+        const w = find(side + "手首");
+        const i = find(side + "人指１", side + "人指1");
+        const l = find(side + "小指１", side + "小指1");
+        const m = find(side + "中指１", side + "中指1");
+        if (!w || !i || !l) return null;
+        const W = restPos(w);
+        const along = (m ? restPos(m) : restPos(i)).subtract(W).normalize();
+        const across = restPos(l).subtract(restPos(i));
+        // palm side: for the left hand (on +X) the palm faces down at rest when the arm hangs out in a T
+        const palm = Vector3.Cross(along, across).normalize().scale(side === "左" ? 1 : -1);
+        return { along, palm };
+    };
+    const hands: Record<Side, { along: Vector3; palm: Vector3 } | null> = { L: handRest("左"), R: handRest("右") };
+    const fingerBones = (side: "左" | "右"): { bone: IMmdRuntimeBone; thumb: boolean; gain: number }[] =>
+        bones
+            .filter((b) => b.name.startsWith(side) && /(親指|人指|中指|薬指|小指)[０-９0-9]/.test(b.name))
+            .map((bone) => {
+                const last = bone.name.charCodeAt(bone.name.length - 1);
+                const joint = last >= 0xff10 ? last - 0xff10 : last - 0x30;
+                return { bone, thumb: bone.name.includes("親指"), gain: (1 + FINGER_CASCADE * (FINGER_GAIN[bone.name.slice(1, 3)] ?? 0)) * (joint === 1 ? 0.85 : joint === 2 ? 1.1 : 0.9) };
+            });
+    const fingers: Record<Side, { bone: IMmdRuntimeBone; thumb: boolean; gain: number }[]> = { L: fingerBones("左"), R: fingerBones("右") };
+
+    const hipRest = legs.L?.H ?? V(1, 10.5 * s, 0);
+    const centerRest = rp(B.center, V(0, 8 * s, 0));
+    const pivot1 = rp(B.upper, V(0, hipRest.y + 0.8 * s, 0));
+    // her spine: the three turns of a pose go to the bones she has (one that is missing gives its turn to the next)
+    const spineAll = [
+        { bone: B.upper, pivot: rp(B.upper, pivot1) },
+        { bone: B.upper1, pivot: rp(B.upper1, pivot1.add(V(0, 1.4 * s, 0))) },
+        { bone: B.upper2, pivot: rp(B.upper2, pivot1.add(V(0, 2.6 * s, 0))) }
+    ];
+    const spineHas = spineAll.map((x) => !!x.bone);
+    /** Which of her spine bones takes each of the three turns (-1: none) */
+    const spineOf = [0, 1, 2].map((i) => {
+        for (let j = i; j < 3; j++) if (spineHas[j]) return j;
+        for (let j = i - 1; j >= 0; j--) if (spineHas[j]) return j;
+        return -1;
+    });
+    const spine = spineAll.filter((x) => x.bone) as { bone: IMmdRuntimeBone; pivot: Vector3 }[];
+    const spineIndex = [0, 1, 2].map((j) => (spineHas[j] ? spineAll.slice(0, j).filter((x) => x.bone).length : -1));
+    const shoulderPivot: Record<Side, Vector3> = { L: rp(B.shoulderL, V(0.17 * s, 17.1 * s, 0.8 * s)), R: rp(B.shoulderR, V(-0.17 * s, 17.1 * s, 0.8 * s)) };
+
+    const ok = !!(B.center && legs.L && legs.R);
+
+    // ---- every bone a pose sets, in one order (so two poses blend bone by bone) ----
+    type Part = "body" | "spine" | "arm" | "leg";
+    const slots: { bone: IMmdRuntimeBone | null; part: Part; side?: Side }[] = [];
+    const slot = (bone: IMmdRuntimeBone | null, part: Part, side?: Side): number => slots.push({ bone, part, ...(side ? { side } : {}) }) - 1;
+    const S = {
+        center: slot(B.center, "body"),
+        lower: slot(B.lower, "body"),
+        spine: spine.map((x) => slot(x.bone, "spine")),
+        leg: { L: [slot(legs.L?.leg ?? null, "leg"), slot(legs.L?.knee ?? null, "leg"), slot(legs.L?.ankle ?? null, "leg")], R: [slot(legs.R?.leg ?? null, "leg"), slot(legs.R?.knee ?? null, "leg"), slot(legs.R?.ankle ?? null, "leg")] },
+        shoulder: { L: slot(B.shoulderL, "arm", "L"), R: slot(B.shoulderR, "arm", "R") },
+        arm: {
+            L: (["arm", "upTwist", "elbow", "twist", "wrist"] as const).map((k) => slot(k === "upTwist" ? upperTwist.L : (arms.L?.[k] ?? null), "arm", "L")),
+            R: (["arm", "upTwist", "elbow", "twist", "wrist"] as const).map((k) => slot(k === "upTwist" ? upperTwist.R : (arms.R?.[k] ?? null), "arm", "R"))
+        }
+    };
+
+    // ---- a leg: reaching for a point, and the turns of its three bones ----
+    /** Thigh and shin directions that bring the ankle to `to` from a hip joint at H, the knee toward `pole` */
+    const bendTo = (r: LegRig, H: Vector3, to: Vector3, pole: Vector3): [Vector3, Vector3] => {
+        const d = to.subtract(H);
+        const len = clamp(d.length(), Math.abs(r.l1 - r.l2) + 0.05, (r.l1 + r.l2) * 0.995);
+        const tt = d.normalize();
+        const cosA = clamp((r.l1 * r.l1 + len * len - r.l2 * r.l2) / (2 * r.l1 * len), -1, 1);
+        const pp = orth(pole, tt);
+        const K = H.add(tt.scale(r.l1 * cosA)).add(pp.scale(r.l1 * Math.sqrt(1 - cosA * cosA)));
+        return [K.subtract(H).normalize(), H.add(tt.scale(len)).subtract(K).normalize()];
+    };
+    /** The turns of thigh, knee and ankle for a thigh along u1, a shin along u2 and the foot pointing along F (null: as at rest) */
+    const legTurns = (r: LegRig, u1: Vector3, u2: Vector3, F: Vector3 | null): [Quaternion, Quaternion, Quaternion] => {
+        // thigh: its direction, and the knee's hinge square to thigh and shin; then the knee about its hinge
+        let n = Vector3.Cross(u1, u2);
+        n = n.lengthSquared() < 1e-6 ? orth(V(-1, 0, 0), u1) : orth(n.normalize(), u1);
+        const q1 = frameRot(r.d1, u1, r.e2, n);
+        const t2 = rot(u2, Quaternion.Inverse(q1));
+        const a = orth(r.d2, r.e2);
+        const b = orth(t2, r.e2);
+        const th = Math.atan2(Vector3.Dot(Vector3.Cross(a, b), r.e2), Vector3.Dot(a, b));
+        const qk = Quaternion.RotationAxis(r.e2, th);
+        const qf = Quaternion.Identity();
+        if (F) Quaternion.FromUnitVectorsToRef(r.f0, F, qf);
+        return [q1, qk, Quaternion.Inverse(q1.multiply(qk)).multiply(qf)];
+    };
+
+    // ---- a pose worked out for her ----
+    const solvedPoses = new Map<LedgePose, Solved>();
+    function solve(pose: LedgePose): Solved {
+        const had = solvedPoses.get(pose);
+        if (had) return had;
+        const sp = LEDGE_SPECS[pose];
+        const move = V(0, sp.hip.up * s - hipRest.y, sp.hip.back * s - hipRest.z);
+        const qYaw = qY(-sp.yaw * DEG);
+        const qYawInv = Quaternion.Inverse(qYaw);
+        const c = centerRest.add(move);
+        /** A point given as you see it (the window's own space), in her body's frame before her whole body's turn */
+        const fromM = (p: Vector3): Vector3 => rot(p.subtract(c), qYawInv).add(c);
+        const anchors: Record<string, Vector3> = {};
+        const point = (q: LedgePoint): Vector3 => {
+            const add = v3(q.add).scale(s);
+            if (q.of === "edge") return fromM(V(c.x + add.x, add.y, add.z));
+            const a = anchors[q.of];
+            if (!a) throw new Error(`ledge pose ${pose}: no point ${q.of}`);
+            return a.add(add);
+        };
+        const rotOut: Quaternion[] = slots.map(() => Quaternion.Identity());
+        rotOut[S.center] = qYaw;
+        // her spine
+        const turns = sp.spine.map(turnOf);
+        const spineQ = spine.map(() => Quaternion.Identity());
+        turns.forEach((q, i) => {
+            const at = spineOf[i]!;
+            if (at >= 0) spineQ[spineIndex[at]!] = spineQ[spineIndex[at]!]!.multiply(q);
+        });
+        spineQ.forEach((q, i) => (rotOut[S.spine[i]!] = q));
+        const chest = spineQ.reduce((a, q) => a.multiply(q), Quaternion.Identity());
+
+        // her legs: thigh and shin directions, or by reaching for where the ankle goes
+        const kneeY: Record<Side, number> = { L: 0, R: 0 };
+        const ankleAt: Record<Side, Vector3> = { L: Vector3.Zero(), R: Vector3.Zero() };
+        let low = 0;
+        for (const side of sp.order) {
+            const r = legs[side];
+            const ls = sp.legs[side];
+            if (!r) continue;
+            const H = r.H.add(move);
+            anchors["hip" + side] = H;
+            const shinDir = ls.model?.shin ? toBodyFrame(ls.model.shin, sp.yaw) : ls.shin;
+            const footDir = ls.model?.foot ? toBodyFrame(ls.model.foot, sp.yaw) : ls.foot;
+            let u1: Vector3;
+            let u2: Vector3;
+            if (!ls.thigh && !ls.knee && ls.ankle) {
+                [u1, u2] = bendTo(r, H, point(ls.ankle), v3(ls.pole ?? [0, 0, -1]));
+            } else {
+                u1 = ls.thigh ? v3(ls.thigh).normalize() : ls.knee ? point(ls.knee).subtract(H).normalize() : V(0, -1, 0);
+                const K = H.add(u1.scale(r.l1));
+                u2 = shinDir ? v3(shinDir).normalize() : ls.ankle ? point(ls.ankle).subtract(K).normalize() : V(0, -1, 0);
+            }
+            const K = H.add(u1.scale(r.l1));
+            const A = K.add(u2.scale(r.l2));
+            const F = footDir ? v3(footDir).normalize() : null;
+            const T = A.add((F ?? r.f0).scale(r.foot));
+            anchors["knee" + side] = K;
+            anchors["ankle" + side] = A;
+            anchors["toe" + side] = T;
+            kneeY[side] = K.y;
+            ankleAt[side] = rot(A.subtract(c), qYaw).add(c);
+            low = Math.min(low, A.y, T.y);
+            const [iLeg, iKnee, iAnkle] = S.leg[side] as [number, number, number];
+            [rotOut[iLeg], rotOut[iKnee], rotOut[iAnkle]] = legTurns(r, u1, u2, F);
+        }
+
+        // her arms: the wrist where the pose puts it, the hand turned the way it lies there
+        const solveArm = (side: Side, as: LedgeArm): { sh: Quaternion; arm: SolvedArm | null; wristAt: Vector3 } => {
+            const arm = arms[side];
+            const info = hands[side];
+            const sx = side === "L" ? 1 : -1;
+            const qs = shoulders[side] ? qY(sx * (as.fwd ?? 0) * DEG).multiply(qZ(sx * (as.raise ?? 0) * DEG)) : Quaternion.Identity();
+            const target = point(as.wrist);
+            if (!arm) return { sh: qs, arm: null, wristAt: target };
+            const chain: [Vector3, Quaternion][] = spine.map((x, i) => [x.pivot, spineQ[i]!] as [Vector3, Quaternion]);
+            if (shoulders[side]) chain.push([shoulderPivot[side], qs]);
+            const Ri = Quaternion.Inverse(chest.multiply(qs));
+            let pl = target.subtract(move);
+            for (const [P, q] of chain) pl = P.add(rot(pl.subtract(P), Quaternion.Inverse(q)));
+            const dir = (a: V3): Vector3 => {
+                const d = v3(a).normalize();
+                return rot(as.frame === "model" ? rot(d, qYawInv) : d, Ri);
+            };
+            const sol = reach(arm, pl, dir(as.pole));
+            // the upper arm's turn about its own length goes to its twist bone (her shoulder keeps its shape)
+            const upTwist = upperTwist[side] ? twistOf(sol.arm, arm.x0) : Quaternion.Identity();
+            const armQ = sol.arm.multiply(Quaternion.Inverse(upTwist));
+            let foreTwist = Quaternion.Identity();
+            let wrist = Quaternion.Identity();
+            if (info && arm.wrist) {
+                const along = dir(as.along).normalize();
+                const palm = dir(as.palm);
+                palm.subtractInPlace(along.scale(Vector3.Dot(palm, along))).normalize();
+                const restPalm = info.palm.subtract(info.along.scale(Vector3.Dot(info.palm, info.along))).normalize();
+                const q1 = new Quaternion();
+                Quaternion.FromUnitVectorsToRef(info.along, along, q1);
+                const turned = rot(restPalm, q1);
+                const ang = Math.atan2(Vector3.Dot(Vector3.Cross(turned, palm), along), Vector3.Dot(turned, palm));
+                const whole = Quaternion.RotationAxis(along, ang).multiply(q1);
+                const full = Quaternion.Inverse(sol.arm.multiply(sol.elbow)).multiply(whole);
+                // the turn about the forearm goes to the forearm's twist bone, the bend stays in the wrist
+                foreTwist = arm.twist ? twistOf(full, arm.f0) : Quaternion.Identity();
+                wrist = Quaternion.Inverse(foreTwist).multiply(full);
+            }
+            return { sh: qs, arm: { arm: armQ, upTwist, elbow: sol.elbow, foreTwist, wrist }, wristAt: target };
+        };
+        const putArm = (out: (Quaternion | null)[], side: Side, r: { sh: Quaternion; arm: SolvedArm | null }): void => {
+            out[S.shoulder[side]] = r.sh;
+            if (!r.arm) return;
+            const [iArm, iUp, iElbow, iFore, iWrist] = S.arm[side] as [number, number, number, number, number];
+            out[iArm] = r.arm.arm;
+            out[iUp] = r.arm.upTwist;
+            out[iElbow] = r.arm.elbow;
+            out[iFore] = r.arm.foreTwist;
+            out[iWrist] = r.arm.wrist;
+        };
+        for (const side of sp.armOrder) {
+            const r = solveArm(side, sp.arms[side]);
+            anchors["wrist" + side] = r.wristAt;
+            putArm(rotOut, side, r);
+        }
+        const grip: (Quaternion | null)[] = slots.map(() => null);
+        for (const side of ["L", "R"] as const) putArm(grip, side, solveArm(side, LEDGE_GRIP[side]));
+
+        // her head as you see it, whatever her body and chest are turned to; and looking straight at you
+        const headFor = (want: Quaternion): { neck: Quaternion; head: Quaternion } => {
+            const Q = Quaternion.Inverse(chest).multiply(qYawInv.multiply(want));
+            if (!B.neck) return { neck: Quaternion.Identity(), head: Q };
+            const neck = Quaternion.Slerp(Quaternion.Identity(), Q, sp.head.share ?? 0.45).multiply(qX(-sp.head.jut * DEG));
+            return { neck, head: Quaternion.Inverse(neck).multiply(Q) };
+        };
+        const posed = headFor(turnOf({ twist: sp.head.yaw, lean: sp.head.pitch, side: sp.head.roll }));
+        const front = headFor(turnOf({ lean: sp.head.pitch * 0.5 }));
+        const out: Solved = {
+            pose,
+            spec: sp,
+            move,
+            rot: rotOut,
+            grip,
+            neck: posed.neck,
+            head: posed.head,
+            neckFront: front.neck,
+            headFront: front.head,
+            eyes: qY(-(sp.eyes?.yaw ?? 0) * DEG).multiply(qX(-(sp.eyes?.pitch ?? 0) * DEG)),
+            curl: { L: sp.arms.L.curl, R: sp.arms.R.curl },
+            kneeY,
+            low,
+            ankleAt
+        };
+        solvedPoses.set(pose, out);
+        return out;
+    }
+
+    // ---- what the main process is told about her ----
+    const info: LedgeInfo = { ok: false, hang: 0, legs: 0, half: LEDGE_HALF * s, wide: LEDGE_WIDE * s };
+    if (ok) {
+        try {
+            let low = 0;
+            let up = Infinity;
+            for (const p of LEDGE_POSES) {
+                low = Math.min(low, solve(p).low);
+                up = Math.min(up, LEDGE_SPECS[p].hip.up);
+            }
+            info.ok = true;
+            // her shoes reach a little below her toe bones; picked up, her legs hang straight from where her hips were
+            info.legs = -low + 0.8 * s;
+            info.hang = Math.max(info.legs, hipRest.y - up * s) + 0.6 * s;
+        } catch (err) {
+            console.warn("[坐窗沿] 这个模型摆不出坐姿，她在窗口上照旧站着", err);
+        }
+    } else console.info("[坐窗沿] 模型缺腿或センター骨骼，她在窗口上照旧站着");
+    api.ledge.info(info);
+
+    // ---- her legs' IK: off while a pose places them outright ----
+    const ikIndexes = bones.filter((b) => /足ＩＫ|足IK|つま先ＩＫ|つま先IK/.test(b.name) && b.ikSolverIndex >= 0).map((b) => b.ikSolverIndex);
+    let ikWas: number[] | null = null;
+    const legIk = (on: boolean): void => {
+        const st = model.ikSolverStates;
+        if (!on) {
+            ikWas ??= ikIndexes.map((i) => st[i] ?? 1);
+            for (const i of ikIndexes) st[i] = 0;
+        } else if (ikWas) {
+            ikIndexes.forEach((i, n) => (st[i] = ikWas![n] ?? 1));
+            ikWas = null;
+        }
+    };
+
+    // ---- between the window's movement and her model: picked up from sitting, her legs hang from where her hips were ----
+    const seatRoot = mesh.parent as TransformNode | null;
+    const dropNode = new TransformNode("ledge-drop", scene);
+    dropNode.parent = seatRoot;
+    mesh.parent = dropNode;
+    /**
+     * Picked up from sitting (or the window gone from under her): how far below where she stands her model ends up
+     * (scene units; 0: not). Her hips stay where they were on the edge and her legs straighten under them; the main
+     * process hears where her feet are now (metricsChanged) and, once she has landed, fits her window again: then she
+     * stands where she stands, as always. `hungFor`: how long she has been down and still like this (s).
+     */
+    let hung = 0;
+    let hungFor = 0;
+    const setHung = (h: number): void => {
+        if (h === hung) return;
+        hung = h;
+        hungFor = 0;
+        if (h === 0) dropNode.position.y = 0;
+        opts.metricsChanged();
+    };
+
+    // ---- her clothes as they are drawn while the window's face is in her scene: at rest once she sits still, and
+    // gone behind the face from the first link that is behind it (ledgeCloth.ts) ----
+    const cloth = stage.physicsRuntime && stage.bodyModes ? attachLedgeCloth(model, scene, stage.bodyModes, s) : null;
+
+    // ---- the window: what is behind its face and under its top is not drawn ----
+    let span: LedgeSpan = { left: -1e4, right: 1e4, height: 1e4 };
+    let holdOut: Mesh | null = null;
+    let holdOutOn = false;
+    const worldPerPx = (): number => Math.max(1e-4, opts.motion.metrics().worldPerPx);
+    /**
+     * The window's left and right ends from her middle and how far down it goes (scene units). She faces you, so the
+     * scene's +X (her left) is the right of the screen: the window's left end is at a negative x.
+     */
+    const spanUnits = (): { xl: number; xr: number; down: number } => {
+        const k = worldPerPx();
+        return { xl: clamp(span.left * k, -400 * s, 0), xr: clamp(span.right * k, 0, 400 * s), down: clamp(span.height * k, 1 * s, 2 * BELOW * s) };
+    };
+    const herMeshes = (): Mesh[] => [mesh, ...mesh.getChildMeshes(false)] as Mesh[];
+    function showHoldOut(on: boolean): void {
+        if (!on) {
+            cloth?.off();
+            if (!holdOutOn) return;
+            holdOutOn = false;
+            holdOut?.setEnabled(false);
+            for (const m of herMeshes()) m.renderingGroupId = 0;
+            return;
+        }
+        if (!holdOut) {
+            const mat = new StandardMaterial("ledge-holdout", scene);
+            mat.disableLighting = true;
+            mat.disableColorWrite = true;
+            mat.backFaceCulling = false;
+            holdOut = CreateBox("ledge-holdout", { size: 1 }, scene);
+            holdOut.material = mat;
+            holdOut.isPickable = false;
+            // drawn before her, into the depth buffer only: nothing of her shows through it, and the page stays clear
+            // there (you see the real window)
+            holdOut.renderingGroupId = 0;
+            holdOut.parent = seatRoot;
+        }
+        const { xl, xr, down } = spanUnits();
+        holdOut.scaling.set(Math.max(0.01, xr - xl), down, 0.1 * s);
+        holdOut.position.set((xl + xr) / 2, -down / 2, 0.05 * s);
+        holdOut.setEnabled(true);
+        // every time: parts of her shown since (隐藏部件) are drawn after it too
+        for (const hers of herMeshes()) hers.renderingGroupId = 1;
+        if (!holdOutOn) scene.setRenderingAutoClearDepthStencil(1, false, false, false);
+        holdOutOn = true;
+    }
+    const setSpan = (sp: LedgeSpan): void => {
+        if (![sp.left, sp.right, sp.height].every(Number.isFinite)) return;
+        span = sp;
+        if (holdOutOn) showHoldOut(true);
+    };
+
+    // ---- the window for her clothes: a seat under her hips and the window's face, moved with her every frame ----
+    interface Box {
+        body: RigidBody;
+        shape: PhysicsBoxShape;
+        key: string;
+    }
+    let seatBox: Box | null = null;
+    let wallBox: Box | null = null;
+    /** Where they are now: the face and the seat this far above their place (her scale units; null: away) */
+    let bodiesLift: number | null = null;
+    let seatUp: number | null = null;
+    const rootWorld = new Matrix();
+    const boxWorld = new Matrix();
+    function makeBox(half: Vector3, friction: number, key: string, centre: Vector3): Box | null {
+        const runtime = stage.physicsRuntime;
+        if (!runtime || stage.looseGroup < 0) return null;
+        let ci: RigidBodyConstructionInfo | null = null;
+        try {
+            const shape = new PhysicsBoxShape(runtime, half);
+            ci = new RigidBodyConstructionInfo(runtime.wasmInstance);
+            ci.shape = shape;
+            Matrix.TranslationToRef(centre.x, centre.y, centre.z, boxWorld);
+            ci.setInitialTransform(boxWorld.multiply(rootWorld));
+            ci.motionType = MotionType.Kinematic;
+            ci.mass = 0;
+            ci.friction = friction;
+            ci.restitution = 0;
+            ci.disableDeactivation = true;
+            ci.collisionGroup = 1 << stage.looseGroup;
+            ci.collisionMask = 0xffff;
+            const body = new RigidBody(runtime, ci);
+            runtime.addRigidBodyToGlobal(body);
+            return { body, shape, key };
+        } catch (err) {
+            console.warn("[坐窗沿] 给衣服垫的座位加不进物理", err);
+            return null;
+        } finally {
+            // (it holds on to the shape until it is disposed of. Left to the garbage collector, a box that is dropped
+            // again soon after it was made could not give its shape back: "Cannot dispose shape while it still has
+            // references", seen on the Mac while a window was being resized under her)
+            ci?.dispose();
+        }
+    }
+    function dropBox(b: Box | null): null {
+        const runtime = stage.physicsRuntime;
+        if (b && runtime) {
+            try {
+                runtime.removeRigidBodyFromGlobal(b.body);
+                b.body.dispose();
+                b.shape.dispose();
+            } catch (err) {
+                console.warn("[坐窗沿] 座位的物理拿不掉", err);
+            }
+        }
+        return null;
+    }
+    function removeBodies(): void {
+        seatBox = dropBox(seatBox);
+        wallBox = dropBox(wallBox);
+        bodiesLift = null;
+        seatUp = null;
+    }
+    /**
+     * The window's face `lift` above where it belongs and the seat `seat` above its place (her scale units); a face
+     * that is null = both away, a seat that is null = the face alone.
+     */
+    function placeBodies(spec: LedgeSpec, lift: number | null, seat: number | null = lift): void {
+        if (lift === null || !stage.physicsRuntime || stage.looseGroup < 0 || !seatRoot) {
+            if (seatBox || wallBox) removeBodies();
+            return;
+        }
+        bodiesLift = lift;
+        seatUp = seat;
+        rootWorld.copyFrom(seatRoot.computeWorldMatrix(true));
+        const below = BELOW * s;
+        const up = lift * s;
+        const { xl, xr } = spanUnits();
+        // The seat is only as wide as her hips (on a ledge as wide as the window her long straps lie flat along it
+        // like sticks), and its top is a little UNDER the line she sits on: seen slightly from above, cloth lying at
+        // the line itself shows as a pale band along it.
+        const depth = spec.seat.depth * s;
+        const seatHalf = V(SEAT_HALF * s, below / 2, depth / 2);
+        const seatAt = V(0, -SEAT_DROP * s + (seat ?? 0) * s - below / 2, depth / 2);
+        const seatKey = `seat:${depth.toFixed(2)}`;
+        if (seatBox && (seat === null || seatBox.key !== seatKey)) seatBox = dropBox(seatBox);
+        if (seat !== null) seatBox ??= makeBox(seatHalf, 0.8, seatKey, seatAt);
+        // The window's face, its whole width, up to just under the line: cloth beside the seat falls behind it and
+        // stays out of sight, and cloth that comes over the front leaves the window at its top edge, not under it.
+        const thick = (WALL_THICK * s) / 2;
+        // (as wide as the window, to the next WALL_STEP: resized under her, the window would otherwise have its face
+        // rebuilt every frame, and cloth resting against a body that is new each frame never comes to rest. Where the
+        // wall reaches past the window's end nothing shows: it only keeps cloth in front of a face that ends there)
+        const wallStep = WALL_STEP * s;
+        const wallHalf = V(Math.max(wallStep, Math.ceil((xr - xl) / 2 / wallStep) * wallStep), below / 2, thick);
+        const wallAt = V((xl + xr) / 2, -WALL_DROP * s + up - below / 2, thick);
+        const wallKey = `wall:${wallHalf.x.toFixed(1)}:${thick.toFixed(2)}`;
+        if (wallBox && wallBox.key !== wallKey) wallBox = dropBox(wallBox);
+        wallBox ??= makeBox(wallHalf, 0.3, wallKey, wallAt);
+        for (const [b, at] of [[seatBox, seatAt], [wallBox, wallAt]] as const) {
+            if (!b) continue;
+            Matrix.TranslationToRef(at.x, at.y, at.z, boxWorld);
+            b.body.setTransformMatrix(boxWorld.multiply(rootWorld));
+        }
+    }
+
+    // ---- where she is in sitting down and getting up ----
+    type Phase = LedgePhase | "waiting" | "dropping";
+    let phase: Phase = "off";
+    /** The request being answered */
+    let reqId = 0;
+    /** How far down she is: 0 standing .. 1 seated (linear in time), and that eased */
+    let u = 0;
+    let w = 0;
+    let waited = 0;
+    let seatedFor = 0;
+    /** The pose she is in or going to, the one she comes from, and how far along that change is */
+    let cur: Solved | null = null;
+    let fromRot: Quaternion[] | null = null;
+    let fromMove = new Vector3();
+    let fromHead: { neck: Quaternion; head: Quaternion; eyes: Quaternion } | null = null;
+    let fromCurl: Record<Side, number> = { L: 0.3, R: 0.3 };
+    let fromKnee: Record<Side, number> = { L: 0, R: 0 };
+    let change = 1;
+    /** Her clothes' seat belongs to the pose once the change to it is done (s since) */
+    let poseFor = 0;
+    /**
+     * Dropping: the weight she had when she was picked up, and what keeps her hips where they were while the pose
+     * lets go: her model's height (dropNode) plus the pose's own way down at that weight
+     */
+    let dropFrom = 0;
+    let dropHold = 0;
+    let dropMoveY = 0;
+    /**
+     * Caught: let go with her legs still hanging in front of a window, she came down with her seat on its edge and
+     * the pose comes back where she is (from this weight, her model from this height). `caughtSeat`: her clothes'
+     * seat is still coming up under her from below (she did not come down onto it from standing), `caughtFor`
+     * seconds after she was let go.
+     */
+    let catching = false;
+    /** Asked to get up while she was still coming back onto the edge: she does once she is on it (the request's id) */
+    let standAfterCatch: number | null = null;
+    let catchW0 = 0;
+    let catchY0 = 0;
+    let caughtSeat = false;
+    let caughtFor = 0;
+    /** Her own turn (degrees), given back when she stands; meanwhile her turn is the pose's and is not saved */
+    let faced = 0;
+    let turning = false;
+    let turnTimer: number | undefined;
+    /** On her feet again and turning back to where she faced: "off" is told once she is there (a walk starts from her own turn) */
+    let offPending: { refused?: string } | null = null;
+    let offWaited = 0;
+    const degreesNow = (): number => (-opts.motion.yaw * 180) / Math.PI;
+    /** Looking at the mouse and walking up to you (smoothed), the window's ride, her hold on the edge */
+    let lookK = 0;
+    let visitK = 0;
+    const ride = new LedgeRide();
+    let lean = 0;
+    let grip = 0;
+    let startled = 0;
+    let pace = 0;
+    /**
+     * How far her window was moved since the last frame (screen px), and when that frame was. Read from the moves
+     * the main process reports, not from the scene's follow of them: that smooths them and leaves a long step out as
+     * a jump, which is exactly the window being flung.
+     */
+    const rode = { x: 0, y: 0 };
+    let winAt: { x: number; y: number } | null = null;
+    let rodeAt = 0;
+    api.onPos((p) => {
+        // (back to the corner or onto another screen is not a ride)
+        if (winAt && !p.jump) {
+            rode.x += p.x - winAt.x;
+            rode.y += p.y - winAt.y;
+        }
+        winAt = { x: p.x, y: p.y };
+    });
+    let clock = 0;
+    const startledMorph = STARTLED_MORPHS.find((n) => stage.morphNames.includes(n)) ?? null;
+    const faceWeights = new Map<string, number>();
+    const faceOver: FaceOverride = { weights: faceWeights, holdBlink: false };
+
+    const report = (p: LedgePhase, refused?: string): void => {
+        const r: LedgeReport = { phase: p, pose: p === "off" ? null : (cur?.pose ?? null), id: reqId, ...(refused ? { refused } : {}) };
+        api.ledge.report(r);
+        if (refused && api.debug) console.info(`[坐窗沿] 现在坐不了：${refused}`);
+    };
+
+    const giveTurnBack = (animate = true): void => {
+        if (turning) opts.motion.rotateTo(faced, animate);
+    };
+    /** Her turn is her own again (a moment later: the turn back settles first, and is not saved as a new one) */
+    const endTurn = (): void => {
+        window.clearTimeout(turnTimer);
+        turnTimer = window.setTimeout(() => (turning = false), TURN_GRACE_MS);
+    };
+
+    /** The input bar sits just under her feet instead of at the bottom of the tall window */
+    let barLift: number | null = null;
+    const setBarLift = (px: number | null): void => {
+        if (px === barLift) return;
+        barLift = px;
+        if (px === null) document.documentElement.style.removeProperty("--ledge-lift");
+        else document.documentElement.style.setProperty("--ledge-lift", `${px}px`);
+    };
+
+    /** The blended pose right now, bone by bone */
+    const nowRot: Quaternion[] = slots.map(() => Quaternion.Identity());
+    const nowMove = new Vector3();
+    function blendNow(): void {
+        const c = cur!;
+        const e = smooth(change);
+        for (let i = 0; i < slots.length; i++) nowRot[i] = fromRot && e < 1 ? Quaternion.Slerp(fromRot[i]!, c.rot[i]!, e) : c.rot[i]!;
+        if (fromRot && e < 1) Vector3.LerpToRef(fromMove, c.move, e, nowMove);
+        else nowMove.copyFrom(c.move);
+    }
+    /**
+     * Her legs between crouching on the window's top (t = 0) and sitting (t = 1), into `wayRot` (the leg slots). Her
+     * feet first leave the top forward, over the edge, and only then go down to where they hang, so no heel sinks
+     * into the window; a foot the pose keeps up on the edge steps over to its place. Her legs bend as that takes,
+     * and turn into the pose's own over the last part. `down`: how far her hips are on their way (0..1), `turn`: her
+     * whole body's turn by now.
+     */
+    const restAnkle = (r: LegRig): Vector3 => r.H.add(r.d1.scale(r.l1)).add(r.d2.scale(r.l2));
+    const wayRot: Quaternion[] = slots.map(() => Quaternion.Identity());
+    const FORWARD = V(0, 0, -1);
+    function legsOnTheWay(t: number, down: number, turn: Quaternion): void {
+        const c = cur!;
+        const centre = centerRest.add(nowMove.scale(down));
+        const back = Quaternion.Inverse(turn);
+        const own = smooth(clamp((t - LEGS_POSE_FROM) / (1 - LEGS_POSE_FROM), 0, 1));
+        for (const side of ["L", "R"] as const) {
+            const r = legs[side];
+            if (!r) continue;
+            const from = restAnkle(r);
+            const to = c.ankleAt[side];
+            const hangs = to.y < from.y - 1 * s;
+            const out = hangs ? smooth(clamp(t / FEET_OUT_BY, 0, 1)) : smooth(t);
+            const low = hangs ? smooth(clamp((t - FEET_DOWN_FROM) / (1 - FEET_DOWN_FROM), 0, 1)) : smooth(t);
+            const at = V(from.x + (to.x - from.x) * out, from.y + (to.y - from.y) * low + (hangs ? 0 : STEP_LIFT * s * Math.sin(Math.PI * t)), from.z + (to.z - from.z) * out);
+            // as you see it → her body's frame before its turn (her hips and legs turn with her)
+            const inBody = rot(at.subtract(centre), back).add(centre);
+            const [u1, u2] = bendTo(r, r.H.add(nowMove.scale(down)), inBody, FORWARD);
+            const turns = legTurns(r, u1, u2, null);
+            (S.leg[side] as [number, number, number]).forEach((i, n) => (wayRot[i] = own > 0 ? Quaternion.Slerp(turns[n]!, nowRot[i]!, own) : turns[n]!));
+        }
+    }
+    const headNow = (): { neck: Quaternion; head: Quaternion; eyes: Quaternion } => {
+        const c = cur!;
+        const e = smooth(change);
+        // looking at the mouse (or at you, walking up to you), her head leaves the pose's turn and faces you; her look
+        // goes on top of that
+        const k = lookK * 0.9;
+        const neck = Quaternion.Slerp(c.neck, c.neckFront, k);
+        const head = Quaternion.Slerp(c.head, c.headFront, k);
+        const eyes = Quaternion.Slerp(c.eyes, Quaternion.Identity(), lookK);
+        if (!fromHead || e >= 1) return { neck, head, eyes };
+        return { neck: Quaternion.Slerp(fromHead.neck, neck, e), head: Quaternion.Slerp(fromHead.head, head, e), eyes: Quaternion.Slerp(fromHead.eyes, eyes, e) };
+    };
+    const curlNow = (side: Side): number => {
+        if (!cur) return 0.3;
+        const e = smooth(change);
+        return e < 1 ? fromCurl[side] + (cur.curl[side] - fromCurl[side]) * e : cur.curl[side];
+    };
+
+    /** Her window shows the room her legs need */
+    const hasRoom = (): boolean => {
+        const view = stage.view;
+        return !!view && view.centerY - view.height / 2 <= -info.hang * ROOM_SHARE;
+    };
+    const refuseNow = (): string | null => {
+        if (!info.ok) return "模型摆不了坐姿";
+        if (opts.motion.held > 0.01 || opts.motion.air > 0.01) return "被拎着或在落下";
+        if (hung > 0) return "刚被拎起来，窗口还没收回去";
+        return opts.refuse();
+    };
+
+    function begin(): void {
+        // (her legs' IK stays on for now: she crouches first, her feet where they stand)
+        showHoldOut(true);
+        phase = "sitting";
+        u = 0;
+        w = 0;
+        seatedFor = 0;
+        poseFor = 0;
+        change = 1;
+        fromRot = null;
+        fromHead = null;
+        ride.reset();
+        lean = grip = startled = 0;
+        report("sitting");
+        console.info(`[坐窗沿] 坐下：${cur ? LEDGE_POSE_LABELS[cur.pose] : ""}`);
+    }
+
+    /** Everything of the pose taken off her at once (she stands as she was) */
+    function finish(): void {
+        phase = "off";
+        u = w = 0;
+        catching = false;
+        standAfterCatch = null;
+        caughtSeat = false;
+        cur = null;
+        fromRot = null;
+        fromHead = null;
+        removeBodies();
+        showHoldOut(false);
+        legIk(true);
+        opts.idle?.sit(false);
+        setBarLift(null);
+    }
+
+    /** On her feet (or never got down): her turn back, then "off" */
+    function leave(refused?: string): void {
+        finish();
+        giveTurnBack();
+        offPending = refused ? { refused } : {};
+        offWaited = 0;
+    }
+
+    function startSit(id: number, pose: LedgePose, sp: LedgeSpan | null): void {
+        reqId = id;
+        if (phase === "sitting" || phase === "seated") {
+            // already there (asked twice): only the way she sits may differ
+            if (sp) setSpan(sp);
+            if (cur?.pose !== pose) startChange(pose);
+            return report(phase);
+        }
+        if (phase === "waiting") {
+            if (sp) setSpan(sp);
+            if (info.ok) cur = solve(pose);
+            return;
+        }
+        const why = phase === "rising" || offPending ? "正在站起来" : phase === "dropping" ? "刚被拎起来" : refuseNow();
+        if (why) return report("off", why);
+        if (sp) setSpan(sp);
+        cur = solve(pose);
+        if (!turning) faced = degreesNow();
+        turning = true;
+        window.clearTimeout(turnTimer);
+        opts.motion.rotateTo(0);
+        opts.idle?.sit(true);
+        phase = "waiting";
+        waited = 0;
+    }
+
+    /**
+     * Let go with her legs still hanging from where she sat, she came down with her seat on a window's edge (the main
+     * process put her there): no standing first, the pose comes back where she is.
+     */
+    function startCatch(id: number, pose: LedgePose, sp: LedgeSpan | null): void {
+        // (only from hanging; anything else is an ordinary sit-down)
+        if (!(hung > 0 && (phase === "off" || phase === "dropping"))) return startSit(id, pose, sp);
+        reqId = id;
+        const why = !info.ok ? "模型摆不了坐姿" : opts.refuse();
+        if (why) return report("off", why);
+        if (sp) setSpan(sp);
+        catchW0 = phase === "dropping" ? w : 0;
+        catchY0 = dropNode.position.y;
+        cur = solve(pose);
+        offPending = null;
+        if (!turning) faced = degreesNow();
+        turning = true;
+        window.clearTimeout(turnTimer);
+        opts.motion.rotateTo(0);
+        opts.idle?.sit(true);
+        legIk(false);
+        phase = "sitting";
+        catching = true;
+        standAfterCatch = null;
+        // the window's face is there from now on, for you and for her clothes: they hang in front of it, as she does
+        caughtSeat = true;
+        caughtFor = 0;
+        showHoldOut(true);
+        u = 0;
+        w = catchW0;
+        seatedFor = 0;
+        poseFor = 0;
+        change = 1;
+        fromRot = null;
+        fromHead = null;
+        ride.reset();
+        lean = grip = startled = 0;
+        report("sitting");
+        console.info(`[坐窗沿] 松手时腿还搭在窗口前面：坐回窗沿（${LEDGE_POSE_LABELS[pose]}）`);
+    }
+
+    function startChange(pose: LedgePose): void {
+        if (!cur || (phase !== "seated" && phase !== "sitting")) return;
+        if (cur.pose === pose) return;
+        blendNow();
+        fromRot = nowRot.map((q) => q.clone());
+        fromMove = nowMove.clone();
+        fromHead = headNow();
+        fromCurl = { L: curlNow("L"), R: curlNow("R") };
+        fromKnee = { ...cur.kneeY };
+        cur = solve(pose);
+        change = 0;
+        poseFor = 0;
+        console.info(`[坐窗沿] 换个坐法：${LEDGE_POSE_LABELS[pose]}`);
+    }
+
+    function startStand(id: number): void {
+        reqId = id;
+        if (phase === "off" || phase === "dropping") {
+            // already up (or on her way): the answer comes with her turn back, when that is still going
+            if (!offPending) report("off");
+            return;
+        }
+        if (phase === "waiting") return leave();
+        if (phase === "rising") return report("rising");
+        if (phase === "sitting" && catching) {
+            // still coming back onto the edge (a fraction of a second): she gets up from it once she is there
+            standAfterCatch = id;
+            return;
+        }
+        phase = "rising";
+        // a small turn back goes with getting up; a big one (her back to you) waits until her legs are off the window
+        if (Math.abs(wrapDegrees(faced)) <= TURN_EARLY_DEG) giveTurnBack();
+        report("rising");
+        console.info("[坐窗沿] 站起来");
+    }
+
+    /** Picked up, or the window gone from under her: the pose lets go, her legs hang from where her hips were */
+    function startDrop(): void {
+        if (phase === "off" || phase === "dropping") return;
+        reqId = 0;
+        if (phase === "waiting" || w <= 0.001 || !cur) {
+            finish();
+            giveTurnBack();
+            endTurn();
+            return report("off");
+        }
+        // her hips stay where they are while the pose lets go: what the pose took her down by goes to her whole model
+        blendNow();
+        dropFrom = w;
+        dropMoveY = nowMove.y;
+        dropHold = dropNode.position.y + dropMoveY * w;
+        catching = false;
+        u = 1;
+        phase = "dropping";
+        removeBodies();
+        showHoldOut(false);
+        setBarLift(null);
+        giveTurnBack();
+        endTurn();
+        setHung(Math.max(0, -dropHold));
+        report("off");
+        console.info("[坐窗沿] 被拎起来或窗口没了：松开坐姿，腿垂下来");
+    }
+
+    /** Hidden, or another model: off at once, nothing left behind */
+    function reset(): void {
+        const was = phase !== "off" || offPending !== null;
+        finish();
+        setHung(0);
+        offPending = null;
+        if (was) {
+            giveTurnBack(false);
+            endTurn();
+            reqId = 0;
+            report("off");
+        }
+    }
+
+    api.ledge.onSit((m) => {
+        if (!isLedgePose(m.pose)) return;
+        if (m.caught) startCatch(m.id, m.pose, m.span ?? null);
+        else startSit(m.id, m.pose, m.span ?? null);
+    });
+    api.ledge.onPose((m) => {
+        if (isLedgePose(m.pose)) startChange(m.pose);
+    });
+    api.ledge.onStand((m) => startStand(m.id));
+    api.ledge.onReset(() => reset());
+    api.ledge.onSpan((sp) => setSpan(sp));
+    // she really left what she sat on (the window closed or moved away under her): her legs let go
+    api.onAir((on) => {
+        if (on) startDrop();
+    });
+    // her window was fitted again after she was picked up from sitting: she stands where the main process has her feet
+    api.onPetFrame(() => {
+        if (hung <= 0) return;
+        setHung(0);
+        // (still letting go of the pose, or coming back onto an edge: from here her model is where she stands)
+        dropHold = 0;
+        catchY0 = 0;
+    });
+    // shown again while the pose is still on her (she was put away before she could let go of it)
+    api.onShow(() => reset());
+
+    function step(dt: number): void {
+        clock += dt;
+        if (hung > 0 && phase === "off") {
+            // no word from the main process (her window was not fitted again): once she has been down and still for a
+            // while she stands where she stands anyway
+            hungFor = opts.motion.held > 0.01 || opts.motion.air > 0.01 ? 0 : hungFor + dt;
+            if (hungFor > HUNG_MAX_SEC) setHung(0);
+        }
+        if (offPending) {
+            offWaited += dt;
+            if (!turning || Math.abs(wrapDegrees(degreesNow() - faced)) < TURN_NEAR_DEG || offWaited > TURN_BACK_MAX_SEC) {
+                const { refused } = offPending;
+                offPending = null;
+                endTurn();
+                report("off", refused);
+            }
+        }
+        if (phase === "off") return;
+        if (phase === "waiting") {
+            waited += dt;
+            const why = refuseNow();
+            if (why) return leave(why);
+            const room = hasRoom();
+            if (room && (opts.idle?.resting ?? true) && opts.motion.squat < 0.01 && Math.abs(wrapDegrees(degreesNow())) < TURN_NEAR_DEG) begin();
+            else if (waited > WAIT_SEC) leave(room ? "站姿还没放下来，或还没转到正面" : "窗口没腾出放腿的地方");
+            return;
+        }
+        if (phase === "sitting") {
+            u = Math.min(1, u + dt / (catching ? CATCH_SEC : SIT_SEC));
+            if (catching) {
+                // back onto the edge she hung in front of: the pose comes back as her model comes up under it, her
+                // hips staying where they landed
+                const cw = smooth(u);
+                w = catchW0 + (1 - catchW0) * cw;
+                dropNode.position.y = catchY0 * (1 - cw);
+            } else w = smooth(u);
+            if (u >= 1) {
+                if (catching) {
+                    catching = false;
+                    setHung(0);
+                }
+                phase = "seated";
+                seatedFor = 0;
+                report("seated");
+                if (standAfterCatch !== null) {
+                    const id = standAfterCatch;
+                    standAfterCatch = null;
+                    startStand(id);
+                }
+            }
+        } else if (phase === "seated") {
+            seatedFor += dt;
+        } else if (phase === "rising") {
+            u = Math.max(0, u - dt / STAND_SEC);
+            w = smooth(u);
+            if (u <= 0) return leave();
+        } else if (phase === "dropping") {
+            u = Math.max(0, u - dt / DROP_SEC);
+            w = dropFrom * smooth(u);
+            dropNode.position.y = Math.min(0, dropHold - dropMoveY * w);
+            if (u <= 0) {
+                // her legs hang straight now; her model stays this far down until her window is fitted again
+                finish();
+                return;
+            }
+        }
+        if (change < 1) {
+            change = Math.min(1, change + dt / CHANGE_SEC);
+            if (change >= 1) {
+                fromRot = null;
+                fromHead = null;
+            }
+        } else if (phase === "seated") poseFor += dt;
+        const visiting = opts.visiting();
+        lookK += ((visiting ? 1 : clamp(opts.lookWeight(), 0, 1)) - lookK) * Math.min(1, dt * 5);
+        visitK += ((visiting ? 1 : 0) - visitK) * Math.min(1, dt * 3);
+
+        // the window moves under her: she leans against it, and holds on when it is flung
+        const now = performance.now();
+        const real = clamp((now - rodeAt) / 1000, 1 / 240, 0.25);
+        if (phase === "seated" && rodeAt > 0) {
+            // her own height in screen px
+            const body = Math.max(1, 20 * s) / worldPerPx();
+            const r = ride.feed(real, rode.x / real / body, -rode.y / real / body);
+            lean = r.lean;
+            pace = r.pace;
+            grip += ((r.grip ? 1 : 0) - grip) * Math.min(1, dt * (r.grip ? 14 : 4));
+            startled += ((r.startled ? 1 : 0) - startled) * Math.min(1, dt * (r.startled ? 16 : 5));
+            if (r.flung) {
+                console.info(`[坐窗沿] 窗口被猛地甩了一下（每秒 ${r.pace.toFixed(1)} 个身高），她抓住窗沿`);
+                api.ledge.ride("fling");
+            }
+            // (walking up to you her own window grows about her: that is not the other app's window being carried)
+            else if (r.carried && !visiting) api.ledge.ride("carried");
+        } else {
+            lean *= Math.exp(-dt * 6);
+            grip *= Math.exp(-dt * 6);
+            startled *= Math.exp(-dt * 6);
+        }
+        rode.x = rode.y = 0;
+        rodeAt = now;
+    }
+
+    /** The window's top in her window (px from its top): where her feet stood */
+    const linePx = (): number => opts.motion.metrics().footRatio * window.innerHeight;
+
+    function poseLayer(ctx: PoseContext): void {
+        if (phase === "off" && !offPending && hung === 0) return;
+        step(ctx.dt);
+        const c = cur;
+        if (!c || w <= 0 || phase === "off" || phase === "waiting") return;
+        // Sitting down from her feet, and getting up, go through a crouch: while her feet are on the window's top
+        // their IK holds them where they stand; from there on the pose places her legs outright (set every frame: a
+        // standing motion's own IK switches must not bring the IK back while she sits).
+        const viaCrouch = (phase === "sitting" && !catching) || phase === "rising";
+        const onFeet = viaCrouch && u <= CROUCH_SHARE;
+        const t = viaCrouch && !onFeet ? (u - CROUCH_SHARE) / (1 - CROUCH_SHARE) : 0;
+        // her whole body's turn on the edge comes with her legs, not while her feet still stand
+        const turnW = viaCrouch ? smooth(t) : w;
+        legIk(onFeet);
+        blendNow();
+        if (viaCrouch && !onFeet) legsOnTheWay(t, w, Quaternion.Slerp(Quaternion.Identity(), nowRot[S.center]!, turnW));
+        const e = smooth(change);
+
+        // her clothes' seat and the window's face
+        if (phase === "sitting" || phase === "seated") {
+            if (caughtSeat) {
+                // let go onto the edge, she did not come down onto a seat: the face is where it belongs at once, the
+                // seat comes up under her from below (through a change of pose too)
+                caughtFor += ctx.dt;
+                const up = caughtSeatLift(caughtFor);
+                placeBodies(c.spec, 0, up);
+                if (up >= 0) caughtSeat = false;
+            } else placeBodies(c.spec, change < 1 ? 0 : seatLift(c.spec.seat, phase === "seated" ? 1 : w));
+        } else if (phase === "rising") {
+            // getting up, they stay where they were: her straps and ribbon come up over the window's edge with her
+            // instead of swinging through its face (where they would not be drawn)
+            placeBodies(c.spec, bodiesLift, seatUp);
+        }
+        // …and as they are drawn: still once she has sat still for a moment (nothing moving her: the window, a
+        // change of pose, a seat still coming up under her, her walk up to you)
+        if (holdOutOn) cloth?.sitting(phase === "seated" && change >= 1 && !caughtSeat && pace < REST_PACE && Math.abs(lean) < 0.02 && grip < 0.02 && visitK < 0.02, -dropNode.position.y);
+
+        // her hips: down onto the edge; a small dip and bow as she lands on it
+        const landed = phase === "seated" && seatedFor < SETTLE_SEC ? Math.sin((seatedFor / SETTLE_SEC) * Math.PI) * (1 - seatedFor / SETTLE_SEC) : 0;
+        ctx.move(B.center, V(nowMove.x * w, nowMove.y * w - landed * SETTLE_DIP * s, nowMove.z * w));
+
+        // an arm a conducting motion has raised is the motion's; the other stays where the way she sits has it
+        const cond = opts.idle?.conducting() ?? NO_ARMS;
+        const armW: Record<Side, number> = { L: w * (1 - clamp(cond.L, 0, 1)), R: w * (1 - clamp(cond.R, 0, 1)) };
+        const g = smooth(grip);
+        for (let i = 0; i < slots.length; i++) {
+            const { bone, part, side } = slots[i]!;
+            if (!bone) continue;
+            if (part === "arm") {
+                const held = c.grip[i];
+                ctx.set(bone, g > 0.001 && held ? Quaternion.Slerp(nowRot[i]!, held, g) : nowRot[i]!, armW[side ?? "L"]);
+            } else if (part === "spine") ctx.under(bone, nowRot[i]!, w);
+            else if (part === "leg") {
+                if (onFeet) continue;
+                if (viaCrouch) ctx.set(bone, wayRot[i]!, 1);
+                else ctx.set(bone, nowRot[i]!, w);
+            } else ctx.set(bone, nowRot[i]!, i === S.center ? turnW : w);
+        }
+        // the bow as she lands
+        if (landed > 0.001 && spine[0]) ctx.rotate(spine[0].bone, qX(-landed * SETTLE_BOW * DEG * w));
+        // her lean against a window that moves under her: about the axis you look along, whichever way her body is
+        // turned on the edge (+ = toward the right of the screen, her left)
+        if (Math.abs(lean) > 0.002 && spine[0]) {
+            const a = lean * RIDE_LEAN_DEG * DEG * w;
+            const bodyTurn = Quaternion.Slerp(Quaternion.Identity(), nowRot[S.center]!, w);
+            ctx.rotateAfter(spine[0].bone, Quaternion.RotationAxis(rot(Vector3.Forward(), Quaternion.Inverse(bodyTurn)), -a));
+            ctx.rotate(B.head, qZ(a * 0.5));
+        }
+        // a knee on its way up or down between two ways of sitting takes the high road (over her other leg)
+        if (e < 1 && e > 0) {
+            for (const side of ["L", "R"] as const) {
+                const r = legs[side];
+                if (!r || Math.abs(c.kneeY[side] - fromKnee[side]) < 0.5 * s) continue;
+                const [iLeg] = S.leg[side] as [number, number, number];
+                const d = rot(r.d1, nowRot[iLeg]!);
+                const lifted = d.add(V(0, (KNEE_LIFT * s * Math.sin(Math.PI * e)) / r.l1, 0)).normalize();
+                const q = new Quaternion();
+                Quaternion.FromUnitVectorsToRef(d, lifted, q);
+                ctx.rotateAfter(r.leg, Quaternion.Slerp(Quaternion.Identity(), q, w));
+            }
+        }
+        // legs that hang swing a little, slowly, each in its own time; more when she is glad to see you
+        for (const side of ["L", "R"] as const) {
+            const r = legs[side];
+            const amp = c.spec.legs[side].swing ?? 0;
+            if (!r || !amp || phase !== "seated") continue;
+            const ph = side === "L" ? 0 : 2.1;
+            const a = amp * (1 + VISIT_SWING * visitK) * DEG * Math.sin(clock * 1.55 + ph) * (0.65 + 0.35 * Math.sin(clock * 0.21 + ph * 2)) * e * w * (1 - g);
+            ctx.rotate(r.knee, Quaternion.RotationAxis(r.e2, a));
+        }
+        // her fingers
+        for (const side of ["L", "R"] as const) {
+            const hand = hands[side];
+            if (!hand || armW[side] <= 0.001) continue;
+            const curl = curlNow(side) + (LEDGE_GRIP[side].curl - curlNow(side)) * g;
+            const axis = Vector3.Cross(hand.along, hand.palm).normalize();
+            const sign = side === "L" ? 1 : -1;
+            for (const fb of fingers[side]) {
+                // cross(along, palm) turns the fingers toward the palm on either hand (the two axes mirror each other)
+                ctx.set(fb.bone, fb.thumb ? Quaternion.RotationAxis(hand.along, 0.3 * THUMB_CURL * curl * sign) : Quaternion.RotationAxis(axis, curl * fb.gain), armW[side]);
+            }
+        }
+        // her head: the pose's, under her own look and breathing
+        const h = headNow();
+        ctx.under(B.neck, h.neck, w);
+        ctx.under(B.head, h.head, w);
+        ctx.under(B.eyes, h.eyes, w);
+
+        // the input bar just under her feet instead of at the bottom of the tall window
+        if (phase === "sitting" || phase === "seated") setBarLift(Math.max(0, Math.round(window.innerHeight - (linePx() + info.legs / worldPerPx()) - BAR_BELOW_PX)));
+        else setBarLift(null);
+    }
+
+    function clickLine(): number | null {
+        if ((phase !== "sitting" && phase !== "seated" && phase !== "rising") || w < 0.5) return null;
+        return linePx();
+    }
+
+    const ledge: Ledge = {
+        get active(): boolean {
+            return phase !== "off" && phase !== "dropping";
+        },
+        get seated(): boolean {
+            return phase === "seated";
+        },
+        get moving(): boolean {
+            return phase === "waiting" || phase === "sitting" || phase === "rising" || phase === "dropping" || offPending !== null;
+        },
+        get turning(): boolean {
+            return turning;
+        },
+        get weight(): number {
+            return w;
+        },
+        get pose(): LedgePose | null {
+            return cur?.pose ?? null;
+        },
+        get phase(): Phase {
+            return phase;
+        },
+        poseLayer,
+        face(): FaceOverride | null {
+            if (!startledMorph || startled < 0.02 || phase === "off") return null;
+            faceWeights.set(startledMorph, clamp(startled * 0.75, 0, 1));
+            return faceOver;
+        },
+        // going from one way of sitting to another, her hands cross her own body: keeping her arms out of it helps
+        // on the way, and lets go again where they come to rest
+        armsPosed: () => w * (1 - ARMS_GUARD_IN_CHANGE * Math.sin(Math.PI * smooth(change))),
+        below: () => hung,
+        clickLine,
+        overLegs(p): boolean {
+            const line = clickLine();
+            if (line === null) return false;
+            const k = worldPerPx();
+            return p.y > line && p.y < line + info.legs / k && Math.abs(p.x - window.innerWidth / 2) < (LEGS_HALF * s) / k;
+        },
+        turnLater(degrees: number): boolean {
+            if (phase === "off" || phase === "dropping") return false;
+            faced = degrees;
+            return true;
+        },
+        lifted: startDrop,
+        reset,
+        debug: {
+            info,
+            state: () => ({
+                phase,
+                pose: cur?.pose ?? null,
+                weight: w,
+                change,
+                seatedFor,
+                poseFor,
+                hung,
+                drop: dropNode.position.y,
+                lean,
+                grip,
+                startled,
+                pace,
+                bodies: { seat: seatBox?.key ?? null, wall: wallBox?.key ?? null, lift: bodiesLift, seatUp },
+                cloth: cloth ? { bones: cloth.bones, enabled: cloth.enabled, rest: cloth.rest, tucked: cloth.tucked } : null,
+                holdOut: holdOutOn && holdOut ? { x: holdOut.position.x, width: holdOut.scaling.x, down: holdOut.scaling.y } : null,
+                ik: ikWas === null,
+                faced,
+                turning,
+                offPending: offPending !== null,
+                span,
+                room: hasRoom(),
+                barLift
+            }),
+            sit: (pose, sp) => startSit(0, pose, sp ?? null),
+            change: (pose) => startChange(pose),
+            stand: () => startStand(0),
+            cloth: (on) => {
+                if (cloth) cloth.enabled = on;
+            },
+            bonesAt(names: string[]): Record<string, number[]> {
+                const out: Record<string, number[]> = {};
+                const p = new Vector3();
+                for (const n of names) {
+                    const b = find(n);
+                    if (!b) continue;
+                    // runtime bones are in the model's own space already
+                    b.getWorldTranslationToRef(p);
+                    out[n] = [p.x, p.y, p.z].map((x) => Math.round(x * 1000) / 1000);
+                }
+                return out;
+            }
+        }
+    };
+    return ledge;
+}
