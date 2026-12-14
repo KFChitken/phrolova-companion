@@ -42,7 +42,7 @@ import {
     wrapDegrees
 } from "../shared/config";
 import { extentChanged, fitPetWindow, footRatioOf, hangBelow, isModelExtent, type ModelExtent, type PetFrame, withRoom } from "../shared/fit";
-import { defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
+import { carriedByHand, defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, planTrash, type TrashPlan } from "../shared/parts";
 import { normalizeHome } from "../shared/home";
@@ -63,7 +63,7 @@ import type { CalledEvent } from "../shared/wake";
 import { NEED_CLIPS, VoiceprintStore } from "./voice/voiceprint";
 import { type RunLog, startRunLog } from "./runLog";
 import { QuitGuard } from "./quitting";
-import { WindowWatcher } from "./windowWatcher";
+import { SEATED_LOOK_MS, WindowWatcher } from "./windowWatcher";
 import { setupWorkshop, type Workshop } from "./workshop";
 import { type BlushService, createBlushService } from "./blush";
 import type { BlushModelReport } from "../shared/workshop";
@@ -730,7 +730,8 @@ function walkMove(x: number, y: number): void {
 
 /**
  * Size the pet window to the model she wears (as last measured) and the size preset, keeping her feet where they
- * are, and tell her what part of the scene to show. Waits while she is carried or falling.
+ * are, and tell her what part of the scene to show. Waits while she is carried or falling, or goes after (or with) a
+ * window that moves.
  */
 function applyFit(): void {
     if (!pet) return;
@@ -738,7 +739,7 @@ function applyFit(): void {
     fitRetry = null;
     // walked up to you: her window holds the whole walk; it takes its own size again when she is back
     if (approach?.active) return;
-    if (dragging || fall || glide) {
+    if (dragging || fall || glide || byHand) {
         fitRetry = setTimeout(applyFit, 400);
         return;
     }
@@ -847,6 +848,21 @@ let slide: NodeJS.Timeout | null = null;
  *  down off a window to walk further */
 type FallCause = "drop" | "gone" | "settle" | "hop";
 let glide: { x: number; y: number; tx: number; ty: number; timer: NodeJS.Timeout } | null = null;
+/**
+ * The window she is on, in your hand (see carriedByHand): she goes with the pointer, read every 16 ms, from where the
+ * window list last put her (`at`, with the pointer then at `cursor`). Each new look at the list puts her right again.
+ * `off`: how far she still is from there (catching up with the window, or put right by a look at the list), made up
+ * over a few steps (HAND_CATCH) instead of in one jump. Meanwhile nothing new starts on her (a walk, sitting down,
+ * a visit: their `free`), as while you carry her yourself.
+ */
+let byHand: { at: Point; cursor: Point; off: Point; timer: NodeJS.Timeout } | null = null;
+/** Going with the pointer, what she is still off by is left at this share every 16 ms */
+const HAND_CATCH = 0.5;
+/** The pointer when the window list was last read; whether the left button was down then (null: not known) */
+let cursorAtLook: Point | null = null;
+let buttonAtLook: boolean | null = null;
+/** Tests: the left button as the window list would tell it, with a pretend cursor */
+let fakeButton: boolean | null = null;
 /** Reported by the pet: feet position as a fraction of the window height, and scene units per screen pixel */
 let metrics = { footRatio: 0.972, worldPerPx: 0.038 };
 let settledOnce = false;
@@ -900,7 +916,7 @@ function updateWatcher(): void {
     // sitting on its edge she rides it: looked at more often, so she is not left sitting in the air for long when it
     // starts to move or closes. And whichever window she is on is looked at many times a second while it moves: she
     // stays on it as it is dragged, and a window shaken to and fro is seen to go both ways
-    else watcher.start(dragging ? 150 : fall ? 150 : ledge?.active ? 150 : 400, !dragging && !fall && perch?.kind === "window" ? perch.id : 0);
+    else watcher.start(dragging ? 150 : fall ? 150 : ledge?.active ? SEATED_LOOK_MS : 400, !dragging && !fall && perch?.kind === "window" ? perch.id : 0);
 }
 
 function stopFall(): void {
@@ -914,6 +930,7 @@ function stopFall(): void {
     for (const done of landWaiters.splice(0)) done(false);
     if (glide) clearInterval(glide.timer);
     glide = null;
+    stopByHand();
     if (walk) clearInterval(walk);
     walk = null;
 }
@@ -1103,6 +1120,9 @@ function stepFall(): void {
     movePet(nx, ny);
 }
 
+/** Going after the window she is on, she goes this share of the rest of the way every 16 ms */
+const GLIDE_SHARE = 0.5;
+
 /** Move smoothly to follow the window she stands on (the window list only arrives a few times a second) */
 function glideTo(tx: number, ty: number): void {
     if (!pet) return;
@@ -1118,15 +1138,23 @@ function glideTo(tx: number, ty: number): void {
         tx,
         ty,
         timer: setInterval(() => {
-            if (!pet || !glide) return;
-            glide.x += (glide.tx - glide.x) * 0.35;
-            glide.y += (glide.ty - glide.y) * 0.35;
-            const done = Math.abs(glide.tx - glide.x) < 0.5 && Math.abs(glide.ty - glide.y) < 0.5;
-            movePet(done ? glide.tx : glide.x, done ? glide.ty : glide.y);
-            if (done) {
-                clearInterval(glide.timer);
-                glide = null;
+            const g = glide;
+            if (!pet || !g) return;
+            g.x += (g.tx - g.x) * GLIDE_SHARE;
+            g.y += (g.ty - g.y) * GLIDE_SHARE;
+            const { tx: gx, ty: gy } = g;
+            const done = Math.abs(gx - g.x) < 0.5 && Math.abs(gy - g.y) < 0.5;
+            movePet(done ? gx : g.x, done ? gy : g.y);
+            if (!done) return;
+            // there: done, unless meanwhile she was given somewhere further to go (a look at the window list that a test
+            // sends through the debugger can run while her window is being moved), and then she goes on from here
+            if (g.tx !== gx || g.ty !== gy) {
+                g.x = gx;
+                g.y = gy;
+                return;
             }
+            clearInterval(g.timer);
+            if (glide === g) glide = null;
         }, 16)
     };
 }
@@ -1150,7 +1178,9 @@ function slideBy(dx: number, ms: number): void {
         }
         const want = Math.round(dx * t * t * (3 - 2 * t));
         if (want !== done) {
-            if (glide) glide.tx += want - done;
+            // (going with the window in your hand, or after it: the slide goes on top of that)
+            if (byHand) byHand.at.x += want - done;
+            else if (glide) glide.tx += want - done;
             else {
                 const [x, y] = pet.getPosition() as [number, number];
                 movePet(x + (want - done), y);
@@ -1184,27 +1214,76 @@ async function hopToGround(): Promise<boolean> {
     return perch?.kind === "ground";
 }
 
+function stopByHand(): void {
+    if (!byHand) return;
+    clearInterval(byHand.timer);
+    byHand = null;
+}
+
+/** She goes with the pointer from `at` (where the window list puts her, the pointer then at `cursor`) */
+function followHand(at: Point, cursor: Point): void {
+    if (!pet) return;
+    if (glide) clearInterval(glide.timer);
+    glide = null;
+    const c = cursorPoint();
+    const [px, py] = pet.getPosition() as [number, number];
+    const off = { x: px - (at.x + c.x - cursor.x), y: py - (at.y + c.y - cursor.y) };
+    if (byHand) {
+        byHand.at = at;
+        byHand.cursor = cursor;
+        byHand.off = off;
+    } else byHand = { at, cursor, off, timer: setInterval(handStep, 16) };
+    handStep();
+}
+
+function handStep(): void {
+    if (!byHand) return;
+    if (!pet || pet.isDestroyed() || hidden || dragging || fall || perch?.kind !== "window") return stopByHand();
+    const off = byHand.off;
+    off.x = Math.abs(off.x) < 1 ? 0 : off.x * HAND_CATCH;
+    off.y = Math.abs(off.y) < 1 ? 0 : off.y * HAND_CATCH;
+    const c = cursorPoint();
+    const x = Math.round(byHand.at.x + c.x - byHand.cursor.x + off.x);
+    const y = Math.round(byHand.at.y + c.y - byHand.cursor.y + off.y);
+    const [px, py] = pet.getPosition() as [number, number];
+    if (x !== px || y !== py) movePet(x, y);
+}
+
 watcher.onUpdate = (windows: ScreenWindow[]): void => {
-    if (!pet || hidden || dragging || fall || perch?.kind !== "window") return;
+    const cursor = cursorPoint();
+    const hand = cursorAtLook ? { x: cursor.x - cursorAtLook.x, y: cursor.y - cursorAtLook.y } : null;
+    cursorAtLook = { x: cursor.x, y: cursor.y };
+    if (!pet || hidden || dragging || fall || perch?.kind !== "window") return stopByHand();
     const b = pet.getBounds();
     // (where she is going, if she is still being slid after it: where she is on the window is counted from there, or
     // a window that moves faster than she follows would seem to have left her behind, off its end)
-    const base = glide ? { x: glide.tx, y: glide.ty } : { x: b.x, y: b.y };
+    const base = byHand ? byHand.at : glide ? { x: glide.tx, y: glide.ty } : { x: b.x, y: b.y };
     // sitting on its edge she needs a little of it to each side: a window that got narrower moves her along
     const update = updatePerch(perch, windows, base.x + b.width / 2, ledge?.needs() ?? 0);
     if (update.kind === "fall") {
+        stopByHand();
         logDrop("the window she stood on moved away, closed or got covered");
         startFall(0, 0, "gone");
         return;
     }
     perch = update.perch;
+    const to = { x: base.x + update.dx, y: base.y + update.dy };
+    // the window in your hand: she goes with the pointer until you let go of it, or it goes otherwise than the pointer
+    const down = fakeCursor ? fakeButton : buttonAtLook;
+    if (!walker?.walking && hand && carriedByHand({ x: update.dx, y: update.dy }, hand, down, !!byHand)) return followHand(to, cursor);
+    if (byHand) {
+        stopByHand();
+        // (from where the pointer took her to where the window is)
+        glideTo(to.x, to.y);
+        return;
+    }
     if (update.dx || update.dy) {
         // walking along it: the walk carries the window's move along
         if (walker?.walking) {
             walker.shift(update.dx, update.dy);
             return;
         }
-        glideTo(base.x + update.dx, base.y + update.dy);
+        glideTo(to.x, to.y);
     }
 };
 
@@ -1291,6 +1370,7 @@ function noteMouseButton(down: boolean): void {
 // (a script that moves a pretend cursor presses with a pretend button too: what the system says of the real one is
 // not about its drag)
 watcher.onButton = (down) => {
+    buttonAtLook = down;
     if (!fakeCursor) noteMouseButton(down);
 };
 
@@ -2541,7 +2621,7 @@ app.whenReady().then(() => {
             chat?.life.settingsChanged();
         },
         getPet: () => pet,
-        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && (!!perch || !config.dropToSurface) && !approach?.active,
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && (!!perch || !config.dropToSurface) && !approach?.active,
         surface: () => {
             if (!pet || pet.isDestroyed()) return null;
             const d = displayUnderPet();
@@ -2594,7 +2674,7 @@ app.whenReady().then(() => {
     approach = setupApproach({
         getPet: () => pet,
         // (sitting on a window's edge she does the visit from there, but not while she is on her way down or up)
-        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !(walker?.walking ?? false) && !(ledge?.busy ?? false),
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && !(walker?.walking ?? false) && !(ledge?.busy ?? false),
         surface: () => {
             if (!pet || pet.isDestroyed()) return null;
             if (perch?.kind === "window") return "window";
@@ -2619,7 +2699,7 @@ app.whenReady().then(() => {
         getConfig: () => config,
         saveConfig,
         getPet: () => pet,
-        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !(walker?.walking ?? false),
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && !(walker?.walking ?? false),
         visiting: () => approach?.active ?? false,
         endVisit: (why) => approach?.abort(why),
         perch: () => {
@@ -2859,6 +2939,10 @@ function exposeForTests(): void {
         noteMouseButton,
         setFakeCursor: (p: { x: number; y: number } | null) => {
             fakeCursor = p;
+        },
+        /** With a pretend cursor: whether the left button is down, as the window list would tell it */
+        setFakeButton: (down: boolean | null) => {
+            fakeButton = down;
         },
         menuLabels: () => {
             const labels = (items: Electron.MenuItemConstructorOptions[]): unknown[] =>
