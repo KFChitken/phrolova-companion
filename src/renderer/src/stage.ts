@@ -36,6 +36,7 @@ import type { PetFrame } from "../../shared/fit";
 import { isFaceOverlayMaterial } from "../../shared/faceOverlay";
 import { findPartSwitches, type ModelParts, partKeys } from "../../shared/parts";
 import { describeRepair, repairPhysics } from "../../shared/physicsRepair";
+import { pinSideLocks } from "../../shared/sideLocks";
 import { looseCollisionGroup } from "../../shared/roomCollision";
 import { type ChestSetup, NO_CHEST, prepareChest, useMmdChestJoints } from "./chest";
 import { classifyMaterial, PART_LABEL } from "./renderStyle";
@@ -195,6 +196,9 @@ export async function loadModel(
     // before the physics is built: values the engine cannot simulate (hair that vanishes or falls off) are repaired
     stage.physicsFix = describeRepair(repairPhysics(mesh.metadata));
     if (stage.physicsFix) console.info(`[弗洛洛] 物理：${stage.physicsFix}`);
+    // her side locks keep the fan of strands they were modelled with (the physics folds it into one edge across her cheek)
+    const sideLocks = physics ? pinSideLocks(mesh.metadata) : 0;
+    if (sideLocks) console.info(`[弗洛洛] 物理：鬓发跟着头走（${sideLocks} 块）`);
     // before the physics is built: a chest that is not left to the model's own physics follows its bones
     stage.chest = prepareChest(mesh.metadata, chest, physics);
     console.info(`[弗洛洛] 胸部：${stage.chest.why}`);
