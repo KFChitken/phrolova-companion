@@ -486,7 +486,8 @@ async function boot(): Promise<void> {
               top: ((a) => (a ? fromSpot(railSpot, anchorPose(a).pos) : new Vector3(0, 1.0 * U, -0.55 * U)))(anchorOf(scene, "railTop")),
               depth: 0.32 * U,
               sights: sights.map((x) => ({ name: x.name, at: fromSpot(railSpot, x.pos) })),
-              target: null
+              target: null,
+              gazing: null
           }
         : null;
     /** The space of a spot she stands at */
@@ -2426,6 +2427,7 @@ async function boot(): Promise<void> {
         const wantAttention = chatUi.talking() || herClock < attentionUntil ? 1 : 0;
         attention += (wantAttention - attention) * Math.min(1, dt * (wantAttention ? 3 : 1.2));
         poser.attention = attention;
+        if (stand) stand.talking = chatUi.talking();
         frameDt = dt;
         herClock += dt * 1000;
         if (spot === "bed" && bed) {
@@ -2614,6 +2616,8 @@ async function boot(): Promise<void> {
             chatCut: () => chatCut?.id ?? null,
             /** Tests: her reply is still being said (her pre-made lines wait for it) */
             talking: () => chatUi.talking(),
+            /** Tests and pictures: a look your way this long (ms), as she gives you now and then on her own */
+            lookAtYou,
             pointCut: () => pointCut?.id ?? null,
             /** Tests and pictures: hold one of the room's lightings (null: the hour's) */
             holdVariant: (id: string | null) => {

@@ -160,6 +160,8 @@ export interface StandKit {
     lookAt(p: StandPose, at: Vector3, k: number, extra?: Vector3): void;
     /** A hand placed (IK) by `k`: from her own arm to `hand` */
     place(p: StandPose, side: "R" | "L", hand: HandPose, k: number): void;
+    /** You and she are talking now (StandPoser.talking): what she is doing may give way to it */
+    talking(): boolean;
     /** Her hand pointing `along` with its palm to `palm`, the wrist at `at`, fingers curled `curl` */
     hand_(side: "R" | "L", at: Vector3, along: Vector3, palm: Vector3, curl: Curl, pole?: Vector3): HandPose;
 }
@@ -177,8 +179,10 @@ export interface StandPoser {
     readonly length: number;
     readonly done: boolean;
     readonly kit: StandKit;
-    /** 0..1: she turns to you (talking); her head leaves what it was doing, her hands slow */
+    /** 0..1: she turns to you (talking, or a look your way); her head leaves what it was doing, her hands slow */
     attention: number;
+    /** You and she are talking (a line of hers is up, her answer on its way): more than a look your way */
+    talking: boolean;
     readonly pose: StandPose;
     has(a: string): boolean;
     start(a: string, seconds: number): void;
@@ -410,7 +414,8 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
             p[side] = mixHand(p[side], hand, k);
             p.arms = { ...p.arms, [side]: Math.max(p.arms[side], k) };
         },
-        hand_: (side, at, along, palm, curl, pole) => ({ at, pole: pole ?? V(side === "R" ? -1 : 1, -0.6, 0.5), wrist: V(0, 0, 0), curl, aim: { along, palm, w: 1 } })
+        hand_: (side, at, along, palm, curl, pole) => ({ at, pole: pole ?? V(side === "R" ? -1 : 1, -0.6, 0.5), wrist: V(0, 0, 0), curl, aim: { along, palm, w: 1 } }),
+        talking: () => poser.talking
     };
 
     const table = activities(kit);
@@ -497,6 +502,7 @@ export function createStandPoser(stage: Stage, activities: (kit: StandKit) => Re
         },
         kit,
         attention: 0,
+        talking: false,
         get pose(): StandPose {
             return pose;
         },
