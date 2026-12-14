@@ -92,6 +92,27 @@ export function findLanding(opts: {
     return null;
 }
 
+/** The window went at least this far (screen points) before she starts to go with the pointer (see carriedByHand) */
+export const HAND_MIN_PX = 3;
+/** …and it and the pointer went the same way within this (points: the pointer is read a moment after the list) */
+export const HAND_SLACK_PX = 8;
+/** …or within this share of how far the pointer went, if that is more (a fast drag is read a few points apart) */
+export const HAND_SLACK_SHARE = 0.25;
+
+/**
+ * Whether the window she is on is being dragged by hand. The window list is only read every so often (QUICK_MS at
+ * best, see windowWatcher.ts), and going after it alone she slid behind a window that was shaken, and was off its end
+ * when the shake turned; the pointer can be read whenever she likes. `moved`: how far she has to go with the window
+ * since the list was last read; `hand`: how far the pointer went meanwhile; `down`: whether the left button is down
+ * (null: not known). `already`: she was going with the pointer (a window held still is still in your hand).
+ */
+export function carriedByHand(moved: { x: number; y: number }, hand: { x: number; y: number }, down: boolean | null, already = false): boolean {
+    if (down !== true) return false;
+    if (!already && Math.hypot(moved.x, moved.y) < HAND_MIN_PX) return false;
+    const slack = Math.max(HAND_SLACK_PX, HAND_SLACK_SHARE * Math.hypot(hand.x, hand.y));
+    return Math.hypot(moved.x - hand.x, moved.y - hand.y) <= slack;
+}
+
 export type PerchUpdate =
     /** Still standing there; move the pet by (dx, dy) to follow the window */
     | { kind: "stay"; dx: number; dy: number; perch: Perch }

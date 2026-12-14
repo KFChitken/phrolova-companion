@@ -10,9 +10,15 @@ import type { ScreenWindow } from "../shared/geometry";
 
 /**
  * Snapshots come every QUICK_MS for QUICK_FOR_MS after the window she is on was seen to move. (One look at the window
- * list takes about a millisecond: measured on a MacBook Air with 29 windows on screen, 2026-12.)
+ * list takes about a millisecond: measured on a MacBook Air with 29 windows on screen, 2026-12.) At 40 ms, and with her
+ * gliding after each look, she trailed a window shaken on the Mac by up to about her own height.
  */
-export const QUICK_MS = 40;
+export const QUICK_MS = 20;
+/**
+ * Sitting on a window's edge, the list is read this often (ms) while the window she is on stays where it is: a window
+ * that starts to move is seen to move soon after, and so is a window in your hand (see carriedByHand in geometry.ts).
+ */
+export const SEATED_LOOK_MS = 60;
 const QUICK_FOR_MS = 1500;
 /** A helper lives for about this long at its ordinary pace (ms), then a fresh one takes over */
 const HELPER_LIFE_MS = 60_000;

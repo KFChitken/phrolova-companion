@@ -342,6 +342,94 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         check(lines.length === 1 && lines[0][0] === "fling" && lines[0][1] === "line" && /^perch\.fling\.\d+$/.test(lines[0][2]), `…and has a word to say about being flung (${JSON.stringify(lines)})`);
         await h("h.ledge.talk(false)");
 
+        // ---- a look at the window list that comes in the middle of her last step after the window is not lost ----
+        // (a call that a test makes through the debugger runs at whatever function the main process calls next, even
+        // halfway through the step that brings her to where the window was: one that came while her window was being
+        // put there, or while that going-after was being stopped, was lost, and she stayed a step short of the window
+        // from then on, now and then. Here a look is made to come at just those two moments.)
+        for (const when of ["put there", "stopping"]) {
+            const at = (await state()).bounds.x;
+            await run.app.evaluate(
+                ({ BrowserWindow }, [when, target, first, next]) => {
+                    const h = globalThis.__phrolovaMain;
+                    const pet = BrowserWindow.getAllWindows().find((b) => b.getTitle() === "弗洛洛");
+                    const late = (globalThis.__lateLook = { fired: 0, undo: null });
+                    const look = () => {
+                        late.fired++;
+                        h.setFakeWindows(next);
+                    };
+                    if (when === "put there") {
+                        // her window put where the window was: the last step
+                        const send = pet.webContents.send;
+                        pet.webContents.send = function (channel, pos, ...rest) {
+                            if (!late.fired && channel === "pet:pos" && pos?.x === target) look();
+                            return send.call(this, channel, pos, ...rest);
+                        };
+                        late.undo = () => (pet.webContents.send = send);
+                    } else {
+                        // the going-after stopped, there (the only thing every 16 ms meanwhile)
+                        const clear = globalThis.clearInterval;
+                        globalThis.clearInterval = function (timer) {
+                            if (!late.fired && timer?._repeat === 16) look();
+                            return clear.call(this, timer);
+                        };
+                        late.undo = () => (globalThis.clearInterval = clear);
+                    }
+                    h.setFakeWindows(first);
+                },
+                [when, at + 25, [{ ...flung, x: flung.x + 25 }], [{ ...flung, x: flung.x + 50 }]]
+            );
+            await waitFor(async () => (await state()).bounds.x === at + 50, 3000, 50);
+            await sleep(300);
+            const fired = await run.app.evaluate(() => {
+                const late = globalThis.__lateLook;
+                late.undo?.();
+                return late.fired;
+            });
+            const x = (await state()).bounds.x;
+            check(fired === 1 && x === at + 50 && (await seated()), `a look at the window list that comes ${when === "put there" ? "as her window is put where the window was" : "as her going after it stops"}: not lost, she is where the window is (x ${at} → ${x}, expect ${at + 50})`);
+            // (back where it was, a step at a time)
+            await setWindows([{ ...flung, x: flung.x + 25 }]);
+            await sleep(300);
+            await setWindows([flung]);
+            await waitFor(async () => (await state()).bounds.x === at, 3000, 50);
+            await sleep(300);
+        }
+
+        // ---- the window in your hand: she goes with the pointer, not only after each look at the window list ----
+        // (a pretend pointer and button, and the window list given by hand: the list says where the window is only now
+        // and then, the pointer can be read at any time)
+        before = (await state()).bounds;
+        const hand0 = { x: flung.x + 120, y: flung.y + 12 };
+        await h("h.setFakeCursor(a)", hand0);
+        await h("h.setFakeButton(true)");
+        await setWindows([flung]);
+        await h("h.setFakeCursor(a)", { x: hand0.x + 30, y: hand0.y });
+        await setWindows([{ ...flung, x: flung.x + 30 }]);
+        const inHand = await waitFor(async () => (await state()).bounds.x === before.x + 30, 2000, 20);
+        await h("h.setFakeCursor(a)", { x: hand0.x + 80, y: hand0.y - 6 });
+        const went = await waitFor(async () => (await state()).bounds.x === before.x + 80 && (await state()).bounds.y === before.y - 6, 1000, 20);
+        st = await state();
+        check(inHand && went && (await seated()), `dragged by hand, the window goes as the pointer goes: so does she, before the window list is read again (x ${before.x} → ${st.bounds.x}, y ${before.y} → ${st.bounds.y})`);
+        // let go of it: the window stays where it is, and she stays on it wherever the pointer goes next
+        await setWindows([{ ...flung, x: flung.x + 80, y: flung.y - 6 }]);
+        await h("h.setFakeButton(false)");
+        await h("h.setFakeCursor(a)", { x: hand0.x + 300, y: hand0.y + 200 });
+        await setWindows([{ ...flung, x: flung.x + 80, y: flung.y - 6 }]);
+        await sleep(300);
+        st = await state();
+        check(st.bounds.x === before.x + 80 && st.bounds.y === before.y - 6 && (await seated()), `let go of it, she stays on the window, not with the pointer (x ${st.bounds.x}, y ${st.bounds.y})`);
+        // the button down while the window moves by itself, the pointer still: that is no drag of it
+        await h("h.setFakeButton(true)");
+        await setWindows([flung]);
+        await waitFor(async () => (await state()).bounds.x === before.x && (await state()).bounds.y === before.y, 3000, 50);
+        await h("h.setFakeCursor(a)", { x: hand0.x + 360, y: hand0.y + 200 });
+        await sleep(300);
+        st = await state();
+        check(st.bounds.x === before.x && st.bounds.y === before.y, `a window that moved by itself while the button was down: she goes with the window only (x ${st.bounds.x})`);
+        await h("h.setFakeButton(null)");
+        await h("h.setFakeCursor(null)");
+
         // ---- narrower: she moves along to what is left; too narrow: she stands up ----
         before = st.bounds;
         const mid0 = middle(st);
@@ -387,11 +475,25 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         await sleep(3500);
         check((await mind()).state === "off" && (await mind()).why === "narrow" && (await waitLogged("这个窗口顶太窄，她照旧站着")), "on a top too narrow for her she stays standing");
 
-        // ---- wide again: she sits down again; closed: she lets go and lands on her feet ----
+        // ---- wide again: she sits down again, but not while the window is in your hand; closed: she lets go and
+        // lands on her feet ----
         const wide = { ...narrow, x: narrow.x - 300, width: 700 };
+        const holdAt = { x: wide.x + 200, y: wide.y + 12 };
+        await h("h.setFakeCursor(a)", holdAt);
+        await h("h.setFakeButton(false)");
         await setWindows([wide]);
+        // (taken in hand: the button goes down, the window and the pointer go 20 px together, then are held still)
+        await h("h.setFakeButton(true)");
+        await h("h.setFakeCursor(a)", { x: holdAt.x + 20, y: holdAt.y });
+        await setWindows([{ ...wide, x: wide.x + 20 }]);
+        await sleep(3000);
+        check((await mind()).state === "off" && (await standing()), `the window wide again but in your hand: she does not sit down on it meanwhile (${(await mind()).state})`);
+        await h("h.setFakeButton(false)");
+        await setWindows([{ ...wide, x: wide.x + 20 }]);
         const again = await waitFor(seated, 10_000, 50);
-        check(again, `the window wide again: she sits down again by herself (${(await page()).pose})`);
+        check(again, `let go of it, she sits down again by herself (${(await page()).pose})`);
+        await h("h.setFakeButton(null)");
+        await h("h.setFakeCursor(null)");
         await sleep(400);
         await startSampling();
         await setWindows([]);

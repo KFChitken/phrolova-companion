@@ -358,6 +358,13 @@ export const SEAT_DROP = 0.35;
 export const WALL_DROP = 0.4;
 export const WALL_THICK = 0.3;
 export const WALL_STEP = 2;
+/**
+ * And it reaches this far past each end of the window, where nothing shows of it: what hangs off the window's end
+ * stays on the side of the face it hangs on. She may sit with only LEDGE_HALF of the window to either side, and her
+ * ribbon reaches out 5 to 6 from her middle: past the end of a window that had got narrower under her, it swung round
+ * behind where the face had been, and when the window got wide again it was behind the face, out of sight.
+ */
+export const WALL_PAST = 6;
 /** A seat that comes up under her (she was let go onto the edge) starts this far down */
 export const RISE_FROM = 8;
 /** The edge she needs to each side of her middle: her hand on it, and a little more */
@@ -506,6 +513,13 @@ export const RIDE_FULL_SPEED = 1.6;
 /** …and this is how far (degrees) */
 export const RIDE_LEAN_DEG = 7;
 /**
+ * Sitting on a window, the window's movement reaches the physics this smoothed (seconds; see FOLLOW_SMOOTHING in her
+ * page's motion.ts: model and camera move together, so she stays exactly where she is on screen). Shaken to and fro as
+ * hard as a hand can, the window used to throw her ribbon, straps and skirt up over its edge, and they came down
+ * behind it, out of sight, cut off along its line; smoothed like this they sway and settle where they hung.
+ */
+export const RIDE_FELT_SEC = 0.6;
+/**
  * Going this fast (her own heights a second), whichever way, it was flung: she grabs the edge. Shaken left and right
  * counts as much as thrown one way: what is measured is how fast the window goes, not how far it gets.
  */
@@ -571,10 +585,17 @@ export class LedgeRide {
         } else this.gripLeft = Math.max(0, this.gripLeft - dt);
         this.startledLeft = Math.max(0, this.startledLeft - dt);
         // her body lags behind the window: carried to the right, she leans to the left; a soft spring so she sways back
+        // (stepped a 60th of a second at a time: over a long frame in one step it swung ever wider, until it was not a
+        // number at all, and a lean that is not a number kept her clothes from ever coming to rest)
         const want = Math.max(-1, Math.min(1, -this.drift / RIDE_FULL_SPEED));
         const omega = 9;
-        this.leanV += (omega * omega * (want - this.lean) - 2 * 0.55 * omega * this.leanV) * dt;
-        this.lean += this.leanV * dt;
+        const steps = Math.min(30, Math.max(1, Math.ceil(dt * 60)));
+        const h = dt / steps;
+        for (let i = 0; i < steps; i++) {
+            this.leanV += (omega * omega * (want - this.lean) - 2 * 0.55 * omega * this.leanV) * h;
+            this.lean += this.leanV * h;
+        }
+        if (!Number.isFinite(this.lean) || !Number.isFinite(this.leanV)) this.lean = this.leanV = 0;
         if (Math.abs(this.lean) < 1e-4 && Math.abs(this.leanV) < 1e-3 && Math.abs(want) < 1e-4) {
             this.lean = 0;
             this.leanV = 0;

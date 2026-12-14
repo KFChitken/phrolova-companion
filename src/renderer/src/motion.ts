@@ -19,10 +19,15 @@ const SOFT_LANDING = 150;
  * move together, so the smoothing never shows as lag; she stays exactly where she is in the window.
  */
 const FOLLOW_SMOOTHING = 0.05;
+/**
+ * A change of how smoothed it is (see Motion.soften) comes in over about this long (seconds): switched back at once,
+ * a window still on the move would jerk her clothes along at the moment she gets up off it.
+ */
+const SOFTEN_EASE_SEC = 0.3;
 
 /** Critically damped follow (Unity's SmoothDamp): stable for any frame length, no overshoot */
-function smoothDamp(current: number, target: number, velocity: number, dt: number): [number, number] {
-    const omega = 2 / FOLLOW_SMOOTHING;
+function smoothDamp(current: number, target: number, velocity: number, dt: number, smoothing = FOLLOW_SMOOTHING): [number, number] {
+    const omega = 2 / smoothing;
     const x = omega * dt;
     const decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
     const change = current - target;
@@ -61,6 +66,8 @@ export interface Motion {
     reframe(): void;
     /** Where she and the camera are carried to this frame (scene units; the window's movement, smoothed) */
     follow(): Vector3;
+    /** How smoothed the physics feels the window's movement (seconds; null: as usual, FOLLOW_SMOOTHING), eased in */
+    soften(seconds: number | null): void;
 }
 
 export function attachMotion(stage: Stage, initialDegrees: number): Motion {
@@ -103,6 +110,9 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
         pos.y = p.y;
     });
     let worldPerPx = view.height / window.innerHeight;
+    /** How smoothed the physics feels the window's movement now (seconds), and what that is going to */
+    let followSec = FOLLOW_SMOOTHING;
+    let followWant = FOLLOW_SMOOTHING;
     /** Where the window is, in scene units from where it started */
     let offset = new Vector3(0, 0, 0);
     /** What the scene follows: the same, smoothed (see FOLLOW_SMOOTHING) */
@@ -174,9 +184,10 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
             }
 
             // follow the window: move model and camera together
+            followSec += (followWant - followSec) * (1 - Math.exp(-dt / SOFTEN_EASE_SEC));
             offset = new Vector3((pos.x - origin.x) * worldPerPx, -(pos.y - origin.y) * worldPerPx, 0);
-            [felt.x, feltVelocity.x] = smoothDamp(felt.x, offset.x, feltVelocity.x, dt);
-            [felt.y, feltVelocity.y] = smoothDamp(felt.y, offset.y, feltVelocity.y, dt);
+            [felt.x, feltVelocity.x] = smoothDamp(felt.x, offset.x, feltVelocity.x, dt, followSec);
+            [felt.y, feltVelocity.y] = smoothDamp(felt.y, offset.y, feltVelocity.y, dt, followSec);
             mover.position.copyFrom(felt);
             stage.camera.position.copyFrom(camBase.add(felt));
             stage.camera.setTarget(targetBase.add(felt));
@@ -293,6 +304,9 @@ export function attachMotion(stage: Stage, initialDegrees: number): Motion {
             return { footRatio: topY / view.height, worldPerPx };
         },
         reframe: rescale,
-        follow: () => felt.clone()
+        follow: () => felt.clone(),
+        soften(seconds: number | null): void {
+            followWant = seconds !== null && seconds > FOLLOW_SMOOTHING ? seconds : FOLLOW_SMOOTHING;
+        }
     };
 }

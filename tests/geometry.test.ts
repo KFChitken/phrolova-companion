@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { defaultPetPosition, findLanding, isOnSomeDisplay, updatePerch, type ScreenWindow } from "../src/shared/geometry.ts";
+import { carriedByHand, defaultPetPosition, findLanding, HAND_MIN_PX, HAND_SLACK_PX, isOnSomeDisplay, updatePerch, type ScreenWindow } from "../src/shared/geometry.ts";
 
 const workArea = { x: 0, y: 25, width: 1440, height: 800 }; // ground (above the Dock) at y = 825
 const base = { centerX: 500, footOffset: 580, workArea, screenTop: 0 };
@@ -113,3 +113,23 @@ test("sitting on a window that gets narrower: she moves along to the part that i
     const short = updatePerch(perch, [{ id: 9, x: 300, y: 600, width: 150, height: 300 }], 380, 100);
     assert.ok(short.kind === "stay" && short.dx === 0, "still on it: the page decides whether she stands up");
 });
+
+test("the window she is on, in your hand: it went as the pointer went, with the button down", () => {
+    // dragged by its title bar: it goes exactly where the pointer goes (read a moment apart: a few points off)
+    assert.equal(carriedByHand({ x: 40, y: -12 }, { x: 43, y: -10 }, true), true);
+    // fast: read a moment apart, further off, and still the same drag
+    assert.equal(carriedByHand({ x: 240, y: 0 }, { x: 280, y: 6 }, true), true);
+    // the button is up, or not known (not a Mac): it moved by itself, or a script moved it
+    assert.equal(carriedByHand({ x: 40, y: 0 }, { x: 40, y: 0 }, false), false);
+    assert.equal(carriedByHand({ x: 40, y: 0 }, { x: 40, y: 0 }, null), false);
+    // the pointer went elsewhere (dragging something else while the window moves by itself)
+    assert.equal(carriedByHand({ x: 40, y: 0 }, { x: -60, y: 30 }, true), false);
+    assert.equal(carriedByHand({ x: 0, y: 0 }, { x: 0, y: 0 }, true), false, "nothing moved: nothing to go by");
+    assert.equal(carriedByHand({ x: HAND_MIN_PX - 1, y: 0 }, { x: HAND_MIN_PX - 1, y: 0 }, true), false, "a twitch is not a drag");
+    // once in your hand, a window held still is still in your hand…
+    assert.equal(carriedByHand({ x: 0, y: 0 }, { x: 1, y: 0 }, true, true), true);
+    // …until the window stops where the pointer goes on (at the top of the screen), or you let go
+    assert.equal(carriedByHand({ x: 0, y: 0 }, { x: 0, y: -(HAND_SLACK_PX + 30) }, true, true), false);
+    assert.equal(carriedByHand({ x: 20, y: 0 }, { x: 20, y: 0 }, false, true), false);
+});
+
