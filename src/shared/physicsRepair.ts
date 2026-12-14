@@ -227,7 +227,7 @@ interface Solid {
 }
 
 /** The rotation babylon-mmd gives a body (Quaternion.FromEulerAngles(x, y, z): yaw y, pitch x, roll z) as a 3x3 (columns = its axes) */
-function bodyAxes(r: ArrayLike<number>): number[] {
+export function bodyAxes(r: ArrayLike<number>): number[] {
     const [hx, hy, hz] = [r[0]! / 2, r[1]! / 2, r[2]! / 2];
     const [sx, cx, sy, cy, sz, cz] = [Math.sin(hx), Math.cos(hx), Math.sin(hy), Math.cos(hy), Math.sin(hz), Math.cos(hz)];
     const x = cy * sx * cz + sy * cx * sz;
