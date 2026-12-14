@@ -20,7 +20,11 @@
 // 上半身 with ±45° and no springs, and locked to each other (so "auto" keeps the model's own chest physics); the arms
 // carry bodies the chest ignores (so the app adds the arms pushing the chest).
 // ikParents = 全ての親 and 足IK親 bones (with legs), the way the real Phrolova model holds its foot IK.
-// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--sheer] [--wings] [--chestRig] [--ikParents]
+// ribbon = a strip of cloth hanging from the front of her left hip (with legs): four simulated bones named like the
+// long front ribbon of the real Phrolova model (左DressC_1 ...), each joined to the one above with ±40°, the first to
+// a body that follows 下半身. Its links collide with one group of their own choosing (as loose clothes do), so the app
+// has a group to put a seat and a window's face into. The app puts such a ribbon away while she sits on top of a window.
+// Usage: node scripts/make-test-model.mjs out.pmx [--legs] [--solid] [--face] [--toes] [--lite] [--round] [--sheer] [--wings] [--chestRig] [--ikParents] [--ribbon]
 import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -71,6 +75,9 @@ export class Writer {
     }
 }
 
+/** The ribbon of opts.ribbon: where it hangs from (the front of her left hip) and its links, one below the other */
+const RIBBON = { x: 0.9, top: 10, z: -0.5, links: 4, step: 1 };
+
 export function makeTestModel(outPath, opts = {}) {
     const rad = (d) => (d * Math.PI) / 180;
     const c35 = Math.cos(rad(35));
@@ -114,6 +121,15 @@ export function makeTestModel(outPath, opts = {}) {
                 const toe = add(side + "つま先", [x, 0, -1.5], ankle);
                 const toeIk = add(side + "つま先ＩＫ", [x, 0, -1.5], ik);
                 iks.push({ bone: toeIk, target: toe, links: [{ bone: ankle }], loops: 3, limit: 4 });
+            }
+        }
+        if (opts.ribbon) {
+            let parent = lower;
+            for (let i = 0; i < RIBBON.links; i++) {
+                const y = RIBBON.top - i * RIBBON.step;
+                const b = add(`左DressC_${i + 1}`, [RIBBON.x, y, RIBBON.z], parent);
+                segs.push({ bone: b, a: [RIBBON.x, y, 0], b: [RIBBON.x, y - RIBBON.step, 0], width: 0.5, mat: 0, z: RIBBON.z });
+                parent = b;
             }
         }
     } else {
@@ -375,50 +391,26 @@ export function makeTestModel(outPath, opts = {}) {
     materialMorph("黒化", [{ index: 0, diffuse: [0, 0, 0, 1] }]);
     for (const [name, panel, moves] of faceMorphs) vertexMorph(name, panel, moves);
     w.i32(0); // display frames
-    if (!opts.chestRig) {
-        w.i32(0); // rigid bodies
-        w.i32(0); // joints
-    } else {
+    {
         const at = (name) => bones[bones.findIndex((b) => b.name === name)].pos;
         const bi = (name) => bones.findIndex((b) => b.name === name);
-        // follows 上半身; the two chest bodies hang on it. Nothing collides (mask 0), so only the joints hold them.
-        // The arms carry bodies too (capsules along the limbs, a ball on each hand) that the chest ignores, as many
-        // downloaded models have them: the app lets the forearms and hands push the chest aside.
-        const bodies = [
-            { name: "上半身", bone: upper, pos: [0, 13, 0], r: 0.9, mode: 0 },
-            { name: "左胸", bone: bi("左胸"), pos: at("左胸"), r: 0.4, mode: 1 },
-            { name: "右胸", bone: bi("右胸"), pos: at("右胸"), r: 0.4, mode: 1 }
-        ];
-        for (const [side, sg] of [["左", 1], ["右", -1]]) {
-            const [sh, el, wr] = ["腕", "ひじ", "手首"].map((n) => at(side + n));
-            const mid = (a, b) => a.map((v, k) => (v + b[k]) / 2);
-            const len = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]));
-            // a capsule's length runs along its local Y: roll it onto the limb, (±cos35°, -sin35°)
-            const roll = (-sg * 125 * Math.PI) / 180;
-            bodies.push(
-                { name: side + "腕", bone: bi(side + "腕"), pos: mid(sh, el), r: 0.45, height: len(sh, el) - 0.9, roll, mode: 0 },
-                { name: side + "ひじ", bone: bi(side + "ひじ"), pos: mid(el, wr), r: 0.35, height: len(el, wr) - 0.7, roll, mode: 0 },
-                { name: side + "手", bone: bi(side + "手首"), pos: wr, r: 0.3, mode: 0 }
-            );
-        }
+        const deg = Math.PI / 180;
+        const bodies = [];
+        const joints = [];
+        if (opts.chestRig) chestRig();
+        if (opts.ribbon && opts.legs) ribbon();
         w.i32(bodies.length);
         for (const b of bodies) {
             w.text(b.name);
             w.text(b.name);
             w.i32(b.bone);
-            w.u8(0); // group
-            w.u16(0); // collides with nothing
+            w.u8(b.group ?? 0);
+            w.u16(b.mask ?? 0); // the groups it collides with (none, unless the body says so)
             w.u8(b.height ? 2 : 0); // capsule or sphere
             w.f32(b.r, b.height ?? 0, 0, ...b.pos, 0, 0, b.roll ?? 0);
             w.f32(1, 0.5, 0.5, 0, 0.5); // mass, linear / angular damping, restitution, friction
             w.u8(b.mode);
         }
-        const deg = Math.PI / 180;
-        const joints = [
-            { name: "左胸", a: 0, b: 1, pos: at("左胸"), turn: 45 * deg },
-            { name: "右胸", a: 0, b: 2, pos: at("右胸"), turn: 45 * deg },
-            { name: "胸固定", a: 1, b: 2, pos: [0, 13, -0.6], turn: 0 }
-        ];
         w.i32(joints.length);
         for (const j of joints) {
             w.text(j.name);
@@ -430,6 +422,50 @@ export function makeTestModel(outPath, opts = {}) {
             w.f32(0, 0, 0, 0, 0, 0); // no sliding
             w.f32(-j.turn, -j.turn, -j.turn, j.turn, j.turn, j.turn);
             w.f32(0, 0, 0, 0, 0, 0); // no springs
+        }
+
+        // follows 上半身; the two chest bodies hang on it. Nothing collides (mask 0), so only the joints hold them.
+        // The arms carry bodies too (capsules along the limbs, a ball on each hand) that the chest ignores, as many
+        // downloaded models have them: the app lets the forearms and hands push the chest aside.
+        function chestRig() {
+            const first = bodies.length;
+            bodies.push(
+                { name: "上半身", bone: upper, pos: [0, 13, 0], r: 0.9, mode: 0 },
+                { name: "左胸", bone: bi("左胸"), pos: at("左胸"), r: 0.4, mode: 1 },
+                { name: "右胸", bone: bi("右胸"), pos: at("右胸"), r: 0.4, mode: 1 }
+            );
+            for (const [side, sg] of [["左", 1], ["右", -1]]) {
+                const [sh, el, wr] = ["腕", "ひじ", "手首"].map((n) => at(side + n));
+                const mid = (a, b) => a.map((v, k) => (v + b[k]) / 2);
+                const len = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]));
+                // a capsule's length runs along its local Y: roll it onto the limb, (±cos35°, -sin35°)
+                const roll = (-sg * 125 * Math.PI) / 180;
+                bodies.push(
+                    { name: side + "腕", bone: bi(side + "腕"), pos: mid(sh, el), r: 0.45, height: len(sh, el) - 0.9, roll, mode: 0 },
+                    { name: side + "ひじ", bone: bi(side + "ひじ"), pos: mid(el, wr), r: 0.35, height: len(el, wr) - 0.7, roll, mode: 0 },
+                    { name: side + "手", bone: bi(side + "手首"), pos: wr, r: 0.3, mode: 0 }
+                );
+            }
+            joints.push(
+                { name: "左胸", a: first, b: first + 1, pos: at("左胸"), turn: 45 * deg },
+                { name: "右胸", a: first, b: first + 2, pos: at("右胸"), turn: 45 * deg },
+                { name: "胸固定", a: first + 1, b: first + 2, pos: [0, 13, -0.6], turn: 0 }
+            );
+        }
+
+        // a body that follows 下半身, and one on each link of the ribbon, hanging from the one above. The links are
+        // in a group of their own and collide with one group that nothing of the model is in: like the clothes of a
+        // downloaded model they have a group they rest against, which is where the app puts what they should lie on
+        // (the seat and the window's face under her on a window's edge), and they still leave each other and her alone.
+        function ribbon() {
+            let above = bodies.push({ name: "下半身", bone: bi("下半身"), pos: [0, RIBBON.top, 0], r: 0.6, mode: 0 }) - 1;
+            for (let i = 0; i < RIBBON.links; i++) {
+                const name = `左DressC_${i + 1}`;
+                const [x, y, z] = at(name);
+                const body = bodies.push({ name, bone: bi(name), pos: [x, y - RIBBON.step / 2, z], r: 0.2, mode: 1, group: 1, mask: 1 << 2 }) - 1;
+                joints.push({ name, a: above, b: body, pos: [x, y, z], turn: 40 * deg });
+                above = body;
+            }
         }
     }
 
@@ -685,6 +721,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     }
     const flag = (f) => process.argv.includes(`--${f}`);
     console.log(
-        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), sheer: flag("sheer"), wings: flag("wings"), chestRig: flag("chestRig"), ikParents: flag("ikParents") })
+        makeTestModel(out, { legs: flag("legs"), solid: flag("solid"), face: flag("face"), toes: flag("toes"), lite: flag("lite"), round: flag("round"), sheer: flag("sheer"), wings: flag("wings"), chestRig: flag("chestRig"), ikParents: flag("ikParents"), ribbon: flag("ribbon") })
     );
 }

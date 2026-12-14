@@ -1,16 +1,19 @@
-// Sitting on the top edge of another app's window, the main process's side: when she sits down, sits some other way
-// and gets up (the rules: shared/ledge.ts LedgeMind), the room her window needs under her feet meanwhile, getting
-// her on her feet for a walk or a motion that needs them, and the 「在窗口上」 menu. Her page works out the poses and
-// plays the way down and up (renderer/src/ledge.ts).
+// Sitting on the top edge of another app's window, or on top of it, the main process's side: when she sits down,
+// sits some other way and gets up (the rules: shared/ledge.ts LedgeMind), the room her window needs under her feet
+// meanwhile, getting her on her feet for a walk or a motion that needs them, and the 「在窗口上」 menu. Her page works
+// out the poses and plays the way down and up (renderer/src/ledge.ts).
 import { type BrowserWindow, ipcMain, type MenuItemConstructorOptions } from "electron";
 
 import type { AppConfig } from "../shared/config";
 import type { Doing } from "../shared/doings";
 import {
     CATCH_SEC,
+    fitFor,
     isLedgePose,
+    LEDGE_HALF,
     LEDGE_POSE_LABELS,
     LEDGE_POSES,
+    LEDGE_SPECS,
     type LedgeCommand,
     type LedgeEnv,
     ledgeFit,
@@ -23,6 +26,7 @@ import {
     type LedgeState,
     ON_WINDOW,
     ON_WINDOW_LABELS,
+    placeOf,
     SHIFT_NEAR_PX,
     SIT_SEC
 } from "../shared/ledge";
@@ -46,6 +50,8 @@ export interface LedgeHost {
     worldPerPx: () => number;
     /** Her window has been measured for the model she wears (room can be added under her feet) */
     measured: () => boolean;
+    /** When you last said something to her (ms; 0: never) */
+    lastHeardAt: () => number;
     /** Size her window again: the room under her feet came or went */
     refit: () => void;
     /** Slide her along the edge by this many px over this long (ms) */
@@ -58,8 +64,11 @@ export interface LedgeHost {
     rewatch: () => void;
     /** She is not where she was put (her page would not take her back onto the edge): let her fall from where her feet are */
     settle: () => void;
-    /** One of her pre-made lines about sitting here (main/presets): what she said, or null (she could not, or made a face) */
-    say?: (zone: PerchZone) => string | null;
+    /**
+     * One of her pre-made lines about sitting here (main/presets): what she said, or null (she could not, or made a
+     * face). `top`: all of her is on top of the window, not on its edge
+     */
+    say?: (zone: PerchZone, top: boolean) => string | null;
     /** When she last started a pre-made line of any kind (epoch ms; 0: not yet) */
     lastLineAt?: () => number;
     /** Into her little book of what she did (shared/doings.ts) */
@@ -96,7 +105,7 @@ export interface LedgeFeature {
     menuItems: () => MenuItemConstructorOptions[];
     dispose: () => void;
     test: {
-        state: () => { state: LedgeState; pose: LedgePose | null; room: boolean; info: LedgeInfo; auto: boolean; why: string; hang: number; needs: number };
+        state: () => { state: LedgeState; pose: LedgePose | null; room: boolean; info: LedgeInfo; auto: boolean; why: string; hang: number; needs: number; again: boolean };
         /** She sits down on her own (off in automated tests until one asks, so the other checks find her standing) */
         setAuto: (on: boolean) => void;
         /** Sit down now, this way, as if she had decided to; false: she cannot here */
@@ -104,6 +113,8 @@ export interface LedgeFeature {
         /** Sit this other way */
         pose: (pose: LedgePose) => void;
         stand: () => Promise<boolean>;
+        /** As if she had sat where she sits this many minutes longer, with nobody noticing her */
+        leftAlone: (minutes: number) => void;
         /** As her page would ask, sitting, for a motion that needs her feet ("stand") or the bottom of the screen ("ground") */
         need: (kind: "stand" | "ground", clipId: string) => void;
         tick: () => void;
@@ -116,6 +127,8 @@ export interface LedgeFeature {
 
 /** How often she looks at what she stands on (ms) */
 const TICK_MS = 250;
+/** Put back on a window's edge by hand, a change of where she sits within this long is still that, not her own idea (ms) */
+const PUT_BACK_MS = 10_000;
 /** Got up for a motion she was asked for: she does not sit down again before it has had this long to start (ms) */
 const NEED_HOLD_MS = 4000;
 /** After landing at the bottom of the screen, a moment to straighten up before the dance starts (ms) */
@@ -125,13 +138,15 @@ const STAND_WHY: Record<Extract<LedgeCommand, { do: "stand" }>["why"], string> =
     setting: "改成了「站着」",
     nowhere: "脚下不是窗口了",
     narrow: "窗口变窄，坐不下了",
-    low: "窗口离屏幕底太近，放不下腿了"
+    low: "窗口离屏幕底太近，放不下腿了",
+    change: "换个地方坐，先站起来"
 };
 
 const isInfo = (v: unknown): v is LedgeInfo => {
     const i = v as Partial<LedgeInfo> | null;
     return !!i && typeof i === "object" && typeof i.ok === "boolean" && [i.hang, i.legs, i.half, i.wide].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0);
 };
+const NO_INFO: LedgeInfo = { ok: false, top: false, hang: 0, legs: 0, half: 0, wide: 0 };
 
 export function setupLedge(host: LedgeHost): LedgeFeature {
     const log = (m: string): void => console.log(`[坐窗沿] ${m}`);
@@ -141,9 +156,14 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     };
 
     const mind = new LedgeMind();
-    let info: LedgeInfo = { ok: false, hang: 0, legs: 0, half: 0, wide: 0 };
-    /** Her window has room under her feet: from when she is asked to sit until she is on her feet again */
+    let info: LedgeInfo = NO_INFO;
+    /**
+     * Her window has room under her feet: from when she is asked to sit until she is on her feet again, and on while
+     * she is on her feet only to sit down again some other way (it does not shrink and grow again in between)
+     */
     let room = false;
+    /** When you last touched or carried her, as her page tells the walker too (ms; 0: not yet) */
+    let touchedAt = 0;
     let nextId = 1;
     /** She sits down a little further along the edge: slid there as she goes down */
     let pendingShift = 0;
@@ -168,6 +188,9 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         for (const w of waiters.splice(0)) w(true);
     };
 
+    /** All of her on top of the window (not on its edge, her legs down its face) */
+    const onTop = (pose: LedgePose | null): boolean => pose !== null && placeOf(pose) === "top";
+
     // ---------- a word about it, now and then ----------
 
     let talk = new PerchTalk();
@@ -177,6 +200,17 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
      */
     let chatty = !process.env["PHROLOVA_DEBUG"];
     let later: ReturnType<typeof setTimeout> | null = null;
+    /**
+     * She got up only to sit down again some other way (between two ways of sitting on top, between the edge and the
+     * top): seated again, it is the same sitting on this window, not a new one for her little book or for a word
+     */
+    let resat = false;
+    /**
+     * Such a change that is not her own idea of the moment: the setting was just picked in the menu, or she was just
+     * put back on the edge (when) and climbs back up. She has no word about having sat long enough then
+     */
+    let picked = false;
+    let putBackAt = 0;
     /** Something happened while she sits here: most of the time nothing, sometimes one of her lines (shared/perchTalk.ts) */
     const speak = (zone: PerchZone, again = false): void => {
         if (!host.say || !chatty) return;
@@ -184,7 +218,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         const last = host.lastLineAt?.() ?? 0;
         const answer = talk.ask(zone, now, last > 0 ? now - last : Infinity, again);
         if (answer.say) {
-            if (host.say(zone) !== null) talk.said(zone, now);
+            if (host.say(zone, onTop(mind.pose)) !== null) talk.said(zone, now);
         } else if (answer.retryIn !== undefined) {
             // she is still saying something (put down again while she complains of being picked up): once that is said
             if (later) clearTimeout(later);
@@ -195,19 +229,25 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         }
     };
 
+    /** The window's top a way of sitting needs to each side of her middle (px; `k`: scene units per px) */
+    const halfPx = (pose: LedgePose | null, k: number): number => (info.half * ((pose ? LEDGE_SPECS[pose].half : undefined) ?? LEDGE_HALF)) / LEDGE_HALF / k;
     /** The window under her, as the rules need it */
     const under = (): { id: number; height: number; room: LedgeRoom } | null => {
         const p = host.perch();
         const k = host.worldPerPx();
         if (!p || !(k > 0)) return null;
-        return { id: p.id, height: p.height, room: { left: p.x, right: p.x + p.width, top: p.y, mid: host.middle(), half: info.half / k, legs: info.legs / k, ground: p.ground } };
+        const halves: Partial<Record<LedgePose, number>> = {};
+        for (const pose of LEDGE_POSES) if (LEDGE_SPECS[pose].half !== undefined) halves[pose] = halfPx(pose, k);
+        return { id: p.id, height: p.height, room: { left: p.x, right: p.x + p.width, top: p.y, mid: host.middle(), half: info.half / k, legs: info.legs / k, ground: p.ground, halves } };
     };
     const envWith = (on: { id: number; room: LedgeRoom } | null): LedgeEnv => ({
         mode: host.getConfig().onWindow,
         able: info.ok && host.measured(),
         free: host.free(),
         visiting: host.visiting(),
-        on
+        on,
+        top: info.top,
+        attendedAt: Math.max(touchedAt, host.lastHeardAt())
     });
     /** …and as her page needs it: its top edge's ends from her middle (once she has moved `shift` along it), how tall it is */
     const spanOf = (on: { height: number; room: LedgeRoom }, shift: number): LedgeSpan => ({
@@ -237,6 +277,11 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             if (host.visiting()) host.endVisit("要站起来");
             send("ledge:stand", { id: nextId++ });
             log(`站起来（${STAND_WHY[cmd.why]}）`);
+            if (cmd.why === "change") {
+                // up to sit down some other way: what she may say when she changes how she sits on the edge
+                resat = true;
+                if (!picked && Date.now() - putBackAt > PUT_BACK_MS) speak("shift");
+            }
         } else {
             log("她的页面没回应，重新来");
             send("ledge:reset");
@@ -250,9 +295,15 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     const tick = (): void => {
         const pet = host.getPet();
         if (!pet || pet.isDestroyed()) return;
-        if (mind.state === "off" && !auto) return;
+        // (on her feet to sit down again some other way: that goes on, whoever asked her to sit in the first place)
+        if (mind.state === "off" && !auto && !mind.again) return;
         const on = under();
         run(mind.tick(Date.now(), envWith(on)));
+        // on her feet to sit down again some other way, and she does not after all (carried off, the window moved)
+        if (mind.state === "off" && !mind.again) {
+            roomOff();
+            resat = false;
+        }
         // why she stands on a window she might sit on, said once
         if (mind.why !== whyLogged) {
             whyLogged = mind.why;
@@ -272,13 +323,13 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
 
     const onInfo = (_e: unknown, raw: unknown): void => {
         // her page started (again): whatever she was doing before is gone with the old page
-        info = isInfo(raw) ? { ok: raw.ok, hang: raw.hang, legs: raw.legs, half: raw.half, wide: raw.wide } : { ok: false, hang: 0, legs: 0, half: 0, wide: 0 };
+        info = isInfo(raw) ? { ok: raw.ok, top: raw.ok && raw.top === true, hang: raw.hang, legs: raw.legs, half: raw.half, wide: raw.wide } : NO_INFO;
         mind.forget();
         pendingShift = 0;
         lastSpan = "";
         roomOff();
         release();
-        log(info.ok ? `这个模型能坐（腿垂到线下 ${info.legs.toFixed(1)}，身子两边各要 ${info.half.toFixed(1)}）` : "这个模型坐不了，在窗口上照旧站着");
+        log(info.ok ? `这个模型能坐（腿垂到线下 ${info.legs.toFixed(1)}，身子两边各要 ${info.half.toFixed(1)}${info.top ? "" : "；窗口顶上的姿势摆不了，只坐窗沿"}）` : "这个模型坐不了，在窗口上照旧站着");
     };
     const onReport = (_e: unknown, raw: unknown): void => {
         const r = raw as Partial<LedgeReport> | null;
@@ -288,12 +339,15 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         const putBack = caughtId !== 0 && report.id === caughtId;
         mind.report(report, Date.now());
         if (report.phase === "seated" && before !== "seated" && mind.state === "seated") {
-            // down on the edge: put back there by hand, or by herself (which goes into her little book)
+            // down on the window: put back on its edge by hand, or by herself (which goes into her little book, unless
+            // she only got up to sit some other way)
             if (putBack) speak("back");
-            else {
-                host.noteDoing?.({ text: "坐到了一个窗口的上沿", group: "在桌面上" });
+            else if (!resat) {
+                host.noteDoing?.({ text: onTop(report.pose) ? "坐到了一个窗口的顶上" : "坐到了一个窗口的上沿", group: "在桌面上" });
                 speak("sit");
             }
+            resat = false;
+            if (putBack) putBackAt = Date.now();
         }
         if (report.phase === "sitting" && before !== "sitting" && mind.state === "sitting") {
             if (pendingShift) host.slide(pendingShift, (report.id === caughtId ? CATCH_SEC : SIT_SEC) * 1000);
@@ -302,8 +356,9 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         } else if (report.phase === "off") {
             pendingShift = 0;
             if (report.refused) log(`现在坐不了：${report.refused}`);
-            else if (before !== "off") log("站好了");
-            roomOff();
+            else if (before !== "off") log(mind.again ? "站好了，这就换个地方坐下" : "站好了");
+            // (on her feet only to sit down again: her window keeps its room)
+            if (!mind.again) roomOff();
             release();
             host.rewatch();
             // put back on the edge by her seat, and her page would not have it: her feet are in the air in front of the window
@@ -337,8 +392,8 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         // her window still has the room under her feet (it was never taken back while she was carried)
         room = true;
         host.refit();
-        // the way she sat when she was picked up
-        const cmd = mind.ask(Date.now(), fit.shift, mind.pose ?? LEDGE_POSES[0]);
+        // the way she sat when she was picked up; from on top of the window, the way she last sat on its edge
+        const cmd = mind.ask(Date.now(), fit.shift, mind.edgePose);
         if (cmd.do !== "sit") return;
         pendingShift = Math.abs(cmd.shift) >= SHIFT_NEAR_PX ? cmd.shift : 0;
         const span = spanOf(on, pendingShift);
@@ -365,34 +420,46 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     const onNeed = (_e: unknown, kind: unknown, clipId: unknown): void => {
         if ((kind === "stand" || kind === "ground") && typeof clipId === "string" && clipId) need(kind, clipId);
     };
-    /** Seated, the window under her was flung (she holds on), or is being carried somewhere (told once a drag) */
+    /** Seated, the window under her was flung (she holds on, or sways), or is being carried somewhere (told once a drag) */
     const ride = (what: unknown): void => {
         if (mind.state !== "seated") return;
         if (what === "fling") {
-            host.noteDoing?.({ text: "坐着的窗口被对方猛甩了一下，抓住了窗沿", group: "在桌面上" });
+            // (on its edge she holds on to it; on top of it she only sways)
+            host.noteDoing?.({ text: onTop(mind.pose) ? "坐着的窗口被对方猛甩了一下，晃了晃才坐稳" : "坐着的窗口被对方猛甩了一下，抓住了窗沿", group: "在桌面上" });
             speak("fling");
         } else if (what === "carried") speak("ride");
     };
     const onRide = (_e: unknown, what: unknown): void => ride(what);
 
     /**
-     * Where she is, for the chat: on a window, sitting (and how) or standing. The window's app only when she may know
-     * it. (How she came to be on the window is not said here: put there by hand, mostly. Sitting down was her idea.)
+     * Where she is, for the chat: on a window, sitting (on its edge with her legs down its face, or all of her on top
+     * of it, and how) or standing. The window's app only when she may know it. (How she came to be on the window is
+     * not said here: put there by hand, mostly. Sitting down was her idea.)
      */
     const contextLines = (): string[] => {
         const p = host.perch();
         if (!p) return [];
         const app = host.appOf?.(p.id) ?? null;
         const where = app ? `「${app}」的窗口` : "一个窗口";
-        if (mind.down && mind.pose) return [`你现在坐在对方屏幕上${where}的上沿，坐法是「${LEDGE_POSE_LABELS[mind.pose]}」，是你自己想坐下的。知道就好，不用每次都提。`];
+        if (mind.down && mind.pose) {
+            const how = LEDGE_POSE_LABELS[mind.pose];
+            if (onTop(mind.pose)) return [`你现在在对方屏幕上${where}的顶上，整个人都在窗口上面，姿势是「${how}」，是你自己想这样待着的。知道就好，不用每次都提。`];
+            return [`你现在坐在对方屏幕上${where}的上沿，坐法是「${how}」，是你自己想坐下的。知道就好，不用每次都提。`];
+        }
         if (mind.state === "off") return [`你现在站在对方屏幕上${where}的顶上。知道就好，不用每次都提。`];
         return [];
+    };
+
+    const onAttended = (): void => {
+        touchedAt = Date.now();
     };
 
     ipcMain.on("ledge:info", onInfo);
     ipcMain.on("ledge:report", onReport);
     ipcMain.on("ledge:need", onNeed);
     ipcMain.on("ledge:ride", onRide);
+    // (her page's word to the walker that you touched or carried her: it restarts her wait before she climbs on top)
+    ipcMain.on("walk:attended", onAttended);
 
     const menuItems = (): MenuItemConstructorOptions[] => [
         {
@@ -407,7 +474,10 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
                     config.onWindow = m;
                     host.saveConfig();
                     log(`在窗口上：${ON_WINDOW_LABELS[m]}`);
+                    // (she may get up at once to sit where the setting has her: that was asked of her)
+                    picked = true;
                     tick();
+                    picked = false;
                 }
             }))
         }
@@ -418,7 +488,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         wide: () => (room && info.ok ? info.wide : 0),
         needs: () => {
             const k = host.worldPerPx();
-            return mind.down && k > 0 ? info.half / k : 0;
+            return mind.down && k > 0 ? halfPx(mind.pose, k) : 0;
         },
         get active(): boolean {
             return mind.state !== "off";
@@ -445,12 +515,13 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             ipcMain.removeListener("ledge:report", onReport);
             ipcMain.removeListener("ledge:need", onNeed);
             ipcMain.removeListener("ledge:ride", onRide);
+            ipcMain.removeListener("walk:attended", onAttended);
             release();
         },
         test: {
             state: () => {
                 const k = host.worldPerPx();
-                return { state: mind.state, pose: mind.pose, room, info, auto, why: mind.why, hang: room && info.ok ? info.hang : 0, needs: mind.down && k > 0 ? info.half / k : 0 };
+                return { state: mind.state, pose: mind.pose, room, info, auto, why: mind.why, hang: room && info.ok ? info.hang : 0, needs: mind.down && k > 0 ? halfPx(mind.pose, k) : 0, again: mind.again };
             },
             setAuto: (on) => {
                 auto = on;
@@ -458,7 +529,8 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             sit: (pose) => {
                 const on = under();
                 if (mind.state !== "off" || !info.ok || !host.measured() || !on) return false;
-                const fit = ledgeFit(on.room);
+                if (pose && placeOf(pose) === "top" && !info.top) return false;
+                const fit = pose ? fitFor(on.room, pose) : ledgeFit(on.room);
                 if (!fit.ok) return false;
                 run(mind.ask(Date.now(), fit.shift, pose));
                 return true;
@@ -468,6 +540,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
                 run({ do: "pose", pose });
             },
             stand: () => standUp("test"),
+            leftAlone: (minutes) => mind.age(minutes * 60_000),
             need,
             tick,
             ride,

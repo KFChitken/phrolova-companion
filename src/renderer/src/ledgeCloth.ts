@@ -1,6 +1,7 @@
 // Her clothes while she sits on a window's edge, as they are drawn (see shared/ledgeCloth.ts): at rest once she sits
-// still, and each chain on one side of the window's face all the way down. Only the bones' drawn places are changed,
-// after the physics has stepped; the physics itself never hears of it.
+// still, and each chain on one side of the window's face all the way down. On top of the window only the first: no
+// face of the window is in her scene there. Only the bones' drawn places are changed, after the physics has stepped;
+// the physics itself never hears of it.
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Scene } from "@babylonjs/core/scene";
 import type { IMmdRuntimeBone } from "babylon-mmd/esm/Runtime/IMmdRuntimeBone";
@@ -14,10 +15,11 @@ export interface LedgeCloth {
     /** Off: her clothes are drawn exactly where the physics has them */
     enabled: boolean;
     /**
-     * Every frame while the window's face is in her scene: does she sit still, and how high the window's line is in
-     * her model's own space (scene units)
+     * Every frame while she sits on the window: does she sit still, and how high the window's line is in her model's
+     * own space (scene units). null: the window's face is not in her scene (all of her is on top of it), so nothing
+     * is taken to a side of it; her clothes still come to rest
      */
-    sitting(still: boolean, lineY: number): void;
+    sitting(still: boolean, lineY: number | null): void;
     /** She is off the window: her clothes are the physics' again */
     off(): void;
     /** How far her clothes are at rest (0..1), and how many links are drawn on another side of the window's face than the physics has them */
@@ -90,7 +92,7 @@ export function attachLedgeCloth(model: MmdModel, scene: Scene, modes: readonly 
     const rest = new RestWeight();
     let on = false;
     let still = false;
-    let lineY = 0;
+    let lineY: number | null = 0;
     let restNow = 0;
     let tuckedNow = 0;
     let dirty = false;
@@ -185,10 +187,11 @@ export function attachLedgeCloth(model: MmdModel, scene: Scene, modes: readonly 
                 local.multiplyToRef(p.anchor.world, raw);
                 changed = true;
             }
-            // under the window's top a chain is drawn on the side of the face where it came down, all of it
-            p.y = (raw.m[13]! - lineY) / scale;
+            // under the window's top a chain is drawn on the side of the face where it came down, all of it (on top
+            // of the window there is no face to be on a side of)
+            p.y = lineY === null ? 1e3 : (raw.m[13]! - lineY) / scale;
             p.z = raw.m[14]! / scale;
-            p.side = sideOf(p.above, p.y, p.z, p.side);
+            p.side = lineY === null ? 0 : sideOf(p.above, p.y, p.z, p.side);
             const step = dt / TUCK_SEC;
             p.tuck = p.tuck < p.side ? Math.min(p.side, p.tuck + step) : Math.max(p.side, p.tuck - step);
             if (p.tuck !== 0) {

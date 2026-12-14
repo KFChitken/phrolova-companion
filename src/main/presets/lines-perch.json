@@ -3,7 +3,7 @@
  "batch": "perch",
  "sampleRate": 32000,
  "format": "flac",
- "notes": "feel = the emotion she shows (调侃/暧昧 included); emotion = which reference clip voices it. stage/mood = which row of the doc's probability table the line belongs to ('any' = every row). audio = file name (without .flac) under userData/voice/presets; lines with the same emotion and text share one file. '不出声' (expression/action only) has no lines.",
+ "notes": "feel = the emotion she shows (调侃/暧昧 included); emotion = which reference clip voices it. stage/mood = which row of the doc's probability table the line belongs to ('any' = every row). audio = file name (without .flac) under userData/voice/presets; lines with the same emotion and text share one file. '不出声' (expression/action only) has no lines. edge: true = said only where she sits on a window's edge, not with all of her on top of it.",
  "lines": [
   {
    "id": "perch.sit.001",
@@ -28,6 +28,7 @@
    "emotion": "平静",
    "text": "这里的边沿，刚好能坐。",
    "place": "pet",
+   "edge": true,
    "audio": "dbb3588ec309",
    "mouth": "eieEa-aaeo-"
   },
@@ -67,6 +68,7 @@
    "emotion": "微笑",
    "text": "坐在这儿，像坐在舞台边上。",
    "place": "pet",
+   "edge": true,
    "audio": "50917f448292",
    "mouth": "oaee-aoauaEa-"
   },
@@ -223,6 +225,7 @@
    "emotion": "惊讶",
    "text": "抓稳了。刚才那一下，真危险。",
    "place": "pet",
+   "edge": true,
    "audio": "59f5d01ccf83",
    "mouth": "aee-aaaia-eee-"
   },
