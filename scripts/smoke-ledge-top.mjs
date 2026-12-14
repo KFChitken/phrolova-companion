@@ -8,7 +8,8 @@
 //   laid down through her lap
 //   the four ways of sitting there, each as its spec says, nothing of her legs under the window's top, on the way
 //   down and up either; the window's end coming in, she moves along its top
-//   the window flung: she rides it, startled, and does not reach for its edge
+//   sitting still there her clothes come to rest as they are drawn (as on the edge); the window flung: she rides it,
+//   startled, and does not reach for its edge, her clothes the simulation's again while it moves
 //   she knows that she is on top of a window (not on its edge) and how: told with a message of yours, and in her
 //   little book; her lines about sitting there are noted as said from on top of it
 //   left alone a while she sits some other way there, by way of her feet, her window keeping its room meanwhile: a
@@ -167,6 +168,7 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
                     holdOut: st.holdOut !== null,
                     wall: st.bodies.wall !== null,
                     tucked: st.tucked.length,
+                    rest: st.cloth ? st.cloth.rest : null,
                     loose: ribbon.filter((i) => p.stage.model.rigidBodyStates[i] !== 0).length,
                     low: Math.min(...a.map((n) => at[n][1] + slope * at[n][2])),
                     hands: ["左手首", "右手首"].map((n) => at[n].map((v, i) => v - at["上半身"][i])),
@@ -260,6 +262,11 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
         if (shots) await run.pet.screenshot({ path: join(shots, `ledge-top-${md.pose}.png`) });
 
         // ---- the window flung: she rides it, startled, and does not reach for its edge ----
+        // her clothes as they are drawn: at rest once she has sat still a moment, as on the edge; nothing is drawn on a
+        // side of a window's face up there (there is none in her scene)
+        await waitFor(async () => (await page()).cloth?.rest === 1, 10_000, 100);
+        pg = await page();
+        check(pg.cloth && pg.cloth.enabled && pg.cloth.rest === 1 && pg.cloth.tucked === 0, `sitting still up there her clothes come to rest, as on the edge (${JSON.stringify(pg.cloth)})`);
         let before = st.bounds;
         let poseWas = pg.pose;
         // (in automated tests she says nothing about sitting there until a test lets her)
@@ -279,6 +286,7 @@ export async function ledgeTopSmoke({ launch, check, sleep, near, configPath, wo
         check(Math.max(...samples.map((x) => x.grip)) > 0.6 && reach < 1.5 * s, `…her hands stay where the pose has them: nothing to hold on to up there (they move ${(reach / s).toFixed(2)} at most, her whole body leaning)`);
         check(Math.max(...samples.map((x) => x.face)) > 0.3 && Math.max(...samples.map((x) => Math.abs(x.lean))) > 0.3, `…startled, and leaning against it (惊 ${Math.max(...samples.map((x) => x.face)).toFixed(2)}, lean ${Math.max(...samples.map((x) => Math.abs(x.lean))).toFixed(2)})`);
         check(samples.every((x) => x.cut !== null && x.loose === 0), "her picture stays cut at the line all the while");
+        check(samples.some((x) => x.rest === 0) && samples.at(-1).rest !== null, `…her clothes are the simulation's while the window moves (rest ${Math.min(...samples.map((x) => x.rest ?? 1))} at the least)`);
         let lines = await perchLines(saidAt);
         check(lines.length === 1 && lines[0][0] === "fling" && lines[0][1] === "line" && lines[0][3] === true && logged("她在顶上晃了一下") && !logged("她抓住窗沿"), `…and has a word about being flung, from on top of the window (${JSON.stringify(lines)})`);
         await h("h.ledge.talk(false)");

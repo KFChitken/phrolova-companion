@@ -1507,8 +1507,12 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
             placeBodies(c.spec, bodiesLift, seatUp);
         }
         // …and as they are drawn: still once she has sat still for a moment (nothing moving her: the window, a
-        // change of pose, a seat still coming up under her, her walk up to you)
-        if (holdOutOn) cloth?.sitting(phase === "seated" && change >= 1 && !caughtSeat && pace < REST_PACE && Math.abs(lean) < 0.02 && grip < 0.02 && visitK < 0.02, -dropNode.position.y);
+        // change of pose, a seat still coming up under her, her walk up to you). On top of the window too: her skirt
+        // lies over her folded legs there, her bag and her other ribbon against her, and none of them comes to rest
+        // by itself (measured on her model: the skirt's hem a fifth of a unit to and fro, every frame)
+        const quiet = phase === "seated" && change >= 1 && !caughtSeat && pace < REST_PACE && Math.abs(lean) < 0.02 && grip < 0.02 && visitK < 0.02;
+        if (holdOutOn) cloth?.sitting(quiet, -dropNode.position.y);
+        else if (c.top && cut) cloth?.sitting(quiet, null);
 
         // her hips: down onto the edge; a small dip and bow as she lands on it
         const landed = phase === "seated" && seatedFor < SETTLE_SEC ? Math.sin((seatedFor / SETTLE_SEC) * Math.PI) * (1 - seatedFor / SETTLE_SEC) : 0;
