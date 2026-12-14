@@ -90,6 +90,9 @@ export async function doorsSmoke({ launch, check, sleep, configPath, writeFileSy
         await run.pet.mouse.move(pp.x, pp.y);
         await sleep(100);
         await run.pet.mouse.down();
+        // (her page tells the main process between two of its frames: the cursor moves on only once it is known there,
+        // or she would be taken hold of at a later point of the way than the press)
+        await waitFor(async () => (await state()).dragging, 3000);
         await stepTo(at, to);
         await sleep(300);
         return from;

@@ -849,6 +849,9 @@ try {
     await run.pet.mouse.move(local.x, local.y);
     await sleep(100);
     await run.pet.mouse.down();
+    // (her page tells the main process between two of its frames: the cursor moves on only once it is known there, or
+    // she would be taken hold of at a later point of the way than the press)
+    for (let t = 0; t < 60 && !(await state()).dragging; t++) await sleep(50);
     // up and a little to the right: on xvfb the real X cursor rests mid-screen with no button down, and a window
     // sliding under it gets real button-less mouse moves (on a real computer the button is down during a drag)
     for (let i = 1; i <= 10; i++) {
@@ -875,6 +878,8 @@ try {
         const p = { x: at.x - from.x, y: at.y - from.y };
         await run.pet.mouse.move(p.x, p.y);
         await run.pet.mouse.down();
+        // (as above: the cursor moves on once the main process knows of the press)
+        for (let t = 0; t < 60 && !(await state()).dragging; t++) await sleep(50);
         for (let i = 1; i <= 6; i++) {
             await hooks("h.setFakeCursor(a)", { x: at.x + 5 * i, y: at.y - 40 * i });
             await run.pet.mouse.move(p.x + 1 * i, p.y - 3 * i);
