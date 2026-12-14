@@ -90,6 +90,8 @@ export interface PresetLine {
     activity?: string;
     /** Pointing things out on the terrace: only after dark */
     dark?: boolean;
+    /** Sitting on a window: only where she sits on its edge, not with all of her on top of it (「这里的边沿」, 「抓稳了」) */
+    edge?: boolean;
     /** The language it is in (「她说的语言」); zh when not given. English lines have ids "en.…" and their recordings
      *  in voice/presets-en */
     lang?: "zh" | "en";
@@ -143,8 +145,9 @@ export type Happening =
     | { kind: "invite_yes"; zone: string }
     /** … or not (zone: asleep, busy, mood, again, any) */
     | { kind: "invite_no"; zone: string }
-    /** Sitting on a window's edge on the desktop (the main process notices: main/ledge.ts) */
-    | { kind: "perch"; zone: PerchZone };
+    /** Sitting on a window's edge on the desktop (the main process notices: main/ledge.ts); top: all of her on top of
+     *  the window, not on its edge (her little book says so, and the lines only for its edge drop out) */
+    | { kind: "perch"; zone: PerchZone; top?: boolean };
 
 export interface ReactRequest {
     place: PresetPlace;
@@ -373,6 +376,8 @@ export interface Need {
     activity?: string;
     /** Pointing things out: it is dark */
     dark?: boolean;
+    /** Sitting on a window: all of her is on top of it (no line only for its edge) */
+    top?: boolean;
     /** Poking, holding, staring: her mood rows apply in full */
     touch: boolean;
     /** No line for this zone: the lines of this one instead */
@@ -515,6 +520,8 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
                 if (line.zone === need.zone && need.zone !== "any") weight *= 3;
                 else if (line.zone !== "any") continue;
                 if (line.dark ? !need.dark : ownDark) continue;
+                // on top of a window, not on its edge: nothing said of the edge, no holding on to it
+                if (line.edge && need.top) continue;
         }
         // the mood rows have their own lines; the ordinary rows only the ordinary ones
         if (moodLines === "any" ? line.mood !== "any" : line.mood !== moodLines) continue;
@@ -672,7 +679,7 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
         case "sight":
             return { cat: "sight", zone: what.name, dark: what.dark, touch: false };
         case "perch":
-            return { cat: "perch", zone: what.zone, touch: false };
+            return { cat: "perch", zone: what.zone, ...(what.top ? { top: true } : {}), touch: false };
         default:
             return { cat: what.kind, zone: "any", touch: false };
     }

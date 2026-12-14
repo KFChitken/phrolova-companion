@@ -2714,6 +2714,7 @@ app.whenReady().then(() => {
         },
         worldPerPx: () => metrics.worldPerPx,
         measured: () => !!petFrame,
+        lastHeardAt: () => chat?.lastHeardAt() ?? 0,
         refit: () => {
             // the room under her feet comes and goes below her: she stays where she is, even partly off the screen
             fitKeepsMiddle = true;
@@ -2724,7 +2725,7 @@ app.whenReady().then(() => {
         toGround: hopToGround,
         rewatch: updateWatcher,
         settle: () => startFall(0, 0, "settle"),
-        say: (zone) => presets?.say({ kind: "perch", zone }) ?? null,
+        say: (zone, top) => presets?.say({ kind: "perch", zone, ...(top ? { top } : {}) }) ?? null,
         lastLineAt: () => presets?.lastLineAt() ?? 0,
         noteDoing: (d) => chat?.noteDoing(d),
         appOf: (id) => {
@@ -2843,6 +2844,7 @@ function exposeForTests(): void {
             sit: (pose?: LedgePose) => ledge?.test.sit(pose) ?? false,
             pose: (pose: LedgePose) => ledge?.test.pose(pose),
             stand: () => ledge?.test.stand() ?? Promise.resolve(false),
+            leftAlone: (minutes: number) => ledge?.test.leftAlone(minutes),
             need: (kind: "stand" | "ground", clipId: string) => ledge?.test.need(kind, clipId),
             tick: () => ledge?.test.tick(),
             ride: (what: "fling" | "carried") => ledge?.test.ride(what),

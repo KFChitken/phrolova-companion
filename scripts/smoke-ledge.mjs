@@ -14,7 +14,7 @@
 //   with the rest: a walk gets her on her feet first; walking up to you she stays seated; conducting plays where she
 //   sits; a gesture from the menu gets her up; a dance takes her down to the bottom of the screen first; hidden she
 //   lets go, shown she sits again
-//   the menu 「在窗口上」: 随她 / 坐窗沿 / 站着, saved
+//   the menu 「在窗口上」: 随她 / 坐窗沿 / 在顶上 / 站着, saved (on top of the window: scripts/smoke-ledge-top.mjs)
 //   she knows: every message tells her that she sits on a window and how (whose window only where 「她能看到的」 lets
 //   her), and sitting down there is in her little book; a word about it now and then (her pre-made lines 「坐在窗口上」;
 //   off in automated tests until a test asks): the window carried somewhere with her on it, flung, sitting down by
@@ -170,7 +170,7 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         const needPx = info.half / k;
         check(info.ok && info.legs > 4 * s && info.hang >= info.legs, `her page says she can sit, and how much room her legs need (legs ${info.legs.toFixed(1)}, room ${info.hang.toFixed(1)}, ${Math.round(hangPx)} px)`);
         const menu = await h("return h.ledge.menu()");
-        check(JSON.stringify(menu.map((m) => m.label)) === JSON.stringify(["随她", "坐窗沿", "站着"]) && menu[0].checked && !menu[1].checked && !menu[2].checked, `the menu 「在窗口上」: ${menu.map((m) => (m.checked ? "●" : "○") + m.label).join(" ")}`);
+        check(JSON.stringify(menu.map((m) => m.label)) === JSON.stringify(["随她", "坐窗沿", "在顶上", "站着"]) && menu.map((m) => m.checked).join() === "true,false,false,false", `the menu 「在窗口上」: ${menu.map((m) => (m.checked ? "●" : "○") + m.label).join(" ")}`);
         check((await h("return h.walk.tray()")).includes("在窗口上"), "it is in her menu");
 
         // ---- on a window: standing, until sitting is switched on ----

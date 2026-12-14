@@ -108,6 +108,10 @@ describe("what she did by herself", () => {
         expect(doingOf({ kind: "perch", zone: "sit" }, "我在这儿坐一会儿。")).toEqual({ text: "在窗口上沿坐下时说了「我在这儿坐一会儿。」", gist: "说了句话" });
         expect(doingOf({ kind: "perch", zone: "fling" }, "你是想把我甩下去吗？")).toEqual({ text: "坐着的窗口被对方猛甩时说了「你是想把我甩下去吗？」", gist: "说了句话" });
         expect(doingOf({ kind: "perch", zone: "back" }, "又回到这里了。")?.text).toBe("被对方拎起来又放回窗沿时说了「又回到这里了。」");
+        // …and all of her on top of a window (kneeling there, not on its edge)
+        expect(doingOf({ kind: "perch", zone: "sit", top: true }, "我在这儿坐一会儿。")?.text).toBe("在窗口顶上坐下时说了「我在这儿坐一会儿。」");
+        expect(doingOf({ kind: "perch", zone: "shift", top: true }, "坐久了，换个姿势。")?.text).toBe("在窗口顶上换姿势时说了「坐久了，换个姿势。」");
+        expect(doingOf({ kind: "perch", zone: "fling", top: true }, "你是想把我甩下去吗？")?.text).toBe("坐着的窗口被对方猛甩时说了「你是想把我甩下去吗？」");
     });
 });
 

@@ -652,7 +652,7 @@ test("sitting on a window's edge: the lines for sitting down, another way of sit
         const e = en[i]!;
         assert.equal(e.id, `en.${l.id}`);
         assert.equal(e.lang, "en", e.id);
-        for (const k of ["cat", "zone", "stage", "mood", "feel", "emotion", "place"] as const) assert.deepEqual(e[k], l[k], `${e.id} ${k}`);
+        for (const k of ["cat", "zone", "stage", "mood", "feel", "emotion", "place", "edge"] as const) assert.deepEqual(e[k], l[k], `${e.id} ${k}`);
         assert.doesNotMatch(e.text, /[\u3400-\u9fff]/, e.id);
         assert.equal(e.audio, createHash("sha1").update(`${e.emotion}\0${e.text}`).digest("hex").slice(0, 12), e.id);
         assert.equal(Array.from(e.mouth).length, Array.from(e.text).length, e.id);
@@ -684,6 +684,23 @@ test("sitting on a window's edge: the lines for sitting down, another way of sit
             notePlayed(memory, got.line);
         }
         assert.equal(said.size, pool.length, `${zone}: every line comes up`);
+    }
+    // all of her on top of the window, not on its edge: what is said of the edge, or of holding on to it, is not said
+    // there; the rest is, and each row still has a line for every feeling, strangers too
+    assert.deepEqual(batch.filter((l) => l.edge).map((l) => l.id), ["perch.sit.002", "perch.sit.005", "perch.fling.003"]);
+    for (const zone of PERCH_ZONES) {
+        const need = needFor({ kind: "perch", zone, top: true });
+        assert.deepEqual(need, { cat: "perch", zone, top: true, touch: false });
+        const pool = candidates(all, need, ctx(), "any").map((c) => c.line);
+        const onEdge = candidates(all, needFor({ kind: "perch", zone }), ctx(), "any").map((c) => c.line);
+        assert.deepEqual(pool.map((l) => l.id), onEdge.filter((l) => !l.edge).map((l) => l.id), zone);
+        for (const feel of Object.keys(FEEL_TABLE[`perch.${zone}`]!)) assert.ok(pool.some((l) => l.feel === feel), `${zone}, on top, has no ${feel} line`);
+        assert.ok(candidates(all, need, ctx({ stage: "初识" }), "any").length >= 4, zone);
+        const rand = seeded(zone.length + 7);
+        for (let i = 0; i < 40; i++) {
+            const got = pick(all, need, ctx(), fresh(), rand);
+            assert.ok(got && "line" in got && !got.line.edge, `${zone}: ${JSON.stringify(got)}`);
+        }
     }
     // flung, she is startled or cross (or, friends, makes light of it): never a calm word or a smile
     assert.ok(batch.filter((l) => l.zone === "fling").every((l) => ["惊讶", "不悦", "调侃"].includes(l.feel)));
