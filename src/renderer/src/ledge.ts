@@ -42,6 +42,7 @@ import {
     type LedgeSpan,
     type LedgeSpec,
     type LedgeTurn,
+    RIDE_FELT_SEC,
     RIDE_LEAN_DEG,
     SEAT_DROP,
     SEAT_HALF,
@@ -52,6 +53,7 @@ import {
     toBodyFrame,
     type V3,
     WALL_DROP,
+    WALL_PAST,
     WALL_STEP,
     WALL_THICK
 } from "../../shared/ledge";
@@ -734,11 +736,12 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         // The window's face, its whole width, up to just under the line: cloth beside the seat falls behind it and
         // stays out of sight, and cloth that comes over the front leaves the window at its top edge, not under it.
         const thick = (WALL_THICK * s) / 2;
-        // (as wide as the window, to the next WALL_STEP: resized under her, the window would otherwise have its face
-        // rebuilt every frame, and cloth resting against a body that is new each frame never comes to rest. Where the
-        // wall reaches past the window's end nothing shows: it only keeps cloth in front of a face that ends there)
+        // (as wide as the window and WALL_PAST more to each side, to the next WALL_STEP: resized under her, the window
+        // would otherwise have its face rebuilt every frame, and cloth resting against a body that is new each frame
+        // never comes to rest. Where the wall reaches past the window's end nothing shows: it only keeps cloth on the
+        // side of the face it hangs on)
         const wallStep = WALL_STEP * s;
-        const wallHalf = V(Math.max(wallStep, Math.ceil((xr - xl) / 2 / wallStep) * wallStep), below / 2, thick);
+        const wallHalf = V(Math.ceil(((xr - xl) / 2 + WALL_PAST * s) / wallStep) * wallStep, below / 2, thick);
         const wallAt = V((xl + xr) / 2, -WALL_DROP * s + up - below / 2, thick);
         const wallKey = `wall:${wallHalf.x.toFixed(1)}:${thick.toFixed(2)}`;
         if (wallBox && wallBox.key !== wallKey) wallBox = dropBox(wallBox);
@@ -1242,6 +1245,8 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     const linePx = (): number => opts.motion.metrics().footRatio * window.innerHeight;
 
     function poseLayer(ctx: PoseContext): void {
+        // seated, her clothes feel the window that carries her move gently (see RIDE_FELT_SEC)
+        opts.motion.soften(phase === "seated" ? RIDE_FELT_SEC : null);
         if (phase === "off" && !offPending && hung === 0) return;
         step(ctx.dt);
         const c = cur;

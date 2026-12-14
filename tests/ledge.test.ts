@@ -184,6 +184,26 @@ test("riding a window that moves: she leans against it, and holds on when it is 
     assert.ok(most > 1.6 && most < FLING_SPEED, `a brisk drag reads as about its speed: ${most.toFixed(2)}`);
 });
 
+test("riding with long frames (a page that is slow to draw): her lean stays a number, as wide as with short ones", () => {
+    // carried hard to the right for a second, then left alone for two: once at 60 frames a second, once at 4
+    const widest = (dt: number): { most: number; end: number } => {
+        const ride = new LedgeRide();
+        let most = 0;
+        let end = 0;
+        for (let t = 0; t < 1; t += dt) most = Math.max(most, Math.abs(ride.feed(dt, RIDE_FULL_SPEED * 2, 0).lean));
+        for (let t = 0; t < 2; t += dt) {
+            end = ride.feed(dt, 0, 0).lean;
+            assert.ok(Number.isFinite(end), `a number at ${dt} s a frame`);
+            most = Math.max(most, Math.abs(end));
+        }
+        return { most, end };
+    };
+    const short = widest(1 / 60);
+    const long = widest(0.25);
+    assert.ok(long.most <= short.most + 0.05, `no wider swing with long frames: ${long.most.toFixed(3)} vs ${short.most.toFixed(3)}`);
+    assert.ok(Math.abs(long.end) < 0.02 && Math.abs(short.end) < 0.02, `upright again: ${long.end.toFixed(3)}, ${short.end.toFixed(3)}`);
+});
+
 test("a window carried somewhere with her on it is told once a drag, a little after it set off; flung, it is no ride", () => {
     const dt = 1 / 60;
     const frames = (sec: number): number => Math.round(sec * 60);
