@@ -281,6 +281,8 @@ npm run app
 
 ## 结构
 
+下表只列了一部分。完整的模块地图见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，接手开发（人或 AI）先读 [AGENTS.md](AGENTS.md)。
+
 | 文件 | 作用 |
 | --- | --- |
 | `src/main/index.ts` | 主进程：窗口、鼠标穿透、拖动、落下、藏起来、菜单栏图标、快捷键、右键菜单、配置、本地文件协议 |
