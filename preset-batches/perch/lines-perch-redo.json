@@ -1,0 +1,33 @@
+{
+ "version": 1,
+ "batch": "step1-redo-perch",
+ "sampleRate": 32000,
+ "format": "flac",
+ "notes": "Batch-1 lines reworded for sitting on a window (same ids, new audio). Old audio: zh ab7d2e6ea9f6 d432d6e850b2; en a63bb196e0d0 15819f666c25.",
+ "lines": [
+  {
+   "id": "drag.on_window.001",
+   "cat": "drag",
+   "zone": "on_window",
+   "stage": "any",
+   "mood": "any",
+   "feel": "平静",
+   "emotion": "平静",
+   "text": "在这上面，风景不一样。",
+   "audio": "e606b53b4c8c",
+   "place": "pet"
+  },
+  {
+   "id": "drag.on_window.003",
+   "cat": "drag",
+   "zone": "on_window",
+   "stage": "熟悉",
+   "mood": "any",
+   "feel": "调侃",
+   "emotion": "微笑",
+   "text": "我占了你的窗口。不介意吧。",
+   "audio": "f52d1858e96d",
+   "place": "pet"
+  }
+ ]
+}

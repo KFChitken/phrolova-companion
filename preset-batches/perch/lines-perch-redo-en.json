@@ -1,0 +1,38 @@
+{
+ "version": 1,
+ "batch": "step1-en-redo-perch",
+ "lang": "en",
+ "sampleRate": 32000,
+ "format": "flac",
+ "notes": "Batch-1 lines reworded for sitting on a window (same ids, new audio). Old audio: zh ab7d2e6ea9f6 d432d6e850b2; en a63bb196e0d0 15819f666c25.",
+ "lines": [
+  {
+   "id": "en.drag.on_window.003",
+   "cat": "drag",
+   "zone": "on_window",
+   "stage": "熟悉",
+   "mood": "any",
+   "feel": "调侃",
+   "emotion": "微笑",
+   "place": "pet",
+   "text": "I have taken over your window. You don't mind, do you?",
+   "lang": "en",
+   "zh": "我占了你的窗口。不介意吧。",
+   "audio": "572afeee803f"
+  },
+  {
+   "id": "en.drag.window_gone.003",
+   "cat": "drag",
+   "zone": "window_gone",
+   "stage": "any",
+   "mood": "any",
+   "feel": "不悦",
+   "emotion": "不悦",
+   "place": "pet",
+   "text": "Before you close a window, check whether I am up on it.",
+   "lang": "en",
+   "zh": "关窗之前，先看看我在不在上面。",
+   "audio": "0bee2dabe959"
+  }
+ ]
+}
