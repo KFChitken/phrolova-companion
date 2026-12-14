@@ -364,7 +364,7 @@
   <body>
     <canvas id="stage"></canvas>
     <div id="fade"></div>
-    <div id="loading"><div>……她在书房里，稍等。</div><div class="sub" id="loading-sub"></div></div>
+    <div id="loading"><div>……稍等。</div><div class="sub" id="loading-sub"></div></div>
 
     <div id="toolbar" class="glass">
       <button id="btn-out" title="出门（Esc）">出门</button>
@@ -466,6 +466,11 @@
           <div class="row"><label><input type="checkbox" id="set-her-visits" /> 她会自己来这个房间</label></div>
         </div>
         <div class="note">关掉就和以前一样：进家是你上次选的房间，「换房间」直接换过去。</div>
+      </div>
+      <div id="motion-settings" hidden>
+        <h4>她的动作</h4>
+        <div class="row"><button id="set-motions">选择动作文件夹…</button></div>
+        <div class="note" id="motions-status"></div>
       </div>
       <h4>她在这里穿</h4>
       <div id="wear-box"></div>
