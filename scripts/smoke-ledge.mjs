@@ -342,6 +342,60 @@ export async function ledgeSmoke({ launch, check, sleep, near, configPath, work,
         check(lines.length === 1 && lines[0][0] === "fling" && lines[0][1] === "line" && /^perch\.fling\.\d+$/.test(lines[0][2]), `…and has a word to say about being flung (${JSON.stringify(lines)})`);
         await h("h.ledge.talk(false)");
 
+        // ---- a look at the window list that comes in the middle of her last step after the window is not lost ----
+        // (a call that a test makes through the debugger runs at whatever function the main process calls next, even
+        // halfway through the step that brings her to where the window was: one that came while her window was being
+        // put there, or while that going-after was being stopped, was lost, and she stayed a step short of the window
+        // from then on, now and then. Here a look is made to come at just those two moments.)
+        for (const when of ["put there", "stopping"]) {
+            const at = (await state()).bounds.x;
+            await run.app.evaluate(
+                ({ BrowserWindow }, [when, target, first, next]) => {
+                    const h = globalThis.__phrolovaMain;
+                    const pet = BrowserWindow.getAllWindows().find((b) => b.getTitle() === "弗洛洛");
+                    const late = (globalThis.__lateLook = { fired: 0, undo: null });
+                    const look = () => {
+                        late.fired++;
+                        h.setFakeWindows(next);
+                    };
+                    if (when === "put there") {
+                        // her window put where the window was: the last step
+                        const send = pet.webContents.send;
+                        pet.webContents.send = function (channel, pos, ...rest) {
+                            if (!late.fired && channel === "pet:pos" && pos?.x === target) look();
+                            return send.call(this, channel, pos, ...rest);
+                        };
+                        late.undo = () => (pet.webContents.send = send);
+                    } else {
+                        // the going-after stopped, there (the only thing every 16 ms meanwhile)
+                        const clear = globalThis.clearInterval;
+                        globalThis.clearInterval = function (timer) {
+                            if (!late.fired && timer?._repeat === 16) look();
+                            return clear.call(this, timer);
+                        };
+                        late.undo = () => (globalThis.clearInterval = clear);
+                    }
+                    h.setFakeWindows(first);
+                },
+                [when, at + 25, [{ ...flung, x: flung.x + 25 }], [{ ...flung, x: flung.x + 50 }]]
+            );
+            await waitFor(async () => (await state()).bounds.x === at + 50, 3000, 50);
+            await sleep(300);
+            const fired = await run.app.evaluate(() => {
+                const late = globalThis.__lateLook;
+                late.undo?.();
+                return late.fired;
+            });
+            const x = (await state()).bounds.x;
+            check(fired === 1 && x === at + 50 && (await seated()), `a look at the window list that comes ${when === "put there" ? "as her window is put where the window was" : "as her going after it stops"}: not lost, she is where the window is (x ${at} → ${x}, expect ${at + 50})`);
+            // (back where it was, a step at a time)
+            await setWindows([{ ...flung, x: flung.x + 25 }]);
+            await sleep(300);
+            await setWindows([flung]);
+            await waitFor(async () => (await state()).bounds.x === at, 3000, 50);
+            await sleep(300);
+        }
+
         // ---- the window in your hand: she goes with the pointer, not only after each look at the window list ----
         // (a pretend pointer and button, and the window list given by hand: the list says where the window is only now
         // and then, the pointer can be read at any time)

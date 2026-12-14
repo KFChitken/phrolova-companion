@@ -1146,15 +1146,18 @@ function glideTo(tx: number, ty: number): void {
             const done = Math.abs(gx - g.x) < 0.5 && Math.abs(gy - g.y) < 0.5;
             movePet(done ? gx : g.x, done ? gy : g.y);
             if (!done) return;
-            // there: done, unless meanwhile she was given somewhere further to go (a look at the window list that a test
-            // sends through the debugger can run while her window is being moved), and then she goes on from here
+            // there: done, unless meanwhile she was given somewhere further to go, and then she goes on from here.
+            // (a look at the window list that a test sends through the debugger runs at whatever function is called
+            // next, even in the middle of this step: during movePet, or during clearInterval below. So nothing is
+            // called between this look at where she is going and letting go of the glide: a look that comes after
+            // starts a glide of its own, while one that came before, left on this glide, would be lost.)
             if (g.tx !== gx || g.ty !== gy) {
                 g.x = gx;
                 g.y = gy;
                 return;
             }
-            clearInterval(g.timer);
             if (glide === g) glide = null;
+            clearInterval(g.timer);
         }, 16)
     };
 }
