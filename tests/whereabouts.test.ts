@@ -8,6 +8,7 @@ import {
     inviteChance,
     inviteOptions,
     inviteText,
+    loadingLine,
     nextPlace,
     type PlaceNow,
     type PlaceRoom,
@@ -184,6 +185,34 @@ test("inviting: what to, how you put it, when not", () => {
     assert.equal(inviteText("观景台", "看星星", () => 0), "要不要去观景台看星星？");
     assert.equal(inviteText("卧室", null, () => 0), "要不要去卧室待会儿？");
     assert.equal(inviteText(null, "拉会儿琴", () => 0), "要不要拉会儿琴？");
+    // a new record on the gramophone too
+    assert.equal(inviteOptions("study", 15, null).find((o) => o.activity === "record")!.words, "换张唱片");
+    // what the room can't have her do at all: still in the menu, not to be picked, and why (that first)
+    const noViolin = inviteOptions("study", 15, null, { violin: "还没选她的动作文件夹" });
+    assert.equal(noViolin.find((o) => o.activity === "violin")!.no, "还没选她的动作文件夹");
+    assert.equal(noViolin.find((o) => o.activity === "read")!.no, null);
+    assert.equal(inviteOptions("deck", 15, null, { stars: "这里没有栏杆" }).find((o) => o.activity === "stars")!.no, "这里没有栏杆");
+});
+
+test("while a room comes up: which room it is, how you came in, what she is at", () => {
+    // not always her study
+    assert.equal(loadingLine({ kind: "study", via: null, start: null }), "……她在书房里，稍等。");
+    assert.equal(loadingLine({ kind: "bedroom", via: null, start: null }), "……她在卧室里，稍等。");
+    assert.equal(loadingLine({ kind: "washroom", via: "open", start: null }), "……她在洗漱间里，稍等。");
+    assert.equal(loadingLine({ kind: "deck", via: "back", start: null }), "……她在观景台上，稍等。");
+    // what she is at, when known
+    assert.equal(loadingLine({ kind: "bedroom", via: "open", start: "comb" }), "……她在卧室梳头，稍等。");
+    assert.equal(loadingLine({ kind: "study", via: "back", start: "lookout" }), "……她在书房看窗外，稍等。");
+    assert.equal(loadingLine({ kind: "bedroom", via: "open", start: "sleep" }), "……她已经在卧室睡下了，轻一点。");
+    // she went there herself (you followed her), or you asked her
+    assert.equal(loadingLine({ kind: "deck", via: "self", start: "gaze" }), "……她去观景台看海了，你跟了过去。");
+    assert.equal(loadingLine({ kind: "bedroom", via: "self", start: null }), "……她去了卧室，你跟了过去。");
+    assert.equal(loadingLine({ kind: "study", via: "invite", start: "violin" }), "……她答应了，起身去书房拉小提琴。");
+    assert.equal(loadingLine({ kind: "bedroom", via: "invite", start: null }), "……她答应了，起身去了卧室。");
+    assert.equal(loadingLine({ kind: "washroom", via: "self", start: "shower" }), "……她去洗澡了，稍等。");
+    // carried in through the door; back after a change of clothes
+    assert.equal(loadingLine({ kind: "deck", via: null, start: null, carried: true }), "……你把她带进了观景台，稍等。");
+    assert.equal(loadingLine({ kind: "bedroom", via: "invite", start: "comb", changing: true }), "……她在换衣服，稍等。");
 });
 
 test("when the chat can't answer: mostly yes; less when busy, in a mood, asked again, asleep", () => {

@@ -610,6 +610,13 @@ export function setupHome(host: HomeHost): HomeFeature {
         wants = null;
         host.saveConfig();
     }
+    /** What each room can't have her do, and why (its page says, once it is up) */
+    const cannotOf = new Map<string, Partial<Record<RoomActivity, string>>>();
+    /** What she starts with in a room she goes to (for why she goes), if the room can have her do it */
+    function startThere(room: PlaceRoom, why: Why): RoomActivity | null {
+        const a = startFor(room.kind, why);
+        return a && !cannotIn(room)[a] ? a : null;
+    }
     /** How she came into the room the page starts in next (read once, by the page) */
     let arrival: Arrival | null = null;
     const takeArrival = (): Arrival | null => {
@@ -629,7 +636,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!go) return false;
         const moved = go.room.path !== currentRoom()?.path;
         if (moved) settle(go.room.path, "start", MIN_STAY.normal * 60_000);
-        arrival = { via, why: go.why, start: startFor(go.room.kind, go.why), from: null };
+        arrival = { via, why: go.why, start: startThere(go.room, go.why), from: null };
         return moved;
     }
     /** Her other rooms, for the chat (empty when she doesn't pick her room herself) */
@@ -638,12 +645,24 @@ export function setupHome(host: HomeHost): HomeFeature {
         const here = currentRoom()?.path ?? null;
         return placeRooms()
             .filter((r) => r.path !== here)
-            .map((r) => ({
-                path: r.path,
-                label: labelOf(r),
-                kind: r.kind,
-                canDo: r.kind === "walk" ? [] : [...new Set(INVITE_ACTIVITIES[r.kind].map((a) => activityInfo(a, r.kind as RoomKind).label))]
-            }));
+            .map((r) => {
+                const no = cannotIn(r);
+                return {
+                    path: r.path,
+                    label: labelOf(r),
+                    kind: r.kind,
+                    canDo: r.kind === "walk" ? [] : [...new Set(INVITE_ACTIVITIES[r.kind].filter((a) => !no[a]).map((a) => activityInfo(a, r.kind as RoomKind).label))]
+                };
+            });
+    }
+    /**
+     * What a room can't have her do: what its page said, and (known before it is ever opened) her violin without
+     * her violin motions
+     */
+    function cannotIn(room: PlaceRoom): Partial<Record<RoomActivity, string>> {
+        const out: Partial<Record<RoomActivity, string>> = {};
+        if (room.kind === "study" && !findClips(listDir(home().motionFolder)).violin) out.violin = "还没选她的动作文件夹";
+        return { ...out, ...cannotOf.get(room.path) };
     }
     /** At the end of something she did: does she move on now? */
     function mayGo(): MoveTo | null {
@@ -654,7 +673,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         if (!here || rooms.length < 2) return null;
         const now = Date.now();
         const go = nextPlace(rooms, here, placeNow(now), { minutes: (now - (h.where.since || 0)) / 60_000, via: h.where.via }, h.herMoves);
-        return go ? { path: go.room.path, label: labelOf(go.room), kind: go.room.kind, why: go.why, start: startFor(go.room.kind, go.why) } : null;
+        return go ? { path: go.room.path, label: labelOf(go.room), kind: go.room.kind, why: go.why, start: startThere(go.room, go.why) } : null;
     }
     /** She goes to another room (by herself, or because you asked her): you follow her, the page starts there */
     function moveTo(path: string, via: "self" | "invite", why: Why | null, start: RoomActivity | null): boolean {
@@ -1363,7 +1382,7 @@ export function setupHome(host: HomeHost): HomeFeature {
         const things = (room: PlaceRoom, isHere: boolean): MenuItemConstructorOptions[] =>
             room.kind === "walk"
                 ? []
-                : inviteOptions(room.kind, hour, showerAgo).map((o) => ({
+                : inviteOptions(room.kind, hour, showerAgo, cannotIn(room)).map((o) => ({
                       label: o.no ? `${o.words}（${o.no}）` : o.words,
                       enabled: !o.no,
                       click: () => invite(room, o, isHere)
@@ -1590,11 +1609,20 @@ export function setupHome(host: HomeHost): HomeFeature {
         return { yes, zone };
     });
     // you invited her in the chat and she said no
-    ipcMain.on("home:declined", (e, label: unknown) => {
+    ipcMain.on("home:declined", (e, label: unknown, doing: unknown) => {
         if (!fromHome(e)) return;
         home().where.declinedAt = Date.now();
         host.saveConfig();
-        if (typeof label === "string" && label) host.noteDoing?.({ text: `对方请你去${label.slice(0, 20)}，你没去` });
+        // asked to do something right here, it is that she did not do (she went nowhere either way)
+        if (typeof doing === "string" && doing) host.noteDoing?.({ text: `对方请你${doing.slice(0, 20)}，你没做` });
+        else if (typeof label === "string" && label) host.noteDoing?.({ text: `对方请你去${label.slice(0, 20)}，你没去` });
+    });
+    // what a room can't have her do (its page says, once it is up): not offered in the menu, nor to the chat
+    ipcMain.on("home:cannot", (e, room: unknown, raw: unknown) => {
+        if (!fromHome(e) || typeof room !== "string" || !home().rooms.some((r) => r.path === room) || !raw || typeof raw !== "object") return;
+        const why: Partial<Record<RoomActivity, string>> = {};
+        for (const [a, w] of Object.entries(raw as Record<string, unknown>)) if (ROOM_ACTIVITY_NAMES.includes(a as RoomActivity) && typeof w === "string") why[a as RoomActivity] = w.slice(0, 40);
+        cannotOf.set(room, why);
     });
 
     function menuItems(): MenuItemConstructorOptions[] {
