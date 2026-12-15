@@ -20,8 +20,8 @@ export default defineConfig({
         build: {
             target: "esnext",
             // Pages: the pet itself, the tuning panel, the hide-parts window, 管理模型, the chat history / chat settings windows,
-            // the speech bubble beside her head, the doors to her rooms while you carry her, her full-screen home (a room she
-            // walks round, or a study rendered in Blender), the workshop and the 「手机」 window
+            // the speech bubble beside her head, the doors to her rooms while you carry her, her own platform on the desktop,
+            // her full-screen home (a room she walks round, or a study rendered in Blender), the workshop and the 「手机」 window
             rollupOptions: {
                 input: {
                     index: page("index"),
@@ -31,6 +31,7 @@ export default defineConfig({
                     chat: page("chat"),
                     bubble: page("bubble"),
                     doors: page("doors"),
+                    platform: page("platform"),
                     home: page("home"),
                     study: page("study"),
                     workshop: page("workshop"),

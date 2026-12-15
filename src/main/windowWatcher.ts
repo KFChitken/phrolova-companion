@@ -108,9 +108,16 @@ export class WindowWatcher {
     private waiters: (() => void)[] = [];
     /** The first snapshot has been described in the log */
     private reported = false;
-    /** Latest snapshot, front-to-back, without our own windows; null until the first one arrives */
+    /** Her own windows she stands on (her platform, main/platform.ts): in front of every other window */
+    private own: ScreenWindow[] = [];
+    /** The latest snapshot of other apps' windows alone; null until the first one arrives */
+    private apps: ScreenWindow[] | null = null;
+    /**
+     * What she can stand on, front to back: her own platform first (it is always in front), then the latest
+     * snapshot of other apps' windows; null until either is known
+     */
     latest: ScreenWindow[] | null = null;
-    /** Called with every new snapshot */
+    /** Called with every new snapshot, and when her own windows change */
     onUpdate: (windows: ScreenWindow[]) => void = () => {};
     /** Called with every snapshot that says whether the left mouse button is down (macOS) */
     onButton: (down: boolean) => void = () => {};
@@ -156,6 +163,21 @@ export class WindowWatcher {
             }
             this.waiters.push(done);
         });
+    }
+
+    /** Other apps' windows alone, front to back (the latest snapshot, without her platform); null until it arrives */
+    get others(): ScreenWindow[] | null {
+        return this.apps;
+    }
+
+    /**
+     * Her own windows to stand on, put in front of the others (her platform; empty: none). The list is told again at
+     * once: what stands on a window that is now covered, or no longer there, finds out without waiting for a snapshot.
+     */
+    setOwn(windows: ScreenWindow[]): void {
+        if (JSON.stringify(windows) === JSON.stringify(this.own)) return;
+        this.own = windows.map((w) => ({ ...w }));
+        this.tell();
     }
 
     /** Tests: replace the real window list (null = back to the real one) */
@@ -222,10 +244,15 @@ export class WindowWatcher {
     }
 
     private publish(windows: ScreenWindow[]): void {
-        this.latest = windows;
+        this.apps = windows;
         const waiters = this.waiters;
         this.waiters = [];
         for (const w of waiters) w();
-        this.onUpdate(windows);
+        this.tell();
+    }
+
+    private tell(): void {
+        this.latest = this.apps || this.own.length ? [...this.own, ...(this.apps ?? [])] : null;
+        this.onUpdate(this.latest ?? []);
     }
 }

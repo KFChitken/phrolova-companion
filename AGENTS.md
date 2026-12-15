@@ -121,7 +121,7 @@ npm run typecheck && npm test && npm run test:voice && npm run smoke
 ```
 
 As of December 2026: unit tests about 30 s (≈600 under `node --test`, ≈660 under vitest), ≈135 voice tests, and the
-smoke test ≈1370 checks in 35–40 minutes on a 4-core Linux machine without a GPU.
+smoke test ≈1450 checks in 40–45 minutes on a 4-core Linux machine without a GPU.
 
 About the smoke test (`scripts/smoke-test.mjs`, which pulls in the other `scripts/smoke-*.mjs`):
 

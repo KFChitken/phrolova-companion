@@ -3,7 +3,7 @@
  "batch": "perch",
  "sampleRate": 32000,
  "format": "flac",
- "notes": "feel = the emotion she shows (调侃/暧昧 included); emotion = which reference clip voices it. stage/mood = which row of the doc's probability table the line belongs to ('any' = every row). audio = file name (without .flac) under userData/voice/presets; lines with the same emotion and text share one file. '不出声' (expression/action only) has no lines. edge: true = said only where she sits on a window's edge, not with all of her on top of it.",
+ "notes": "feel = the emotion she shows (调侃/暧昧 included); emotion = which reference clip voices it. stage/mood = which row of the doc's probability table the line belongs to ('any' = every row). audio = file name (without .flac) under userData/voice/presets; lines with the same emotion and text share one file. '不出声' (expression/action only) has no lines. edge: true = said only where she sits on a window's edge, not with all of her on top of it. window: true = said only about another app's window, not about her own platform on the desktop (「她的台子」).",
  "lines": [
   {
    "id": "perch.sit.001",
@@ -82,6 +82,7 @@
    "emotion": "思考",
    "text": "这扇窗里，装的是你今天的工作吗？",
    "place": "pet",
+   "window": true,
    "audio": "16a77e0f3fe8",
    "mouth": "eaai-aeiiieeuoA-"
   },
@@ -95,6 +96,7 @@
    "emotion": "轻笑",
    "text": "借你的窗口坐一会儿，你不会收租金吧？",
    "place": "pet",
+   "window": true,
    "audio": "4b166b793af0",
    "mouth": "eieaooiee-iUeouiA-"
   },
@@ -239,6 +241,7 @@
    "emotion": "不悦",
    "text": "甩窗口之前，先看看上面有没有人。",
    "place": "pet",
+   "window": true,
    "audio": "5b3eca4d20e1",
    "mouth": "aaoie-eaaaEoEoe-"
   },
@@ -304,6 +307,7 @@
    "emotion": "平静",
    "text": "窗口在动。我坐稳了，你慢慢来。",
    "place": "pet",
+   "window": true,
    "audio": "cec6246b2a8f",
    "mouth": "aoau-ooee-iAAa-"
   },
@@ -343,6 +347,7 @@
    "emotion": "惊讶",
    "text": "窗口怎么在动？",
    "place": "pet",
+   "window": true,
    "audio": "e5418ced999d",
    "mouth": "aoeEau-"
   },

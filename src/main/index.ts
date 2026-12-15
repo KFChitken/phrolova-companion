@@ -15,6 +15,7 @@ import { type IdleFeature, setupIdle } from "./idle";
 import { setupApproach, type ApproachFeature } from "./approach";
 import { setupWalk, type WalkFeature } from "./walk";
 import { type LedgeFeature, setupLedge } from "./ledge";
+import { type PlatformFeature, setupPlatform } from "./platform";
 import type { ApproachKind } from "../shared/approach";
 import type { WalkStyle } from "../shared/walk";
 import { type PhoneFeature, setupPhone } from "./phone";
@@ -53,6 +54,7 @@ import { normalizeIdle } from "../shared/idle";
 import { CATCH_SLACK_PX, type LedgePose, normalizeOnWindow } from "../shared/ledge";
 import { type LifeNotice, normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
+import { isPlatformId, liftAt, liftMs, liftTarget, normalizePlatform, PLATFORM_ID } from "../shared/platform";
 import { type Happening, normalizePresets } from "../shared/presets";
 import { type EnrolReply, type EnrolStep, normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
@@ -138,6 +140,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     merged.rotation = Number.isFinite(Number(merged.rotation)) ? wrapDegrees(Number(merged.rotation)) : 0;
     merged.dropToSurface = merged.dropToSurface !== false;
     merged.onWindow = normalizeOnWindow(merged.onWindow);
+    merged.platform = normalizePlatform(raw.platform);
     merged.bodyContact = merged.bodyContact !== false;
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
     merged.voice = normalizeVoice(raw.voice);
@@ -739,7 +742,7 @@ function applyFit(): void {
     fitRetry = null;
     // walked up to you: her window holds the whole walk; it takes its own size again when she is back
     if (approach?.active) return;
-    if (dragging || fall || glide || byHand) {
+    if (dragging || fall || glide || byHand || lift) {
         fitRetry = setTimeout(applyFit, 400);
         return;
     }
@@ -839,6 +842,8 @@ let fall: {
      */
     seat?: number;
     seatFrom?: number;
+    /** The window she was on when the fall started (to tell her own platform from the rest); none: the ground, or the air */
+    fromId?: number;
 } | null = null;
 /** Waiting for this fall to end: true when she landed, false when it was cut short (carried off, hidden) */
 let landWaiters: ((landed: boolean) => void)[] = [];
@@ -907,9 +912,12 @@ function logDrop(message: string): void {
 }
 const describeWindow = (w: Rect): string => `${Math.round(w.x)},${Math.round(w.y)} ${Math.round(w.width)}x${Math.round(w.height)}`;
 
-/** Poll the window list only while it matters: carried, falling, or standing on a window */
+/** On her own platform: it is always in front and only you move it, so the window list need not be watched for it */
+const onPlatform = (): boolean => perch?.kind === "window" && isPlatformId(perch.id);
+
+/** Poll the window list only while it matters: carried, falling, or standing on a window (not her own platform) */
 function updateWatcher(): void {
-    const want = config.dropToSurface && !!pet && !hidden && (dragging || !!fall || perch?.kind === "window");
+    const want = config.dropToSurface && !!pet && !hidden && (dragging || !!fall || (perch?.kind === "window" && !onPlatform()));
     if (!want) watcher.stop();
     // falling needs fresh data; standing on a window only needs to notice it moving (the glide smooths the steps)
     // while carried, it also tells us when the mouse button comes up (in case the page misses the release)
@@ -931,6 +939,7 @@ function stopFall(): void {
     if (glide) clearInterval(glide.timer);
     glide = null;
     stopByHand();
+    stopLift();
     if (walk) clearInterval(walk);
     walk = null;
 }
@@ -975,6 +984,7 @@ function startFall(vx = 0, vy = 0, cause: FallCause = "settle", skip?: number): 
         logDrop(`not falling: ${!pet ? "no window" : hidden ? "she is hidden" : "still carried"}`);
         return;
     }
+    const fromId = perch?.kind === "window" ? perch.id : undefined;
     stopFall();
     perch = null;
     const [x, y] = pet.getPosition() as [number, number];
@@ -985,7 +995,20 @@ function startFall(vx = 0, vy = 0, cause: FallCause = "settle", skip?: number): 
             `ground y=${display.workArea.y + display.workArea.height} on display ${display.id} (bounds ${describeWindow(display.bounds)}); ` +
             `${known ? `${known.length} other windows known` : "window list not read yet"}`
     );
-    fall = { x, y, vx, vy, last: Date.now(), timer: setInterval(stepFallSafely, 16), cause, fromX: x, fromY: y, aloft: false, ...(skip !== undefined ? { skip } : {}) };
+    fall = {
+        x,
+        y,
+        vx,
+        vy,
+        last: Date.now(),
+        timer: setInterval(stepFallSafely, 16),
+        cause,
+        fromX: x,
+        fromY: y,
+        aloft: false,
+        ...(skip !== undefined ? { skip } : {}),
+        ...(fromId !== undefined ? { fromId } : {})
+    };
     // let go from your hand with her legs still hanging from where she sat: the edge may take her back
     const seat = pet.getBounds().height * footRatioOf(petFrame);
     if (cause === "drop" && ledge && footOffset() - seat > 2) {
@@ -1054,11 +1077,13 @@ function stepFall(): void {
             const landed = landWaiters.splice(0);
             stopFall();
             perch = on.perch;
-            logDrop(`let go with her legs still in front of a window (${describeWindow(on.perch.bounds)}): she is back on its edge, seat y=${on.footY}`);
+            const own = isPlatformId(on.perch.id);
+            logDrop(`let go with her legs still in front of ${own ? "her platform" : `a window (${describeWindow(on.perch.bounds)})`}: she is back on its edge, seat y=${on.footY}`);
             movePet(nx, on.footY - seat);
             // (a small bounce: she lands on her seat, not on her feet; what she says about being put back is hers to
             // choose once she sits: main/ledge.ts)
-            pet.webContents.send("pet:land", speed * 0.35, { on: "window", cause, seated: true });
+            pet.webContents.send("pet:land", speed * 0.35, { on: "window", cause, seated: true, ...(own ? { own } : {}) });
+            if (cause === "drop") platform?.putDown(own);
             updateWatcher();
             if (cause === "drop" || !config.walkSpot) walker?.noteSpot();
             walker?.landed("window");
@@ -1095,15 +1120,21 @@ function stepFall(): void {
     if (landing) {
         const speed = fall.vy;
         const cause = fall.cause;
+        const fromId = fall.fromId;
         const landed = landWaiters.splice(0);
         stopFall();
         perch = landing.perch;
-        if (landing.perch.kind === "window") {
+        const onOwn = landing.perch.kind === "window" && isPlatformId(landing.perch.id);
+        if (onOwn) logDrop(`landed on her platform, feet y=${landing.footY}`);
+        else if (landing.perch.kind === "window") {
             const w = landing.perch.bounds as ScreenWindow;
             logDrop(`landed on top of a window of ${w.app ? `"${w.app}"` : "an unnamed app"} (${describeWindow(w)}), feet y=${landing.footY}`);
         } else logDrop(`landed on the bottom of the screen, feet y=${landing.footY}`);
         movePet(nx, landing.footY - fo);
-        pet.webContents.send("pet:land", speed, { on: landing.perch.kind === "window" ? "window" : "ground", cause });
+        // (what she says goes by what she landed on; fallen because it went away, by what she fell from)
+        const own = cause === "gone" ? fromId !== undefined && isPlatformId(fromId) : onOwn;
+        pet.webContents.send("pet:land", speed, { on: landing.perch.kind === "window" ? "window" : "ground", cause, ...(own ? { own } : {}) });
+        if (cause === "drop") platform?.putDown(onOwn);
         updateWatcher();
         // where you put her down is her own spot (she walks back to it); a hop off a window goes on walking
         if (cause === "drop" || !config.walkSpot) walker?.noteSpot();
@@ -1217,6 +1248,70 @@ async function hopToGround(): Promise<boolean> {
     return perch?.kind === "ground";
 }
 
+/**
+ * Floating up onto her own platform (main/platform.ts asks, when she has been down from it long enough, or it just came
+ * out, or you called her): upright, eased, a little over its top and softly down onto it. Where it is is looked at every
+ * step, so dragged meanwhile she goes where it goes. Anything that moves her otherwise (picked up, hidden, a fall) ends it.
+ */
+let lift: { from: Point; start: number; ms: number; timer: NodeJS.Timeout } | null = null;
+
+function stopLift(): void {
+    if (!lift) return;
+    clearInterval(lift.timer);
+    lift = null;
+}
+
+/** Up onto her platform now; false: not now (she is busy, or there is no platform). Sitting, she gets up first */
+function liftToPlatform(): boolean {
+    if (!pet || pet.isDestroyed() || hidden || tuckedAway || dragging || fall || lift || byHand || !config.dropToSurface) return false;
+    const slab = platform?.slab();
+    if (!slab || onPlatform()) return false;
+    if (ledge?.active) {
+        if (ledge.busy) return false;
+        void ledge.standUp("回自己的台子上").then((stood) => {
+            if (stood) liftToPlatform();
+        });
+        return true;
+    }
+    if (walker?.walking) walker.stop("回自己的台子上");
+    stopFall();
+    perch = null;
+    updateWatcher();
+    const [x, y] = pet.getPosition() as [number, number];
+    const b = pet.getBounds();
+    const to = liftTarget(slab, b.x + b.width / 2, b.width, footOffset());
+    lift = { from: { x, y }, start: Date.now(), ms: liftMs(Math.hypot(to.x - x, to.y - y)), timer: setInterval(stepLift, 16) };
+    logDrop(`floating up onto her platform (feet y=${Math.round(y + footOffset())} → ${slab.y}, ${lift.ms} ms)`);
+    return true;
+}
+
+function stepLift(): void {
+    if (!lift) return;
+    const slab = platform?.slab();
+    if (!pet || pet.isDestroyed() || hidden || dragging || !slab) {
+        // the platform was put away under her on the way: she comes down where she is
+        stopLift();
+        if (pet && !pet.isDestroyed() && !hidden && !dragging) startFall(0, 0, "settle");
+        return;
+    }
+    const b = pet.getBounds();
+    const fo = footOffset();
+    const to = liftTarget(slab, lift.from.x + b.width / 2, b.width, fo);
+    const t = (Date.now() - lift.start) / lift.ms;
+    const at = liftAt(lift.from, to, t);
+    movePet(at.x, at.y);
+    if (t < 1) return;
+    // on it
+    stopLift();
+    perch = { kind: "window", id: PLATFORM_ID, bounds: { ...slab } };
+    pet.webContents.send("pet:land", 140, { on: "window", cause: "settle", own: true });
+    updateWatcher();
+    walker?.noteSpot();
+    walker?.landed("window");
+    const name = platform?.name();
+    if (name) chat?.noteDoing({ text: `回到了自己的${name}上`, group: "在桌面上" });
+}
+
 function stopByHand(): void {
     if (!byHand) return;
     clearInterval(byHand.timer);
@@ -1265,12 +1360,26 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
     const update = updatePerch(perch, windows, base.x + b.width / 2, ledge?.needs() ?? 0);
     if (update.kind === "fall") {
         stopByHand();
-        logDrop("the window she stood on moved away, closed or got covered");
+        logDrop(onPlatform() ? "her platform was put away, or she is off its end" : "the window she stood on moved away, closed or got covered");
         startFall(0, 0, "gone");
         return;
     }
     perch = update.perch;
     const to = { x: base.x + update.dx, y: base.y + update.dy };
+    // her own platform, which you move with the mouse: she goes with it at once, as if she were part of it
+    if (onPlatform()) {
+        stopByHand();
+        if (!update.dx && !update.dy) return;
+        if (walker?.walking) return walker.shift(update.dx, update.dy);
+        if (glide) {
+            glide.x += update.dx;
+            glide.y += update.dy;
+            glide.tx += update.dx;
+            glide.ty += update.dy;
+        }
+        movePet(b.x + update.dx, b.y + update.dy);
+        return;
+    }
     // the window in your hand: she goes with the pointer until you let go of it, or it goes otherwise than the pointer
     const down = fakeCursor ? fakeButton : buttonAtLook;
     if (!walker?.walking && hand && carriedByHand({ x: update.dx, y: update.dy }, hand, down, !!byHand)) return followHand(to, cursor);
@@ -1432,6 +1541,7 @@ function screensChanged(what: string, display?: Electron.Display, changed?: stri
     if (screensTimer) clearTimeout(screensTimer);
     screensTimer = setTimeout(() => {
         screensTimer = null;
+        platform?.screensChanged();
         ensureOnScreen();
     }, SCREENS_QUIET_MS);
 }
@@ -1501,6 +1611,7 @@ function hidePet(quiet = false, how: { away?: boolean; door?: Point } = {}): voi
     hiddenAt = Date.now();
     stopFall();
     updateWatcher();
+    platform?.fade();
     pet.setIgnoreMouseEvents(true, { forward: true });
     pet.webContents.send("pet:hide", { quiet: quiet || away, away, door });
     // the pet says goodbye and fades out, then answers "pet:hidden-ready"; put it away anyway if it does not
@@ -1528,6 +1639,7 @@ function showPet(how: { fromHome?: boolean } = {}): void {
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = null;
     bringPetBack();
+    platform?.fade();
     pet.webContents.send("pet:show", { awayMs: hiddenAt ? Date.now() - hiddenAt : 0, fromHome: !!how.fromHome });
     // the window she stood on may have moved or closed meanwhile
     void settle();
@@ -2188,7 +2300,15 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
             }))
         },
         ...(forTray ? [] : [hideItem]),
-        { label: "回到屏幕右下角", enabled: !!pet, click: () => resetPosition() },
+        {
+            label: "回到屏幕右下角",
+            enabled: !!pet,
+            // (sent there by you: down from her platform, it is not her place until you put her back or call her up)
+            click: () => {
+                platform?.putDown(false);
+                resetPosition();
+            }
+        },
         ...(walker && config.currentModel ? walker.menuItems(forTray) : []),
         ...(approach && config.currentModel ? approach.menuItems() : []),
         {
@@ -2207,6 +2327,7 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
             }
         },
         ...(ledge && config.currentModel ? ledge.menuItems() : []),
+        ...(platform ? platform.menuItems() : []),
         { type: "separator" },
         ...(idle && config.currentModel ? idle.menuItems() : []),
         {
@@ -2438,6 +2559,8 @@ let walker: WalkFeature | null = null;
 let approach: ApproachFeature | null = null;
 /** Sitting on the top edge of another app's window (main/ledge.ts) */
 let ledge: LedgeFeature | null = null;
+/** Her own platform on the desktop (main/platform.ts) */
+let platform: PlatformFeature | null = null;
 let phone: PhoneFeature | null = null;
 let presets: PresetsFeature | null = null;
 let workshop: Workshop | null = null;
@@ -2624,7 +2747,7 @@ app.whenReady().then(() => {
             chat?.life.settingsChanged();
         },
         getPet: () => pet,
-        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && (!!perch || !config.dropToSurface) && !approach?.active,
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && !lift && (!!perch || !config.dropToSurface) && !approach?.active,
         surface: () => {
             if (!pet || pet.isDestroyed()) return null;
             const d = displayUnderPet();
@@ -2642,7 +2765,8 @@ app.whenReady().then(() => {
             // one fresh look at the window list (macOS): the front window covering its whole screen
             watcher.start(400);
             await watcher.fresh(800);
-            const front = (watcher.latest ?? [])[0];
+            // (other apps' windows only: her platform is always in front)
+            const front = (watcher.others ?? [])[0];
             updateWatcher();
             if (!front) return false;
             const d = screen.getDisplayMatching(front).bounds;
@@ -2677,7 +2801,7 @@ app.whenReady().then(() => {
     approach = setupApproach({
         getPet: () => pet,
         // (sitting on a window's edge she does the visit from there, but not while she is on her way down or up)
-        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && !(walker?.walking ?? false) && !(ledge?.busy ?? false),
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && !lift && !(walker?.walking ?? false) && !(ledge?.busy ?? false),
         surface: () => {
             if (!pet || pet.isDestroyed()) return null;
             if (perch?.kind === "window") return "window";
@@ -2702,7 +2826,7 @@ app.whenReady().then(() => {
         getConfig: () => config,
         saveConfig,
         getPet: () => pet,
-        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && !(walker?.walking ?? false),
+        free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && !lift && !(walker?.walking ?? false),
         visiting: () => approach?.active ?? false,
         endVisit: (why) => approach?.abort(why),
         perch: () => {
@@ -2728,13 +2852,51 @@ app.whenReady().then(() => {
         toGround: hopToGround,
         rewatch: updateWatcher,
         settle: () => startFall(0, 0, "settle"),
-        say: (zone, top) => presets?.say({ kind: "perch", zone, ...(top ? { top } : {}) }) ?? null,
+        say: (zone, top, own) => presets?.say({ kind: "perch", zone, ...(top ? { top } : {}), ...(own ? { own } : {}) }) ?? null,
         lastLineAt: () => presets?.lastLineAt() ?? 0,
         noteDoing: (d) => chat?.noteDoing(d),
         appOf: (id) => {
             const app = (watcher.latest ?? []).find((w) => w.id === id)?.app;
             return app && chat?.life.mayNameApp(app) ? app : null;
-        }
+        },
+        ownName: (id) => (isPlatformId(id) ? (platform?.name() ?? null) : null)
+    });
+    platform = setupPlatform({
+        getConfig: () => config,
+        saveConfig,
+        preload: join(here, "../preload/index.cjs"),
+        loadPage,
+        pet: () => pet,
+        cursor: () => cursorPoint(),
+        her: () => {
+            if (!pet || pet.isDestroyed()) return null;
+            // as she stands: her window may be bigger just now (sitting, walking, a dance)
+            const path = config.currentModel;
+            const b = pet.getBounds();
+            const fit = fitPetWindow((path && config.modelExtents[path]) || null, SIZE_PRESETS[config.size], screen.getDisplayMatching(b).workArea);
+            return { bounds: { x: Math.round(b.x + (b.width - fit.width) / 2), y: b.y, width: fit.width, height: fit.height }, feet: fit.height * footRatioOf(fit.frame) };
+        },
+        seatRoom: () => ledge?.widest() ?? null,
+        hidden: () => hidden || tuckedAway || !pet || pet.isDestroyed(),
+        setOwn: (slab) => watcher.setOwn(slab ? [{ id: PLATFORM_ID, ...slab }] : []),
+        onIt: () => onPlatform() || (!!lift && !!platform?.slab()),
+        free: () =>
+            !!pet &&
+            !pet.isDestroyed() &&
+            !hidden &&
+            !tuckedAway &&
+            !dragging &&
+            !fall &&
+            !byHand &&
+            !lift &&
+            !!perch &&
+            !(walker?.busy() ?? false) &&
+            !(approach?.active ?? false) &&
+            !(ledge?.busy ?? false) &&
+            !idle?.extent(),
+        lift: liftToPlatform,
+        carried: () => walker?.noteSpot(),
+        noteDoing: (d) => chat?.noteDoing(d)
     });
     createPetWindow();
     createTray();
@@ -2757,6 +2919,13 @@ function exposeForTests(): void {
         show: showPet,
         turnTo,
         resetPosition,
+        /** Click one of the right-click menu's own commands (top level, by its label; not the switches) */
+        menuClick: (label: string) => {
+            const item = menuTemplate(false).find((i) => i.label === label && i.type !== "checkbox" && i.type !== "radio");
+            if (!item?.click || item.enabled === false) return false;
+            (item.click as () => void)();
+            return true;
+        },
         removeModel: applyRemoveModel,
         removeModelAndTrash,
         removeModelsAndTrash,
@@ -2867,6 +3036,25 @@ function exposeForTests(): void {
                 return true;
             },
             toGround: () => hopToGround()
+        },
+        /** Her own platform (main/platform.ts) */
+        platform: {
+            state: () => (platform ? { ...platform.test.state(), onIt: onPlatform(), lifting: !!lift } : null),
+            set: (look: "glass" | null) => platform?.test.set(look),
+            callUp: () => platform?.test.callUp(),
+            drag: (phase: "start" | "move" | "end") => platform?.test.drag(phase),
+            tick: () => platform?.test.tick(),
+            upAfter: (ms: number | null) => platform?.test.upAfter(ms),
+            menu: () => ((platform?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).filter((i) => i.label).map((i) => ({ label: i.label, checked: !!i.checked, enabled: i.enabled !== false })),
+            menuClick: (label: string) => {
+                const item = ((platform?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).find((i) => i.label === label);
+                if (!item?.click || item.enabled === false) return false;
+                (item.click as () => void)();
+                return true;
+            },
+            lift: () => liftToPlatform(),
+            /** What she stands on, as the window list has it: other apps' windows alone, and with her platform */
+            windows: () => ({ latest: watcher.latest, others: watcher.others })
         },
         chat: {
             script: (replies: string[]) => chat?.test.script(replies),
@@ -3002,6 +3190,7 @@ function releaseEverything(): void {
     walker?.dispose();
     approach?.dispose();
     ledge?.dispose();
+    platform?.dispose();
     globalShortcut.unregisterAll();
     watcher.stop();
     ears?.dispose();
@@ -3026,6 +3215,8 @@ function startLeaving(): void {
         pet.setIgnoreMouseEvents(true);
         pet.hide();
     }
+    // her platform goes with her
+    platform?.dispose();
 }
 
 // Before quitting, let the chat log the reply in progress (what isn't folded into her memory yet is folded in after the

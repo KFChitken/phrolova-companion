@@ -74,6 +74,11 @@ Paths are relative to `src/` unless they start with `scripts/`, `tests/` or `too
   `renderer/src/ledgeCloth.ts`, `shared/ledge.ts` (poses as data, `LedgeMind` decides), `shared/ledgeCloth.ts`,
   `shared/perchTalk.ts`. Smoke 9f / 9g (`scripts/smoke-ledge.mjs`, `smoke-ledge-top.mjs`);
   `scripts/ledge-video.mjs` records them with a real model on the Mac.
+- **Her own platform** (「她的台子」, a glass stand on the desktop that she stands and sits on): `main/platform.ts`
+  (its own panel window one level under hers, dragging it, its menu, when she floats back up), `renderer/platform.html`
+  + `renderer/src/platform.ts`, `shared/platform.ts` (size, place, `UpClock`). It heads the window list under its own
+  number (`PLATFORM_ID`, via `WindowWatcher.setOwn`), so landing, walking and sitting treat it as the front window.
+  Smoke 9h (`scripts/smoke-platform.mjs`).
 - **Carrying her home through a door**: `main/doors.ts`, `renderer/doors.html`, `shared/doors.ts`. Smoke 15c.
 
 ### Her home

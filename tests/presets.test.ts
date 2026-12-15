@@ -652,7 +652,7 @@ test("sitting on a window's edge: the lines for sitting down, another way of sit
         const e = en[i]!;
         assert.equal(e.id, `en.${l.id}`);
         assert.equal(e.lang, "en", e.id);
-        for (const k of ["cat", "zone", "stage", "mood", "feel", "emotion", "place", "edge"] as const) assert.deepEqual(e[k], l[k], `${e.id} ${k}`);
+        for (const k of ["cat", "zone", "stage", "mood", "feel", "emotion", "place", "edge", "window"] as const) assert.deepEqual(e[k], l[k], `${e.id} ${k}`);
         assert.doesNotMatch(e.text, /[\u3400-\u9fff]/, e.id);
         assert.equal(e.audio, createHash("sha1").update(`${e.emotion}\0${e.text}`).digest("hex").slice(0, 12), e.id);
         assert.equal(Array.from(e.mouth).length, Array.from(e.text).length, e.id);
@@ -711,4 +711,46 @@ test("sitting on a window's edge: the lines for sitting down, another way of sit
     // the two first-batch lines about standing on a window fit sitting on it as well
     const onWindow = STEP1.filter((l) => l.cat === "drag" && l.zone === "on_window").map((l) => l.text);
     assert.ok(onWindow.length >= 3 && !onWindow.some((t) => t.includes("站")), onWindow.join(" / "));
+});
+
+test("her own platform on the desktop: what she says there, put on it, or when it goes away, is not about a window", () => {
+    const perch = readBatch("lines-perch.json");
+    const perchEn = readBatch("lines-perch-en.json");
+    // the lines that only fit another app's window, and their English twins, carry the flag
+    const windowOnly = (lines: readonly PresetLine[]) => lines.filter((l) => l.window).map((l) => l.id);
+    assert.deepEqual(windowOnly(perch), ["perch.sit.006", "perch.sit.007", "perch.fling.004", "perch.ride.002", "perch.ride.005"]);
+    assert.deepEqual(windowOnly(STEP1), ["drag.on_window.002", "drag.on_window.003", "drag.window_gone.002", "drag.window_gone.003"]);
+    assert.deepEqual(windowOnly(perchEn), windowOnly(perch).map((id) => `en.${id}`));
+    assert.deepEqual(windowOnly(STEP1_EN), windowOnly(STEP1).map((id) => `en.${id}`));
+    // and every line that speaks of a window (窗) has it, the window's edge (窗沿) aside: her platform has an edge too
+    for (const l of [...perch, ...STEP1]) if (/窗(?!沿)/.test(l.text) && (l.cat === "perch" || l.zone === "on_window" || l.zone === "window_gone")) assert.ok(l.window, l.id);
+    const all = shippedLines([STEP1, STEP2, perch]);
+    for (const zone of PERCH_ZONES) {
+        const need = needFor({ kind: "perch", zone, own: true });
+        assert.deepEqual(need, { cat: "perch", zone, own: true, touch: false });
+        const plain = candidates(all, needFor({ kind: "perch", zone }), ctx(), "any").map((c) => c.line);
+        const pool = candidates(all, need, ctx(), "any").map((c) => c.line);
+        assert.deepEqual(pool.map((l) => l.id), plain.filter((l) => !l.window).map((l) => l.id), zone);
+        // all of her on top of it too: neither the edge's lines nor the window's
+        const top = candidates(all, needFor({ kind: "perch", zone, top: true, own: true }), ctx(), "any").map((c) => c.line);
+        assert.deepEqual(top.map((l) => l.id), plain.filter((l) => !l.window && !l.edge).map((l) => l.id), zone);
+        // something to say there, strangers too
+        assert.ok(candidates(all, needFor({ kind: "perch", zone, top: true, own: true }), ctx({ stage: "初识" }), "any").length >= 3, zone);
+        const rand = seeded(zone.length + 11);
+        for (let i = 0; i < 40; i++) {
+            const got = pick(all, need, ctx(), fresh(), rand);
+            assert.ok(got && "line" in got && !got.line.window, `${zone}: ${JSON.stringify(got)}`);
+        }
+    }
+    // put on it, or it went away under her
+    for (const zone of ["on_window", "window_gone"] as const) {
+        const need = needFor({ kind: "drag", zone, own: true });
+        assert.deepEqual(need, { cat: "drag", zone, own: true, touch: false });
+        const pool = candidates(all, need, ctx(), "any").map((c) => c.line);
+        const plain = candidates(all, needFor({ kind: "drag", zone }), ctx(), "any").map((c) => c.line);
+        assert.deepEqual(pool.map((l) => l.id), plain.filter((l) => !l.window).map((l) => l.id), zone);
+        assert.ok(pool.filter((l) => l.zone === zone).length >= 2, zone);
+    }
+    // anything else she is put down on or falls from: as before
+    assert.deepEqual(needFor({ kind: "drag", zone: "on_window" }), { cat: "drag", zone: "on_window", touch: false });
 });

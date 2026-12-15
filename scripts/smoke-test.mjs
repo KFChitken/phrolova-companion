@@ -35,6 +35,11 @@
 //       picture cut at its line and her ribbon put away; the four ways of sitting there; flung, she does not reach
 //       for its edge; some other way now and then, and to the edge and back under 「随她」, by way of her feet; let go
 //       over the window its edge takes her; a top too narrow for any of the four
+//  9h. her own platform (scripts/smoke-platform.mjs): 「她的台子」 → 玻璃台 puts out a window of its own at the head of
+//       the window list, as wide as the widest way she sits; she floats up onto it and sits; every way of sitting fits;
+//       other windows can't come over her; dragged (by hook and by the pointer on its page) she goes with it, it stays
+//       where she fits; carried and flung, words not about a window; hidden it fades; down for a dance she comes
+//       back up; put down elsewhere by you she stays until called; put away she comes down; out again after a restart
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -90,6 +95,7 @@ import { walkSmoke } from "./smoke-walk.mjs";
 import { approachSmoke } from "./smoke-approach.mjs";
 import { ledgeSmoke } from "./smoke-ledge.mjs";
 import { ledgeTopSmoke } from "./smoke-ledge-top.mjs";
+import { platformSmoke } from "./smoke-platform.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, studyUpSmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
 import { whereaboutsSmoke } from "./smoke-whereabouts.mjs";
@@ -731,6 +737,11 @@ try {
 
     // ---------- sitting on top of a window ----------
     await ledgeTopSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions, shots });
+    rmSync(idleDir, { recursive: true, force: true });
+    mkdirSync(idleDir, { recursive: true });
+
+    // ---------- her own platform ----------
+    await platformSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions, shots });
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 
