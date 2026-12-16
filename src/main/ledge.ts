@@ -2,7 +2,9 @@
 // sits some other way and gets up (the rules: shared/ledge.ts LedgeMind), the room her window needs under her feet
 // meanwhile, getting her on her feet for a walk or a motion that needs them, and the 「在窗口上」 menu. The bottom of the
 // screen, where she stands, is sat on the same way (「在屏幕底」): its line is the top edge, the Dock or nothing under
-// it. Her page works out the poses and plays the way down and up (renderer/src/ledge.ts).
+// it. So is her lycoris wand (shared/wand.ts), a window's edge that goes wherever she goes: she always sits on it, the
+// four ways her legs hang, and her happy way while she is happy. Her page works out the poses and plays the way down
+// and up (renderer/src/ledge.ts); on her wand that is calling it up and hopping on, and sending it away and hopping down.
 import { type BrowserWindow, ipcMain, type MenuItemConstructorOptions } from "electron";
 
 import type { AppConfig } from "../shared/config";
@@ -33,10 +35,12 @@ import {
     ON_WINDOW_LABELS,
     placeOf,
     SHIFT_NEAR_PX,
-    SIT_SEC
+    SIT_SEC,
+    TOP_POSES
 } from "../shared/ledge";
 import { PerchTalk } from "../shared/perchTalk";
 import type { PerchZone } from "../shared/presets";
+import { type FlowerSide, flowerSide, isHappy, type MoodLike, WAND_ID, WAND_NAME } from "../shared/wand";
 
 export interface LedgeHost {
     getConfig: () => AppConfig;
@@ -87,6 +91,13 @@ export interface LedgeHost {
     appOf?: (windowId: number) => string | null;
     /** Not another app's window but her own platform (main/platform.ts): what she calls it (「小玻璃台」); else null */
     ownName?: (windowId: number) => string | null;
+    /** Her mood (on her wand, her happy way of sitting is for when she is happy) */
+    mood?: () => MoodLike | null;
+    /**
+     * Off her wand: on her feet under where it was (her page sent it away and she hopped down), or her page could not
+     * get onto it or let go of it. She is in the air there: she falls from where her feet are
+     */
+    offWand?: () => void;
 }
 
 export interface LedgeFeature {
@@ -119,12 +130,27 @@ export interface LedgeFeature {
     caught: () => void;
     /** Another model, or her page starts again: nothing is left of where she was */
     reset: () => void;
+    /**
+     * Onto her lycoris wand (shared/wand.ts), wherever she is (the host has her on it as what she stands on): her
+     * window gets the room over her and to her sides, and her page calls it up and she hops on. Its flowers go to her
+     * right, or to her left when the screen (`area`: its left and right edges, px) has no room for them there. false:
+     * she can't (her model can't sit on it, or she is not on her feet)
+     */
+    sitOnWand: (area: { left: number; right: number }) => boolean;
+    /** Her model can sit on her wand (her page worked out how), once her window has been measured */
+    canWand: () => boolean;
+    /** She is on her wand (asked onto it, on it, or getting off it) */
+    onWand: () => boolean;
+    /** The room her window needs over her standing height and to each side of her middle on her wand (scene units); null: not on it */
+    rod: () => { up: number; half: number } | null;
+    /** Off her wand at once, nothing left of it (she got lost: back to the corner of the screen) */
+    letGo: (why: string) => void;
     /** For the chat, with every message: that she is on a window right now, sitting (and how) or standing */
     contextLines: () => string[];
     menuItems: () => MenuItemConstructorOptions[];
     dispose: () => void;
     test: {
-        state: () => { state: LedgeState; pose: LedgePose | null; room: boolean; info: LedgeInfo; auto: boolean; why: string; hang: number; needs: number; again: boolean };
+        state: () => { state: LedgeState; pose: LedgePose | null; room: boolean; info: LedgeInfo; auto: boolean; why: string; hang: number; needs: number; again: boolean; wand: FlowerSide | 0 };
         /** She sits down on her own (off in automated tests until one asks, so the other checks find her standing) */
         setAuto: (on: boolean) => void;
         /** Sit down now, this way, as if she had decided to; false: she cannot here */
@@ -154,6 +180,8 @@ const PUT_BACK_MS = 10_000;
 const NEED_HOLD_MS = 4000;
 /** After landing at the bottom of the screen, a moment to straighten up before the dance starts (ms) */
 const LANDED_MS = 700;
+/** Her wand's flowers want this much of the screen past their end, for the petals around them (px) */
+const FLOWER_ROOM_PX = 24;
 
 const STAND_WHY: Record<Extract<LedgeCommand, { do: "stand" }>["why"], string> = {
     setting: "改成了「站着」",
@@ -166,6 +194,10 @@ const STAND_WHY: Record<Extract<LedgeCommand, { do: "stand" }>["why"], string> =
 const isInfo = (v: unknown): v is LedgeInfo => {
     const i = v as Partial<LedgeInfo> | null;
     return !!i && typeof i === "object" && typeof i.ok === "boolean" && [i.hang, i.legs, i.half, i.wide].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0);
+};
+const isRod = (v: unknown): v is NonNullable<LedgeInfo["rod"]> => {
+    const r = v as Partial<NonNullable<LedgeInfo["rod"]>> | null;
+    return !!r && typeof r === "object" && [r.line, r.up, r.half, r.reach].every((n) => typeof n === "number" && Number.isFinite(n) && n > 0);
 };
 const NO_INFO: LedgeInfo = { ok: false, top: false, hang: 0, legs: 0, half: 0, wide: 0 };
 
@@ -192,6 +224,8 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     let whyLogged = "";
     /** The request that put her back on an edge she was let go over (see caught); refused, she falls from there */
     let caughtId = 0;
+    /** On her wand: which side of her its flowers are (0: not on it) */
+    let wandSide: FlowerSide | 0 = 0;
     let waiters: ((ok: boolean) => void)[] = [];
     /**
      * Automated tests (PHROLOVA_DEBUG): she does not sit down on her own, so the many checks that stand her on a
@@ -213,11 +247,12 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     const onTop = (pose: LedgePose | null): boolean => pose !== null && placeOf(pose) === "top";
     /** What she is on is her own platform: what she calls it; null: another app's window, the bottom of the screen, or nothing */
     const ownName = (): string | null => {
+        if (wandSide) return WAND_NAME;
         const p = host.perch();
         return p && p.id !== GROUND_ID ? (host.ownName?.(p.id) ?? null) : null;
     };
     /** She is at the bottom of the screen (on her feet there, or sitting) */
-    const atGround = (): boolean => host.perch()?.id === GROUND_ID;
+    const atGround = (): boolean => !wandSide && host.perch()?.id === GROUND_ID;
     const whereNow = (): "window" | "own" | "ground" => (atGround() ? "ground" : ownName() !== null ? "own" : "window");
 
     // ---------- a word about it, now and then ----------
@@ -261,34 +296,41 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     /** The window's top a way of sitting needs to each side of her middle (px; `k`: scene units per px) */
     const halfPx = (pose: LedgePose | null, k: number): number => (info.half * ((pose ? LEDGE_SPECS[pose].half : undefined) ?? LEDGE_HALF)) / LEDGE_HALF / k;
     /** The window under her (or the bottom of the screen: `ground`), as the rules need it */
-    const under = (): { id: number; height: number; room: LedgeRoom; ground: boolean } | null => {
+    const under = (): { id: number; height: number; room: LedgeRoom; ground: boolean; wand: boolean } | null => {
         const p = host.perch();
         const k = host.worldPerPx();
         if (!p || !(k > 0)) return null;
         const halves: Partial<Record<LedgePose, number>> = {};
         for (const pose of LEDGE_POSES) if (LEDGE_SPECS[pose].half !== undefined) halves[pose] = halfPx(pose, k);
-        const room: LedgeRoom = { left: p.x, right: p.x + p.width, top: p.y, mid: host.middle(), half: info.half / k, legs: info.legs / k, ground: p.ground, halves };
-        return { id: p.id, height: p.height, room, ground: p.id === GROUND_ID };
+        const mid = host.middle();
+        // (her wand is as long as she needs, wherever she is, and nothing is under it: she always fits on it)
+        const wand = p.id === WAND_ID;
+        const room: LedgeRoom = wand
+            ? { left: mid - 1e6, right: mid + 1e6, top: p.y, mid, half: info.half / k, legs: info.legs / k, ground: Infinity, halves }
+            : { left: p.x, right: p.x + p.width, top: p.y, mid, half: info.half / k, legs: info.legs / k, ground: p.ground, halves };
+        return { id: p.id, height: p.height, room, ground: p.id === GROUND_ID, wand };
     };
-    const envWith = (on: { id: number; room: LedgeRoom; ground: boolean } | null): LedgeEnv => ({
-        // (the bottom of the screen has a setting of its own: 「在屏幕底」)
-        mode: on?.ground ? host.getConfig().onGround : host.getConfig().onWindow,
+    const envWith = (on: { id: number; room: LedgeRoom; ground: boolean; wand: boolean } | null): LedgeEnv => ({
+        // (the bottom of the screen has a setting of its own: 「在屏幕底」; on her wand she always sits, on its edge)
+        mode: on?.wand ? "edge" : on?.ground ? host.getConfig().onGround : host.getConfig().onWindow,
         able: info.ok && host.measured(),
         free: host.free(),
         visiting: host.visiting(),
         on,
-        top: info.top,
-        attendedAt: Math.max(touchedAt, host.lastHeardAt())
+        top: on?.wand ? false : info.top,
+        attendedAt: Math.max(touchedAt, host.lastHeardAt()),
+        ...(on?.wand ? { charm: isHappy(host.mood?.() ?? null) } : {})
     });
     /**
      * …and as her page needs it: its top edge's ends from her middle (once she has moved `shift` along it), how tall it
      * is, and whether it is the bottom of the screen (nothing of the screen under it for the input bar)
      */
-    const spanOf = (on: { height: number; room: LedgeRoom; ground: boolean }, shift: number): LedgeSpan => ({
+    const spanOf = (on: { height: number; room: LedgeRoom; ground: boolean; wand: boolean }, shift: number): LedgeSpan => ({
         left: Math.round(on.room.left - on.room.mid - shift),
         right: Math.round(on.room.right - on.room.mid - shift),
-        height: Math.round(on.height),
-        ...(on.ground ? { ground: true } : {})
+        height: Math.max(1, Math.round(on.height)),
+        ...(on.ground ? { ground: true } : {}),
+        ...(on.wand && wandSide ? { wand: wandSide } : {})
     });
 
     const run = (cmd: LedgeCommand | null): void => {
@@ -324,6 +366,11 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             roomOff();
             release();
             host.rewatch();
+            // (on her wand: it is gone with that, she comes down from where her feet are)
+            if (wandSide) {
+                wandSide = 0;
+                host.offWand?.();
+            }
         }
     };
 
@@ -358,13 +405,20 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
 
     const onInfo = (_e: unknown, raw: unknown): void => {
         // her page started (again): whatever she was doing before is gone with the old page
-        info = isInfo(raw) ? { ok: raw.ok, top: raw.ok && raw.top === true, hang: raw.hang, legs: raw.legs, half: raw.half, wide: raw.wide } : NO_INFO;
+        info = isInfo(raw)
+            ? { ok: raw.ok, top: raw.ok && raw.top === true, hang: raw.hang, legs: raw.legs, half: raw.half, wide: raw.wide, ...(raw.ok && isRod(raw.rod) ? { rod: { ...raw.rod } } : {}) }
+            : NO_INFO;
         mind.forget();
         pendingShift = 0;
         lastSpan = "";
         roomOff();
         release();
-        log(info.ok ? `这个模型能坐（腿垂到线下 ${info.legs.toFixed(1)}，身子两边各要 ${info.half.toFixed(1)}${info.top ? "" : "；窗口顶上的姿势摆不了，只坐窗沿"}）` : "这个模型坐不了，在窗口上照旧站着");
+        log(info.ok ? `这个模型能坐（腿垂到线下 ${info.legs.toFixed(1)}，身子两边各要 ${info.half.toFixed(1)}${info.top ? "" : "；窗口顶上的姿势摆不了，只坐窗沿"}${info.rod ? "" : "；法杖上坐不了"}）` : "这个模型坐不了，在窗口上照旧站着");
+        // (whatever she sat on with the old page is gone with it: on her wand, she is in the air)
+        if (wandSide) {
+            wandSide = 0;
+            host.offWand?.();
+        }
     };
     const onReport = (_e: unknown, raw: unknown): void => {
         const r = raw as Partial<LedgeReport> | null;
@@ -380,7 +434,9 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             else if (!resat) {
                 const own = ownName();
                 const top = onTop(report.pose);
-                const text = atGround()
+                const text = wandSide
+                    ? "召唤出自己的彼岸花法杖，轻轻一跳坐了上去"
+                    : atGround()
                     ? top
                         ? "在屏幕最下面就地坐了下来"
                         : "坐到了屏幕最下沿，腿垂了下去"
@@ -404,11 +460,15 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         } else if (report.phase === "off") {
             pendingShift = 0;
             if (report.refused) log(`现在坐不了：${report.refused}`);
-            else if (before !== "off") log(mind.again ? "站好了，这就换个地方坐下" : "站好了");
+            else if (before !== "off") log(wandSide ? "收起了法杖，跳了下来" : mind.again ? "站好了，这就换个地方坐下" : "站好了");
+            // off her wand: in the air where it was (her feet over what was under her), she comes down
+            const offWand = wandSide !== 0;
+            wandSide = 0;
             // (on her feet only to sit down again: her window keeps its room)
-            if (!mind.again) roomOff();
+            if (!mind.again || offWand) roomOff();
             release();
             host.rewatch();
+            if (offWand) host.offWand?.();
             // put back on the edge by her seat, and her page would not have it: her feet are in the air in front of the window
             if (report.refused && caughtId && report.id === caughtId) host.settle();
         }
@@ -470,13 +530,19 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     };
     /** Seated, the window under her was flung (she holds on, or sways), or is being carried somewhere (told once a drag) */
     const ride = (what: unknown): void => {
-        // (at the bottom of the screen nothing moves under her: her window was put somewhere else, by you or by the app)
+        // (at the bottom of the screen nothing moves under her: her window was put somewhere else, by you or by the app.
+        // On her wand you carry her on it, as you would carry the window under her)
         if (mind.state !== "seated" || atGround()) return;
         if (what === "fling") {
             // (on its edge she holds on to it; on top of it she only sways)
             const own = ownName();
             const it = own ? `坐着的${own}` : "坐着的窗口";
-            host.noteDoing?.({ text: onTop(mind.pose) ? `${it}被对方猛甩了一下，晃了晃才坐稳` : `${it}被对方猛甩了一下，抓住了${own ? "台沿" : "窗沿"}`, group: "在桌面上" });
+            const text = wandSide
+                ? "坐在法杖上被对方猛地一甩，赶紧握紧了杖身"
+                : onTop(mind.pose)
+                  ? `${it}被对方猛甩了一下，晃了晃才坐稳`
+                  : `${it}被对方猛甩了一下，抓住了${own ? "台沿" : "窗沿"}`;
+            host.noteDoing?.({ text, group: "在桌面上" });
             speak("fling");
         } else if (what === "carried") speak("ride");
     };
@@ -489,6 +555,12 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
      * she stands most of the time; standing there is nothing to tell.
      */
     const contextLines = (): string[] => {
+        if (wandSide) {
+            // her wand: called up wherever she is, level in the air beside her
+            if (!mind.down || !mind.pose) return [];
+            const how = LEDGE_POSE_LABELS[mind.pose];
+            return [`你现在坐在自己召唤出来的彼岸花法杖上（横在半空，跟着你走，对方拖你时你连杖一起走），坐法是「${how}」，是你自己想坐的。知道就好，不用每次都提。`];
+        }
         const p = host.perch();
         if (!p) return [];
         if (p.id === GROUND_ID) {
@@ -571,20 +643,61 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         }
     ];
 
+    /**
+     * Onto her wand, wherever she is: her window gets the room over her and to her sides first (her page waits for it),
+     * then she calls it up and hops on, the way she sat last on it, or her happy way when she is happy
+     */
+    const sitOnWand = (area: { left: number; right: number }): boolean => {
+        const on = under();
+        const k = host.worldPerPx();
+        if (!info.ok || !info.rod || !host.measured() || !(k > 0) || mind.state !== "off" || !on?.wand) return false;
+        // (her flowers reach this far from where she sits, and a little more for the petals around them)
+        const mid = host.middle();
+        const side = flowerSide(mid - area.left, area.right - mid, info.rod.reach / k + FLOWER_ROOM_PX);
+        const cmd = mind.ask(Date.now(), 0, isHappy(host.mood?.() ?? null) ? "charm" : undefined);
+        if (cmd.do !== "sit") return false;
+        wandSide = side;
+        room = true;
+        host.refit();
+        pendingShift = 0;
+        const span = spanOf(on, 0);
+        lastSpan = JSON.stringify(span);
+        send("ledge:sit", { id: nextId++, pose: cmd.pose, span });
+        log(`召唤法杖坐上去：${LEDGE_POSE_LABELS[cmd.pose]}（花在${side > 0 ? "右" : "左"}边）`);
+        host.rewatch();
+        return true;
+    };
+
     return {
-        legsDown: () => room && info.ok && !onTop(mind.pose),
-        hang: () => (room && info.ok ? info.hang : 0),
-        wide: () => (room && info.ok ? info.wide : 0),
+        // (on her wand nothing of her hangs under the line her feet were on: her window needs room over her instead)
+        legsDown: () => room && info.ok && !wandSide && !onTop(mind.pose),
+        hang: () => (room && info.ok && !wandSide ? info.hang : 0),
+        wide: () => (room && info.ok && !wandSide ? info.wide : 0),
         needs: () => {
             const k = host.worldPerPx();
-            return mind.down && k > 0 ? halfPx(mind.pose, k) : 0;
+            return mind.down && k > 0 && !wandSide ? halfPx(mind.pose, k) : 0;
         },
         widest: () => {
             const k = host.worldPerPx();
             if (!info.ok || !host.measured() || !(k > 0)) return null;
             // (on top of a window only where this model can)
-            const poses = info.top ? LEDGE_POSES : EDGE_POSES;
+            const poses = info.top ? [...EDGE_POSES, ...TOP_POSES] : EDGE_POSES;
             return { half: Math.max(...poses.map((pose) => halfPx(pose, k))), legs: info.legs / k };
+        },
+        sitOnWand,
+        canWand: () => info.ok && !!info.rod && host.measured(),
+        onWand: () => wandSide !== 0,
+        rod: () => (room && wandSide && info.rod ? { up: info.rod.up, half: info.rod.half } : null),
+        letGo: (why) => {
+            if (!wandSide) return;
+            log(`法杖直接收掉（${why}）`);
+            wandSide = 0;
+            send("ledge:reset");
+            mind.forget();
+            pendingShift = 0;
+            lastSpan = "";
+            roomOff();
+            release();
         },
         get active(): boolean {
             return mind.state !== "off";
@@ -600,6 +713,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             pendingShift = 0;
             lastSpan = "";
             room = false;
+            wandSide = 0;
             release();
         },
         contextLines,
@@ -617,7 +731,18 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         test: {
             state: () => {
                 const k = host.worldPerPx();
-                return { state: mind.state, pose: mind.pose, room, info, auto, why: mind.why, hang: room && info.ok ? info.hang : 0, needs: mind.down && k > 0 ? halfPx(mind.pose, k) : 0, again: mind.again };
+                return {
+                    state: mind.state,
+                    pose: mind.pose,
+                    room,
+                    info,
+                    auto,
+                    why: mind.why,
+                    hang: room && info.ok && !wandSide ? info.hang : 0,
+                    needs: mind.down && k > 0 && !wandSide ? halfPx(mind.pose, k) : 0,
+                    again: mind.again,
+                    wand: wandSide
+                };
             },
             setAuto: (on) => {
                 auto = on;

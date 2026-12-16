@@ -83,6 +83,15 @@ Paths are relative to `src/` unless they start with `scripts/`, `tests/` or `too
   + `renderer/src/platform.ts`, `shared/platform.ts` (size, place, `UpClock`). It heads the window list under its own
   number (`PLATFORM_ID`, via `WindowWatcher.setOwn`), so landing, walking and sitting treat it as the front window.
   Smoke 9h (`scripts/smoke-platform.mjs`).
+- **Her lycoris wand** (「她的台子」→「法杖」, the platform's other look: no window, she calls it up wherever she is and
+  sits on it): `shared/wand.ts` (sizes, where her hands go, the hop, which side its flowers go, `isHappy`),
+  `shared/psk.ts` (reads the Unreal .psk meshes of her prop kit), `renderer/src/wand.ts` (the wand and its petals in
+  her own picture), the rod mode of `renderer/src/ledge.ts` (her beat, the hop up and down), `main/wand.ts` (finds
+  the kit, 弗洛洛套件_by_黑夜鸭_…, on the Mac and lets her page read its three files: nothing of it is copied), and
+  in `main/index.ts` the perch `{ kind: "wand" }` (`wandUp`, `offWand`: carried she stays on it, off it she falls).
+  `main/platform.ts` decides when (`UpClock`), `main/ledge.ts` sits her on it (`WAND_ID`, the four ways her legs
+  hang, 撩发侧坐 `charm` only while she is happy). Smoke 9j (`scripts/smoke-wand.mjs`, with a stand-in kit from
+  `scripts/make-test-kit.mjs`).
 - **Carrying her home through a door**: `main/doors.ts`, `renderer/doors.html`, `shared/doors.ts`. Smoke 15c.
 
 ### Her home
@@ -225,10 +234,11 @@ it; `PHROLOVA_USER_DATA` overrides it, which the tests use):
 
 Elsewhere on the Mac: the models (wherever the owner unpacked them; the wardrobe stores their paths), the workshop
 library and idle motions under `~/Documents/弗洛洛工坊/`, the rendered rooms and the Blender assets in folders the owner
-chose (added in the app through 回家 → 换房间 → 添加房间…), the home motion folder, and the recorded preset lines.
+chose (added in the app through 回家 → 换房间 → 添加房间…), the home motion folder, the recorded preset lines, and
+her prop kit for her wand (弗洛洛套件_by_黑夜鸭_…, from 模之屋, in Downloads; its folder is saved as `platform.kit`).
 None of these can be recreated from the repository alone; ask the owner when work needs them, and test with the
 synthetic stand-ins otherwise (`scripts/make-test-model.mjs`, `make-test-room.mjs`, `make-test-study.mjs`,
-`make-test-sets.mjs`, `make-test-vmd.mjs`).
+`make-test-sets.mjs`, `make-test-vmd.mjs`, `make-test-kit.mjs`).
 
 ## Tests
 

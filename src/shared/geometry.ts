@@ -16,7 +16,11 @@ export interface ScreenWindow extends Rect {
 }
 
 /** What she is standing on */
-export type Perch = { kind: "ground" } | { kind: "window"; id: number; bounds: Rect };
+/**
+ * What she stands or sits on: the bottom of the screen, a window's top (her own platform's too), or her lycoris wand
+ * (shared/wand.ts), which goes wherever she goes: nothing under it to watch
+ */
+export type Perch = { kind: "ground" } | { kind: "window"; id: number; bounds: Rect } | { kind: "wand" };
 
 export interface Landing {
     /** Screen y of the surface under her feet */
@@ -125,7 +129,7 @@ export type PerchUpdate =
  * the part that is left instead of falling off its end.
  */
 export function updatePerch(perch: Perch, windows: ScreenWindow[], centerX: number, need = 0): PerchUpdate {
-    if (perch.kind === "ground") return { kind: "stay", dx: 0, dy: 0, perch };
+    if (perch.kind !== "window") return { kind: "stay", dx: 0, dy: 0, perch };
     const index = windows.findIndex((w) => w.id === perch.id);
     if (index < 0) return { kind: "fall" };
     const w = windows[index]!;

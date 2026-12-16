@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, net, powerMonitor, protocol, safeStorage, screen, shell, systemPreferences, Tray } from "electron";
 import { createReadStream, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, mkdirSync, watchFile } from "node:fs";
 import { Readable } from "node:stream";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -16,6 +16,7 @@ import { setupApproach, type ApproachFeature } from "./approach";
 import { setupWalk, type WalkFeature } from "./walk";
 import { type LedgeFeature, setupLedge } from "./ledge";
 import { type PlatformFeature, setupPlatform } from "./platform";
+import { setupWand, type WandFeature } from "./wand";
 import type { ApproachKind } from "../shared/approach";
 import type { WalkStyle } from "../shared/walk";
 import { type PhoneFeature, setupPhone } from "./phone";
@@ -42,7 +43,7 @@ import {
     type SizePreset,
     wrapDegrees
 } from "../shared/config";
-import { extentChanged, fitPetWindow, footRatioOf, hangBelow, isModelExtent, type ModelExtent, type PetFrame, withRoom } from "../shared/fit";
+import { extentChanged, fitPetWindow, footRatioOf, hangBelow, isModelExtent, type ModelExtent, type PetFrame, roomAround, withRoom } from "../shared/fit";
 import { carriedByHand, defaultPetPosition, findLanding, isOnSomeDisplay, type Perch, type Rect, type ScreenWindow, updatePerch } from "../shared/geometry";
 import { CHEST_MODES, CHEST_STRENGTHS, isChestMode, isChestStrength } from "../shared/chest";
 import { cleanPartChoice, type ModelParts, type PartsWindowState, planTrash, type TrashPlan } from "../shared/parts";
@@ -56,6 +57,7 @@ import { type LifeNotice, normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
 import { isPlatformId, liftAt, liftMs, liftTarget, normalizePlatform, PLATFORM_ID } from "../shared/platform";
 import { type Happening, normalizePresets } from "../shared/presets";
+import { WAND_ID } from "../shared/wand";
 import { type EnrolReply, type EnrolStep, normalizeVoice, type VoiceSettings, type VoiceStatus } from "../shared/voice";
 import { createTrayIcon } from "./trayIcon";
 import { voiceMenu } from "./voice/menu";
@@ -443,7 +445,9 @@ function allowedRoots(): string[] {
         ...(idle?.roots() ?? []),
         // the workshop's stages and props (场景道具), copied in with their textures
         ...(workshop ? [workshop.setRoot()] : []),
-        ...(watching ? [resolve(watching)] : [])
+        ...(watching ? [resolve(watching)] : []),
+        // her wand: the three files of her prop kit it is made of (main/wand.ts), not the rest of the kit
+        ...(wand?.roots() ?? [])
     ];
 }
 
@@ -778,10 +782,14 @@ function applyFit(): void {
     const workArea = screen.getDisplayMatching(b).workArea;
     // sitting on a window's edge, her legs hang under the line she stood on: room for them below her feet, and to
     // her sides for what hangs from her hips and lies out along the edge
-    const fit = hangBelow(fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], workArea), ledge?.hang() ?? 0, ledge?.wide() ?? 0);
+    const hung = hangBelow(fitPetWindow(currentExtent(), SIZE_PRESETS[config.size], workArea), ledge?.hang() ?? 0, ledge?.wide() ?? 0);
+    // on her wand (from calling it up until she is down from it): room over her for the hop up, and to her sides for
+    // the wand, its flowers and the petals
+    const rod = ledge?.rod() ?? null;
+    const fit = rod ? roomAround(hung, rod.up, rod.half) : hung;
     // asked for once (room for her skirt coming or going), whether or not the size changes; and she sits where she
-    // sits: the wider window may reach past the edge of the screen
-    const keepMiddle = fitKeepsMiddle || walkRoom || (ledge?.hang() ?? 0) > 0;
+    // sits: the wider window may reach past the edge of the screen (the end of her wand too)
+    const keepMiddle = fitKeepsMiddle || walkRoom || (ledge?.hang() ?? 0) > 0 || !!rod;
     fitKeepsMiddle = false;
     const sameFrame = JSON.stringify(fit.frame) === JSON.stringify(petFrame);
     petFrame = fit.frame;
@@ -827,6 +835,8 @@ function reloadPet(): void {
     panel?.webContents.send("status", null);
     partsWin?.webContents.send("parts:refresh");
     // the new page starts standing: no room under her feet for legs that hang
+    // (on her wand, the new page starts without it: she comes down once it has started, from where her feet are)
+    if (perch?.kind === "wand") perch = null;
     ledge?.reset();
     applyFit(); // another model: the size it had last time (or the preset)
     pet?.webContents.reload();
@@ -1273,7 +1283,12 @@ function slideBy(dx: number, ms: number): void {
  */
 async function hopToGround(): Promise<boolean> {
     for (let hops = 0; hops < 6; hops++) {
-        if (!pet || pet.isDestroyed() || hidden || dragging || fall) return false;
+        if (!pet || pet.isDestroyed() || hidden || dragging) return false;
+        // already on her way down (hopped off her wand, say): from wherever she lands
+        if (fall) {
+            if (!(await new Promise<boolean>((resolve) => landWaiters.push(resolve)))) return false;
+            continue;
+        }
         if (perch?.kind === "ground") return true;
         if (perch?.kind !== "window" || !config.dropToSurface) return false;
         const from = perch.id;
@@ -1348,6 +1363,55 @@ function stepLift(): void {
     walker?.landed("window");
     const name = platform?.name();
     if (name) chat?.noteDoing({ text: `回到了自己的${name}上`, group: "在桌面上" });
+}
+
+/**
+ * Her lycoris wand (「她的台子」→「法杖」, main/platform.ts says when): she calls it up where she is and hops onto it.
+ * Her window stays where it is (it only grows over her and to her sides for it); from then on she is on her wand,
+ * not on a window or the bottom of the screen: carried, she takes it along; let go, she stays where you leave her.
+ * false: not now (busy, or she can't sit on it). Sitting somewhere else, she gets up first.
+ */
+function wandUp(): boolean {
+    if (!pet || pet.isDestroyed() || hidden || tuckedAway || dragging || fall || lift || byHand || glide || !ledge || !wand?.loaded) return false;
+    if (perch?.kind === "wand" || approach?.active || idle?.extent()) return false;
+    if (ledge.active) {
+        if (ledge.busy) return false;
+        void ledge.standUp("召唤法杖").then((stood) => {
+            if (stood) wandUp();
+        });
+        return true;
+    }
+    if (walker?.walking) walker.stop("召唤法杖");
+    const was = perch;
+    perch = { kind: "wand" };
+    const area = displayUnderPet().workArea;
+    if (!ledge.sitOnWand({ left: area.x, right: area.x + area.width })) {
+        perch = was;
+        return false;
+    }
+    logDrop("calling up her wand where she is, and hopping onto it");
+    updateWatcher();
+    return true;
+}
+
+/**
+ * Off her wand now: her page sent it away and she hopped down to where her feet were, or it could not keep it (it
+ * started again, or would not have her on it). She is in the air there: she comes down (松手后落下 off: she stays)
+ */
+function offWand(): void {
+    if (perch?.kind !== "wand") return;
+    perch = null;
+    updateWatcher();
+    if (config.dropToSurface) startFall(0, 0, "settle");
+    else walker?.noteSpot();
+}
+
+/** Off her wand at once, nothing of it left (back to the corner, through a door): where her feet are, in the air */
+function dropWand(why: string): void {
+    if (perch?.kind !== "wand") return;
+    ledge?.letGo(why);
+    perch = null;
+    updateWatcher();
 }
 
 function stopByHand(): void {
@@ -1439,7 +1503,8 @@ watcher.onUpdate = (windows: ScreenWindow[]): void => {
 
 /** Drop onto whatever is below her now (start-up, after showing her again, after the option is switched on) */
 async function settle(): Promise<void> {
-    if (!config.dropToSurface || !pet || hidden || dragging || fall) return;
+    // (on her wand nothing is under her to drop onto: she stays on it where she is)
+    if (!config.dropToSurface || !pet || hidden || dragging || fall || perch?.kind === "wand") return;
     logDrop("settling onto whatever is below her");
     watcher.start(200);
     await watcher.fresh(800);
@@ -1457,6 +1522,13 @@ function finishDrag(moved: boolean, how: string): void {
     // where her feet were: picked up in mid-step her window was wider than it will be when she comes out
     const feet = origin ? { x: origin.win[0]! + origin.size[0]! / 2, y: origin.win[1]! + origin.size[1]! * metrics.footRatio } : null;
     if (went) return goInThroughDoor(went.room.path, went.room.name, went.inside, feet, how);
+    // carried on her wand: she stays on it where you let go, sitting (it floats where you leave it)
+    if (perch?.kind === "wand") {
+        logDrop(`let go (${how}) on her wand: she stays sitting on it there`);
+        updateWatcher();
+        if (moved) walker?.noteSpot();
+        return;
+    }
     logDrop(`let go (${how}), ${moved ? "carried" : "only clicked"}${config.dropToSurface ? "" : "; 松手后落下 is off, so she stays there"}`);
     if (config.dropToSurface && (moved || !perch)) {
         const v = moved ? releaseVelocity() : { vx: 0, vy: 0 };
@@ -1540,6 +1612,8 @@ function releaseVelocity(): { vx: number; vy: number } {
 function resetPosition(): void {
     if (!pet) return;
     stopFall();
+    // (on her wand: it is put away at once, and she stands in the corner)
+    dropWand("回到屏幕右下角");
     const b = pet.getBounds();
     const { x, y } = defaultPetPosition(b, screen.getPrimaryDisplay().workArea);
     // (sent there in one jump: her page takes it as no movement, not as the window under her flung while she sits)
@@ -1613,6 +1687,8 @@ function tuckPetAway(): void {
     tuckedAway = true;
     // carried to a door at the top of the screen: back where you picked her up, for when she comes out again
     if (returnSpot) {
+        // (carried in on her wand: it is gone when she comes out)
+        dropWand("从门进家了");
         const b = pet.getBounds();
         movePet(Math.round(returnSpot.x - b.width / 2), Math.round(returnSpot.y - footOffset()));
         perch = null;
@@ -2366,7 +2442,8 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
                 if (item.checked) void settle();
                 else {
                     stopFall();
-                    perch = null;
+                    // (on her wand she stays on it)
+                    if (perch?.kind !== "wand") perch = null;
                     updateWatcher();
                 }
             }
@@ -2483,7 +2560,8 @@ function registerIpc(): void {
         dragStartedAt = Date.now();
         lastDragMoveAt = dragStartedAt;
         buttonUpSnapshots = 0;
-        perch = null;
+        // (on her wand she stays on it: you carry her on it)
+        if (perch?.kind !== "wand") perch = null;
         dragSamples = [];
         dragOrigin = { cursor: cursorPoint(), win: pet.getPosition(), size: pet.getSize() };
         logDrop(`picked up (window ${dragOrigin.win.join(",")}, cursor ${dragOrigin.cursor.x},${dragOrigin.cursor.y})`);
@@ -2606,6 +2684,8 @@ let approach: ApproachFeature | null = null;
 let ledge: LedgeFeature | null = null;
 /** Her own platform on the desktop (main/platform.ts) */
 let platform: PlatformFeature | null = null;
+/** Her lycoris wand's prop kit on this computer (main/wand.ts) */
+let wand: WandFeature | null = null;
 let phone: PhoneFeature | null = null;
 let presets: PresetsFeature | null = null;
 let workshop: Workshop | null = null;
@@ -2798,6 +2878,8 @@ app.whenReady().then(() => {
             const d = displayUnderPet();
             const screenOf = { screen: d.workArea, display: d.bounds };
             if (perch?.kind === "window") return { kind: "window", span: { x: perch.bounds.x, width: perch.bounds.width }, ...screenOf };
+            // (on her wand there is nowhere to walk)
+            if (perch?.kind === "wand") return null;
             // on the ground, or (松手后落下 off) at whatever height you left her
             if (perch?.kind === "ground" || !config.dropToSurface) return { kind: "ground", span: { x: d.workArea.x, width: d.workArea.width }, ...screenOf };
             return null;
@@ -2849,7 +2931,8 @@ app.whenReady().then(() => {
         free: () => !!pet && !pet.isDestroyed() && !hidden && !tuckedAway && !dragging && !fall && !byHand && !lift && !(walker?.walking ?? false) && !(ledge?.busy ?? false),
         surface: () => {
             if (!pet || pet.isDestroyed()) return null;
-            if (perch?.kind === "window") return "window";
+            // (on her wand, as on a window: she does it from where she sits)
+            if (perch?.kind === "window" || perch?.kind === "wand") return "window";
             return perch?.kind === "ground" || !config.dropToSurface ? "ground" : null;
         },
         workArea: () => (pet && !pet.isDestroyed() ? displayUnderPet().workArea : screen.getPrimaryDisplay().workArea),
@@ -2870,6 +2953,14 @@ app.whenReady().then(() => {
         seated: () => perch?.kind === "ground" && (ledge?.active ?? false),
         standUp: (why) => ledge?.standUp(why) ?? Promise.resolve(true)
     });
+    // her wand's prop kit (before the ledge: it hears her page start first, and tells it where the kit is)
+    wand = setupWand({
+        getConfig: () => config,
+        saveConfig,
+        getPet: () => pet,
+        // tests: a stand-in kit in a folder of their own instead of Downloads, Documents and the Desktop
+        ...(process.env["PHROLOVA_KIT_SEARCH"] ? { searchIn: () => process.env["PHROLOVA_KIT_SEARCH"]!.split(delimiter).filter(Boolean) } : {})
+    });
     ledge = setupLedge({
         getConfig: () => config,
         saveConfig,
@@ -2886,6 +2977,12 @@ app.whenReady().then(() => {
             // width long; under it the Dock, or nothing (her legs go off the screen), which never keeps her legs from
             // hanging (「在屏幕底」: main/ledge.ts)
             if (perch?.kind === "ground") return { id: GROUND_ID, x: d.workArea.x, y: ground, width: d.workArea.width, height: Math.max(1, dockUnder(d)), ground: Infinity };
+            // her wand, as a window's top edge wherever she is: the line her feet are on (it is drawn over that, at her
+            // hips: her page knows how high), as long as she needs it, nothing under it
+            if (perch?.kind === "wand") {
+                const b = pet.getBounds();
+                return { id: WAND_ID, x: b.x, y: Math.round(b.y + b.height * metrics.footRatio), width: b.width, height: 1, ground: Infinity };
+            }
             return null;
         },
         middle: () => {
@@ -2917,7 +3014,9 @@ app.whenReady().then(() => {
             const app = (watcher.latest ?? []).find((w) => w.id === id)?.app;
             return app && chat?.life.mayNameApp(app) ? app : null;
         },
-        ownName: (id) => (isPlatformId(id) ? (platform?.name() ?? null) : null)
+        ownName: (id) => (isPlatformId(id) ? (platform?.name() ?? null) : null),
+        mood: () => chat?.life.mood() ?? null,
+        offWand
     });
     platform = setupPlatform({
         getConfig: () => config,
@@ -2947,13 +3046,21 @@ app.whenReady().then(() => {
             !fall &&
             !byHand &&
             !lift &&
-            !!perch &&
+            // (standing on something; 松手后落下 off, wherever you left her: her wand comes there too)
+            (!!perch || !config.dropToSurface) &&
             !(walker?.busy() ?? false) &&
             !(approach?.active ?? false) &&
             !(ledge?.busy ?? false) &&
             !idle?.extent(),
         lift: liftToPlatform,
         carried: () => walker?.noteSpot(),
+        wandReady: () => !!wand?.loaded && (ledge?.canWand() ?? false),
+        onWand: () => ledge?.onWand() ?? false,
+        wandUp,
+        wandDown: (why) => {
+            if (ledge?.onWand()) void ledge.standUp(why);
+        },
+        wandKit: (ask) => wand?.find(ask) ?? Promise.resolve(false),
         noteDoing: (d) => chat?.noteDoing(d)
     });
     createPetWindow();
@@ -3111,8 +3218,10 @@ function exposeForTests(): void {
         /** Her own platform (main/platform.ts) */
         platform: {
             state: () => (platform ? { ...platform.test.state(), onIt: onPlatform(), lifting: !!lift } : null),
-            set: (look: "glass" | null) => platform?.test.set(look),
+            set: (look: "glass" | "wand" | null) => platform?.test.set(look),
             callUp: () => platform?.test.callUp(),
+            /** As 「让她下来」 would (her wand) */
+            comeDown: () => platform?.test.comeDown(),
             drag: (phase: "start" | "move" | "end") => platform?.test.drag(phase),
             tick: () => platform?.test.tick(),
             upAfter: (ms: number | null) => platform?.test.upAfter(ms),
@@ -3126,6 +3235,14 @@ function exposeForTests(): void {
             lift: () => liftToPlatform(),
             /** What she stands on, as the window list has it: other apps' windows alone, and with her platform */
             windows: () => ({ latest: watcher.latest, others: watcher.others })
+        },
+        wand: {
+            /** Her kit (where it was found), whether her page read the wand from it, and whether she is on it */
+            state: () => (wand ? { ...wand.test.state(), on: perch?.kind === "wand", sides: ledge?.test.state().wand ?? 0 } : null),
+            /** Up onto it now, as her platform's clock would have her; false: not now */
+            up: () => wandUp(),
+            /** As if her kit were looked for again (`ask`: with the folder dialog) */
+            find: (ask: boolean) => wand?.find(ask) ?? Promise.resolve(false)
         },
         chat: {
             script: (replies: string[]) => chat?.test.script(replies),

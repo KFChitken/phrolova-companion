@@ -33,13 +33,13 @@ const area = { x: 0, y: 25, width: 1710, height: 1000 }; // the Dock's top at y 
 const room = { above: 420, below: 150 };
 
 test("her platform's settings: put away until you take it out, and anything odd in config.json is the default", () => {
-    assert.deepEqual(DEFAULT_PLATFORM, { look: null, at: null, width: 0, home: true });
+    assert.deepEqual(DEFAULT_PLATFORM, { look: null, at: null, width: 0, home: true, kit: null });
     assert.deepEqual(DEFAULT_CONFIG.platform, DEFAULT_PLATFORM);
     assert.notEqual(DEFAULT_CONFIG.platform, DEFAULT_PLATFORM, "a copy: changing the config does not change the default");
     assert.deepEqual(normalizePlatform(undefined), DEFAULT_PLATFORM);
     assert.deepEqual(normalizePlatform("glass"), DEFAULT_PLATFORM);
     assert.deepEqual(normalizePlatform({ look: "marble", at: { x: "a", y: 3 }, width: -5, home: "no" }), { ...DEFAULT_PLATFORM, home: true });
-    assert.deepEqual(normalizePlatform({ look: "glass", at: { x: 400.4, y: 700.6 }, width: 391.7, home: false }), { look: "glass", at: { x: 400, y: 701 }, width: 392, home: false });
+    assert.deepEqual(normalizePlatform({ look: "glass", at: { x: 400.4, y: 700.6 }, width: 391.7, home: false }), { look: "glass", at: { x: 400, y: 701 }, width: 392, home: false, kit: null });
     // every look has a label for the menu and a name for her
     for (const look of PLATFORM_LOOKS) assert.ok(PLATFORM_LOOK_LABELS[look] && PLATFORM_NAMES[look], look);
     assert.equal(PLATFORM_NAMES.glass, "小玻璃台");

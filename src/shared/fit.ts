@@ -124,6 +124,22 @@ export function hangBelow(fit: PetFit, hang: number, wide = 0): PetFit {
     };
 }
 
+/**
+ * A fitted window with room over her head and to her sides: on her lycoris wand (shared/wand.ts) she sits higher than
+ * she stands, hops higher still on her way up, and the wand reaches out to each side of her (`up`, `half`: scene
+ * units). Added after the fit, at the same scale, like hangBelow (the window may reach past the edges of the screen).
+ */
+export function roomAround(fit: PetFit, up: number, half: number): PetFit {
+    if (!fit.frame || !(up >= 0) || !Number.isFinite(up) || !Number.isFinite(half)) return fit;
+    const pxPerUnit = fit.height / (fit.frame.top - fit.frame.bottom);
+    const frame = { ...fit.frame, top: fit.frame.top + up, half: Math.max(fit.frame.half, half) };
+    return {
+        width: frame.half > fit.frame.half ? Math.max(1, Math.round(2 * frame.half * pxPerUnit)) : fit.width,
+        height: Math.max(1, Math.round((frame.top - frame.bottom) * pxPerUnit)),
+        frame
+    };
+}
+
 /** Both extents together (a model measured again later keeps what it reached before) */
 export function unionExtent(a: ModelExtent | null, b: ModelExtent): ModelExtent {
     if (!a) return b;

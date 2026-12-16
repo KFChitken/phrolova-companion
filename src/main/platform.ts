@@ -1,5 +1,7 @@
 // Her own platform (「她的台子」), the main process's side (the rules: shared/platform.ts): its window, where it is and
-// how big, dragging it, its right-click menu, fading out and in with her, and when she goes back up to it.
+// how big, dragging it, its right-click menu, fading out and in with her, and when she goes back up to it. Its other
+// look, her lycoris wand (「法杖」, shared/wand.ts), has no window: she calls it up wherever she is and sits on it (the
+// host does that), and this only decides when, as for the glass one, and keeps the menu.
 // Its window is a transparent panel like hers: on every desktop and over full-screen apps, in front of every other
 // app's window and behind her own. It is made when it comes out and destroyed when it is put away, never taken off
 // the screen and back (a macOS panel brought back like that stays pinned to one desktop: see tuckPetAway in
@@ -12,6 +14,7 @@ import type { Rect } from "../shared/geometry";
 import {
     BACK_UP_AFTER_MS,
     firstSpot,
+    hasWindow,
     placePlatform,
     platformBounds,
     platformOnScreens,
@@ -56,6 +59,16 @@ export interface PlatformHost {
     lift: () => boolean;
     /** Moved by you with her on it: her own spot (main/walk.ts) moves with it */
     carried: () => void;
+    /** Her wand (「法杖」): she can be called onto it now (her kit was read, her model can sit on it) */
+    wandReady: () => boolean;
+    /** …she is on it now (calling it up, sitting on it, or sending it away) */
+    onWand: () => boolean;
+    /** …onto it now (she calls it up and hops on); false: not now */
+    wandUp: () => boolean;
+    /** …off it (her closing beat, it falls apart into petals, she hops down) */
+    wandDown: (why: string) => void;
+    /** …her kit is found on this computer (`ask`: when it can't be, she asks you for its folder); false: not there */
+    wandKit: (ask: boolean) => Promise<boolean>;
     /** Into her little book of what she did (shared/doings.ts) */
     noteDoing?: (d: Omit<Doing, "t">) => void;
 }
@@ -88,7 +101,9 @@ export interface PlatformFeature {
             dragging: boolean;
         };
         /** As the menu would: out with this look, or put away (null) */
-        set: (look: PlatformLook | null) => void;
+        set: (look: PlatformLook | null) => Promise<void>;
+        /** As 「让她下来」 would (her wand) */
+        comeDown: () => void;
         /** As 「叫她上来」 would */
         callUp: () => void;
         /** As its page would tell while you drag it (the pointer as host.cursor gives it) */
@@ -258,20 +273,41 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
     }
 
     /** Out with this look (where it was last, else over her), or put away (null) */
-    function set(look: PlatformLook | null): void {
+    async function set(look: PlatformLook | null): Promise<void> {
         const s = settings();
-        if (!look) {
-            if (!s.look && !at) return;
-            s.look = null;
-            host.saveConfig();
+        const was = s.look;
+        // her wand: her kit has to be on this computer (when it can't be found she is asked for its folder)
+        if (look === "wand" && was !== "wand" && !(await host.wandKit(true))) {
+            log("没找到弗洛洛套件，法杖用不了");
+            return;
+        }
+        // (off her wand first, when it is not her platform any more)
+        if (was === "wand" && look !== "wand" && host.onWand()) host.wandDown(look ? `换成${PLATFORM_LOOK_LABELS[look]}` : "收起法杖");
+        if (!hasWindow(look) && (at || win)) {
+            // put away, or her wand (no window on the desktop): the window goes (where it was is kept for next time)
             at = null;
             size = null;
             destroyWindow();
             host.setOwn(null);
+        }
+        if (!look) {
+            if (!was) return;
+            s.look = null;
+            host.saveConfig();
             log("收起来了");
             return;
         }
-        const was = s.look;
+        if (look === "wand") {
+            s.look = look;
+            if (!was) s.home = true;
+            host.saveConfig();
+            if (was !== look) {
+                log("换成法杖：她随时召唤出来坐");
+                // she calls it up as soon as she can
+                clock.soon();
+            }
+            return;
+        }
         s.look = look;
         size = sizeNow();
         if (!at) {
@@ -287,7 +323,7 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
         if (!win && host.pet()) makeWindow();
         apply();
         send();
-        if (!was) {
+        if (!hasWindow(was)) {
             log(`拿出来了（${PLATFORM_LOOK_LABELS[look]}，宽 ${size.width} px，在 ${at.x},${at.y}）`);
             host.noteDoing?.({ text: `对方在屏幕上给你放了一个${PLATFORM_NAMES[look]}，是你的台子`, group: "在桌面上" });
             // she goes up to it as soon as she can
@@ -295,14 +331,24 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
         } else if (was !== look) log(`换成${PLATFORM_LOOK_LABELS[look]}`);
     }
 
+    /** She is on it now (or on her way up) */
+    const onItNow = (): boolean => (settings().look === "wand" ? host.onWand() : host.onIt());
     const callUp = (): void => {
         if (!settings().look) return;
         settings().home = true;
         host.saveConfig();
-        if (host.onIt()) return;
+        if (onItNow()) return;
         log("叫她上来");
         clock.soon();
         tick();
+    };
+    /** 「让她下来」 (her wand): she sends it away and hops down, and calls it up again only when you call her */
+    const comeDown = (): void => {
+        if (settings().look !== "wand") return;
+        settings().home = false;
+        host.saveConfig();
+        log("让她下来：她不自己再召唤法杖，等你叫她");
+        if (host.onWand()) host.wandDown("你让她下来");
     };
 
     // ---------- dragging it ----------
@@ -342,10 +388,17 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
     const items = (): MenuItemConstructorOptions[] => {
         const s = settings();
         return [
-            { label: "不用", type: "radio", checked: !s.look, click: () => set(null) },
-            ...PLATFORM_LOOKS.map((look) => ({ label: PLATFORM_LOOK_LABELS[look], type: "radio" as const, checked: s.look === look, click: () => set(look) })),
+            { label: "不用", type: "radio", checked: !s.look, click: () => void set(null) },
+            ...PLATFORM_LOOKS.map((look) => ({
+                label: PLATFORM_LOOK_LABELS[look],
+                type: "radio" as const,
+                checked: s.look === look,
+                // (法杖 again while it is her platform: her kit is looked for again, in case it was moved since)
+                click: () => void (look === "wand" && s.look === "wand" ? host.wandKit(true) : set(look))
+            })),
             { type: "separator" },
-            { label: "叫她上来", enabled: !!s.look && !host.hidden() && !host.onIt(), click: callUp }
+            { label: "叫她上来", enabled: !!s.look && !host.hidden() && !onItNow(), click: callUp },
+            ...(s.look === "wand" ? [{ label: "让她下来", enabled: !host.hidden() && host.onWand(), click: comeDown }] : [])
         ];
     };
     const onMenu = (e: Electron.IpcMainEvent): void => {
@@ -365,7 +418,14 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
     };
 
     function tick(): void {
-        if (!settings().look) return;
+        const look = settings().look;
+        if (!look) return;
+        if (look === "wand") {
+            // her wand: when she calls it up again by herself (nothing on the desktop to keep up)
+            const env = { out: host.wandReady() && !host.hidden(), home: settings().home, onIt: host.onWand(), free: host.free() };
+            if (clock.tick(env, Date.now()) && host.wandUp()) log("召唤法杖，坐上去");
+            return;
+        }
         if (!win && at && size && host.pet()) makeWindow();
         refit();
         fade();
@@ -384,7 +444,7 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
     const saved = settings().look;
     if (saved) {
         const home = settings().home;
-        set(saved);
+        void set(saved);
         settings().home = home;
         if (home) clock.soon();
     }
@@ -400,7 +460,8 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
         },
         putDown: (onIt) => {
             const s = settings();
-            if (!s.look || s.home === onIt) return;
+            // (her wand goes wherever she goes: put down anywhere, it is still hers to call up)
+            if (!hasWindow(s.look) || s.home === onIt) return;
             s.home = onIt;
             host.saveConfig();
             log(onIt ? "你把她放回了台子上：这又是她的地方" : "你把她放到了别处：她不自己回台子上了，等你放她回去或者叫她");
@@ -431,6 +492,7 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
                 dragging: !!grab
             }),
             set,
+            comeDown,
             callUp,
             drag,
             tick,

@@ -260,10 +260,13 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
                 moved = true;
                 window.clearTimeout(holdTimer);
                 currentIdle?.interrupt();
-                motion?.lift();
-                // carried off the edge she sat on: her legs let go
-                ledge?.lifted();
-                react({ kind: "drag", zone: "lift" });
+                // on her wand you carry her on it: she stays sitting, nothing of her swings from your hand
+                if (!ledge?.onWand) {
+                    motion?.lift();
+                    // carried off the edge she sat on: her legs let go
+                    ledge?.lifted();
+                    react({ kind: "drag", zone: "lift" });
+                }
             }
             if (moved && !shook) {
                 // three quick changes of direction within a second and a bit: she is being shaken
@@ -496,10 +499,12 @@ function setupHideShow(stage: Stage | null): void {
     /**
      * Out of sight, she lets go of the window's edge she sat on: she is back on her feet when she is shown again (and
      * sits down again by herself). One more frame is drawn so that her hair and clothes start from standing, not from
-     * the sitting pose her bones would still hold.
+     * the sitting pose her bones would still hold. On her wand she stays on it (it goes wherever she goes), unless she
+     * goes into her home (`keepWand` false).
      */
-    const offTheEdge = (): void => {
+    const offTheEdge = (keepWand: boolean): void => {
         if (!ledge || (ledge.phase === "off" && ledge.below() === 0)) return;
+        if (keepWand && ledge.onWand) return;
         ledge.reset();
         stage?.scene.render();
     };
@@ -510,7 +515,7 @@ function setupHideShow(stage: Stage | null): void {
             document.body.style.transformOrigin = `${Math.round(door.x)}px ${Math.round(door.y)}px`;
             document.body.classList.add("going-in");
             window.setTimeout(() => {
-                offTheEdge();
+                offTheEdge(false);
                 api.hideReady();
                 stage?.engine.stopRenderLoop();
             }, DOOR_ENTER_MS);
@@ -520,7 +525,7 @@ function setupHideShow(stage: Stage | null): void {
         window.setTimeout(() => {
             document.body.classList.add("faded");
             window.setTimeout(() => {
-                offTheEdge();
+                offTheEdge(true);
                 api.hideReady();
                 // nothing to draw while hidden: stop rendering and physics to save battery
                 stage?.engine.stopRenderLoop();

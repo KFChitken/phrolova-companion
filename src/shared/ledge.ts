@@ -63,10 +63,17 @@ export type EdgePose = "side" | "lean" | "front" | "knee";
  * toes, knees together, arms straight down in front of them; ④ sitting sideways, knees drawn up, her face to you
  */
 export type TopPose = "kneel" | "duck" | "squat" | "profile";
-export type LedgePose = EdgePose | TopPose;
+/**
+ * Only on her lycoris wand (shared/wand.ts), and only while she is happy: sitting as in ①, the hand on her far side up
+ * at her hair, her eyes shut in a smile (Breeze 2026-12-16: the rest of the time she sits the four ways, her hands
+ * where they rest in those)
+ */
+export type WandPose = "charm";
+export type LedgePose = EdgePose | TopPose | WandPose;
 export const EDGE_POSES: readonly EdgePose[] = ["side", "lean", "front", "knee"];
 export const TOP_POSES: readonly TopPose[] = ["kneel", "duck", "squat", "profile"];
-export const LEDGE_POSES: readonly LedgePose[] = [...EDGE_POSES, ...TOP_POSES];
+export const WAND_POSES: readonly WandPose[] = ["charm"];
+export const LEDGE_POSES: readonly LedgePose[] = [...EDGE_POSES, ...TOP_POSES, ...WAND_POSES];
 export const LEDGE_POSE_LABELS: Record<LedgePose, string> = {
     side: "侧身跷腿",
     lean: "并腿前倾",
@@ -75,10 +82,12 @@ export const LEDGE_POSE_LABELS: Record<LedgePose, string> = {
     kneel: "正座",
     duck: "鸭子坐",
     squat: "踮脚蹲",
-    profile: "侧身屈膝坐"
+    profile: "侧身屈膝坐",
+    charm: "撩发侧坐"
 };
 
 export const isLedgePose = (v: unknown): v is LedgePose => typeof v === "string" && (LEDGE_POSES as readonly string[]).includes(v);
+export const isEdgePose = (v: unknown): v is EdgePose => typeof v === "string" && (EDGE_POSES as readonly string[]).includes(v);
 
 /** Where on the window a way of sitting is: on its edge, or on its top */
 export type LedgePlace = "edge" | "top";
@@ -171,6 +180,8 @@ export interface LedgeSpec {
      * the top out of sight (see TOP_TUCK for the pieces that would cross her legs on the way).
      */
     seat?: { depth: number; lead: number };
+    /** Her face while she sits this way, over her own (one of the faces in shared/emotionFaces.ts) */
+    face?: "眯眼笑";
 }
 
 /** The window's top is at her feet when she stands on it; sitting, this is how the poses sit on it */
@@ -253,6 +264,28 @@ export const LEDGE_SPECS: Record<LedgePose, LedgeSpec> = {
             L: { wrist: { of: "kneeL", add: [0.75, 0.07, 0.27] }, pole: [0.1, -1, 0.1], along: [-0.5, 0.38, -0.78], palm: [-0.1, -1, 0], curl: 0.5 }
         },
         seat: { depth: 3.2, lead: 5.5 }
+    },
+    // On her wand, while she is happy (WandPose): ① turned a little less, her right hand on the edge beside her, the
+    // left up at her hair (her fingers in it behind her ear), her head tilted toward it, eyes shut in a smile (her face:
+    // renderer/ledge.ts). As drawn in the picture Breeze chose (法杖版-样子图, 2026-12-16)
+    charm: {
+        hip: { back: 1.2, up: 0.85 },
+        yaw: 38,
+        spine: [{ lean: 2, side: -4, twist: -4 }, { lean: -3, twist: -6 }, { lean: -6, side: 4, twist: -8 }],
+        head: { yaw: 14, pitch: 7, roll: 12, jut: 2 },
+        eyes: { yaw: -8, pitch: -4 },
+        order: ["R", "L"],
+        armOrder: ["L", "R"],
+        legs: {
+            R: { thigh: [0.18, -0.12, -1], model: { shin: [-0.44, -0.9, 0.05], foot: [-0.36, -0.88, -0.3] } },
+            L: { knee: { of: "kneeR", add: [-0.8, 1.9, 0.37] }, model: { shin: [-0.36, -0.93, -0.05], foot: [-0.3, -0.93, -0.2] }, swing: 4 }
+        },
+        arms: {
+            R: { wrist: { of: "edge", add: [-2.1, 0.8, 0.0] }, frame: "model", pole: [-0.6, 0, 1], along: [-0.4, -0.75, -0.3], palm: [0.1, -0.6, 0.8], curl: 0.35, raise: 5 },
+            L: { wrist: { of: "hipL", add: [0.1, 5.9, -0.1] }, pole: [1, -0.3, 0.3], along: [-0.05, 0.9, 0.35], palm: [-1, 0, 0.1], curl: 0.3, raise: 6 }
+        },
+        seat: { depth: 3.2, lead: 5.5 },
+        face: "眯眼笑"
     },
 
     // On top of the window (looked at level, as she is in her own window: every knee, toe and heel that touches the
@@ -682,6 +715,12 @@ export interface LedgeInfo {
     half: number;
     /** The picture she needs to each side of her middle while she sits (what hangs from her hips lies out beside her) */
     wide: number;
+    /**
+     * On her lycoris wand (shared/wand.ts): how high its top is over her feet, what her picture needs while she is on
+     * it (room over her standing height and to each side of her middle), and how far its flowers reach to their side
+     * of her (scene units; none: she can't sit on it)
+     */
+    rod?: { line: number; up: number; half: number; reach: number };
 }
 
 export type LedgePhase = "off" | "sitting" | "seated" | "rising";
@@ -712,6 +751,8 @@ export interface LedgeSpan {
     height: number;
     /** It is the bottom of the screen: under the line is the Dock or nothing, no room there for the input bar */
     ground?: boolean;
+    /** It is her lycoris wand (shared/wand.ts), its flowers on this side of her as you see her (1: the right of the screen) */
+    wand?: 1 | -1;
 }
 
 // ---------- when she sits down, sits some other way, and gets up ----------
@@ -737,6 +778,11 @@ export interface LedgeEnv {
     top?: boolean;
     /** When you last talked to her, touched her or carried her (ms; not told: never) */
     attendedAt?: number;
+    /**
+     * On her lycoris wand (shared/wand.ts): she is happy (her happy way of sitting, 撩发侧坐, and back to one of the
+     * four when that passes). Not told: not on her wand
+     */
+    charm?: boolean;
 }
 
 export type LedgeCommand =
@@ -795,7 +841,8 @@ export class LedgeMind {
         return this.poseNow;
     }
     set pose(pose: LedgePose | null) {
-        if (pose && placeOf(pose) === "edge") this.lastEdge = pose as EdgePose;
+        // (her happy way of sitting on her wand is not one she is caught in on a window's edge)
+        if (isEdgePose(pose)) this.lastEdge = pose;
         this.poseNow = pose;
     }
 
@@ -856,10 +903,11 @@ export class LedgeMind {
                 return null;
             }
             this.why = "";
-            this.pose = way.pose;
+            // (on her wand, happy: her happy way)
+            this.pose = env.charm ? "charm" : way.pose;
             this.state = "asked";
             this.since = now;
-            return { do: "sit", pose: way.pose, shift: way.shift };
+            return { do: "sit", pose: this.pose, shift: way.shift };
         }
         if (this.state === "asked" || this.state === "rising") {
             if (now - this.since < LEDGE_ANSWER_MS) return null;
@@ -895,9 +943,17 @@ export class LedgeMind {
             else this.changeAt = now + topStay(this.random);
             return null;
         }
+        // on her wand: her happy way as soon as she is happy, one of the four again as soon as that passes
+        if (env.charm !== undefined && (here === "charm") !== env.charm) {
+            this.changeAt = now + changeDelay(this.random);
+            this.pose = env.charm ? "charm" : nextPose(here, this.random, EDGE_POSES);
+            return { do: "pose", pose: this.pose };
+        }
         if (now < this.changeAt) return null;
         if (at === "edge") {
             this.changeAt = now + changeDelay(this.random);
+            // (happy on her wand, she stays as she is)
+            if (here === "charm") return null;
             this.pose = nextPose(this.pose, this.random, EDGE_POSES);
             return { do: "pose", pose: this.pose };
         }
