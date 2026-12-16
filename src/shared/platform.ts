@@ -53,9 +53,14 @@ export interface PlatformSettings {
      * standing (AppConfig.rotation) is another thing, given back when she hops down
      */
     wandTurn: number;
+    /**
+     * 随她 (her wand): she decides herself when she calls it up, how long she sits on it, and when she sends it away
+     * and goes about on her feet (shared/wand.ts WandClock). Off: she is on it whenever she can be
+     */
+    whim: boolean;
 }
 
-export const DEFAULT_PLATFORM: PlatformSettings = { look: null, at: null, width: 0, home: true, kit: null, wandTurn: 0 };
+export const DEFAULT_PLATFORM: PlatformSettings = { look: null, at: null, width: 0, home: true, kit: null, wandTurn: 0, whim: true };
 
 /** An angle in degrees in [-180, 180) (as shared/config.ts wrapDegrees, which imports this file) */
 const wrapTurn = (deg: number): number => {
@@ -77,7 +82,8 @@ export function normalizePlatform(raw: unknown): PlatformSettings {
         width: Number.isFinite(width) && width > 0 ? Math.round(width) : 0,
         home: r["home"] !== false,
         kit: typeof r["kit"] === "string" && r["kit"].trim() ? r["kit"] : null,
-        wandTurn: typeof turn === "number" && Number.isFinite(turn) ? Math.round(wrapTurn(turn)) : 0
+        wandTurn: typeof turn === "number" && Number.isFinite(turn) ? Math.round(wrapTurn(turn)) : 0,
+        whim: r["whim"] !== false
     };
 }
 

@@ -108,8 +108,12 @@ const MUMBLE_QUIET_MS = 10 * 60_000;
 const GAME_GAP_MS = 4 * 3600_000;
 /** Things she says on her own, not answers: not in a meeting, not while you focus */
 const UNASKED = new Set<Happening["kind"]>(["back", "mumble", "game", "music"]);
-/** …and so are sitting down on a window's edge and sitting some other way there (the rest of 「坐在窗口上」 answers what you did to her window) */
-const unasked = (what: Happening): boolean => UNASKED.has(what.kind) || (what.kind === "perch" && (what.zone === "sit" || what.zone === "shift"));
+/**
+ * …and so are sitting down on a window's edge and sitting some other way there, and on her wand calling it up, sitting
+ * her happy way and sending it away (the rest of 「坐在窗口上」 answers what you did to her window, or to her)
+ */
+const OWN_PERCH = new Set(["sit", "shift", "call", "charm", "close"]);
+const unasked = (what: Happening): boolean => UNASKED.has(what.kind) || (what.kind === "perch" && OWN_PERCH.has(what.zone));
 /** Asking whether you want music: once a day at most, at a quiet moment (each such minute has this chance) */
 const ASK_MUSIC_CHANCE = 1 / 90;
 /** …after you haven't talked to her for this long */

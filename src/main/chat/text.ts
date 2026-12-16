@@ -110,7 +110,7 @@ export interface ParsedSentence {
 /** 〔…〕 can hold a reminder or a web address, so it may be long; other brackets are ordinary punctuation more often than tags */
 const TAG_RE = /〔([^〔〕]{1,240})〕|[【［\[]([^〔〕【】［］\[\]]{1,24})[】］\]]/g;
 const KEYED = /^(提醒|问|睡觉|专注|心情|去查|放歌|歌单|电脑音量|音量|跳到|随机|循环|打开|勿扰|日历|网页视频|关标签|想动手|动手|借电脑)[=＝:：]\s*(.+)$/;
-const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像", "暂停", "继续放", "下一首", "上一首", "勿扰", "关标签", "唱歌"]);
+const FLAGS = new Set(["静默", "吐槽", "今晚不催", "分享", "换头像", "暂停", "继续放", "下一首", "上一首", "勿扰", "关标签", "唱歌", "坐法杖", "收起法杖"]);
 /** Spotify's buttons as tags of their own */
 const PLAYER_FLAGS: Record<string, LifeCommand> = {
     暂停: { kind: "player", op: "pause" },
@@ -321,6 +321,10 @@ export function parseSentence(
                 else if (p === "今晚不催") commands.push({ kind: "skip_tonight" });
                 else if (p === "唱歌") {
                     if (!commands.some((c) => c.kind === "sing")) commands.push({ kind: "sing" });
+                }
+                else if (p === "坐法杖" || p === "收起法杖") {
+                    // (one of the two a sentence: the first)
+                    if (!commands.some((c) => c.kind === "wand")) commands.push({ kind: "wand", up: p === "坐法杖" });
                 }
                 else if (Object.hasOwn(PLAYER_FLAGS, p)) commands.push({ ...PLAYER_FLAGS[p]! });
                 else if (p === "勿扰") commands.push({ kind: "dnd", on: true });

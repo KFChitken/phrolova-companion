@@ -11,6 +11,7 @@ import { BrowserWindow, ipcMain, Menu, type MenuItemConstructorOptions, screen }
 import type { AppConfig } from "../shared/config";
 import type { Doing } from "../shared/doings";
 import type { Rect } from "../shared/geometry";
+import { type MoodLike, WAND_NAME, WandClock } from "../shared/wand";
 import {
     BACK_UP_AFTER_MS,
     firstSpot,
@@ -65,8 +66,15 @@ export interface PlatformHost {
     onWand: () => boolean;
     /** …onto it now (she calls it up and hops on); false: not now */
     wandUp: () => boolean;
-    /** …off it (her closing beat, it falls apart into petals, she hops down) */
-    wandDown: (why: string) => void;
+    /**
+     * …off it (her closing beat, it falls apart into petals, she hops down). `word`: she sat long enough (close), you
+     * had her come down (down): she may say so
+     */
+    wandDown: (why: string, word?: "close" | "down") => void;
+    /** Her mood (随她: happy, she is up on her wand sooner and sits longer) */
+    mood?: () => MoodLike | null;
+    /** You are in a meeting or a call, or focusing (随她: she leaves things as they are) */
+    quiet?: () => boolean;
     /** …her kit is found on this computer (`ask`: when it can't be, she asks you for its folder); false: not there */
     wandKit: (ask: boolean) => Promise<boolean>;
     /** Into her little book of what she did (shared/doings.ts) */
@@ -86,6 +94,10 @@ export interface PlatformFeature {
     fade: () => void;
     /** The screens changed: it stays on one of them */
     screensChanged: () => void;
+    /** In the chat she said she gets onto her wand (true) or off it (false): when it is her platform */
+    chatWand: (up: boolean) => void;
+    /** For the chat, with every message: with her wand her platform, that she may get on it and off it herself */
+    contextLines: () => string[];
     menuItems: () => MenuItemConstructorOptions[];
     dispose: () => void;
     test: {
@@ -112,6 +124,8 @@ export interface PlatformFeature {
         tick: () => void;
         /** Going back up after `ms` of being free elsewhere (default BACK_UP_AFTER_MS) */
         upAfter: (ms: number | null) => void;
+        /** 随她 on her wand: up again this long after getting off it, and off again after sitting this long (ms; null: her own whiles) */
+        whim: (up: number | null, sit: number | null) => void;
     };
 }
 
@@ -141,6 +155,8 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
     /** A new size it may take, and since when it has been the same (see SIZE_SETTLES_MS) */
     let coming: { size: PlatformSize; since: number } | null = null;
     const clock = new UpClock();
+    /** Her wand's: when she calls it up, and (随她) when she sends it away herself */
+    const wandClock = new WandClock();
 
     const view = (): PlatformView | null => {
         const look = settings().look;
@@ -302,9 +318,9 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
             if (!was) s.home = true;
             host.saveConfig();
             if (was !== look) {
-                log("换成法杖：她随时召唤出来坐");
-                // she calls it up as soon as she can
-                clock.soon();
+                log(s.whim ? "换成法杖：随她，她自己决定什么时候召唤出来坐" : "换成法杖：她随时召唤出来坐");
+                // she calls it up as soon as she can (just picked: to show it you)
+                wandClock.soon();
             }
             return;
         }
@@ -339,7 +355,8 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
         host.saveConfig();
         if (onItNow()) return;
         log("叫她上来");
-        clock.soon();
+        if (settings().look === "wand") wandClock.soon();
+        else clock.soon();
         tick();
     };
     /** 「让她下来」 (her wand): she sends it away and hops down, and calls it up again only when you call her */
@@ -348,7 +365,35 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
         settings().home = false;
         host.saveConfig();
         log("让她下来：她不自己再召唤法杖，等你叫她");
-        if (host.onWand()) host.wandDown("你让她下来");
+        if (host.onWand()) host.wandDown("你让她下来", "down");
+    };
+    /** 随她 on or off (her wand) */
+    const toggleWhim = (): void => {
+        const s = settings();
+        s.whim = !s.whim;
+        host.saveConfig();
+        log(s.whim ? "随她：她自己决定什么时候坐法杖、坐多久" : "不随她了：她一有空就坐上法杖");
+        tick();
+    };
+    /** Her saying so in the chat (〔坐法杖〕 / 〔收起法杖〕) */
+    const chatWand = (up: boolean): void => {
+        const s = settings();
+        if (s.look !== "wand" || host.hidden()) return;
+        if (up) {
+            // up on it, as when you call her: it is her place again
+            if (!s.home) {
+                s.home = true;
+                host.saveConfig();
+            }
+            if (host.onWand()) return;
+            log("她在聊天里说要坐上法杖");
+            wandClock.soon();
+            tick();
+        } else if (host.onWand()) {
+            log("她在聊天里说要收起法杖下来");
+            wandClock.rested(Date.now(), host.mood?.() ?? null);
+            host.wandDown("她在聊天里说要下来");
+        }
     };
 
     // ---------- dragging it ----------
@@ -398,7 +443,14 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
             })),
             { type: "separator" },
             { label: "叫她上来", enabled: !!s.look && !host.hidden() && !onItNow(), click: callUp },
-            ...(s.look === "wand" ? [{ label: "让她下来", enabled: !host.hidden() && host.onWand(), click: comeDown }] : [])
+            ...(s.look === "wand"
+                ? [
+                      { label: "让她下来", enabled: !host.hidden() && host.onWand(), click: comeDown },
+                      { type: "separator" as const },
+                      // (she decides herself when to sit on it, and how long; off: whenever she can)
+                      { label: "随她", type: "checkbox" as const, checked: s.whim, click: toggleWhim }
+                  ]
+                : [])
         ];
     };
     const onMenu = (e: Electron.IpcMainEvent): void => {
@@ -421,9 +473,23 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
         const look = settings().look;
         if (!look) return;
         if (look === "wand") {
-            // her wand: when she calls it up again by herself (nothing on the desktop to keep up)
-            const env = { out: host.wandReady() && !host.hidden(), home: settings().home, onIt: host.onWand(), free: host.free() };
-            if (clock.tick(env, Date.now()) && host.wandUp()) log("召唤法杖，坐上去");
+            // her wand: when she calls it up again by herself, and (随她) sends it away (nothing on the desktop to keep up)
+            const s = settings();
+            const env = {
+                out: host.wandReady() && !host.hidden(),
+                home: s.home,
+                onIt: host.onWand(),
+                free: host.free(),
+                whim: s.whim,
+                mood: host.mood?.() ?? null,
+                quiet: host.quiet?.() ?? false
+            };
+            const now = wandClock.tick(env, Date.now());
+            if (now === "up" && host.wandUp()) log(s.whim ? "随她：召唤法杖，坐上去" : "召唤法杖，坐上去");
+            else if (now === "down") {
+                log("随她：坐够了，收起法杖下来走走");
+                host.wandDown("坐够了", "close");
+            }
             return;
         }
         if (!win && at && size && host.pet()) makeWindow();
@@ -446,7 +512,11 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
         const home = settings().home;
         void set(saved);
         settings().home = home;
-        if (home) clock.soon();
+        if (home) {
+            clock.soon();
+            // (her wand: up as soon as she can; 随她, after a little while of her own)
+            wandClock.started();
+        }
     }
 
     return {
@@ -467,6 +537,15 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
             log(onIt ? "你把她放回了台子上：这又是她的地方" : "你把她放到了别处：她不自己回台子上了，等你放她回去或者叫她");
         },
         fade,
+        chatWand,
+        contextLines: () => {
+            const s = settings();
+            if (s.look !== "wand" || host.hidden() || !host.wandReady()) return [];
+            if (host.onWand()) return ["想从法杖上下来时，在那句话的标签里加「收起法杖」，你就收起它跳下来。"];
+            return [
+                `你的台子是你的${WAND_NAME}，你随时能召唤出来坐上去：想坐的时候（你自己想坐，或者对方叫你坐而你愿意），在那句话的标签里加「坐法杖」。坐不坐由你。`
+            ];
+        },
         screensChanged: () => {
             if (!at || !size) return;
             if (!platformOnScreens(slabOf(at, size), screen.getAllDisplays().map((d) => d.workArea))) log("它所在的屏幕不在了，挪到最近的屏幕上");
@@ -498,6 +577,11 @@ export function setupPlatform(host: PlatformHost): PlatformFeature {
             tick,
             upAfter: (ms) => {
                 clock.after = ms ?? BACK_UP_AFTER_MS;
+                wandClock.after = ms ?? BACK_UP_AFTER_MS;
+            },
+            whim: (up, sit) => {
+                wandClock.fixedUp = up;
+                wandClock.fixedSit = sit;
             }
         }
     };

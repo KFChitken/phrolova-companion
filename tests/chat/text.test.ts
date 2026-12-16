@@ -164,6 +164,15 @@ describe("parseSentence", () => {
         expect(p).toMatchObject({ emotion: "微笑", display: "给你唱一段。", commands: [{ kind: "sing" }] });
         expect(parseSentence("〔唱歌·唱歌〕嗯。", null).commands).toEqual([{ kind: "sing" }]);
     });
+
+    it("〔坐法杖〕 / 〔收起法杖〕: onto her wand, or off it (the first of them in a sentence)", () => {
+        expect(parseSentence("〔微笑·坐法杖〕那我上去坐一会儿。", null)).toMatchObject({ emotion: "微笑", display: "那我上去坐一会儿。", commands: [{ kind: "wand", up: true }] });
+        expect(parseSentence("〔平静·收起法杖〕坐够了。", null).commands).toEqual([{ kind: "wand", up: false }]);
+        expect(parseSentence("〔收起法杖·坐法杖〕嗯？", null).commands).toEqual([{ kind: "wand", up: false }]);
+        // in square brackets too, when every part is known
+        expect(parseSentence("【坐法杖】好。", null).commands).toEqual([{ kind: "wand", up: true }]);
+        expect(parseSentence("我想坐法杖。", null).commands).toEqual([]);
+    });
 });
 
 describe("toSpeakText / cutAt", () => {

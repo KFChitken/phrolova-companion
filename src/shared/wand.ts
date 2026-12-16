@@ -10,6 +10,7 @@
 // Pure rules and sizes here; drawn by renderer/src/wand.ts, sat on by renderer/src/ledge.ts, when: main/wand.ts.
 // (.ts extensions: the Node test runner loads these files directly)
 import { LEDGE_GRIP, LEDGE_SPECS, type LedgeArm, type LedgePose, type LedgeSpec, type Side } from "./ledge.ts";
+import { BACK_UP_AFTER_MS, UP_SOON_MS } from "./platform.ts";
 
 /** Its number where the rest of the app takes it for a window she sits on (her own platform is -1, the bottom of the screen -2) */
 export const WAND_ID = -3;
@@ -165,6 +166,17 @@ export const isHappy = (mood: MoodLike | null | undefined): boolean => !!mood &&
 /** In the menu, and what she calls it (her chat, her little book) */
 export const WAND_LABEL = "法杖";
 export const WAND_NAME = "彼岸花法杖";
+/**
+ * How she sits on it, as she is told: the four ways her legs hang over an edge, with her hands on the shaft (on a
+ * window's edge 踩窗沿抱膝 has a foot up on the edge: here it is on the shaft), and her happy way
+ */
+export const WAND_POSE_LABELS: Partial<Record<LedgePose, string>> = {
+    side: "侧身跷腿",
+    lean: "并腿前倾、两手扶着杖身",
+    front: "正面跷腿",
+    knee: "一脚踩在杖身上、抱着膝",
+    charm: "撩着头发侧坐、眯眼笑（开心时才这样坐）"
+};
 
 /**
  * The window her picture needs while she is on it: room over her standing height and to each side of her middle (her
@@ -185,4 +197,160 @@ export function wandEnds(side: FlowerSide): { left: number; right: number } {
 /** A point given along the wand in the kit (cm), in her scene from where she sits (her scale units, before `s`) */
 export function alongWand(cm: number, side: FlowerSide): number {
     return (cm - SEAT_AT_CM) * UNITS_PER_CM * side;
+}
+
+// ---------- when she calls it up and sends it away ----------
+
+/**
+ * 随她 (PlatformSettings.whim): she decides herself. Off it, she calls it up again after a while of her own (minutes,
+ * from when she got off, walking about or not; the first time after the app starts, sooner) …
+ */
+export const WHIM_UP_MIN: readonly [number, number] = [3, 12];
+export const WHIM_FIRST_MIN: readonly [number, number] = [0.5, 3];
+/** … and on it she sends it away by herself after a while (minutes), and goes about on her feet */
+export const WHIM_SIT_MIN: readonly [number, number] = [10, 25];
+/** Happy, she is up on it sooner and sits on it longer; cross or low, the other way round */
+export const WHIM_HAPPY = { up: 0.5, sit: 1.4 } as const;
+export const WHIM_GLUM = { up: 1.6, sit: 0.7 } as const;
+/** In a meeting or a call, or focusing, she leaves things as they are: and for this long after it (ms) */
+export const WHIM_QUIET_MS = 2 * 60_000;
+
+/** Her mood as it bends her whims: happy, cross or low (more than a little), or neither */
+function whimMood(mood: MoodLike | null): "happy" | "glum" | null {
+    if (isHappy(mood)) return "happy";
+    return mood && mood.strength >= 1 && (mood.tone === "cold" || mood.tone === "low") ? "glum" : null;
+}
+
+/** 随她: how long after getting off it (or the app starting: `first`) she calls it up again (ms) */
+export function whimUpMs(mood: MoodLike | null, random: () => number = Math.random, first = false): number {
+    const [a, b] = first ? WHIM_FIRST_MIN : WHIM_UP_MIN;
+    const m = whimMood(mood);
+    return Math.round((a + (b - a) * random()) * (m === "happy" ? WHIM_HAPPY.up : m === "glum" ? WHIM_GLUM.up : 1) * 60_000);
+}
+
+/** 随她: how long she sits on it before she sends it away herself (ms) */
+export function whimSitMs(mood: MoodLike | null, random: () => number = Math.random): number {
+    const [a, b] = WHIM_SIT_MIN;
+    const m = whimMood(mood);
+    return Math.round((a + (b - a) * random()) * (m === "happy" ? WHIM_HAPPY.sit : m === "glum" ? WHIM_GLUM.sit : 1) * 60_000);
+}
+
+export interface WandClockEnv {
+    /** She can be on it: her kit was read, her model can sit on it, she is out on the desktop */
+    out: boolean;
+    /** It is her place (not since 「让她下来」) */
+    home: boolean;
+    /** She is on it (calling it up, sitting on it, sending it away) */
+    onIt: boolean;
+    /** Nothing going on with her: not carried, falling, walking, dancing, getting up or down, over beside you */
+    free: boolean;
+    /** 随她 */
+    whim: boolean;
+    mood: MoodLike | null;
+    /** You are in a meeting or a call, or focusing */
+    quiet: boolean;
+}
+
+/**
+ * When she calls her wand up, and when she sends it away by herself (main/platform.ts asks a few times a second).
+ * Called up by you (`soon`: 叫她上来, or 法杖 just picked) she does as soon as she is free. Otherwise as the glass
+ * platform's UpClock: down from it by herself (a dance, a visit to you), she calls it up again after `after` of being
+ * free; and she stays on it. 随她: after a while of her own instead, sooner or later by her mood, and after a while on
+ * it she sends it away herself ("down"); in a meeting or while you focus, neither
+ */
+export class WandClock {
+    after: number;
+    /** Tests: 随她's whiles fixed (ms) instead of drawn, from now on (how long she sits: this sitting too); null: drawn */
+    fixedUp: number | null = null;
+    fixedSit: number | null = null;
+    private freeSince = 0;
+    private soonNow = false;
+    private firstNow = false;
+    /** 随她: when she calls it up again (0: not decided yet) */
+    private dueAt = 0;
+    /** Not up again before this (she put it away in the chat) */
+    private restUntil = 0;
+    private sitSince = 0;
+    private sitFor = 0;
+    private quietUntil = 0;
+    private readonly random: () => number;
+
+    constructor(random: () => number = Math.random, after: number = BACK_UP_AFTER_MS) {
+        this.random = random;
+        this.after = after;
+    }
+
+    /** It was just picked, or you called her up: up as soon as she is free */
+    soon(): void {
+        this.soonNow = true;
+        this.firstNow = false;
+        this.freeSince = 0;
+    }
+
+    /** The app started with it her platform: up as soon as she is free (随她: after a little while of her own) */
+    started(): void {
+        this.firstNow = true;
+        this.soonNow = false;
+        this.freeSince = 0;
+        this.dueAt = 0;
+    }
+
+    /** She put it away herself in the chat: not up again for a while of her own, whatever 随她 says */
+    rested(now: number, mood: MoodLike | null): void {
+        this.restUntil = now + (this.fixedUp ?? whimUpMs(mood, this.random));
+        this.soonNow = false;
+        this.firstNow = false;
+        this.freeSince = 0;
+        this.dueAt = 0;
+    }
+
+    tick(env: WandClockEnv, now: number): "up" | "down" | null {
+        if (env.quiet) this.quietUntil = now + WHIM_QUIET_MS;
+        const quiet = now < this.quietUntil;
+        if (env.onIt) {
+            this.soonNow = false;
+            this.firstNow = false;
+            this.freeSince = 0;
+            this.dueAt = 0;
+            if (!this.sitSince) {
+                this.sitSince = now;
+                this.sitFor = whimSitMs(env.mood, this.random);
+            }
+            if (!env.whim || !env.free || quiet || now - this.sitSince < (this.fixedSit ?? this.sitFor)) return null;
+            this.sitSince = 0;
+            return "down";
+        }
+        this.sitSince = 0;
+        if (!env.home) {
+            this.soonNow = false;
+            this.firstNow = false;
+        }
+        if (!env.out || !env.home) {
+            this.freeSince = 0;
+            return null;
+        }
+        if (env.whim && !this.soonNow) {
+            // her own while, from when she got off it (walking about meanwhile or not), once she is free
+            if (!this.dueAt) this.dueAt = Math.max(now + (this.fixedUp ?? whimUpMs(env.mood, this.random, this.firstNow)), this.restUntil);
+            if (!env.free || quiet || now < this.dueAt) return null;
+            return this.up();
+        }
+        if (!env.free) {
+            this.freeSince = 0;
+            return null;
+        }
+        if (!this.freeSince) this.freeSince = now;
+        const wait = this.soonNow || this.firstNow ? UP_SOON_MS : this.after;
+        if (now - this.freeSince < wait || (!this.soonNow && now < this.restUntil)) return null;
+        return this.up();
+    }
+
+    private up(): "up" {
+        this.freeSince = 0;
+        this.soonNow = false;
+        this.firstNow = false;
+        this.dueAt = 0;
+        this.restUntil = 0;
+        return "up";
+    }
 }

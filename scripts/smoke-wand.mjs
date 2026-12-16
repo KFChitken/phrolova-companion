@@ -12,9 +12,15 @@
 //   「让她下来」: her closing beat, it falls apart into petals, she hops down and comes down to the bottom of the screen;
 //   her window as before; she does not call it up again by herself
 //   「叫她上来」 where there is room to her right: its flowers on her right
+//   turned round on it (as 转身 would): she and it turn together, it is kept, her turn standing is not changed; off
+//   it she faces as she stood; called up again, she sits on it the way you turned her
+//   her own lines on it: called up, a word of its own (and none for sitting down just after); flung on it, a cry of
+//   its own; 「让她下来」, an answer of its own
 //   a dance: off it first, at the bottom of the screen; she calls it up again afterwards
 //   回到屏幕右下角: it is gone at once, she stands in the corner (no fling); she calls it up again
 //   started again: her kit is still known and she calls it up by herself
+//   随她 (ticked in the menu, its whiles made short): after a while on it she sends it away herself, and a while later
+//   calls it up again; in the chat she is told she may get off it (〔收起法杖〕) and on it (〔坐法杖〕), and does
 //   「不用」: off it, and it stays away
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +42,11 @@ export async function wandSmoke({ launch, check, sleep, near, configPath, work, 
     const kit = makeTestKit(join(kits, "弗洛洛套件_by_测试_0000"));
     // (size S: her window, even with the wand's room, stays off the middle of the screen where the test machine's real
     // pointer rests, so pressing on her works: see smoke-platform.mjs)
-    writeFileSync(configPath, JSON.stringify({ models: [{ name: "法杖", path: model }], currentModel: model, renderStyle: "mmd", rotation: 10, size: "S", onWindow: "edge", onGround: "stand" }, null, 2));
+    // (随她 off at first: she is on it whenever she can be, for the checks before 随她's own)
+    writeFileSync(
+        configPath,
+        JSON.stringify({ models: [{ name: "法杖", path: model }], currentModel: model, renderStyle: "mmd", rotation: 10, size: "S", onWindow: "edge", onGround: "stand", platform: { whim: false } }, null, 2)
+    );
     const readConfig = () => {
         for (let attempt = 1; ; attempt++) {
             try {
@@ -121,6 +131,14 @@ export async function wandSmoke({ launch, check, sleep, near, configPath, work, 
     const lastReaction = async () => (await h("return h.presets.reactions()")).at(-1)?.n ?? 0;
     const perchSince = async (n) =>
         (await h("return h.presets.reactions()")).filter((r) => r.n > n && r.what.what.kind === "perch").map((r) => ({ zone: r.what.what.zone, kind: r.reaction.kind }));
+    /** …which of them were lines, and whether they were her wand's own (lines-wand.json) */
+    const WAND_LINES = new Set(JSON.parse(readFileSync(new URL("../src/main/presets/lines-wand.json", import.meta.url), "utf8")).lines.map((l) => l.id));
+    const saidSince = async (n) =>
+        (await h("return h.presets.reactions()"))
+            .filter((r) => r.n > n && r.what.what.kind === "perch" && r.reaction.kind === "line")
+            .map((r) => ({ zone: r.what.what.zone, id: r.reaction.id, wand: WAND_LINES.has(r.reaction.id) && r.what.what.wand === true }));
+    /** Which way she faces: x of her facing direction in the scene (+ = toward the right of the screen) */
+    const facingX = () => p("const m = p.stage.mesh.getWorldMatrix().m; return -m[8];");
     /** A message of yours: what she is sent with it. Her answer is over when this returns */
     const ask = async (text, reply = "〔平静〕嗯。") => {
         await waitFor(async () => !(await p("return p.chatUi.talking()")), 15_000, 200);
@@ -239,7 +257,8 @@ export async function wandSmoke({ launch, check, sleep, near, configPath, work, 
         check(logged("召唤法杖坐上去", from) && logged("召唤法杖，坐上去", from), "the log says so");
         // she knows
         let heard = await ask("你在哪儿？");
-        check(heard.includes("彼岸花法杖") && heard.includes(pg.pose === "side" ? "侧身跷腿" : pg.pose === "lean" ? "并腿前倾" : pg.pose === "front" ? "正面跷腿" : "踩窗沿抱膝"), "she is told she sits on her wand, and how");
+        check(heard.includes("彼岸花法杖") && heard.includes(pg.pose === "side" ? "侧身跷腿" : pg.pose === "lean" ? "并腿前倾" : pg.pose === "front" ? "正面跷腿" : "一脚踩在杖身上"), "she is told she sits on her wand, and how");
+        check(heard.includes("加「收起法杖」") && !heard.includes("踩窗沿"), "…in its own words, and that she may get off it herself");
         check(sinceReply(heard).includes("召唤出自己的彼岸花法杖"), "it is in her little book");
 
         // ---- happy: her happy way at once; when that passes, one of the four again ----
@@ -300,6 +319,43 @@ export async function wandSmoke({ launch, check, sleep, near, configPath, work, 
         const lit1 = await flowersDrawn(1);
         check(lit1 > 200 && readConfig().platform.home === true, `drawn there (${lit1} px), and she is hers to call it up again`);
 
+        // ---- turned round on it: she and it turn together, kept for next time; her turn standing as it was ----
+        await h("h.turnTo(a)", 90);
+        let turned = await waitFor(async () => (await page()).turned === 90 && readConfig().platform.wandTurn === 90, 8000, 100);
+        check(turned && (await onIt()), `turned round on it: she and her wand turn together, and it is kept (${(await page()).turned}°, saved ${readConfig().platform.wandTurn}°)`);
+        check(readConfig().rotation === 10, `…her turn standing is not changed (${readConfig().rotation}°)`);
+        check(await h("return h.platform.menuClick(a)", "让她下来"), "「让她下来」 picked again");
+        check(await waitFor(() => standingOn("ground"), 15_000, 100), "she hops down");
+        const faceNow = await waitFor(async () => near(await facingX(), Math.sin(Math.PI / 18), 0.06), 4000, 100);
+        check(faceNow, `on her feet she faces as she stood before (facing x ${(await facingX()).toFixed(2)})`);
+
+        // ---- her own lines on it: called up, flung on it, asked down ----
+        await h("h.ledge.talk(true)");
+        let mark = await lastReaction();
+        check(await h("return h.platform.menuClick(a)", "叫她上来"), "「叫她上来」 picked again");
+        turned = await waitFor(async () => (await onIt()) && (await page()).turned === 90, 20_000, 100);
+        check(turned, `called up again, she sits on it the way you turned her (${(await page()).turned}°)`);
+        await sleep(800);
+        let words = await saidSince(mark);
+        check(words.length === 1 && words[0].zone === "call" && words[0].wand, `calling it up, a word of its own, and none for sitting down just after (${JSON.stringify(words)})`);
+        mark = await lastReaction();
+        await h("h.ledge.ride(a)", "fling");
+        await waitFor(async () => (await saidSince(mark)).length > 0, 3000, 100);
+        words = await saidSince(mark);
+        check(words.length === 1 && words[0].zone === "fling" && words[0].wand, `flung on it, a cry of its own (${JSON.stringify(words)})`);
+        // (once she has said it)
+        await sleep(3800);
+        mark = await lastReaction();
+        check(await h("return h.platform.menuClick(a)", "让她下来"), "「让她下来」 picked");
+        await waitFor(async () => (await saidSince(mark)).length > 0, 3000, 100);
+        words = await saidSince(mark);
+        check(words.length === 1 && words[0].zone === "down" && words[0].wand, `asked down, an answer of its own (${JSON.stringify(words)})`);
+        check(await waitFor(() => standingOn("ground"), 15_000, 100), "…and she hops down");
+        await h("h.ledge.talk(false)");
+        check(await h("return h.platform.menuClick(a)", "叫她上来") && (await waitFor(onIt, 20_000, 100)), "called up once more");
+        await h("h.turnTo(a)", 0);
+        check(await waitFor(async () => (await page()).turned === 0 && readConfig().platform.wandTurn === 0, 8000, 100), "turned back to face you on it");
+
         // ---- a dance: off it first, at the bottom of the screen; she calls it up again afterwards ----
         from = logText().length;
         await h("h.idle.ask(a)", "big:跳舞/走来走去.vmd");
@@ -340,6 +396,27 @@ export async function wandSmoke({ launch, check, sleep, near, configPath, work, 
         await h("h.idle.set(a)", { look: "never", big: "manual", pace: "calm" });
         const again = await waitFor(onIt, 40_000, 200);
         check(again && (await wandNow()).kit === kit && readConfig().platform.look === "wand", "started again: her kit is still known, and she calls her wand up by herself");
+
+        // ---- 随她: after a while on it she sends it away herself, and calls it up again a while later ----
+        await h("h.platform.whim(a.up, a.sit)", { up: 3000, sit: 4000 });
+        from = logText().length;
+        check(await h("return h.platform.menuClick(a)", "随她"), "「随她」 ticked in the menu");
+        check(readConfig().platform.whim === true && (await menu()).find((m) => m.label === "随她")?.checked === true, "…saved, and shown ticked");
+        const offByHerself = await waitFor(() => standingOn("ground"), 20_000, 100);
+        check(offByHerself && logged("随她：坐够了", from) && logged("收起了法杖，跳了下来", from), "after a while on it she sends it away herself and hops down");
+        const upByHerself = await waitFor(onIt, 20_000, 100);
+        check(upByHerself && logged("随她：召唤法杖", from), "a while later she calls it up again herself");
+        // in the chat: off it when she says so, on it again when she says so
+        await h("h.platform.whim(a.up, a.sit)", { up: 600_000, sit: 600_000 });
+        heard = await ask("下来走走吧", "〔平静·收起法杖〕好。");
+        check(heard.includes("加「收起法杖」"), "on it, she is told she may get off it herself (〔收起法杖〕)");
+        check((await waitFor(() => standingOn("ground"), 15_000, 100)) && logged("她在聊天里说要收起法杖", from), "she says 〔收起法杖〕 in the chat: she sends it away and hops down");
+        heard = await ask("再坐上去吧", "〔微笑·坐法杖〕嗯。");
+        // (her little book may say she put it away herself: the rule's words are what count)
+        check(heard.includes("加「坐法杖」") && !heard.includes("加「收起法杖」"), "on her feet, she is told she may get onto it (〔坐法杖〕)");
+        check((await waitFor(onIt, 15_000, 100)) && logged("她在聊天里说要坐上法杖", from), "she says 〔坐法杖〕: she calls it up and sits on it");
+        check((await h("return h.platform.menuClick(a)", "随她")) && readConfig().platform.whim === false, "「随她」 unticked");
+        await h("h.platform.whim(a.up, a.sit)", { up: null, sit: null });
 
         // ---- 「不用」: off it, and it stays away ----
         await h("h.platform.upAfter(a)", UP_AFTER);

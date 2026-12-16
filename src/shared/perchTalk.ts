@@ -1,14 +1,30 @@
 // When she says something about sitting on a window's edge (her pre-made lines of the 「坐在窗口上」 kind): she has
 // just sat down there, she sits some other way, the window was flung, it is being carried somewhere with her on it,
-// she was picked up and put back. Most of the time she says nothing: each has a share, and gaps keep her from going on
-// about it. Plain rules with no timers of their own; the main process asks (main/ledge.ts) and has the line said.
+// she was picked up and put back. On her lycoris wand besides: she calls it up, she is happy and sits her happy way,
+// she sends it away by herself, you had her come down. Most of the time she says nothing: each has a share, and gaps
+// keep her from going on about it. Plain rules with no timers of their own; the main process asks (main/ledge.ts) and
+// has the line said.
 import type { PerchZone } from "./presets.ts";
 
 /** How often she says something when it happens (the rest of the time: nothing) */
-export const PERCH_SHARE: Record<PerchZone, number> = { sit: 0.4, shift: 0.25, fling: 1, ride: 0.5, back: 0.6 };
+export const PERCH_SHARE: Record<PerchZone, number> = { sit: 0.4, shift: 0.25, fling: 1, ride: 0.5, back: 0.6, call: 0.5, charm: 0.5, close: 0.6, down: 0.7 };
 /** Not again within this long of the last line of the same kind (ms) */
-export const PERCH_GAP_MS: Record<PerchZone, number> = { sit: 60_000, shift: 60_000, fling: 10_000, ride: 30_000, back: 20_000 };
-/** Sitting down and sitting some other way are her own doing: no word about them within this long of any line about sitting here */
+export const PERCH_GAP_MS: Record<PerchZone, number> = {
+    sit: 60_000,
+    shift: 60_000,
+    fling: 10_000,
+    ride: 30_000,
+    back: 20_000,
+    call: 60_000,
+    // (happy on and off within a few minutes: one word about it)
+    charm: 5 * 60_000,
+    close: 60_000,
+    down: 20_000
+};
+/**
+ * Sitting down and sitting some other way are her own doing (on her wand: calling it up, sitting her happy way, sending
+ * it away): no word about them within this long of any line about sitting here
+ */
 export const PERCH_OWN_GAP_MS = 60_000;
 /**
  * … nor within this long of any pre-made line at all: put down on a window by hand she has just said something about
@@ -47,7 +63,14 @@ export class PerchTalk {
         switch (zone) {
             case "sit":
             case "shift":
+            case "call":
+            case "charm":
+            case "close":
                 if (now - this.lastAny < PERCH_OWN_GAP_MS || sinceLine < PERCH_OWN_QUIET_MS) return no;
+                break;
+            case "down":
+                // an answer to you: once she has finished what she was saying, or not at all
+                if (talking) return no;
                 break;
             case "fling":
                 // a cry: it cuts off whatever she was saying

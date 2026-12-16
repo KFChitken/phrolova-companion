@@ -119,6 +119,13 @@ describe("what she did by herself", () => {
         expect(doingOf({ kind: "perch", zone: "shift", top: true, ground: true }, "换个姿势。")?.text).toBe("在屏幕最下面换姿势时说了「换个姿势。」");
         expect(doingOf({ kind: "perch", zone: "ride", own: true }, "像坐在船上一样。")?.text).toBe("坐着的台子被对方拖着走时说了「像坐在船上一样。」");
         expect(doingOf({ kind: "perch", zone: "fling", top: true }, "你是想把我甩下去吗？")?.text).toBe("坐着的窗口被对方猛甩时说了「你是想把我甩下去吗？」");
+        // on her lycoris wand
+        expect(doingOf({ kind: "perch", zone: "call", own: true, wand: true }, "彼岸花，开吧。")).toEqual({ text: "召唤法杖时说了「彼岸花，开吧。」", gist: "说了句话" });
+        expect(doingOf({ kind: "perch", zone: "sit", own: true, wand: true }, "还是坐在这里舒服。")?.text).toBe("召唤法杖坐上去时说了「还是坐在这里舒服。」");
+        expect(doingOf({ kind: "perch", zone: "fling", own: true, wand: true }, "法杖可不是让你这样甩的。")?.text).toBe("坐着的法杖被对方猛甩时说了「法杖可不是让你这样甩的。」");
+        expect(doingOf({ kind: "perch", zone: "charm", own: true, wand: true }, "今天的我，好像格外爱笑。")?.text).toBe("在法杖上心情好、撩着头发笑时说了「今天的我，好像格外爱笑。」");
+        expect(doingOf({ kind: "perch", zone: "close", own: true, wand: true }, "坐够了，下去走走。")?.text).toBe("自己收起法杖跳下来时说了「坐够了，下去走走。」");
+        expect(doingOf({ kind: "perch", zone: "down", own: true, wand: true }, "这么快就要我下来？")?.text).toBe("对方让你从法杖上下来时说了「这么快就要我下来？」");
     });
 });
 
