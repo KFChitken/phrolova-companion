@@ -8,6 +8,7 @@ import type { AppConfig } from "../shared/config";
 import type { Doing } from "../shared/doings";
 import {
     CATCH_SEC,
+    EDGE_POSES,
     fitFor,
     isLedgePose,
     LEDGE_HALF,
@@ -66,15 +67,17 @@ export interface LedgeHost {
     settle: () => void;
     /**
      * One of her pre-made lines about sitting here (main/presets): what she said, or null (she could not, or made a
-     * face). `top`: all of her is on top of the window, not on its edge
+     * face). `top`: all of her is on top of the window, not on its edge; `own`: it is her own platform, not a window
      */
-    say?: (zone: PerchZone, top: boolean) => string | null;
+    say?: (zone: PerchZone, top: boolean, own: boolean) => string | null;
     /** When she last started a pre-made line of any kind (epoch ms; 0: not yet) */
     lastLineAt?: () => number;
     /** Into her little book of what she did (shared/doings.ts) */
     noteDoing?: (d: Omit<Doing, "t">) => void;
     /** The app whose window this is, as she may be told it (「她能看到的」 前台 App on, not an app she never looks at); else null */
     appOf?: (windowId: number) => string | null;
+    /** Not another app's window but her own platform (main/platform.ts): what she calls it (「小玻璃台」); else null */
+    ownName?: (windowId: number) => string | null;
 }
 
 export interface LedgeFeature {
@@ -84,6 +87,11 @@ export interface LedgeFeature {
     wide: () => number;
     /** The edge she needs to each side of her middle while she sits (px; 0: standing) */
     needs: () => number;
+    /**
+     * The most any way she can sit needs to each side of her middle, and how far her legs hang under the line (px), for
+     * her own platform to be big enough for all of them; null: she can't sit, or has not been measured yet
+     */
+    widest: () => { half: number; legs: number } | null;
     /** Sitting down, seated or getting up */
     readonly active: boolean;
     /** Between standing and sitting: nothing else starts on her just now */
@@ -190,6 +198,11 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
 
     /** All of her on top of the window (not on its edge, her legs down its face) */
     const onTop = (pose: LedgePose | null): boolean => pose !== null && placeOf(pose) === "top";
+    /** What she is on is her own platform: what she calls it; null: another app's window, or nothing */
+    const ownName = (): string | null => {
+        const p = host.perch();
+        return p ? (host.ownName?.(p.id) ?? null) : null;
+    };
 
     // ---------- a word about it, now and then ----------
 
@@ -218,7 +231,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         const last = host.lastLineAt?.() ?? 0;
         const answer = talk.ask(zone, now, last > 0 ? now - last : Infinity, again);
         if (answer.say) {
-            if (host.say(zone, onTop(mind.pose)) !== null) talk.said(zone, now);
+            if (host.say(zone, onTop(mind.pose), ownName() !== null) !== null) talk.said(zone, now);
         } else if (answer.retryIn !== undefined) {
             // she is still saying something (put down again while she complains of being picked up): once that is said
             if (later) clearTimeout(later);
@@ -343,7 +356,9 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             // she only got up to sit some other way)
             if (putBack) speak("back");
             else if (!resat) {
-                host.noteDoing?.({ text: onTop(report.pose) ? "坐到了一个窗口的顶上" : "坐到了一个窗口的上沿", group: "在桌面上" });
+                const own = ownName();
+                const text = own ? (onTop(report.pose) ? `坐到了自己的${own}上` : `坐到了自己的${own}边上`) : onTop(report.pose) ? "坐到了一个窗口的顶上" : "坐到了一个窗口的上沿";
+                host.noteDoing?.({ text, group: "在桌面上" });
                 speak("sit");
             }
             resat = false;
@@ -425,7 +440,9 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         if (mind.state !== "seated") return;
         if (what === "fling") {
             // (on its edge she holds on to it; on top of it she only sways)
-            host.noteDoing?.({ text: onTop(mind.pose) ? "坐着的窗口被对方猛甩了一下，晃了晃才坐稳" : "坐着的窗口被对方猛甩了一下，抓住了窗沿", group: "在桌面上" });
+            const own = ownName();
+            const it = own ? `坐着的${own}` : "坐着的窗口";
+            host.noteDoing?.({ text: onTop(mind.pose) ? `${it}被对方猛甩了一下，晃了晃才坐稳` : `${it}被对方猛甩了一下，抓住了${own ? "台沿" : "窗沿"}`, group: "在桌面上" });
             speak("fling");
         } else if (what === "carried") speak("ride");
     };
@@ -439,6 +456,18 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     const contextLines = (): string[] => {
         const p = host.perch();
         if (!p) return [];
+        const own = ownName();
+        if (own) {
+            // her own platform: put out on the screen for her, always in front of the other windows
+            const what = `你自己的${own}（对方在屏幕上给你放的，别的窗口挡不住它）`;
+            if (mind.down && mind.pose) {
+                const how = LEDGE_POSE_LABELS[mind.pose];
+                if (onTop(mind.pose)) return [`你现在在${what}上，整个人都在台面上，姿势是「${how}」，是你自己想这样待着的。知道就好，不用每次都提。`];
+                return [`你现在坐在${what}边上，坐法是「${how}」，是你自己想坐下的。知道就好，不用每次都提。`];
+            }
+            if (mind.state === "off") return [`你现在站在${what}上。知道就好，不用每次都提。`];
+            return [];
+        }
         const app = host.appOf?.(p.id) ?? null;
         const where = app ? `「${app}」的窗口` : "一个窗口";
         if (mind.down && mind.pose) {
@@ -489,6 +518,13 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         needs: () => {
             const k = host.worldPerPx();
             return mind.down && k > 0 ? halfPx(mind.pose, k) : 0;
+        },
+        widest: () => {
+            const k = host.worldPerPx();
+            if (!info.ok || !host.measured() || !(k > 0)) return null;
+            // (on top of a window only where this model can)
+            const poses = info.top ? LEDGE_POSES : EDGE_POSES;
+            return { half: Math.max(...poses.map((pose) => halfPx(pose, k))), legs: info.legs / k };
         },
         get active(): boolean {
             return mind.state !== "off";

@@ -18,6 +18,7 @@ import type { ModelExtent } from "./fit.ts";
 import { DEFAULT_HOME, type HomeSettings } from "./home.ts";
 import { DEFAULT_IDLE, type IdleSettings } from "./idle.ts";
 import type { OnWindow } from "./ledge.ts";
+import { DEFAULT_PLATFORM, type PlatformSettings } from "./platform.ts";
 import { DEFAULT_LIFE, type LifeSettings } from "./life.ts";
 import { DEFAULT_PHONE, type PhoneSettings } from "./phone.ts";
 import { DEFAULT_PRESETS, type PresetSettings } from "./presets.ts";
@@ -80,6 +81,8 @@ export interface AppConfig {
     dropToSurface: boolean;
     /** What she does on top of another app's window: sits on its edge (as she likes / always), or stands as before */
     onWindow: OnWindow;
+    /** Her own platform on the desktop (「她的台子」): out or not, how it looks, where it is (shared/platform.ts) */
+    platform: PlatformSettings;
     /** Global shortcut that hides / brings her back (Electron accelerator syntax) */
     hideShortcut: string;
     /** Talking with her (the API key is not here: it is kept encrypted, see src/main/chat/secrets.ts) */
@@ -207,6 +210,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     rotation: 0,
     dropToSurface: true,
     onWindow: "auto",
+    platform: { ...DEFAULT_PLATFORM },
     hideShortcut: "Control+Alt+P",
     chat: { ...DEFAULT_CHAT_SETTINGS, bailian: { ...DEFAULT_BAILIAN_MODELS } },
     voice: { ...DEFAULT_VOICE },

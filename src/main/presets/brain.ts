@@ -560,6 +560,15 @@ const PERCH_WHEN: Record<PerchZone, string> = {
 };
 /** …the same when all of her is on top of the window (put back by hand she is always on its edge) */
 const PERCH_WHEN_TOP: Partial<Record<PerchZone, string>> = { sit: "在窗口顶上坐下时", shift: "在窗口顶上换姿势时" };
+/** …on her own platform (main/platform.ts), not another app's window */
+const PERCH_WHEN_OWN: Record<PerchZone, string> = {
+    sit: "在自己的台子边上坐下时",
+    shift: "在自己的台子上换坐法时",
+    fling: "坐着的台子被对方猛甩时",
+    ride: "坐着的台子被对方拖着走时",
+    back: "被对方拎起来又放回自己的台子上时"
+};
+const PERCH_WHEN_OWN_TOP: Partial<Record<PerchZone, string>> = { sit: "在自己的台子上坐下时", shift: "在自己的台子上换姿势时" };
 const ARRIVE_WORDS: Record<string, string> = { bed: "对方进卧室时（你在床上）", shower: "对方进洗漱间时（你在淋浴）" };
 
 /**
@@ -593,6 +602,7 @@ export function doingOf(what: Happening, text: string): Omit<Doing, "t"> | null 
             case "invite_no":
                 return "对方请你去别处，你没去时";
             case "perch":
+                if (what.own) return (what.top ? PERCH_WHEN_OWN_TOP[what.zone] : undefined) ?? PERCH_WHEN_OWN[what.zone];
                 return (what.top ? PERCH_WHEN_TOP[what.zone] : undefined) ?? PERCH_WHEN[what.zone];
             default:
                 return saidWhy(what) ? `${saidWhy(what)!.split("：")[0]}，` : "";

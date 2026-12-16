@@ -718,8 +718,10 @@ async function boot(): Promise<void> {
         motion.land(speed);
         // the window she stood on went away under her; or you put her down somewhere (on a window, or hard). Put back
         // on the edge she sat on, what she says is about that, once she sits (the main process asks: main/ledge.ts)
-        if (where.cause === "gone") react({ kind: "drag", zone: "window_gone" });
-        else if (where.cause === "drop" && !where.seated && (where.on === "window" || speed > 600)) react({ kind: "drag", zone: where.on === "window" ? "on_window" : "drop" });
+        // (her own platform, put on it or gone from under her: what she says is not about a window)
+        const own = where.own ? { own: true } : {};
+        if (where.cause === "gone") react({ kind: "drag", zone: "window_gone", ...own });
+        else if (where.cause === "drop" && !where.seated && (where.on === "window" || speed > 600)) react({ kind: "drag", zone: where.on === "window" ? "on_window" : "drop", ...own });
     });
     sendMetrics();
     window.addEventListener("resize", () => window.setTimeout(sendMetrics, 50));

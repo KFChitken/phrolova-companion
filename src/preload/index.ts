@@ -32,6 +32,7 @@ import type { ModelsWindowState } from "../shared/wardrobe";
 import type { WearState } from "../shared/roomWear";
 import type { CallHome } from "../shared/callHome";
 import type { DoorsView } from "../shared/doors";
+import type { PlatformView } from "../shared/platform";
 import type { CallSetup, PhoneLinkStatus } from "../shared/phone";
 import type { EnrolReply, EnrolStep, VoiceSettings, VoiceStatus } from "../shared/voice";
 import type { CalledEvent, WakeConfig, WakeResult } from "../shared/wake";
@@ -492,6 +493,17 @@ const doors = {
     }
 };
 
+/** Her own platform (platform.html) */
+const platform = {
+    onView: (cb: (view: PlatformView) => void): void => {
+        ipcRenderer.on("platform:view", (_e, view: PlatformView) => cb(view));
+    },
+    /** You press on it, move it, let go */
+    drag: (phase: "start" | "move" | "end"): void => ipcRenderer.send("platform:drag", phase),
+    /** Right-clicked: its menu */
+    menu: (): void => ipcRenderer.send("platform:menu")
+};
+
 const idle = {
     /** Her settings and every motion in her idle folder */
     get: (): Promise<IdleState> => ipcRenderer.invoke("idle:get"),
@@ -570,10 +582,11 @@ const api = {
     },
     /**
      * She landed: how fast, on a window or the bottom of the screen, and why she fell. `seated`: let go over the edge
-     * she was picked up from, she came down on it by her seat and sits there again
+     * she was picked up from, she came down on it by her seat and sits there again. `own`: what she landed on (or,
+     * fallen because it went away, what she fell from) is her own platform, not another app's window
      */
-    onLand: (cb: (speed: number, where: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" | "hop"; seated?: boolean }) => void): void => {
-        ipcRenderer.on("pet:land", (_e, speed: number, where?: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" | "hop"; seated?: boolean }) =>
+    onLand: (cb: (speed: number, where: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" | "hop"; seated?: boolean; own?: boolean }) => void): void => {
+        ipcRenderer.on("pet:land", (_e, speed: number, where?: { on: "window" | "ground"; cause: "drop" | "gone" | "settle" | "hop"; seated?: boolean; own?: boolean }) =>
             cb(speed, where ?? { on: "ground", cause: "settle" })
         );
     },
@@ -684,6 +697,7 @@ const api = {
 
     idle,
     doors,
+    platform,
     presets,
 
     // ---- her voice and her ears (pet, home, chat settings) ----

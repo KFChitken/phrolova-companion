@@ -3,7 +3,7 @@
  "batch": "step1",
  "sampleRate": 32000,
  "format": "flac",
- "notes": "feel = the emotion she shows (调侃/暧昧 included); emotion = which reference clip voices it. stage/mood = which row of the doc's probability table the line belongs to ('any' = every row). audio = file name (without .flac) under userData/voice/presets; lines with the same emotion and text share one file. '不出声' (expression/action only) has no lines.",
+ "notes": "feel = the emotion she shows (调侃/暧昧 included); emotion = which reference clip voices it. stage/mood = which row of the doc's probability table the line belongs to ('any' = every row). audio = file name (without .flac) under userData/voice/presets; lines with the same emotion and text share one file. '不出声' (expression/action only) has no lines. window: true = said only about another app's window, not about her own platform on the desktop (「她的台子」).",
  "lines": [
   {
    "id": "poke.any.001",
@@ -3895,6 +3895,7 @@
    "text": "这个窗口……你在看什么？",
    "audio": "b71c4deea5a0",
    "place": "pet",
+   "window": true,
    "mouth": "eeao--iaaeE-"
   },
   {
@@ -3908,6 +3909,7 @@
    "text": "我占了你的窗口。不介意吧。",
    "audio": "f52d1858e96d",
    "place": "pet",
+   "window": true,
    "mouth": "oaeieao-UeiA-"
   },
   {
@@ -3947,6 +3949,7 @@
    "text": "……刚才那扇窗呢。",
    "audio": "5c48accc8f3a",
    "place": "pet",
+   "window": true,
    "mouth": "--aaaaae-"
   },
   {
@@ -3960,6 +3963,7 @@
    "text": "关窗之前，先看看我在不在上面。",
    "audio": "044dbdc112d3",
    "place": "pet",
+   "window": true,
    "mouth": "aaie-eaaoaUaaE-"
   },
   {

@@ -92,6 +92,11 @@ export interface PresetLine {
     dark?: boolean;
     /** Sitting on a window: only where she sits on its edge, not with all of her on top of it (「这里的边沿」, 「抓稳了」) */
     edge?: boolean;
+    /**
+     * On a window (put on it, sitting on it, fallen off it): only about another app's window, not about her own
+     * platform (「这扇窗里」, 「借你的窗口」, 「关窗之前」)
+     */
+    window?: boolean;
     /** The language it is in (「她说的语言」); zh when not given. English lines have ids "en.…" and their recordings
      *  in voice/presets-en */
     lang?: "zh" | "en";
@@ -102,7 +107,8 @@ export type Happening =
     | { kind: "poke"; zone: TouchZone; item?: HeldItem }
     | { kind: "press" }
     | { kind: "stare" }
-    | { kind: "drag"; zone: DragZone }
+    /** `own`: what she was put on, or fell off (on_window, window_gone), is her own platform, not another app's window */
+    | { kind: "drag"; zone: DragZone; own?: boolean }
     | { kind: "hide" }
     | { kind: "show"; awayMs: number }
     | { kind: "outfit" }
@@ -146,8 +152,9 @@ export type Happening =
     /** … or not (zone: asleep, busy, mood, again, any) */
     | { kind: "invite_no"; zone: string }
     /** Sitting on a window's edge on the desktop (the main process notices: main/ledge.ts); top: all of her on top of
-     *  the window, not on its edge (her little book says so, and the lines only for its edge drop out) */
-    | { kind: "perch"; zone: PerchZone; top?: boolean };
+     *  the window, not on its edge (her little book says so, and the lines only for its edge drop out); own: on her
+     *  own platform, not another app's window (the lines about a window drop out) */
+    | { kind: "perch"; zone: PerchZone; top?: boolean; own?: boolean };
 
 export interface ReactRequest {
     place: PresetPlace;
@@ -378,6 +385,8 @@ export interface Need {
     dark?: boolean;
     /** Sitting on a window: all of her is on top of it (no line only for its edge) */
     top?: boolean;
+    /** On her own platform, not another app's window (no line about a window) */
+    own?: boolean;
     /** Poking, holding, staring: her mood rows apply in full */
     touch: boolean;
     /** No line for this zone: the lines of this one instead */
@@ -509,6 +518,8 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
                 if (line.cat !== "drag") continue;
                 if (line.zone === need.zone) weight *= need.zone === "on_window" ? 3 : 1;
                 else if (!(need.zone === "on_window" && line.zone === "drop")) continue;
+                // put on her own platform, or it went away under her: nothing said of a window
+                if (line.window && need.own) continue;
                 break;
             case "show":
                 if (line.cat !== "show") continue;
@@ -522,6 +533,8 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
                 if (line.dark ? !need.dark : ownDark) continue;
                 // on top of a window, not on its edge: nothing said of the edge, no holding on to it
                 if (line.edge && need.top) continue;
+                // on her own platform: nothing said of a window
+                if (line.window && need.own) continue;
         }
         // the mood rows have their own lines; the ordinary rows only the ordinary ones
         if (moodLines === "any" ? line.mood !== "any" : line.mood !== moodLines) continue;
@@ -644,7 +657,7 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
         case "stare":
             return { cat: "hold", zone: "any", press: false, touch: true };
         case "drag":
-            return { cat: "drag", zone: what.zone, touch: false };
+            return { cat: "drag", zone: what.zone, ...(what.own ? { own: true } : {}), touch: false };
         case "show":
             return { cat: "show", zone: showZone(what.awayMs), touch: false };
         case "focus":
@@ -679,7 +692,7 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
         case "sight":
             return { cat: "sight", zone: what.name, dark: what.dark, touch: false };
         case "perch":
-            return { cat: "perch", zone: what.zone, ...(what.top ? { top: true } : {}), touch: false };
+            return { cat: "perch", zone: what.zone, ...(what.top ? { top: true } : {}), ...(what.own ? { own: true } : {}), touch: false };
         default:
             return { cat: what.kind, zone: "any", touch: false };
     }

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <title>她的台子</title>
+    <style>
+      /*
+       * Her own platform (src/main/platform.ts places this window, src/shared/platform.ts sizes it): a slab of clear
+       * glass seen from a little above. Its top over the line she stands on, its front under it, a soft shadow below.
+       * Light edges and a faint dark outline, so it shows on a dark desktop and on a white window alike.
+       */
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+      #stand { position: absolute; inset: 0; opacity: 0; transition: opacity 0.35s ease; cursor: grab; }
+      #stand.shown { opacity: 1; }
+      #stand.held { cursor: grabbing; }
+      .top, .front, .shadow { position: absolute; left: 0; right: 0; }
+      /* its top, the far edge a little narrower */
+      .top {
+        top: 0;
+        clip-path: polygon(2.5% 0, 97.5% 0, 100% 100%, 0 100%);
+        background: linear-gradient(180deg, rgba(225, 238, 255, 0.16) 0%, rgba(240, 248, 255, 0.3) 70%, rgba(255, 255, 255, 0.5) 100%);
+      }
+      .top::before {
+        /* the far edge catching the light */
+        content: ""; position: absolute; left: 2.5%; right: 2.5%; top: 0; height: 1px; background: rgba(255, 255, 255, 0.55);
+      }
+      .front {
+        border-radius: 0 0 4px 4px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.24) 16%, rgba(196, 220, 245, 0.14) 55%, rgba(225, 238, 255, 0.24) 88%, rgba(255, 255, 255, 0.4) 100%);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.95),
+          inset 0 -1px 0 rgba(150, 180, 215, 0.45),
+          inset 1px 0 0 rgba(255, 255, 255, 0.5),
+          inset -1px 0 0 rgba(255, 255, 255, 0.5),
+          0 0 0 0.5px rgba(40, 60, 90, 0.35);
+        overflow: hidden;
+      }
+      .front::after {
+        /* two streaks of light across the glass */
+        content: ""; position: absolute; inset: 0;
+        background: linear-gradient(105deg, transparent 18%, rgba(255, 255, 255, 0.34) 27%, transparent 34%, transparent 64%, rgba(255, 255, 255, 0.2) 70%, transparent 75%);
+      }
+      .shadow {
+        left: 5%; right: 5%;
+        background: radial-gradient(ellipse 50% 100% at 50% 0%, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0.08) 55%, rgba(0, 0, 0, 0) 100%);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stand"><div class="shadow"></div><div class="top"></div><div class="front"></div></div>
+    <script type="module" src="./src/platform.ts"></script>
+  </body>
+</html>
