@@ -292,14 +292,22 @@ export const FEEL_TABLE: Record<string, Weights> = {
     "perch.fling": { 惊讶: 45, 不悦: 40, 调侃: 15 },
     "perch.ride": { 平静: 35, 微笑: 35, 惊讶: 10, 调侃: 20 },
     "perch.back": { 平静: 45, 微笑: 20, 不悦: 20, 调侃: 15 },
-    /** (app) on her wand: she calls it up with a beat of her baton … */
-    "perch.call": { 平静: 40, 微笑: 40, 调侃: 20 },
+    /**
+     * (app) on her wand, her own seat, she is warmer than on a window, and once you are close (亲近) flirts a little
+     * (暧昧: its lines are for then; before, its share goes to the others). She calls it up with a beat of her baton …
+     */
+    "perch.call": { 平静: 35, 微笑: 35, 调侃: 15, 暧昧: 15 },
+    /** … sits down on it, sits another way, is carried or flung on it (rowFor: these rows instead of the window's) … */
+    "perch.wand.sit": { 平静: 35, 微笑: 35, 调侃: 15, 暧昧: 15 },
+    "perch.wand.shift": { 平静: 40, 微笑: 30, 调侃: 15, 暧昧: 15 },
+    "perch.wand.ride": { 平静: 30, 微笑: 40, 调侃: 15, 暧昧: 15 },
+    "perch.wand.fling": { 惊讶: 40, 不悦: 35, 调侃: 15, 暧昧: 10 },
     /** … she is happy, and sits her happy way (only while she is) … */
-    "perch.charm": { 微笑: 45, 害羞: 20, 轻笑: 20, 调侃: 15 },
+    "perch.charm": { 微笑: 40, 害羞: 15, 轻笑: 15, 调侃: 10, 暧昧: 20 },
     /** … she has sat long enough and sends it away herself … */
-    "perch.close": { 平静: 45, 微笑: 40, 调侃: 15 },
+    "perch.close": { 平静: 40, 微笑: 35, 调侃: 10, 暧昧: 15 },
     /** … you had her come down */
-    "perch.down": { 平静: 40, 不悦: 25, 微笑: 20, 调侃: 15 }
+    "perch.down": { 平静: 35, 不悦: 20, 微笑: 20, 调侃: 10, 暧昧: 15 }
 };
 
 /** 部位微调: a pat on the head and holding hands are more often shy or smiling; a poke on the cheek more often not welcome */
@@ -469,7 +477,9 @@ export function rowFor(
     } else if (need.cat === "arrive" && need.zone === "shower") {
         key = "arrive.shower";
     } else if (need.cat === "perch") {
-        key = `perch.${need.zone}`;
+        // on her wand, its own row where it has one
+        const wandKey = `perch.wand.${need.zone}`;
+        key = need.wand && (table[wandKey] ?? FEEL_TABLE[wandKey]) ? wandKey : `perch.${need.zone}`;
     } else key = need.cat;
     const base = table[key] ?? FEEL_TABLE[key] ?? { 平静: 1 };
     const w: Weights = { ...base };

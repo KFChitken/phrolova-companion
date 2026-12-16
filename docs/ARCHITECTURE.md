@@ -95,7 +95,8 @@ Paths are relative to `src/` unless they start with `scripts/`, `tests/` or `too
   chat tags 〔坐法杖〕 / 〔收起法杖〕, parsed in `main/chat/text.ts`), `main/ledge.ts` sits her on it (`WAND_ID`, the four
   ways her legs hang, 撩发侧坐 `charm` only while she is happy) and has her say her own lines there
   (`main/presets/lines-wand.json`: kind perch with `wand: true`, zones call / charm / close / down beside the window
-  ones, said instead of the window lines while she is on it). Smoke 9j (`scripts/smoke-wand.mjs`, with a stand-in kit
+  ones, said instead of the window lines while she is on it, with feel rows of its own, `perch.wand.*` in `FEEL_TABLE`:
+  warmer, and a little flirting once you are close). Smoke 9j (`scripts/smoke-wand.mjs`, with a stand-in kit
   from `scripts/make-test-kit.mjs`).
 - **Carrying her home through a door**: `main/doors.ts`, `renderer/doors.html`, `shared/doors.ts`. Smoke 15c.
 
