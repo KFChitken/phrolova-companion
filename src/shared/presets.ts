@@ -97,6 +97,8 @@ export interface PresetLine {
      * platform (「这扇窗里」, 「借你的窗口」, 「关窗之前」)
      */
     window?: boolean;
+    /** Sitting up on something (a window, her platform), not at the bottom of the screen where she stands (「从上面看你」) */
+    up?: boolean;
     /** The language it is in (「她说的语言」); zh when not given. English lines have ids "en.…" and their recordings
      *  in voice/presets-en */
     lang?: "zh" | "en";
@@ -153,8 +155,9 @@ export type Happening =
     | { kind: "invite_no"; zone: string }
     /** Sitting on a window's edge on the desktop (the main process notices: main/ledge.ts); top: all of her on top of
      *  the window, not on its edge (her little book says so, and the lines only for its edge drop out); own: on her
-     *  own platform, not another app's window (the lines about a window drop out) */
-    | { kind: "perch"; zone: PerchZone; top?: boolean; own?: boolean };
+     *  own platform, not another app's window (the lines about a window drop out); ground: at the bottom of the
+     *  screen, where she stands (the lines about a window, and about being up there, drop out) */
+    | { kind: "perch"; zone: PerchZone; top?: boolean; own?: boolean; ground?: boolean };
 
 export interface ReactRequest {
     place: PresetPlace;
@@ -387,6 +390,8 @@ export interface Need {
     top?: boolean;
     /** On her own platform, not another app's window (no line about a window) */
     own?: boolean;
+    /** At the bottom of the screen (no line about a window, or about being up on one) */
+    ground?: boolean;
     /** Poking, holding, staring: her mood rows apply in full */
     touch: boolean;
     /** No line for this zone: the lines of this one instead */
@@ -535,6 +540,8 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
                 if (line.edge && need.top) continue;
                 // on her own platform: nothing said of a window
                 if (line.window && need.own) continue;
+                // at the bottom of the screen: nothing said of a window, nor of looking down from up there
+                if ((line.window || line.up) && need.ground) continue;
         }
         // the mood rows have their own lines; the ordinary rows only the ordinary ones
         if (moodLines === "any" ? line.mood !== "any" : line.mood !== moodLines) continue;
@@ -692,7 +699,7 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
         case "sight":
             return { cat: "sight", zone: what.name, dark: what.dark, touch: false };
         case "perch":
-            return { cat: "perch", zone: what.zone, ...(what.top ? { top: true } : {}), ...(what.own ? { own: true } : {}), touch: false };
+            return { cat: "perch", zone: what.zone, ...(what.top ? { top: true } : {}), ...(what.own ? { own: true } : {}), ...(what.ground ? { ground: true } : {}), touch: false };
         default:
             return { cat: what.kind, zone: "any", touch: false };
     }

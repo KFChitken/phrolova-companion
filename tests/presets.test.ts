@@ -652,7 +652,7 @@ test("sitting on a window's edge: the lines for sitting down, another way of sit
         const e = en[i]!;
         assert.equal(e.id, `en.${l.id}`);
         assert.equal(e.lang, "en", e.id);
-        for (const k of ["cat", "zone", "stage", "mood", "feel", "emotion", "place", "edge", "window"] as const) assert.deepEqual(e[k], l[k], `${e.id} ${k}`);
+        for (const k of ["cat", "zone", "stage", "mood", "feel", "emotion", "place", "edge", "window", "up"] as const) assert.deepEqual(e[k], l[k], `${e.id} ${k}`);
         assert.doesNotMatch(e.text, /[\u3400-\u9fff]/, e.id);
         assert.equal(e.audio, createHash("sha1").update(`${e.emotion}\0${e.text}`).digest("hex").slice(0, 12), e.id);
         assert.equal(Array.from(e.mouth).length, Array.from(e.text).length, e.id);
@@ -711,6 +711,33 @@ test("sitting on a window's edge: the lines for sitting down, another way of sit
     // the two first-batch lines about standing on a window fit sitting on it as well
     const onWindow = STEP1.filter((l) => l.cat === "drag" && l.zone === "on_window").map((l) => l.text);
     assert.ok(onWindow.length >= 3 && !onWindow.some((t) => t.includes("站")), onWindow.join(" / "));
+});
+
+test("sitting at the bottom of the screen, where she stands: nothing said of a window, nor of looking down from up there", () => {
+    const perch = readBatch("lines-perch.json");
+    const perchEn = readBatch("lines-perch-en.json");
+    // the line about seeing you from up there, and its English twin, carry the flag
+    assert.deepEqual(perch.filter((l) => l.up).map((l) => l.id), ["perch.sit.004"]);
+    assert.deepEqual(perchEn.filter((l) => l.up).map((l) => l.id), ["en.perch.sit.004"]);
+    const all = shippedLines([STEP1, STEP2, perch]);
+    // nothing moves under her there and nobody puts her back on it: she sits down and sits some other way
+    for (const zone of ["sit", "shift"] as const) {
+        const need = needFor({ kind: "perch", zone, ground: true });
+        assert.deepEqual(need, { cat: "perch", zone, ground: true, touch: false });
+        const plain = candidates(all, needFor({ kind: "perch", zone }), ctx(), "any").map((c) => c.line);
+        const pool = candidates(all, need, ctx(), "any").map((c) => c.line);
+        assert.deepEqual(pool.map((l) => l.id), plain.filter((l) => !l.window && !l.up).map((l) => l.id), zone);
+        // on the floor there, all of her above the line: not the edge's either
+        const floor = candidates(all, needFor({ kind: "perch", zone, top: true, ground: true }), ctx(), "any").map((c) => c.line);
+        assert.deepEqual(floor.map((l) => l.id), plain.filter((l) => !l.window && !l.up && !l.edge).map((l) => l.id), zone);
+        // something to say there, strangers too
+        assert.ok(candidates(all, needFor({ kind: "perch", zone, top: true, ground: true }), ctx({ stage: "初识" }), "any").length >= 2, zone);
+        const rand = seeded(zone.length + 13);
+        for (let i = 0; i < 40; i++) {
+            const got = pick(all, need, ctx(), fresh(), rand);
+            assert.ok(got && "line" in got && !got.line.window && !got.line.up, `${zone}: ${JSON.stringify(got)}`);
+        }
+    }
 });
 
 test("her own platform on the desktop: what she says there, put on it, or when it goes away, is not about a window", () => {

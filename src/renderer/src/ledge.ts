@@ -139,6 +139,13 @@ const HUNG_MAX_SEC = 4;
 const VISIT_SWING = 1.6;
 /** The input bar's bottom is this far (px) below her feet while she sits */
 const BAR_BELOW_PX = 58;
+/** The input bar's own gap at the bottom of her window (index.html, #chat-input) */
+const BAR_GAP_PX = 10;
+/**
+ * Sitting at the bottom of the screen, nothing of the screen is under her feet for the input bar (the Dock, or her
+ * legs go off the screen): its bottom stays this far (px) over the line she sits on
+ */
+const BAR_OVER_GROUND_PX = 4;
 /** Her legs for the mouse: this far to each side of her middle (her scale units) */
 const LEGS_HALF = 2.8;
 /**
@@ -1596,9 +1603,12 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         ctx.under(B.eyes, h.eyes, w);
 
         // the input bar just under her feet instead of at the bottom of the tall window
-        // (on top of the window: just under the window's line, nothing of her is below it)
-        if (phase === "sitting" || phase === "seated") setBarLift(Math.max(0, Math.round(window.innerHeight - (linePx() + (c.top ? 0 : info.legs) / worldPerPx()) - BAR_BELOW_PX)));
-        else setBarLift(null);
+        // (on top of the window: just under the window's line, nothing of her is below it; at the bottom of the screen:
+        // just over that line, under it is no more screen)
+        if (phase === "sitting" || phase === "seated") {
+            if (span.ground) setBarLift(Math.max(0, Math.round(window.innerHeight - BAR_GAP_PX - (linePx() - BAR_OVER_GROUND_PX))));
+            else setBarLift(Math.max(0, Math.round(window.innerHeight - (linePx() + (c.top ? 0 : info.legs) / worldPerPx()) - BAR_BELOW_PX)));
+        } else setBarLift(null);
     }
 
     function clickLine(): number | null {

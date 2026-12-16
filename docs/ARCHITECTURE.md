@@ -74,6 +74,10 @@ Paths are relative to `src/` unless they start with `scripts/`, `tests/` or `too
   `renderer/src/ledgeCloth.ts`, `shared/ledge.ts` (poses as data, `LedgeMind` decides), `shared/ledgeCloth.ts`,
   `shared/perchTalk.ts`. Smoke 9f / 9g (`scripts/smoke-ledge.mjs`, `smoke-ledge-top.mjs`);
   `scripts/ledge-video.mjs` records them with a real model on the Mac.
+- **Sitting at the bottom of the screen** (「在屏幕底」, where she stands): the same ledge code, with the bottom of the
+  work area as a pretend window under its own number (`GROUND_ID`, made by `perch()` in `main/index.ts`) and its own
+  setting `onGround`; she sits there only after standing still a while (`groundDelay`). Her window goes above the Dock
+  while her legs hang in front of it (`overDock`, `levelPet`). Smoke 9i (`scripts/smoke-ground.mjs`).
 - **Her own platform** (「她的台子」, a glass stand on the desktop that she stands and sits on): `main/platform.ts`
   (its own panel window one level under hers, dragging it, its menu, when she floats back up), `renderer/platform.html`
   + `renderer/src/platform.ts`, `shared/platform.ts` (size, place, `UpClock`). It heads the window list under its own

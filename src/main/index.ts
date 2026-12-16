@@ -51,7 +51,7 @@ import type { RoomActivity } from "../shared/study";
 import type { PlaceNow } from "../shared/whereabouts";
 import { DOOR_CLOSE_MS, DOOR_ENTER_MS, type Point } from "../shared/doors";
 import { normalizeIdle } from "../shared/idle";
-import { CATCH_SLACK_PX, type LedgePose, normalizeOnWindow } from "../shared/ledge";
+import { CATCH_SLACK_PX, GROUND_ID, type LedgePose, normalizeOnGround, normalizeOnWindow, overDock } from "../shared/ledge";
 import { type LifeNotice, normalizeLife } from "../shared/life";
 import { normalizePhone } from "../shared/phone";
 import { isPlatformId, liftAt, liftMs, liftTarget, normalizePlatform, PLATFORM_ID } from "../shared/platform";
@@ -140,6 +140,7 @@ function normalizeConfig(raw: Partial<AppConfig> & Record<string, unknown>): App
     merged.rotation = Number.isFinite(Number(merged.rotation)) ? wrapDegrees(Number(merged.rotation)) : 0;
     merged.dropToSurface = merged.dropToSurface !== false;
     merged.onWindow = normalizeOnWindow(merged.onWindow);
+    merged.onGround = normalizeOnGround(merged.onGround);
     merged.platform = normalizePlatform(raw.platform);
     merged.bodyContact = merged.bodyContact !== false;
     if (typeof merged.hideShortcut !== "string") merged.hideShortcut = DEFAULT_CONFIG.hideShortcut;
@@ -603,6 +604,7 @@ function createPetWindow(): void {
         }
     });
     pet.setAlwaysOnTop(true, "floating");
+    petLevel = "floating";
     pet.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     // 默认鼠标穿透；渲染进程发现鼠标在她身上时再关掉穿透
     pet.setIgnoreMouseEvents(true, { forward: true });
@@ -731,6 +733,30 @@ function walkMove(x: number, y: number): void {
     movePet(x - (b.width - Math.min(b.width, bodyWidth())) / 2, y);
 }
 
+/** How much of the screen is under its work area's bottom (px): the Dock's height there, 0 when it is hidden or at a side */
+function dockUnder(d: Electron.Display): number {
+    return fakeDock ?? Math.max(0, d.bounds.y + d.bounds.height - (d.workArea.y + d.workArea.height));
+}
+/** Tests: a Dock this tall under the bottom of the screen (the test machine has none); null: the screen's own */
+let fakeDock: number | null = null;
+/** Her window's level just now (see levelPet) */
+let petLevel: "floating" | "status" = "floating";
+/**
+ * Sitting on the edge of the bottom of the screen (from sitting down until she is on her feet again), her legs hang
+ * down in front of the Dock: her window goes above the Dock's level meanwhile (macOS draws the Dock over "floating"
+ * windows), and back to "floating" after. On the floor there (all of her over the line), or with no Dock under her, it
+ * stays (shared/ledge.ts overDock). `again`: set it even if it seems set (Chromium puts its own level back when it
+ * shows a window).
+ */
+function levelPet(again = false): void {
+    if (!pet || pet.isDestroyed()) return;
+    const want = overDock(perch?.kind === "ground" && (ledge?.legsDown() ?? false), dockUnder(displayUnderPet())) ? "status" : "floating";
+    if (want === petLevel && !again) return;
+    if (want !== petLevel) console.log(`[坐窗沿] 她的窗口${want === "status" ? "放到程序坞上面（坐在屏幕底，腿垂在程序坞前面）" : "回到平常的层级"}`);
+    petLevel = want;
+    pet.setAlwaysOnTop(true, want);
+}
+
 /**
  * Size the pet window to the model she wears (as last measured) and the size preset, keeping her feet where they
  * are, and tell her what part of the scene to show. Waits while she is carried or falling, or goes after (or with) a
@@ -738,6 +764,8 @@ function walkMove(x: number, y: number): void {
  */
 function applyFit(): void {
     if (!pet) return;
+    // (whenever she may need more or less room under her feet: whether that is in front of the Dock)
+    levelPet();
     if (fitRetry) clearTimeout(fitRetry);
     fitRetry = null;
     // walked up to you: her window holds the whole walk; it takes its own size again when she is back
@@ -885,14 +913,17 @@ const FALL_BURST_MS = 30_000;
 const FALL_BURST = 5;
 let recentFalls: number[] = [];
 
-/** Move the pet window and tell it where it is now (it replays the movement in the scene for the physics) */
-function movePet(x: number, y: number): void {
+/**
+ * Move the pet window and tell it where it is now (it replays the movement in the scene for the physics). `jump`: put
+ * there at once, not moved there (her page lets neither her clothes nor a seat under her feel it).
+ */
+function movePet(x: number, y: number, jump = false): void {
     if (!pet || !Number.isFinite(x) || !Number.isFinite(y)) return;
     // `|| 0`: just left of 0 rounds to -0, which setPosition refuses (an uncaught error in the main process)
     const ix = Math.round(x) || 0;
     const iy = Math.round(y) || 0;
     pet.setPosition(ix, iy);
-    pet.webContents.send("pet:pos", { x: ix, y: iy });
+    pet.webContents.send("pet:pos", { x: ix, y: iy, ...(jump ? { jump: true } : {}) });
 }
 /** Same gravity as the physics in the scene (98 units/s²), converted to screen pixels */
 const gravityPx = (): number => 98 / Math.max(0.005, metrics.worldPerPx);
@@ -954,6 +985,13 @@ function comeOver(): void {
         return;
     }
     if (perch?.kind !== "ground") return;
+    // sitting there: on her feet first
+    if (ledge?.active) {
+        void ledge.standUp("该睡觉了，走到屏幕中间来").then((up) => {
+            if (up) comeOver();
+        });
+        return;
+    }
     const b = pet.getBounds();
     const area = displayUnderPet().workArea;
     const from = b.x;
@@ -1504,7 +1542,9 @@ function resetPosition(): void {
     stopFall();
     const b = pet.getBounds();
     const { x, y } = defaultPetPosition(b, screen.getPrimaryDisplay().workArea);
-    movePet(x, y);
+    // (sent there in one jump: her page takes it as no movement, not as the window under her flung while she sits)
+    fitJumpUntil = Date.now() + 500;
+    movePet(x, y, true);
     perch = null;
     walker?.noteSpot();
     if (hidden) showPet();
@@ -1543,6 +1583,8 @@ function screensChanged(what: string, display?: Electron.Display, changed?: stri
         screensTimer = null;
         platform?.screensChanged();
         ensureOnScreen();
+        // (the Dock shown, hidden or resized: whether her legs hang in front of it)
+        levelPet();
     }, SCREENS_QUIET_MS);
 }
 
@@ -1591,7 +1633,10 @@ function bringPetBack(): void {
     tuckedAway = false;
     pet.setOpacity(1);
     // ordering a window back in is what pins the macOS panel, so only a window that really was taken off is
-    if (orderedOut || !tuckByOpacity) pet.showInactive();
+    if (orderedOut || !tuckByOpacity) {
+        pet.showInactive();
+        levelPet(true);
+    }
     orderedOut = false;
 }
 
@@ -2820,7 +2865,10 @@ app.whenReady().then(() => {
             const m = chat?.life.mood() ?? null;
             return m ? { tone: m.tone, strength: m.strength, since: m.since } : null;
         },
-        refit: () => applyFit()
+        refit: () => applyFit(),
+        // (sitting at the bottom of the screen she gets up first, then walks up to you)
+        seated: () => perch?.kind === "ground" && (ledge?.active ?? false),
+        standUp: (why) => ledge?.standUp(why) ?? Promise.resolve(true)
     });
     ledge = setupLedge({
         getConfig: () => config,
@@ -2830,9 +2878,15 @@ app.whenReady().then(() => {
         visiting: () => approach?.active ?? false,
         endVisit: (why) => approach?.abort(why),
         perch: () => {
-            if (!pet || pet.isDestroyed() || perch?.kind !== "window") return null;
-            const area = displayUnderPet().workArea;
-            return { id: perch.id, x: perch.bounds.x, y: perch.bounds.y, width: perch.bounds.width, height: perch.bounds.height, ground: area.y + area.height };
+            if (!pet || pet.isDestroyed()) return null;
+            const d = displayUnderPet();
+            const ground = d.workArea.y + d.workArea.height;
+            if (perch?.kind === "window") return { id: perch.id, x: perch.bounds.x, y: perch.bounds.y, width: perch.bounds.width, height: perch.bounds.height, ground };
+            // the bottom of the screen, as a window to sit on: its top edge is the line her feet are on, the screen's
+            // width long; under it the Dock, or nothing (her legs go off the screen), which never keeps her legs from
+            // hanging (「在屏幕底」: main/ledge.ts)
+            if (perch?.kind === "ground") return { id: GROUND_ID, x: d.workArea.x, y: ground, width: d.workArea.width, height: Math.max(1, dockUnder(d)), ground: Infinity };
+            return null;
         },
         middle: () => {
             if (!pet || pet.isDestroyed()) return 0;
@@ -2850,9 +2904,13 @@ app.whenReady().then(() => {
         slide: slideBy,
         play: (clipId) => pet?.webContents.send("idle:do", clipId),
         toGround: hopToGround,
-        rewatch: updateWatcher,
+        // (she starts sitting down, or is on her feet again: whether her legs go in front of the Dock)
+        rewatch: () => {
+            updateWatcher();
+            levelPet();
+        },
         settle: () => startFall(0, 0, "settle"),
-        say: (zone, top, own) => presets?.say({ kind: "perch", zone, ...(top ? { top } : {}), ...(own ? { own } : {}) }) ?? null,
+        say: (zone, top, on) => presets?.say({ kind: "perch", zone, ...(top ? { top } : {}), ...(on === "own" ? { own: true } : on === "ground" ? { ground: true } : {}) }) ?? null,
         lastLineAt: () => presets?.lastLineAt() ?? 0,
         noteDoing: (d) => chat?.noteDoing(d),
         appOf: (id) => {
@@ -3028,14 +3086,27 @@ function exposeForTests(): void {
                 saveConfig();
                 ledge?.test.tick();
             },
-            menu: () => ((ledge?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).map((i) => ({ label: i.label, checked: !!i.checked })),
-            menuClick: (label: string) => {
-                const item = ((ledge?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).find((i) => i.label === label);
+            menu: (which = 0) => ((ledge?.menuItems()[which]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).map((i) => ({ label: i.label, checked: !!i.checked })),
+            menuClick: (label: string, which = 0) => {
+                const item = ((ledge?.menuItems()[which]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).find((i) => i.label === label);
                 if (!item?.click) return false;
                 (item.click as () => void)();
                 return true;
             },
-            toGround: () => hopToGround()
+            toGround: () => hopToGround(),
+            /** 「在屏幕底」, as the menu would set it */
+            setGround: (mode: unknown) => {
+                config.onGround = normalizeOnGround(mode);
+                saveConfig();
+                ledge?.test.tick();
+            },
+            groundWait: (ms: number | null) => ledge?.test.groundWait(ms),
+            /** A Dock this tall under the bottom of the screen (px; null: the screen's own); her window's level now */
+            fakeDock: (px: number | null) => {
+                fakeDock = px;
+                levelPet();
+            },
+            level: () => petLevel
         },
         /** Her own platform (main/platform.ts) */
         platform: {

@@ -21,6 +21,35 @@ export function normalizeOnWindow(v: unknown): OnWindow {
     return v === "edge" || v === "top" || v === "stand" ? v : "auto";
 }
 
+/**
+ * The bottom of the screen she stands on, taken as a window to sit on (in the place of a window's id): the line her
+ * feet are on (the top of the Dock, or the bottom of the screen) is its top edge, the screen's width its length. On
+ * its edge her legs hang down in front of the Dock, or off the screen: nothing under that line keeps her from sitting
+ * there (its room's `ground` is Infinity).
+ */
+export const GROUND_ID = -2;
+export const isGroundId = (id: number): boolean => id === GROUND_ID;
+
+/**
+ * What she does at the bottom of the screen, where she stands: now and then she sits down there as she likes (on its
+ * edge, her legs down in front of the Dock or off the screen, and after a while on the floor, all of her above the
+ * line), always on its edge, always on the floor, or she only stands there, as before. The same four as on a window.
+ */
+export type OnGround = OnWindow;
+export const ON_GROUND: readonly OnGround[] = ON_WINDOW;
+export const ON_GROUND_LABELS: Record<OnGround, string> = { auto: "随她", edge: "坐边上", top: "在地上", stand: "站着" };
+export const normalizeOnGround: (v: unknown) => OnGround = normalizeOnWindow;
+
+/** Under the bottom of the screen at least this much (px) is the Dock's; less: the Dock is hidden, or at a side */
+export const DOCK_MIN_PX = 8;
+/**
+ * She sits at the bottom of the screen (or is on her way down or up), and under that line is the Dock (`dock` px of
+ * it): her window goes above the Dock meanwhile, so her legs hang in front of it and not behind it. With no Dock
+ * under her (hidden, or at a side of the screen) her legs go off the screen, and her window keeps its level: the Dock
+ * coming up then covers her, as it covers her standing there.
+ */
+export const overDock = (seatedOnGround: boolean, dock: number): boolean => seatedOnGround && dock >= DOCK_MIN_PX;
+
 // ---------- the ways of sitting ----------
 
 /**
@@ -379,6 +408,12 @@ export const LEDGE_WIDE = 9;
 
 /** She sits down this long after she came to stand still on a window (ms) */
 export const SIT_AFTER_MS: readonly [number, number] = [1000, 2000];
+/**
+ * Standing still at the bottom of the screen this long (minutes), she sits down there. Not at once as on a window
+ * (there she was put, or landed, to sit): here is where she stands most of the time, walks about and dances. A walk
+ * (a stroll comes every few minutes) gets her on her feet, and she stands a while again before she sits.
+ */
+export const GROUND_SIT_AFTER_MIN: readonly [number, number] = [1, 2];
 /** She sits some other way after this long (minutes) */
 export const CHANGE_AFTER_MIN: readonly [number, number] = [3, 6];
 /** 随她: left alone on the edge this long (minutes: nobody talked to her, touched her or carried her), she climbs up onto the window's top */
@@ -437,6 +472,7 @@ export const LEDGE_ANSWER_MS = 8000;
 
 const between = (r: () => number, [a, b]: readonly [number, number]): number => a + (b - a) * r();
 export const sitDelay = (random: () => number = Math.random): number => between(random, SIT_AFTER_MS);
+export const groundDelay = (random: () => number = Math.random): number => between(random, GROUND_SIT_AFTER_MIN) * 60_000;
 export const changeDelay = (random: () => number = Math.random): number => between(random, CHANGE_AFTER_MIN) * 60_000;
 export const topDelay = (random: () => number = Math.random): number => between(random, TOP_AFTER_MIN) * 60_000;
 export const topStay = (random: () => number = Math.random): number => between(random, TOP_STAY_MIN) * 60_000;
@@ -674,6 +710,8 @@ export interface LedgeSpan {
     left: number;
     right: number;
     height: number;
+    /** It is the bottom of the screen: under the line is the Dock or nothing, no room there for the input bar */
+    ground?: boolean;
 }
 
 // ---------- when she sits down, sits some other way, and gets up ----------
@@ -690,8 +728,11 @@ export interface LedgeEnv {
     free: boolean;
     /** Walking up to you, which she does from where she is: she neither sits down nor changes how she sits meanwhile */
     visiting: boolean;
-    /** The window she is on; null on the bottom of the screen, in the air, or left where you put her (松手后落下 off) */
-    on: { id: number; room: LedgeRoom } | null;
+    /**
+     * The window she is on (or the bottom of the screen: `ground`, id GROUND_ID); null in the air, or left where you put
+     * her (松手后落下 off)
+     */
+    on: { id: number; room: LedgeRoom; ground?: boolean } | null;
     /** Her model can sit on top of a window too (not told: it can) */
     top?: boolean;
     /** When you last talked to her, touched her or carried her (ms; not told: never) */
@@ -739,6 +780,8 @@ export class LedgeMind {
     private topAfter = Infinity;
     /** Time a test added to how long she has sat there unnoticed (see `age`) */
     private aged = 0;
+    /** Tests: how long she stands at the bottom of the screen before she sits down there (ms), instead of minutes */
+    groundWait: number | null = null;
     private poseNow: LedgePose | null = null;
     private lastEdge: EdgePose = EDGE_POSES[0]!;
     private readonly random: () => number;
@@ -787,9 +830,10 @@ export class LedgeMind {
             const r = on.room;
             const sig = sigOf(on);
             if (sig !== this.sig) {
-                // she just got here, or it moves under her: she sits once all has been still for a moment
+                // she just got here, or it moves under her: she sits once all has been still for a moment (at the
+                // bottom of the screen, once she has stood there a while)
                 this.sig = sig;
-                this.sitAt = now + sitDelay(this.random);
+                this.sitAt = now + (on.ground ? (this.groundWait ?? groundDelay(this.random)) : sitDelay(this.random));
                 this.again = false;
                 return null;
             }
