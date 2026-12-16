@@ -2413,10 +2413,11 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         {
             label: "转身",
             enabled: !!pet,
+            // (on her wand: how she is turned on it, and she turns round on it now, the wand with her)
             submenu: TURNS.map((t) => ({
                 label: t.label,
                 type: "radio" as const,
-                checked: Math.abs(wrapDegrees(config.rotation - t.degrees)) < 1,
+                checked: Math.abs(wrapDegrees((perch?.kind === "wand" ? config.platform.wandTurn : config.rotation) - t.degrees)) < 1,
                 click: () => turnTo(t.degrees)
             }))
         },
@@ -3016,7 +3017,8 @@ app.whenReady().then(() => {
         },
         ownName: (id) => (isPlatformId(id) ? (platform?.name() ?? null) : null),
         mood: () => chat?.life.mood() ?? null,
-        offWand
+        offWand,
+        wandTurn: () => wand?.turn() ?? 0
     });
     platform = setupPlatform({
         getConfig: () => config,

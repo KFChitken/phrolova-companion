@@ -649,10 +649,13 @@ const api = {
         ride: (what: LedgeRideEvent): void => ipcRenderer.send("ledge:ride", what),
         /**
          * Sit down, this way. `caught`: she was let go with her legs still hanging in front of this window and has
-         * come down with her seat on its edge: no standing first, the pose comes back where she is
+         * come down with her seat on its edge: no standing first, the pose comes back where she is. `turn`: onto her
+         * wand, how far round you turned her on it last time (degrees)
          */
-        onSit: (cb: (m: { id: number; pose: LedgePose; span: LedgeSpan | null; caught: boolean }) => void): void => {
-            ipcRenderer.on("ledge:sit", (_e, m: { id: number; pose: LedgePose; span?: LedgeSpan | null; caught?: boolean }) => cb({ id: m.id, pose: m.pose, span: m.span ?? null, caught: !!m.caught }));
+        onSit: (cb: (m: { id: number; pose: LedgePose; span: LedgeSpan | null; caught: boolean; turn?: number }) => void): void => {
+            ipcRenderer.on("ledge:sit", (_e, m: { id: number; pose: LedgePose; span?: LedgeSpan | null; caught?: boolean; turn?: unknown }) =>
+                cb({ id: m.id, pose: m.pose, span: m.span ?? null, caught: !!m.caught, ...(typeof m.turn === "number" && Number.isFinite(m.turn) ? { turn: m.turn } : {}) })
+            );
         },
         /** Another way of sitting, where she is */
         onPose: (cb: (m: { pose: LedgePose }) => void): void => {
@@ -677,7 +680,9 @@ const api = {
             ipcRenderer.on("wand:kit", (_e, dir: unknown) => cb(typeof dir === "string" && dir ? dir : null));
         },
         /** Her page read it (true) or could not (false) */
-        loaded: (ok: boolean): void => ipcRenderer.send("wand:loaded", ok)
+        loaded: (ok: boolean): void => ipcRenderer.send("wand:loaded", ok),
+        /** You turned her round on it and let her be: how far round (degrees), kept for the next time she sits on it */
+        turned: (degrees: number): void => ipcRenderer.send("wand:turned", degrees)
     },
     /**
      * `quiet`: she went home, so she fades out without a goodbye line. `away`: she walked off the screen herself.

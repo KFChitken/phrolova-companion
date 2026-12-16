@@ -361,8 +361,8 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
             }
             return;
         }
-        // (sitting on a window's edge she is not turned by hand: her turn is the way she sits)
-        if (e.altKey && motion && !ledge?.active) {
+        // (sitting on a window's edge she is not turned by hand: her turn is the way she sits. On her wand she is, with it)
+        if (e.altKey && motion && (!ledge?.active || ledge.turnable)) {
             rotating = true;
             lastX = e.screenX;
             lastT = performance.now();
@@ -457,7 +457,7 @@ function setupPointer(stage: Stage | null, behavior: Behavior | null, motion: Mo
     window.addEventListener(
         "wheel",
         (e) => {
-            if (!motion || ignoring || ledge?.active) return;
+            if (!motion || ignoring || (ledge?.active && !ledge.turnable)) return;
             const dx = e.deltaX !== 0 ? e.deltaX : e.shiftKey ? e.deltaY : 0;
             if (dx === 0 || Math.abs(dx) < Math.abs(e.deltaY) * 0.5) return;
             e.preventDefault();
@@ -708,14 +708,19 @@ async function boot(): Promise<void> {
     if (!greeted) react(wore ? { kind: "outfit" } : { kind: "greet" });
 
     // Turning, falling and landing (driven by the main process). Turned away from you, or turned for a walk, her turn
-    // isn't saved.
+    // isn't saved. Turned round on her wand, that turn is her wand's: kept for when she sits on it again
     motion.onRotationSettled((degrees) => {
+        if (ledge?.turnable) {
+            if (!turnedAway && !approacher?.turning) api.wand.turned(degrees);
+            return;
+        }
         if (!turnedAway && !walker?.turning && !approacher?.turning && !ledge?.turning) api.reportRotation(degrees);
     });
     // 转身 from the menu; sitting on a window's edge her turn is the way she sits, and the one you picked is for when
-    // she stands again
+    // she stands again. On her wand she turns round now, and it with her
     api.onRotateTo((degrees) => {
-        if (ledge?.turnLater(degrees)) api.reportRotation(degrees);
+        if (ledge?.turnable) motion.rotateTo(degrees);
+        else if (ledge?.turnLater(degrees)) api.reportRotation(degrees);
         else motion.rotateTo(degrees);
     });
     api.onAir((on) => motion.setAir(on));

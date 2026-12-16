@@ -10,7 +10,7 @@ import { basename, join, resolve } from "node:path";
 
 import { type BrowserWindow, dialog, ipcMain } from "electron";
 
-import type { AppConfig } from "../shared/config";
+import { type AppConfig, wrapDegrees } from "../shared/config";
 import { KIT_FILES, KIT_PREFIX } from "../shared/wand";
 
 export interface WandHost {
@@ -26,6 +26,8 @@ export interface WandFeature {
     kit: () => string | null;
     /** Her page has read the wand from it */
     readonly loaded: boolean;
+    /** How far round you turned her on it (degrees): she sits on it that way the next time too */
+    turn: () => number;
     /** The kit's files her page may read (the app's local file protocol lets it read these and nothing else of the kit) */
     roots: () => string[];
     /**
@@ -142,14 +144,27 @@ export function setupWand(host: WandHost): WandFeature {
         loaded = ok === true;
         log(loaded ? "她的页面读好了法杖" : "她的页面读不了套件里的法杖（文件坏了？）");
     };
+    // you turned her round on it and let her be there (only her own page says so)
+    const onTurned = (e: Electron.IpcMainEvent, degrees: unknown): void => {
+        const pet = host.getPet();
+        if (!pet || pet.isDestroyed() || e.sender !== pet.webContents) return;
+        if (typeof degrees !== "number" || !Number.isFinite(degrees)) return;
+        const turn = Math.round(wrapDegrees(degrees));
+        if (settings().wandTurn === turn) return;
+        settings().wandTurn = turn;
+        host.saveConfig();
+        log(`在法杖上转到了 ${turn}°`);
+    };
     ipcMain.on("ledge:info", onInfo);
     ipcMain.on("wand:loaded", onLoaded);
+    ipcMain.on("wand:turned", onTurned);
 
     return {
         kit,
         get loaded(): boolean {
             return loaded;
         },
+        turn: () => settings().wandTurn,
         roots: () => {
             const k = kit();
             return k ? Object.values(KIT_FILES).map((rel) => resolve(k, rel)) : [];
@@ -158,6 +173,7 @@ export function setupWand(host: WandHost): WandFeature {
         dispose: () => {
             ipcMain.removeListener("ledge:info", onInfo);
             ipcMain.removeListener("wand:loaded", onLoaded);
+            ipcMain.removeListener("wand:turned", onTurned);
         },
         test: {
             state: () => ({ kit: kit(), loaded, offered })

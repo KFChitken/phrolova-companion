@@ -166,9 +166,15 @@ export const isHappy = (mood: MoodLike | null | undefined): boolean => !!mood &&
 export const WAND_LABEL = "法杖";
 export const WAND_NAME = "彼岸花法杖";
 
-/** The window her picture needs while she is on it: room over her standing height and to each side of her middle (her scale units) */
+/**
+ * The window her picture needs while she is on it: room over her standing height and to each side of her middle (her
+ * scale units). Turned round on it, its flowers come nearer to you than lying across, and so look further out: with
+ * 1.2 to spare, measured on 弗洛洛 2026-12-16 every 15° round, they came to 0.4 from the window's edge (turned half
+ * round, and turned 30° her other way). This leaves room for that too
+ */
+export const WAND_SPARE = 2.0;
 export function wandRoom(): { up: number; half: number } {
-    return { up: HOP_UP + HOP_OVER + 0.8, half: Math.max(reachTip(), reachFlowers()) + 1.2 };
+    return { up: HOP_UP + HOP_OVER + 0.8, half: Math.max(reachTip(), reachFlowers()) + WAND_SPARE };
 }
 
 /** Its tip and its flower end from where she sits, along it, as you see her (her scale units; `side`: which way the flowers go) */

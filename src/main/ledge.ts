@@ -98,6 +98,8 @@ export interface LedgeHost {
      * get onto it or let go of it. She is in the air there: she falls from where her feet are
      */
     offWand?: () => void;
+    /** How far round you turned her on her wand last time (degrees): she sits on it that way again */
+    wandTurn?: () => number;
 }
 
 export interface LedgeFeature {
@@ -662,8 +664,9 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         pendingShift = 0;
         const span = spanOf(on, 0);
         lastSpan = JSON.stringify(span);
-        send("ledge:sit", { id: nextId++, pose: cmd.pose, span });
-        log(`召唤法杖坐上去：${LEDGE_POSE_LABELS[cmd.pose]}（花在${side > 0 ? "右" : "左"}边）`);
+        const turn = host.wandTurn?.() ?? 0;
+        send("ledge:sit", { id: nextId++, pose: cmd.pose, span, turn });
+        log(`召唤法杖坐上去：${LEDGE_POSE_LABELS[cmd.pose]}（花在${side > 0 ? "右" : "左"}边${turn ? `，转到 ${turn}°` : ""}）`);
         host.rewatch();
         return true;
     };
