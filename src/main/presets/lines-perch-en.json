@@ -61,6 +61,7 @@
    "feel": "微笑",
    "emotion": "微笑",
    "place": "pet",
+   "up": true,
    "text": "You look a little different from up here.",
    "lang": "en",
    "zh": "从上面看你，感觉不太一样。",

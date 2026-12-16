@@ -569,6 +569,9 @@ const PERCH_WHEN_OWN: Record<PerchZone, string> = {
     back: "被对方拎起来又放回自己的台子上时"
 };
 const PERCH_WHEN_OWN_TOP: Partial<Record<PerchZone, string>> = { sit: "在自己的台子上坐下时", shift: "在自己的台子上换姿势时" };
+/** …at the bottom of the screen, where she stands (nothing moves under her there: only sitting down and changing how) */
+const PERCH_WHEN_GROUND: Partial<Record<PerchZone, string>> = { sit: "在屏幕最下沿坐下时", shift: "在屏幕最下沿换坐法时" };
+const PERCH_WHEN_GROUND_TOP: Partial<Record<PerchZone, string>> = { sit: "在屏幕最下面就地坐下时", shift: "在屏幕最下面换姿势时" };
 const ARRIVE_WORDS: Record<string, string> = { bed: "对方进卧室时（你在床上）", shower: "对方进洗漱间时（你在淋浴）" };
 
 /**
@@ -602,6 +605,7 @@ export function doingOf(what: Happening, text: string): Omit<Doing, "t"> | null 
             case "invite_no":
                 return "对方请你去别处，你没去时";
             case "perch":
+                if (what.ground) return (what.top ? PERCH_WHEN_GROUND_TOP[what.zone] : PERCH_WHEN_GROUND[what.zone]) ?? PERCH_WHEN[what.zone];
                 if (what.own) return (what.top ? PERCH_WHEN_OWN_TOP[what.zone] : undefined) ?? PERCH_WHEN_OWN[what.zone];
                 return (what.top ? PERCH_WHEN_TOP[what.zone] : undefined) ?? PERCH_WHEN[what.zone];
             default:

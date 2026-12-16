@@ -10,10 +10,14 @@ import {
     caughtSeatLift,
     CHANGE_AFTER_MIN,
     changeDelay,
+    DOCK_MIN_PX,
     EDGE_POSES,
     fitFor,
     FLING_SPEED,
     GRIP_HOLD_SEC,
+    GROUND_ID,
+    GROUND_SIT_AFTER_MIN,
+    groundDelay,
     isLedgePose,
     LEDGE_ANSWER_MS,
     LEDGE_GRIP,
@@ -28,9 +32,13 @@ import {
     LedgeRide,
     type LedgeRoom,
     nextPose,
+    normalizeOnGround,
     normalizeOnWindow,
+    ON_GROUND,
+    ON_GROUND_LABELS,
     ON_WINDOW,
     ON_WINDOW_LABELS,
+    overDock,
     placeOf,
     posesAt,
     RESIT_AFTER_MS,
@@ -96,6 +104,24 @@ test("the setting: as she likes by default, anything unknown is that too", () =>
     assert.equal(normalizeOnWindow("lap"), "auto");
     assert.equal(normalizeOnWindow(undefined), "auto");
     assert.deepEqual(ON_WINDOW.map((m) => ON_WINDOW_LABELS[m]), ["随她", "坐窗沿", "在顶上", "站着"]);
+});
+
+test("at the bottom of the screen: a setting of its own, as she likes by default, the same four choices", () => {
+    assert.equal(DEFAULT_CONFIG.onGround, "auto");
+    for (const m of ["auto", "edge", "top", "stand"] as const) assert.equal(normalizeOnGround(m), m);
+    assert.equal(normalizeOnGround("lap"), "auto");
+    assert.equal(normalizeOnGround(null), "auto");
+    assert.deepEqual(ON_GROUND.map((m) => ON_GROUND_LABELS[m]), ["随她", "坐边上", "在地上", "站着"]);
+});
+
+test("sitting at the bottom of the screen her window goes above the Dock, only while she sits there and only over a Dock", () => {
+    assert.equal(overDock(true, 70), true, "her legs hang in front of the Dock");
+    assert.equal(overDock(true, DOCK_MIN_PX), true);
+    // the Dock hidden (a few px of it, or none) or at a side of the screen: her legs go off the screen, the level stays
+    assert.equal(overDock(true, DOCK_MIN_PX - 1), false);
+    assert.equal(overDock(true, 0), false);
+    // standing there, or sitting somewhere else
+    assert.equal(overDock(false, 70), false);
 });
 
 test("the four ways of sitting on the edge are all there, each with both legs and both arms", () => {
@@ -421,6 +447,39 @@ test("she does not sit down while the window moves, while she is busy, or where 
     const e = env({ on: { id: 7, room: room({ mid: 220 }) } });
     corner.tick(0, e);
     assert.deepEqual(corner.tick(delay, e), { do: "sit", pose: "side", shift: 40 });
+});
+
+test("at the bottom of the screen she sits down only after standing still there a minute or two; a walk starts the wait again", () => {
+    // the line her feet are on, the screen's width long; under it the Dock or nothing, never too low for her legs
+    const ground = (patch: Partial<LedgeRoom> = {}) => ({ id: GROUND_ID, room: room({ left: 0, right: 1710, top: 1040, mid: 1500, ground: Infinity, ...patch }), ground: true });
+    assert.deepEqual(GROUND_SIT_AFTER_MIN, [1, 2]);
+    const delay = groundDelay(() => 0.5);
+    assert.equal(delay, 1.5 * MIN);
+    const mind = new LedgeMind(seq(0.5));
+    assert.equal(mind.tick(0, env({ on: ground() })), null, "just got there");
+    assert.equal(mind.tick(SIT_AFTER_MS[1], env({ on: ground() })), null, "not as soon as on a window");
+    // she walked a little: the wait starts again from there
+    assert.equal(mind.tick(MIN, env({ on: ground({ mid: 1300 }) })), null);
+    assert.equal(mind.tick(MIN + delay - 1, env({ on: ground({ mid: 1300 }) })), null);
+    const cmd = mind.tick(MIN + delay, env({ on: ground({ mid: 1300 }) }));
+    assert.deepEqual(cmd, { do: "sit", pose: nextPose(null, () => 0.5), shift: 0 });
+    assert.equal(mind.why, "");
+    // 「在屏幕底」站着 (the main process gives that setting there): she never sits down there
+    const stands = new LedgeMind(seq(0.5));
+    stands.tick(0, env({ mode: "stand", on: ground() }));
+    assert.equal(stands.tick(10 * MIN, env({ mode: "stand", on: ground() })), null);
+    assert.equal(stands.state, "off");
+    // in a corner of the screen she sits a little further in, as on a window
+    const corner = new LedgeMind(seq(0));
+    corner.tick(0, env({ on: ground({ mid: 1690 }) }));
+    const moved = corner.tick(GROUND_SIT_AFTER_MIN[0] * MIN, env({ on: ground({ mid: 1690 }) }));
+    assert.ok(moved?.do === "sit" && moved.shift < 0, JSON.stringify(moved));
+    // a test can make the wait short
+    const quick = new LedgeMind(seq(0.5));
+    quick.groundWait = 500;
+    quick.tick(0, env({ on: ground() }));
+    assert.equal(quick.tick(499, env({ on: ground() })), null);
+    assert.equal(quick.tick(500, env({ on: ground() }))?.do, "sit");
 });
 
 test("refused (the input bar is open, no room yet): she tries again a little later", () => {

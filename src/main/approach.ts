@@ -29,6 +29,12 @@ export interface ApproachHost {
     mood: () => ApproachMood | null;
     /** Her window takes its usual size again (anything that wanted to change it during the visit) */
     refit: () => void;
+    /**
+     * She sits at the bottom of the screen (main/ledge.ts): she gets on her feet before she walks up to you from
+     * there (true once she stands). Sitting on a window's edge she does the visit where she sits, as before.
+     */
+    seated?: () => boolean;
+    standUp?: (why: string) => Promise<boolean>;
 }
 
 export interface ApproachFeature {
@@ -120,12 +126,17 @@ export function setupApproach(host: ApproachHost): ApproachFeature {
     ipcMain.on("approach:window", onWindow);
     ipcMain.on("approach:done", onDone);
 
-    const come = (want: ApproachKind | "mood", why: string): Promise<boolean> => {
+    const come = (want: ApproachKind | "mood", why: string, stood = false): Promise<boolean> => {
         const pet = host.getPet();
         const surface = host.surface();
         if (!pet || pet.isDestroyed() || cur || !surface || !host.free()) {
             log(`${why}：现在来不了（${cur ? "已经在你面前" : !surface ? "脚下没有站稳" : "被拎着、在走路、在家或藏起来了"}）`);
             return Promise.resolve(false);
+        }
+        // sitting at the bottom of the screen: up on her feet first, then she comes (once: still down after that, not now)
+        if (!stood && surface === "ground" && host.seated?.() && host.standUp) {
+            log(`${why}：先站起来`);
+            return host.standUp(`要走近你：${why}`).then((up) => (up ? come(want, why, true) : false));
         }
         const mood = host.mood();
         const kind = want === "mood" ? kindForMood(mood, DEFAULT_APPROACH) : want;

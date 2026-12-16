@@ -114,6 +114,9 @@ describe("what she did by herself", () => {
         // on her own platform, not a window
         expect(doingOf({ kind: "perch", zone: "sit", own: true }, "我在这儿坐一会儿。")?.text).toBe("在自己的台子边上坐下时说了「我在这儿坐一会儿。」");
         expect(doingOf({ kind: "perch", zone: "sit", top: true, own: true }, "我在这儿坐一会儿。")?.text).toBe("在自己的台子上坐下时说了「我在这儿坐一会儿。」");
+        // at the bottom of the screen, where she stands: on its edge, or on the floor there
+        expect(doingOf({ kind: "perch", zone: "sit", ground: true }, "我在这儿坐一会儿。")?.text).toBe("在屏幕最下沿坐下时说了「我在这儿坐一会儿。」");
+        expect(doingOf({ kind: "perch", zone: "shift", top: true, ground: true }, "换个姿势。")?.text).toBe("在屏幕最下面换姿势时说了「换个姿势。」");
         expect(doingOf({ kind: "perch", zone: "ride", own: true }, "像坐在船上一样。")?.text).toBe("坐着的台子被对方拖着走时说了「像坐在船上一样。」");
         expect(doingOf({ kind: "perch", zone: "fling", top: true }, "你是想把我甩下去吗？")?.text).toBe("坐着的窗口被对方猛甩时说了「你是想把我甩下去吗？」");
     });

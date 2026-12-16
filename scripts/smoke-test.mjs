@@ -40,6 +40,9 @@
 //       other windows can't come over her; dragged (by hook and by the pointer on its page) she goes with it, it stays
 //       where she fits; carried and flung, words not about a window; hidden it fades; down for a dance she comes
 //       back up; put down elsewhere by you she stays until called; put away she comes down; out again after a restart
+//  9i. sitting at the bottom of the screen (scripts/smoke-ground.mjs): the 「在屏幕底」 menu; standing still there a while
+//       she sits down on its edge, her legs under it (in front of the Dock: her window above it); she knows; walking up
+//       to you and a dance get her up first; 「在地上」 on the floor there; 回到屏幕右下角 is no fling; 「站着」
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -96,6 +99,7 @@ import { approachSmoke } from "./smoke-approach.mjs";
 import { ledgeSmoke } from "./smoke-ledge.mjs";
 import { ledgeTopSmoke } from "./smoke-ledge-top.mjs";
 import { platformSmoke } from "./smoke-platform.mjs";
+import { groundSmoke } from "./smoke-ground.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, studyUpSmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
 import { whereaboutsSmoke } from "./smoke-whereabouts.mjs";
@@ -742,6 +746,11 @@ try {
 
     // ---------- her own platform ----------
     await platformSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions, shots });
+    rmSync(idleDir, { recursive: true, force: true });
+    mkdirSync(idleDir, { recursive: true });
+
+    // ---------- sitting at the bottom of the screen ----------
+    await groundSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions });
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 
