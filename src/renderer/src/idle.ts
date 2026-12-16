@@ -613,10 +613,13 @@ export async function attachIdle(stage: Stage, opts: IdleDirectorOptions): Promi
         },
         async startWalk(style: WalkStyle = "default"): Promise<{ unitsPerSec: number } | null> {
             walking = true;
-            // a gesture or a dance stops: she sets off from standing
+            // a gesture or a dance stops: she sets off from standing, and the room her arms had is given back (else
+            // her window stays that wide, and she would not sit down or call up her wand, until her next motion)
             if (planner.interrupt(Date.now())) {
                 stopMusic();
                 show(standName());
+                window.clearTimeout(giveBack);
+                giveBack = window.setTimeout(() => report(null), GIVE_BACK_MS);
             }
             const step = await ensureWalk(style).catch((err: unknown) => {
                 console.warn("[待机] 走路动作读不了，用程序自带的走法", err);

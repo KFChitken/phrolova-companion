@@ -670,6 +670,15 @@ const api = {
             ipcRenderer.on("ledge:span", (_e, span: LedgeSpan) => cb(span));
         }
     },
+    /** Her lycoris wand (shared/wand.ts): drawn by her page from her prop kit on the Mac */
+    wand: {
+        /** Where her kit's folder is (null: not found): her page reads the wand from it */
+        onKit: (cb: (dir: string | null) => void): void => {
+            ipcRenderer.on("wand:kit", (_e, dir: unknown) => cb(typeof dir === "string" && dir ? dir : null));
+        },
+        /** Her page read it (true) or could not (false) */
+        loaded: (ok: boolean): void => ipcRenderer.send("wand:loaded", ok)
+    },
     /**
      * `quiet`: she went home, so she fades out without a goodbye line. `away`: she walked off the screen herself.
      * `door`: you carried her to one of her doors and let go: she goes in there (where in the window), getting

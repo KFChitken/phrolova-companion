@@ -1,6 +1,6 @@
 // Smoke test of her own platform (「她的台子」, part of `npm run smoke`, after smoke-ledge-top.mjs): the model of the
 // sitting tests, pretend windows (the watcher's fake list), a pretend pointer.
-//   not out until you take it out from the menu (「她的台子」: 不用 / 玻璃台 / 叫她上来)
+//   not out until you take it out from the menu (「她的台子」: 不用 / 玻璃台 / 法杖 / 叫她上来; the wand: smoke-wand.mjs)
 //   taken out: a window of its own, always on top, never taking the keyboard; over her, a little under the middle of
 //   the screen; as wide as the widest way she sits needs; it heads the window list under its own number, other apps'
 //   windows told apart; drawn (a slab of glass)
@@ -214,7 +214,9 @@ export async function platformSmoke({ launch, check, sleep, near, configPath, wo
         check(pl && pl.look === null && pl.bounds === null && !(lists.latest ?? []).some((x) => x.id === -1) && !(await platWin()), "no platform until you take it out: no window of it, nothing of it in the window list");
         let menu = await h("return h.platform.menu()");
         check(
-            JSON.stringify(menu.map((m) => m.label)) === JSON.stringify(["不用", "玻璃台", "叫她上来"]) && menu.map((m) => m.checked).join() === "true,false,false" && menu[2].enabled === false,
+            JSON.stringify(menu.map((m) => m.label)) === JSON.stringify(["不用", "玻璃台", "法杖", "叫她上来"]) &&
+                menu.map((m) => m.checked).join() === "true,false,false,false" &&
+                menu.find((m) => m.label === "叫她上来")?.enabled === false,
             `the menu 「${PLATFORM}」: ${menu.map((m) => (m.checked ? "●" : "○") + m.label + (m.enabled ? "" : "（灰）")).join(" ")}`
         );
         check((await h("return h.walk.tray()")).includes(PLATFORM), "…in the menu bar's menu too");
@@ -443,7 +445,7 @@ export async function platformSmoke({ launch, check, sleep, near, configPath, wo
                 Menu.prototype.popup = globalThis.__realPopup;
                 return globalThis.__popups;
             });
-            check(popped.length === 1 && JSON.stringify(popped[0]) === JSON.stringify(["不用", "玻璃台", "叫她上来"]) && !(await plat()).dragging && (await plat()).at.x === pl.at.x, `right-clicked: its menu (${JSON.stringify(popped)}), and it does not move`);
+            check(popped.length === 1 && JSON.stringify(popped[0]) === JSON.stringify(["不用", "玻璃台", "法杖", "叫她上来"]) && !(await plat()).dragging && (await plat()).at.x === pl.at.x, `right-clicked: its menu (${JSON.stringify(popped)}), and it does not move`);
         }
 
         // ---- hidden: it fades out with her; shown, it fades in and she is back on it ----
@@ -455,7 +457,7 @@ export async function platformSmoke({ launch, check, sleep, near, configPath, wo
         rows = await platRows();
         await h("h.platform.drag('start')");
         const hiddenDrag = (await plat()).dragging;
-        check(!pl.shown && rows && Math.max(...rows.rows) < 0.01 && !hiddenDrag && (await h("return h.platform.menu()"))[2].enabled === false, `hidden, it fades out with her and can't be taken hold of (${rows ? Math.round(Math.max(...rows.rows) * 100) : "-"} % of a row drawn)`);
+        check(!pl.shown && rows && Math.max(...rows.rows) < 0.01 && !hiddenDrag && (await h("return h.platform.menu()")).find((m) => m.label === "叫她上来")?.enabled === false, `hidden, it fades out with her and can't be taken hold of (${rows ? Math.round(Math.max(...rows.rows) * 100) : "-"} % of a row drawn)`);
         check(!!(await platWin()), "…its window stays where it is (never taken off the screen)");
         await h("h.show()");
         await waitFor(async () => (await state()).visible, 5000);
@@ -491,7 +493,7 @@ export async function platformSmoke({ launch, check, sleep, near, configPath, wo
         await sleep(4500);
         check((await perchKind()) === "ground" && !(await plat()).onIt && !(await plat()).lifting && !logged("自己回到台子上", mark), "…she stays where you put her, longer than she would wait to go back up");
         menu = await h("return h.platform.menu()");
-        check(menu[2].enabled === true, "「叫她上来」 can be picked");
+        check(menu.find((m) => m.label === "叫她上来")?.enabled === true, "「叫她上来」 can be picked");
         // put back on it by hand: hers again
         mark = logText().length;
         said = await lastReaction();

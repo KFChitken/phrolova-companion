@@ -43,6 +43,11 @@
 //  9i. sitting at the bottom of the screen (scripts/smoke-ground.mjs): the 「在屏幕底」 menu; standing still there a while
 //       she sits down on its edge, her legs under it (in front of the Dock: her window above it); she knows; walking up
 //       to you and a dance get her up first; 「在地上」 on the floor there; 回到屏幕右下角 is no fling; 「站着」
+//  9j. her lycoris wand (scripts/smoke-wand.mjs, a stand-in prop kit): 「她的台子」 → 法杖 finds her kit and her page
+//       reads the wand; she calls it up with a beat, it grows, she hops on and sits one of the four ways, her window
+//       growing over her and to her sides without her moving; its flowers where the screen has room; she knows; happy,
+//       撩发侧坐 at once and back after; carried, she stays on it; 让她下来: petals, she hops down and lands; a dance gets
+//       her off it first; 回到屏幕右下角 puts it away at once; started again she calls it up; 不用
 //  10. removing the model she wears from the wardrobe switches to the next one and drops its own settings
 //  11. hide-parts window: finds every part and the model's own switches, hides / blinks parts live, saves per model
 //  12. removing with "move the folder to the Trash": offered unticked, refused for shared / big folders, recoverable
@@ -100,6 +105,7 @@ import { ledgeSmoke } from "./smoke-ledge.mjs";
 import { ledgeTopSmoke } from "./smoke-ledge-top.mjs";
 import { platformSmoke } from "./smoke-platform.mjs";
 import { groundSmoke } from "./smoke-ground.mjs";
+import { wandSmoke } from "./smoke-wand.mjs";
 import { bedroomSmoke, deckSmoke, studySmoke, studyUpSmoke, sunsetSmoke, washroomSmoke } from "./smoke-study.mjs";
 import { doorsSmoke } from "./smoke-doors.mjs";
 import { whereaboutsSmoke } from "./smoke-whereabouts.mjs";
@@ -751,6 +757,9 @@ try {
 
     // ---------- sitting at the bottom of the screen ----------
     await groundSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions });
+
+    // ---------- her lycoris wand ----------
+    await wandSmoke({ launch, check, sleep, near, configPath, work, idleDir, userData, makeTestModel, makeIdleMotions });
     rmSync(idleDir, { recursive: true, force: true });
     mkdirSync(idleDir, { recursive: true });
 

@@ -55,6 +55,7 @@ import {
     TOP_TUCK,
     topDelay,
     topStay,
+    WAND_POSES,
     waysToSit
 } from "../src/shared/ledge.ts";
 
@@ -151,7 +152,7 @@ test("the four ways of sitting on the edge are all there, each with both legs an
 
 test("the four ways of sitting on top of a window: all of her on it, nothing for her clothes to sit on, each says how wide it is", () => {
     assert.deepEqual([...TOP_POSES], ["kneel", "duck", "squat", "profile"]);
-    assert.deepEqual([...LEDGE_POSES], [...EDGE_POSES, ...TOP_POSES]);
+    assert.deepEqual([...LEDGE_POSES], [...EDGE_POSES, ...TOP_POSES, ...WAND_POSES]);
     assert.deepEqual([...posesAt("edge")], [...EDGE_POSES]);
     assert.deepEqual([...posesAt("top")], [...TOP_POSES]);
     for (const p of LEDGE_POSES) assert.ok(LEDGE_POSE_LABELS[p], `${p} has a name`);

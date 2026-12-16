@@ -12,13 +12,18 @@ export const PLATFORM_ID = -1;
 
 export const isPlatformId = (id: number): boolean => id === PLATFORM_ID;
 
-/** How it looks: only glass so far (a stand of her red spider lilies is planned) */
-export type PlatformLook = "glass";
-export const PLATFORM_LOOKS: readonly PlatformLook[] = ["glass"];
+/**
+ * How it looks: glass (a stand of her red spider lilies is planned), or her lycoris wand, which she calls up and sits
+ * on wherever she is (shared/wand.ts): that one has no window of its own, it is drawn in her own picture
+ */
+export type PlatformLook = "glass" | "wand";
+export const PLATFORM_LOOKS: readonly PlatformLook[] = ["glass", "wand"];
 /** In the menu */
-export const PLATFORM_LOOK_LABELS: Record<PlatformLook, string> = { glass: "玻璃台" };
+export const PLATFORM_LOOK_LABELS: Record<PlatformLook, string> = { glass: "玻璃台", wand: "法杖" };
 /** What she calls it (her chat, her little book) */
-export const PLATFORM_NAMES: Record<PlatformLook, string> = { glass: "小玻璃台" };
+export const PLATFORM_NAMES: Record<PlatformLook, string> = { glass: "小玻璃台", wand: "彼岸花法杖" };
+/** A look that is a window of its own on the desktop (not her wand) */
+export const hasWindow = (look: PlatformLook | null): look is "glass" => look === "glass";
 
 /** What its page draws (platform.html) */
 export interface PlatformView {
@@ -40,9 +45,11 @@ export interface PlatformSettings {
      * up to it. Put down somewhere else by you, it is not, until you put her back on it or call her up
      */
     home: boolean;
+    /** Her prop kit's folder (弗洛洛套件_by_黑夜鸭_…, on this computer only), where her wand is read from; null: not found yet */
+    kit: string | null;
 }
 
-export const DEFAULT_PLATFORM: PlatformSettings = { look: null, at: null, width: 0, home: true };
+export const DEFAULT_PLATFORM: PlatformSettings = { look: null, at: null, width: 0, home: true, kit: null };
 
 const isLook = (v: unknown): v is PlatformLook => PLATFORM_LOOKS.includes(v as PlatformLook);
 
@@ -55,7 +62,8 @@ export function normalizePlatform(raw: unknown): PlatformSettings {
         look: isLook(r["look"]) ? r["look"] : null,
         at: at && typeof at === "object" && Number.isFinite(at.x) && Number.isFinite(at.y) ? { x: Math.round(at.x as number), y: Math.round(at.y as number) } : null,
         width: Number.isFinite(width) && width > 0 ? Math.round(width) : 0,
-        home: r["home"] !== false
+        home: r["home"] !== false,
+        kit: typeof r["kit"] === "string" && r["kit"].trim() ? r["kit"] : null
     };
 }
 
