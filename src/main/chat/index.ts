@@ -95,6 +95,8 @@ export interface ChatHost {
     presetBack?: (awayMs: number) => string | null;
     /** You are with her on her terrace as the sun goes down (golden hour or the blue hour after it) */
     atSunset?: () => boolean;
+    /** She said she gets onto her lycoris wand (〔坐法杖〕: true) or off it (〔收起法杖〕: false) */
+    wand?: (up: boolean) => void;
 }
 
 /** Told to her in every message typed on the phone while the Mac is away */
@@ -309,7 +311,14 @@ export function setupChat(host: ChatHost): ChatFeature {
         hearing: (text, voice, source) => hearing.hear(text, voice, source, host.getConfig().voice.hearTone),
         listened: () => life?.listened() ?? [],
         musicSummary: () => life?.musicSummary() ?? null,
-        onCommands: (commands, turnId) => life?.onCommands(commands, turnId),
+        onCommands: (commands, turnId) => {
+            // her wand is the desktop's (main/platform.ts); the rest is her life's
+            for (const c of commands) if (c.kind === "wand") host.wand?.(c.up);
+            life?.onCommands(
+                commands.filter((c) => c.kind !== "wand"),
+                turnId
+            );
+        },
         takeShare: () => life?.takeShare() ?? null,
         onConsolidated: (extras) => life?.onConsolidated(extras),
         signature: () => life?.signature() ?? null,

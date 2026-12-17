@@ -84,14 +84,20 @@ Paths are relative to `src/` unless they start with `scripts/`, `tests/` or `too
   number (`PLATFORM_ID`, via `WindowWatcher.setOwn`), so landing, walking and sitting treat it as the front window.
   Smoke 9h (`scripts/smoke-platform.mjs`).
 - **Her lycoris wand** (「她的台子」→「法杖」, the platform's other look: no window, she calls it up wherever she is and
-  sits on it): `shared/wand.ts` (sizes, where her hands go, the hop, which side its flowers go, `isHappy`),
+  sits on it): `shared/wand.ts` (sizes, where her hands go, the hop, which side its flowers go, `isHappy`, and
+  `WandClock`: when she calls it up and, with 「随她」 (`platform.whim`), when she has sat long enough and sends it away),
   `shared/psk.ts` (reads the Unreal .psk meshes of her prop kit), `renderer/src/wand.ts` (the wand and its petals in
-  her own picture), the rod mode of `renderer/src/ledge.ts` (her beat, the hop up and down), `main/wand.ts` (finds
-  the kit, 弗洛洛套件_by_黑夜鸭_…, on the Mac and lets her page read its three files: nothing of it is copied), and
-  in `main/index.ts` the perch `{ kind: "wand" }` (`wandUp`, `offWand`: carried she stays on it, off it she falls).
-  `main/platform.ts` decides when (`UpClock`), `main/ledge.ts` sits her on it (`WAND_ID`, the four ways her legs
-  hang, 撩发侧坐 `charm` only while she is happy). Smoke 9j (`scripts/smoke-wand.mjs`, with a stand-in kit from
-  `scripts/make-test-kit.mjs`).
+  her own picture), the rod mode of `renderer/src/ledge.ts` (her beat, the hop up and down, and `turnNode`: turned
+  round on it, she and the wand turn together about her seat; the angle is kept apart from her standing turn as
+  `platform.wandTurn`), `main/wand.ts` (finds the kit, 弗洛洛套件_by_黑夜鸭_…, on the Mac and lets her page read its
+  three files: nothing of it is copied), and in `main/index.ts` the perch `{ kind: "wand" }` (`wandUp`, `offWand`:
+  carried she stays on it, off it she falls). `main/platform.ts` decides when (`WandClock`, and `chatWand` for her
+  chat tags 〔坐法杖〕 / 〔收起法杖〕, parsed in `main/chat/text.ts`), `main/ledge.ts` sits her on it (`WAND_ID`, the four
+  ways her legs hang, 撩发侧坐 `charm` only while she is happy) and has her say her own lines there
+  (`main/presets/lines-wand.json`: kind perch with `wand: true`, zones call / charm / close / down beside the window
+  ones, said instead of the window lines while she is on it, with feel rows of its own, `perch.wand.*` in `FEEL_TABLE`:
+  warmer, and a little flirting once you are close). Smoke 9j (`scripts/smoke-wand.mjs`, with a stand-in kit
+  from `scripts/make-test-kit.mjs`).
 - **Carrying her home through a door**: `main/doors.ts`, `renderer/doors.html`, `shared/doors.ts`. Smoke 15c.
 
 ### Her home

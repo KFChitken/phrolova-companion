@@ -2413,10 +2413,11 @@ function menuTemplate(forTray: boolean): Electron.MenuItemConstructorOptions[] {
         {
             label: "转身",
             enabled: !!pet,
+            // (on her wand: how she is turned on it, and she turns round on it now, the wand with her)
             submenu: TURNS.map((t) => ({
                 label: t.label,
                 type: "radio" as const,
-                checked: Math.abs(wrapDegrees(config.rotation - t.degrees)) < 1,
+                checked: Math.abs(wrapDegrees((perch?.kind === "wand" ? config.platform.wandTurn : config.rotation) - t.degrees)) < 1,
                 click: () => turnTo(t.degrees)
             }))
         },
@@ -2738,7 +2739,12 @@ app.whenReady().then(() => {
         preload: join(here, "../preload/index.cjs"),
         loadPage,
         // (hidden or at home she is not on the window she was on, though she comes back to it)
-        touches: () => [...(presets?.contextLines() ?? []), ...(walker?.contextLines() ?? []), ...(hidden ? [] : (ledge?.contextLines() ?? []))],
+        touches: () => [
+            ...(presets?.contextLines() ?? []),
+            ...(walker?.contextLines() ?? []),
+            ...(hidden ? [] : (ledge?.contextLines() ?? [])),
+            ...(platform?.contextLines() ?? [])
+        ],
         aboutToSpeak: (reason) => walker?.aboutToSpeak(reason === "bedtime"),
         touchSummary: (upTo) => presets?.summarySince(upTo) ?? "",
         presetSay: (what) => {
@@ -2753,7 +2759,8 @@ app.whenReady().then(() => {
             if (said !== null) walker?.aboutToSpeak(false);
             return said;
         },
-        atSunset: () => home?.atSunset() ?? false
+        atSunset: () => home?.atSunset() ?? false,
+        wand: (up) => platform?.chatWand(up)
     });
     presets = setupPresets({
         getConfig: () => config,
@@ -3007,7 +3014,14 @@ app.whenReady().then(() => {
             levelPet();
         },
         settle: () => startFall(0, 0, "settle"),
-        say: (zone, top, on) => presets?.say({ kind: "perch", zone, ...(top ? { top } : {}), ...(on === "own" ? { own: true } : on === "ground" ? { ground: true } : {}) }) ?? null,
+        say: (zone, top, on) =>
+            presets?.say({
+                kind: "perch",
+                zone,
+                ...(top ? { top } : {}),
+                // (her wand is her own platform too: where it has no line of its own, her platform's)
+                ...(on === "own" ? { own: true } : on === "ground" ? { ground: true } : on === "wand" ? { own: true, wand: true } : {})
+            }) ?? null,
         lastLineAt: () => presets?.lastLineAt() ?? 0,
         noteDoing: (d) => chat?.noteDoing(d),
         appOf: (id) => {
@@ -3016,7 +3030,8 @@ app.whenReady().then(() => {
         },
         ownName: (id) => (isPlatformId(id) ? (platform?.name() ?? null) : null),
         mood: () => chat?.life.mood() ?? null,
-        offWand
+        offWand,
+        wandTurn: () => wand?.turn() ?? 0
     });
     platform = setupPlatform({
         getConfig: () => config,
@@ -3057,9 +3072,11 @@ app.whenReady().then(() => {
         wandReady: () => !!wand?.loaded && (ledge?.canWand() ?? false),
         onWand: () => ledge?.onWand() ?? false,
         wandUp,
-        wandDown: (why) => {
-            if (ledge?.onWand()) void ledge.standUp(why);
+        wandDown: (why, word) => {
+            if (ledge?.onWand()) void ledge.standUp(why, word);
         },
+        mood: () => chat?.life.mood() ?? null,
+        quiet: () => !!chat && (chat.life.focusing() || chat.life.meeting()),
         wandKit: (ask) => wand?.find(ask) ?? Promise.resolve(false),
         noteDoing: (d) => chat?.noteDoing(d)
     });
@@ -3225,6 +3242,8 @@ function exposeForTests(): void {
             drag: (phase: "start" | "move" | "end") => platform?.test.drag(phase),
             tick: () => platform?.test.tick(),
             upAfter: (ms: number | null) => platform?.test.upAfter(ms),
+            /** 随她 on her wand: up again this long after getting off it, off again after sitting this long (ms; null: her own whiles) */
+            whim: (up: number | null, sit: number | null) => platform?.test.whim(up, sit),
             menu: () => ((platform?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).filter((i) => i.label).map((i) => ({ label: i.label, checked: !!i.checked, enabled: i.enabled !== false })),
             menuClick: (label: string) => {
                 const item = ((platform?.menuItems()[0]?.submenu as Electron.MenuItemConstructorOptions[] | undefined) ?? []).find((i) => i.label === label);

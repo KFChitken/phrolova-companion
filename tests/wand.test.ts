@@ -21,7 +21,7 @@ import {
     SIT_AFTER_MS,
     WAND_POSES
 } from "../src/shared/ledge.ts";
-import { hasWindow, normalizePlatform, PLATFORM_ID, PLATFORM_LOOK_LABELS, PLATFORM_LOOKS, PLATFORM_NAMES } from "../src/shared/platform.ts";
+import { BACK_UP_AFTER_MS, hasWindow, normalizePlatform, PLATFORM_ID, PLATFORM_LOOK_LABELS, PLATFORM_LOOKS, PLATFORM_NAMES, UP_SOON_MS } from "../src/shared/platform.ts";
 import { parsePsk, writePsk } from "../src/shared/psk.ts";
 import {
     alongWand,
@@ -48,8 +48,17 @@ import {
     WAND_ID,
     WAND_LENGTH_CM,
     WAND_NAME,
+    WAND_POSE_LABELS,
+    WandClock,
+    type WandClockEnv,
     wandEnds,
-    wandRoom
+    wandRoom,
+    WHIM_FIRST_MIN,
+    WHIM_QUIET_MS,
+    WHIM_SIT_MIN,
+    WHIM_UP_MIN,
+    whimSitMs,
+    whimUpMs
 } from "../src/shared/wand.ts";
 
 /** A fixed sequence of "random" numbers, repeating */
@@ -301,9 +310,161 @@ test("her wand is one of her platform's looks: it has no window of its own; wher
     assert.equal(hasWindow("wand"), false);
     assert.equal(hasWindow(null), false);
     const kit = "/kits/弗洛洛套件_by_x";
-    assert.deepEqual(normalizePlatform({ look: "wand", kit, home: false }), { look: "wand", at: null, width: 0, home: false, kit });
+    assert.deepEqual(normalizePlatform({ look: "wand", kit, home: false }), { look: "wand", at: null, width: 0, home: false, kit, wandTurn: 0, whim: true });
     assert.equal(normalizePlatform({ look: "wand", kit: 3 }).kit, null);
     assert.equal(normalizePlatform({ look: "wand", kit: "  " }).kit, null);
+    // how far round you turned her on it: kept as her own turn, in [-180, 180), whole degrees
+    assert.equal(normalizePlatform({ look: "wand", wandTurn: 165.4 }).wandTurn, 165);
+    assert.equal(normalizePlatform({ look: "wand", wandTurn: 200 }).wandTurn, -160);
+    assert.equal(normalizePlatform({ look: "wand", wandTurn: -180 }).wandTurn, -180);
+    assert.equal(normalizePlatform({ look: "wand", wandTurn: 180 }).wandTurn, -180);
+    assert.equal(normalizePlatform({ look: "wand", wandTurn: "90" }).wandTurn, 0);
+    assert.equal(normalizePlatform({ look: "wand", wandTurn: Number.NaN }).wandTurn, 0);
+    // 随她: on unless it was switched off
+    assert.equal(normalizePlatform({ look: "wand", whim: false }).whim, false);
+    assert.equal(normalizePlatform({ look: "wand", whim: "no" }).whim, true);
     // on it, she goes nowhere with the windows: nothing under her to watch
     assert.deepEqual(updatePerch({ kind: "wand" }, [], 500), { kind: "stay", dx: 0, dy: 0, perch: { kind: "wand" } });
+});
+
+test("she is told how she sits on it in words for her wand: a foot on the shaft, not on a window's edge", () => {
+    for (const pose of [...EDGE_POSES, ...WAND_POSES]) assert.ok(WAND_POSE_LABELS[pose], pose);
+    assert.ok(!Object.values(WAND_POSE_LABELS).some((t) => t?.includes("窗")));
+    assert.match(WAND_POSE_LABELS.knee!, /杖/);
+    assert.match(WAND_POSE_LABELS.charm!, /开心/);
+});
+
+const T = 5_000_000;
+const MIN = 60_000;
+/** Out on the desktop, her place, on her feet with nothing going on, 随她 off */
+const OFF: WandClockEnv = { out: true, home: true, onIt: false, free: true, whim: false, mood: null, quiet: false };
+const ON: WandClockEnv = { ...OFF, onIt: true };
+const happy = { tone: "warm", strength: 2 } as const;
+
+test("随她 off: up on it as soon as she can, back up after a moment when she got off for something, and on it she stays", () => {
+    const c = new WandClock(seq(0.5));
+    assert.equal(c.after, BACK_UP_AFTER_MS);
+    c.started();
+    assert.equal(c.tick(OFF, T), null);
+    assert.equal(c.tick(OFF, T + UP_SOON_MS - 1), null);
+    assert.equal(c.tick(OFF, T + UP_SOON_MS), "up");
+    // on it for hours: she stays
+    for (let t = T + 2000; t < T + 3 * 3600_000; t += 5 * MIN) assert.equal(c.tick(ON, t), null);
+    // off it for a dance: up again after a moment of being free; walking about meanwhile starts that again
+    const t0 = T + 4 * 3600_000;
+    assert.equal(c.tick({ ...OFF, free: false }, t0), null);
+    assert.equal(c.tick(OFF, t0 + 1000), null);
+    assert.equal(c.tick({ ...OFF, free: false }, t0 + 1000 + BACK_UP_AFTER_MS - 1), null);
+    assert.equal(c.tick(OFF, t0 + 2000 + BACK_UP_AFTER_MS), null);
+    assert.equal(c.tick(OFF, t0 + 2000 + 2 * BACK_UP_AFTER_MS), "up");
+    // 「让她下来」: not her place, never by herself, until you call her
+    const t1 = t0 + 3600_000;
+    for (let t = t1; t < t1 + 3600_000; t += MIN) assert.equal(c.tick({ ...OFF, home: false }, t), null);
+    c.soon();
+    assert.equal(c.tick(OFF, t1 + 3600_000), null);
+    assert.equal(c.tick(OFF, t1 + 3600_000 + UP_SOON_MS), "up");
+    // not out (hidden, her kit not read): never
+    const t2 = t1 + 2 * 3600_000;
+    c.soon();
+    for (let t = t2; t < t2 + 10 * MIN; t += 1000) assert.equal(c.tick({ ...OFF, out: false }, t), null);
+});
+
+test("随她: up on it after a while of her own (a short one after the app starts), counted from getting off, walking or not; off it again after a while on it", () => {
+    // (the shortest whiles)
+    const c = new WandClock(seq(0));
+    const whim = { ...OFF, whim: true };
+    c.started();
+    assert.equal(c.tick(whim, T), null);
+    assert.equal(c.tick(whim, T + WHIM_FIRST_MIN[0] * MIN - 1), null);
+    assert.equal(c.tick(whim, T + WHIM_FIRST_MIN[0] * MIN), "up");
+    // on it: she sends it away herself after her while, only with nothing going on (not while you carry her)
+    const on = { ...whim, onIt: true };
+    const s0 = T + MIN;
+    assert.equal(c.tick(on, s0), null);
+    assert.equal(c.tick(on, s0 + WHIM_SIT_MIN[0] * MIN - 1), null);
+    assert.equal(c.tick({ ...on, free: false }, s0 + WHIM_SIT_MIN[0] * MIN), null);
+    assert.equal(c.tick(on, s0 + WHIM_SIT_MIN[0] * MIN + 1), "down");
+    // off it, she walks about: up again a while after she got off, the walk not starting it again
+    const g = s0 + WHIM_SIT_MIN[0] * MIN + 3000;
+    assert.equal(c.tick(whim, g), null);
+    assert.equal(c.tick({ ...whim, free: false }, g + WHIM_UP_MIN[0] * MIN - 1), null);
+    assert.equal(c.tick({ ...whim, free: false }, g + WHIM_UP_MIN[0] * MIN), null);
+    assert.equal(c.tick(whim, g + WHIM_UP_MIN[0] * MIN + 1), "up");
+    // the longest whiles
+    const slow = new WandClock(seq(0.999999));
+    slow.started();
+    assert.equal(slow.tick(whim, T), null);
+    assert.equal(slow.tick(whim, T + WHIM_FIRST_MIN[1] * MIN - 100), null);
+    assert.equal(slow.tick(whim, T + WHIM_FIRST_MIN[1] * MIN), "up");
+    // 随她 off while she sits: she stays
+    assert.equal(slow.tick(on, T + 4 * MIN), null);
+    assert.equal(slow.tick(ON, T + 4 * MIN + 3 * 3600_000), null);
+});
+
+test("随她: happy, she is up on it sooner and sits longer; cross or low, the other way round", () => {
+    const mid = (): number => 0.5;
+    const upPlain = whimUpMs(null, mid);
+    const sitPlain = whimSitMs(null, mid);
+    assert.equal(upPlain, ((WHIM_UP_MIN[0] + WHIM_UP_MIN[1]) / 2) * MIN);
+    assert.equal(sitPlain, ((WHIM_SIT_MIN[0] + WHIM_SIT_MIN[1]) / 2) * MIN);
+    assert.ok(whimUpMs(happy, mid) < upPlain && whimSitMs(happy, mid) > sitPlain);
+    for (const tone of ["cold", "low"] as const) {
+        assert.ok(whimUpMs({ tone, strength: 1 }, mid) > upPlain && whimSitMs({ tone, strength: 1 }, mid) < sitPlain, tone);
+    }
+    // a little pleased is not happy; calm is neither
+    assert.equal(whimUpMs({ tone: "warm", strength: 1 }, mid), upPlain);
+    assert.equal(whimSitMs({ tone: "calm", strength: 3 }, mid), sitPlain);
+    // the first time after the app starts: sooner
+    assert.ok(whimUpMs(null, mid, true) < whimUpMs(null, () => 0));
+    // and it goes into her clock: happy, she is up on it in half the time
+    const c = new WandClock(mid);
+    const whim = { ...OFF, whim: true, mood: happy };
+    assert.equal(c.tick(whim, T), null);
+    assert.equal(c.tick(whim, T + whimUpMs(happy, mid) - 1), null);
+    assert.equal(c.tick(whim, T + whimUpMs(happy, mid)), "up");
+});
+
+test("随她: in a meeting, or while you focus, she neither calls it up nor sends it away, until a little after", () => {
+    const c = new WandClock(seq(0));
+    c.fixedUp = 1000;
+    c.fixedSit = 1000;
+    const whim = { ...OFF, whim: true };
+    assert.equal(c.tick(whim, T), null);
+    assert.equal(c.tick({ ...whim, quiet: true }, T + 5000), null);
+    assert.equal(c.tick(whim, T + 5000 + WHIM_QUIET_MS - 1), null);
+    assert.equal(c.tick(whim, T + 5000 + WHIM_QUIET_MS), "up");
+    const on = { ...whim, onIt: true };
+    const s0 = T + 10 * MIN;
+    assert.equal(c.tick(on, s0), null);
+    assert.equal(c.tick({ ...on, quiet: true }, s0 + 5000), null);
+    assert.equal(c.tick(on, s0 + 5000 + WHIM_QUIET_MS - 1), null);
+    assert.equal(c.tick(on, s0 + 5000 + WHIM_QUIET_MS), "down");
+    // 随她 off, called up in a meeting: she comes (you asked)
+    const asked = new WandClock(seq(0));
+    asked.soon();
+    assert.equal(asked.tick({ ...OFF, quiet: true }, T), null);
+    assert.equal(asked.tick({ ...OFF, quiet: true }, T + UP_SOON_MS), "up");
+});
+
+test("called up by you, or in the chat, she comes at once, 随她 or not; put away in the chat, not up again for a while of her own, 随她 or not", () => {
+    const c = new WandClock(seq(0));
+    c.fixedUp = 5 * MIN;
+    const whim = { ...OFF, whim: true };
+    assert.equal(c.tick(whim, T), null);
+    c.soon();
+    assert.equal(c.tick(whim, T + 1000), null);
+    assert.equal(c.tick(whim, T + 1000 + UP_SOON_MS), "up");
+    // put away in the chat, 随她 off: not after the usual moment, after a while of her own
+    const t0 = T + 10 * MIN;
+    c.rested(t0, null);
+    assert.equal(c.tick(OFF, t0), null);
+    assert.equal(c.tick(OFF, t0 + BACK_UP_AFTER_MS + 1000), null);
+    assert.equal(c.tick(OFF, t0 + 5 * MIN - 1), null);
+    assert.equal(c.tick(OFF, t0 + 5 * MIN), "up");
+    // …and called up meanwhile, she comes
+    const t1 = t0 + 10 * MIN;
+    c.rested(t1, null);
+    c.soon();
+    assert.equal(c.tick(OFF, t1 + 1000), null);
+    assert.equal(c.tick(OFF, t1 + 1000 + UP_SOON_MS), "up");
 });

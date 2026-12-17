@@ -47,9 +47,26 @@ export interface PlatformSettings {
     home: boolean;
     /** Her prop kit's folder (弗洛洛套件_by_黑夜鸭_…, on this computer only), where her wand is read from; null: not found yet */
     kit: string | null;
+    /**
+     * How far round you turned her on her wand (degrees in [-180, 180), as her own turn: positive = her face toward
+     * the right of the screen; 0 = facing you, as at first). She sits on it that way the next time too. Her own turn
+     * standing (AppConfig.rotation) is another thing, given back when she hops down
+     */
+    wandTurn: number;
+    /**
+     * 随她 (her wand): she decides herself when she calls it up, how long she sits on it, and when she sends it away
+     * and goes about on her feet (shared/wand.ts WandClock). Off: she is on it whenever she can be
+     */
+    whim: boolean;
 }
 
-export const DEFAULT_PLATFORM: PlatformSettings = { look: null, at: null, width: 0, home: true, kit: null };
+export const DEFAULT_PLATFORM: PlatformSettings = { look: null, at: null, width: 0, home: true, kit: null, wandTurn: 0, whim: true };
+
+/** An angle in degrees in [-180, 180) (as shared/config.ts wrapDegrees, which imports this file) */
+const wrapTurn = (deg: number): number => {
+    const d = ((((deg + 180) % 360) + 360) % 360) - 180;
+    return Object.is(d, -0) ? 0 : d;
+};
 
 const isLook = (v: unknown): v is PlatformLook => PLATFORM_LOOKS.includes(v as PlatformLook);
 
@@ -58,12 +75,15 @@ export function normalizePlatform(raw: unknown): PlatformSettings {
     const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
     const at = r["at"] as { x?: unknown; y?: unknown } | null | undefined;
     const width = Number(r["width"]);
+    const turn = r["wandTurn"];
     return {
         look: isLook(r["look"]) ? r["look"] : null,
         at: at && typeof at === "object" && Number.isFinite(at.x) && Number.isFinite(at.y) ? { x: Math.round(at.x as number), y: Math.round(at.y as number) } : null,
         width: Number.isFinite(width) && width > 0 ? Math.round(width) : 0,
         home: r["home"] !== false,
-        kit: typeof r["kit"] === "string" && r["kit"].trim() ? r["kit"] : null
+        kit: typeof r["kit"] === "string" && r["kit"].trim() ? r["kit"] : null,
+        wandTurn: typeof turn === "number" && Number.isFinite(turn) ? Math.round(wrapTurn(turn)) : 0,
+        whim: r["whim"] !== false
     };
 }
 

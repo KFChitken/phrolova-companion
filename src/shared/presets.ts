@@ -55,8 +55,19 @@ export type MusicEvent = "ask" | "paused" | "skipped";
  * other way; the window was flung and she holds on; the window is being carried somewhere with her on it; she was
  * picked up and put back on the edge
  */
-export type PerchZone = "sit" | "shift" | "fling" | "ride" | "back";
-export const PERCH_ZONES: readonly PerchZone[] = ["sit", "shift", "fling", "ride", "back"];
+export type WindowZone = "sit" | "shift" | "fling" | "ride" | "back";
+/**
+ * …and on her lycoris wand (shared/wand.ts) besides sitting down, sitting some other way and being flung or carried on
+ * it: she calls it up; she is happy and sits her happy way (「撩发侧坐」); she sends it away by herself and hops down;
+ * you had her come down
+ */
+export type WandZone = "call" | "charm" | "close" | "down";
+export type PerchZone = WindowZone | WandZone;
+/** The things that happen on a window's edge (and on her platform, at the bottom of the screen, on her wand) */
+export const PERCH_ZONES: readonly WindowZone[] = ["sit", "shift", "fling", "ride", "back"];
+/** The things that happen only on her wand */
+export const WAND_ZONES: readonly WandZone[] = ["call", "charm", "close", "down"];
+export const isWandZone = (zone: string): zone is WandZone => (WAND_ZONES as readonly string[]).includes(zone);
 
 /** One written line, as in src/main/presets/lines-*.json */
 export interface PresetLine {
@@ -99,6 +110,11 @@ export interface PresetLine {
     window?: boolean;
     /** Sitting up on something (a window, her platform), not at the bottom of the screen where she stands (「从上面看你」) */
     up?: boolean;
+    /**
+     * Said only on her lycoris wand (「花开着，我坐着」). On it, a kind of moment with lines of its own there gets only
+     * those: the window's (and her platform's) are for where she sits on an edge
+     */
+    wand?: boolean;
     /** The language it is in (「她说的语言」); zh when not given. English lines have ids "en.…" and their recordings
      *  in voice/presets-en */
     lang?: "zh" | "en";
@@ -156,8 +172,9 @@ export type Happening =
     /** Sitting on a window's edge on the desktop (the main process notices: main/ledge.ts); top: all of her on top of
      *  the window, not on its edge (her little book says so, and the lines only for its edge drop out); own: on her
      *  own platform, not another app's window (the lines about a window drop out); ground: at the bottom of the
-     *  screen, where she stands (the lines about a window, and about being up there, drop out) */
-    | { kind: "perch"; zone: PerchZone; top?: boolean; own?: boolean; ground?: boolean };
+     *  screen, where she stands (the lines about a window, and about being up there, drop out); wand: on her lycoris
+     *  wand (with own: her wand's lines where it has them, else her platform's) */
+    | { kind: "perch"; zone: PerchZone; top?: boolean; own?: boolean; ground?: boolean; wand?: boolean };
 
 export interface ReactRequest {
     place: PresetPlace;
@@ -274,7 +291,23 @@ export const FEEL_TABLE: Record<string, Weights> = {
     "perch.shift": { 平静: 50, 微笑: 20, 思考: 15, 调侃: 15 },
     "perch.fling": { 惊讶: 45, 不悦: 40, 调侃: 15 },
     "perch.ride": { 平静: 35, 微笑: 35, 惊讶: 10, 调侃: 20 },
-    "perch.back": { 平静: 45, 微笑: 20, 不悦: 20, 调侃: 15 }
+    "perch.back": { 平静: 45, 微笑: 20, 不悦: 20, 调侃: 15 },
+    /**
+     * (app) on her wand, her own seat, she is warmer than on a window, and once you are close (亲近) flirts a little
+     * (暧昧: its lines are for then; before, its share goes to the others). She calls it up with a beat of her baton …
+     */
+    "perch.call": { 平静: 35, 微笑: 35, 调侃: 15, 暧昧: 15 },
+    /** … sits down on it, sits another way, is carried or flung on it (rowFor: these rows instead of the window's) … */
+    "perch.wand.sit": { 平静: 35, 微笑: 35, 调侃: 15, 暧昧: 15 },
+    "perch.wand.shift": { 平静: 40, 微笑: 30, 调侃: 15, 暧昧: 15 },
+    "perch.wand.ride": { 平静: 30, 微笑: 40, 调侃: 15, 暧昧: 15 },
+    "perch.wand.fling": { 惊讶: 40, 不悦: 35, 调侃: 15, 暧昧: 10 },
+    /** … she is happy, and sits her happy way (only while she is) … */
+    "perch.charm": { 微笑: 40, 害羞: 15, 轻笑: 15, 调侃: 10, 暧昧: 20 },
+    /** … she has sat long enough and sends it away herself … */
+    "perch.close": { 平静: 40, 微笑: 35, 调侃: 10, 暧昧: 15 },
+    /** … you had her come down */
+    "perch.down": { 平静: 35, 不悦: 20, 微笑: 20, 调侃: 10, 暧昧: 15 }
 };
 
 /** 部位微调: a pat on the head and holding hands are more often shy or smiling; a poke on the cheek more often not welcome */
@@ -392,6 +425,8 @@ export interface Need {
     own?: boolean;
     /** At the bottom of the screen (no line about a window, or about being up on one) */
     ground?: boolean;
+    /** On her wand (its own lines where it has them; none of them anywhere else) */
+    wand?: boolean;
     /** Poking, holding, staring: her mood rows apply in full */
     touch: boolean;
     /** No line for this zone: the lines of this one instead */
@@ -442,7 +477,9 @@ export function rowFor(
     } else if (need.cat === "arrive" && need.zone === "shower") {
         key = "arrive.shower";
     } else if (need.cat === "perch") {
-        key = `perch.${need.zone}`;
+        // on her wand, its own row where it has one
+        const wandKey = `perch.wand.${need.zone}`;
+        key = need.wand && (table[wandKey] ?? FEEL_TABLE[wandKey]) ? wandKey : `perch.${need.zone}`;
     } else key = need.cat;
     const base = table[key] ?? FEEL_TABLE[key] ?? { 平静: 1 };
     const w: Weights = { ...base };
@@ -497,6 +534,8 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
     const ownActivity = moodLines === "忙" && !!need.activity && all.some((l) => l.cat === "poke" && l.mood === "忙" && l.activity === need.activity && (l.place === ctx.place || l.place === "pet"));
     // after dark, what she points out has lines of its own
     const ownDark = need.cat === "sight" && !!need.dark && all.some((l) => l.cat === "sight" && l.zone === need.zone && l.dark && l.place === ctx.place);
+    // on her wand, what happens there has lines of its own (said nowhere else)
+    const ownWand = need.cat === "perch" && !!need.wand && all.some((l) => l.cat === "perch" && l.zone === need.zone && l.wand && l.place === ctx.place);
     for (const line of all) {
         // the touch lines are her own wherever she is; the rest belong to where they were written for
         if (line.place !== ctx.place && !(pokeLike && line.place === "pet")) continue;
@@ -536,6 +575,7 @@ export function candidates(all: readonly PresetLine[], need: Need, ctx: PickCont
                 if (line.zone === need.zone && need.zone !== "any") weight *= 3;
                 else if (line.zone !== "any") continue;
                 if (line.dark ? !need.dark : ownDark) continue;
+                if (line.wand ? !need.wand : ownWand) continue;
                 // on top of a window, not on its edge: nothing said of the edge, no holding on to it
                 if (line.edge && need.top) continue;
                 // on her own platform: nothing said of a window
@@ -699,7 +739,15 @@ export function needFor(what: Exclude<Happening, { kind: "poke" }>, hour: number
         case "sight":
             return { cat: "sight", zone: what.name, dark: what.dark, touch: false };
         case "perch":
-            return { cat: "perch", zone: what.zone, ...(what.top ? { top: true } : {}), ...(what.own ? { own: true } : {}), ...(what.ground ? { ground: true } : {}), touch: false };
+            return {
+                cat: "perch",
+                zone: what.zone,
+                ...(what.top ? { top: true } : {}),
+                ...(what.own ? { own: true } : {}),
+                ...(what.ground ? { ground: true } : {}),
+                ...(what.wand ? { wand: true } : {}),
+                touch: false
+            };
         default:
             return { cat: what.kind, zone: "any", touch: false };
     }
@@ -833,7 +881,7 @@ export const PRESET_GROUPS: { label: string; cats: string[] }[] = [
     { label: "连着点", cats: ["poke_repeat"] },
     { label: "按住、盯着", cats: ["hold"] },
     { label: "拖、甩、放下", cats: ["drag"] },
-    { label: "坐在窗口上", cats: ["perch"] },
+    { label: "坐在窗口和法杖上", cats: ["perch"] },
     { label: "藏起和叫回", cats: ["hide", "show"] },
     { label: "换衣服", cats: ["outfit"] },
     { label: "见面和你回来", cats: ["greet", "back"] },

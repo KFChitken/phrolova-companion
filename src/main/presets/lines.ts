@@ -18,6 +18,9 @@ import whereaboutsEn from "./lines-whereabouts-en.json";
 // sitting on the top edge of another app's window: sat down, sits some other way, the window flung or carried, put back
 import perch from "./lines-perch.json";
 import perchEn from "./lines-perch-en.json";
+// on her lycoris wand: she calls it up, sits on it, sits her happy way, flung or carried on it, sends it away, comes down
+import wand from "./lines-wand.json";
+import wandEn from "./lines-wand-en.json";
 
 export const PRESET_LINES: PresetLine[] = shippedLines([
     catalog(step1),
@@ -26,10 +29,12 @@ export const PRESET_LINES: PresetLine[] = shippedLines([
     catalog(carried),
     catalog(whereabouts),
     catalog(perch),
+    catalog(wand),
     catalog(step1en),
     catalog(step2en),
     catalog(sunsetEn),
     catalog(carriedEn),
     catalog(whereaboutsEn),
-    catalog(perchEn)
+    catalog(perchEn),
+    catalog(wandEn)
 ]);

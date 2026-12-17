@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { PERCH_AFTER_FLING_MS, PERCH_GAP_MS, PERCH_LET_FINISH_MS, PERCH_OWN_GAP_MS, PERCH_OWN_QUIET_MS, PERCH_SHARE, PerchTalk } from "../src/shared/perchTalk.ts";
-import { PERCH_ZONES } from "../src/shared/presets.ts";
+import { PERCH_ZONES, WAND_ZONES } from "../src/shared/presets.ts";
 
 /** A seeded random number generator, so a test sees the same draws every run */
 function seeded(seed: number): () => number {
@@ -17,7 +17,7 @@ const QUIET = Infinity;
 const T0 = 1_000_000;
 
 test("each thing gets a word about as often as its share, and nothing the rest of the time", () => {
-    for (const zone of PERCH_ZONES) {
+    for (const zone of [...PERCH_ZONES, ...WAND_ZONES]) {
         const rand = seeded(7);
         let said = 0;
         const n = 4000;
@@ -91,4 +91,28 @@ test("put back on the edge while she still complains of being picked up: asked a
     assert.deepEqual(quiet.ask("back", T0, 1200), { say: false });
     // nothing being said, at once
     assert.deepEqual(new PerchTalk(() => 0).ask("back", T0, QUIET), { say: true });
+});
+
+test("on her wand: calling it up, her happy way and sending it away are her own doing; coming down when you ask is an answer", () => {
+    // called up and sat on: one word for the two at most
+    const talk = new PerchTalk(() => 0);
+    assert.equal(talk.ask("call", T0, QUIET).say, true);
+    talk.said("call", T0);
+    assert.equal(talk.ask("sit", T0 + 2500, 2500).say, false);
+    assert.equal(talk.ask("sit", T0 + PERCH_OWN_GAP_MS - 1, QUIET).say, false);
+    // her happy way, and sending it away, not soon after any word about sitting there, nor any line at all
+    assert.equal(talk.ask("charm", T0 + PERCH_OWN_GAP_MS - 1, QUIET).say, false);
+    assert.equal(talk.ask("close", T0 + PERCH_OWN_GAP_MS - 1, QUIET).say, false);
+    assert.equal(talk.ask("call", T0 + PERCH_OWN_GAP_MS + 1, PERCH_OWN_QUIET_MS - 1).say, false);
+    assert.equal(talk.ask("close", T0 + PERCH_OWN_GAP_MS + 1, QUIET).say, true);
+    // you had her come down: she answers, though she just said something about sitting there…
+    assert.equal(talk.ask("down", T0 + 5000, PERCH_LET_FINISH_MS).say, true);
+    // …but not over what she is saying
+    assert.equal(new PerchTalk(() => 0).ask("down", T0, PERCH_LET_FINISH_MS - 1).say, false);
+    // happy on and off within a few minutes: one word about it
+    const happy = new PerchTalk(() => 0);
+    happy.said("charm", T0);
+    assert.equal(happy.ask("charm", T0 + PERCH_GAP_MS.charm - 1, QUIET).say, false);
+    assert.equal(happy.ask("charm", T0 + PERCH_GAP_MS.charm, QUIET).say, true);
+    assert.ok(PERCH_GAP_MS.charm >= 3 * 60_000);
 });

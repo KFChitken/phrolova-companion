@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { askedSince, withoutFolds } from "./smoke-requests.mjs";
 
 /** The written lines (texts only), to tell which kind of line she said */
-const LINES = ["lines-step1.json", "lines-step2.json", "lines-sunset.json", "lines-carried.json", "lines-whereabouts.json", "lines-perch.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
+const LINES = ["lines-step1.json", "lines-step2.json", "lines-sunset.json", "lines-carried.json", "lines-whereabouts.json", "lines-perch.json", "lines-wand.json"].flatMap((f) => JSON.parse(readFileSync(new URL(`../src/main/presets/${f}`, import.meta.url), "utf8")).lines);
 
 export async function presetsSmoke({ run, check, sleep, userData, readConfig, shots }) {
     console.log("pre-made lines");

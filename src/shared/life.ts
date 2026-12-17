@@ -341,6 +341,8 @@ export type LifeCommand =
     | { kind: "close_tab"; match: string | null }
     /** She sings one of the songs in her songbook (〔唱歌〕), when 「她会唱歌」 is on */
     | { kind: "sing" }
+    /** She calls up her lycoris wand and sits on it (〔坐法杖〕), or sends it away (〔收起法杖〕), when it is her platform */
+    | { kind: "wand"; up: boolean }
     /** Level 3: one task with the mouse and keyboard. 「动手=…」 when you asked for it; 「想动手=…」 (`ask`) when it
      *  is her idea, so you are asked first; 「借电脑=…」 (`own`, also `ask`) when it is something she wants for herself */
     | { kind: "computer"; task: string; ask: boolean; own?: boolean };

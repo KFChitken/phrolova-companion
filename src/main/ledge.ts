@@ -40,7 +40,7 @@ import {
 } from "../shared/ledge";
 import { PerchTalk } from "../shared/perchTalk";
 import type { PerchZone } from "../shared/presets";
-import { type FlowerSide, flowerSide, isHappy, type MoodLike, WAND_ID, WAND_NAME } from "../shared/wand";
+import { type FlowerSide, flowerSide, isHappy, type MoodLike, WAND_ID, WAND_NAME, WAND_POSE_LABELS } from "../shared/wand";
 
 export interface LedgeHost {
     getConfig: () => AppConfig;
@@ -80,9 +80,9 @@ export interface LedgeHost {
     /**
      * One of her pre-made lines about sitting here (main/presets): what she said, or null (she could not, or made a
      * face). `top`: all of her is on top of the window, not on its edge; `on`: another app's window, her own platform,
-     * or the bottom of the screen
+     * the bottom of the screen, or her wand
      */
-    say?: (zone: PerchZone, top: boolean, on: "window" | "own" | "ground") => string | null;
+    say?: (zone: PerchZone, top: boolean, on: "window" | "own" | "ground" | "wand") => string | null;
     /** When she last started a pre-made line of any kind (epoch ms; 0: not yet) */
     lastLineAt?: () => number;
     /** Into her little book of what she did (shared/doings.ts) */
@@ -98,6 +98,8 @@ export interface LedgeHost {
      * get onto it or let go of it. She is in the air there: she falls from where her feet are
      */
     offWand?: () => void;
+    /** How far round you turned her on her wand last time (degrees): she sits on it that way again */
+    wandTurn?: () => number;
 }
 
 export interface LedgeFeature {
@@ -118,8 +120,12 @@ export interface LedgeFeature {
     readonly active: boolean;
     /** Between standing and sitting: nothing else starts on her just now */
     readonly busy: boolean;
-    /** On her feet, for a walk or a motion that needs them; true once she stands (at once when she already does) */
-    standUp: (why: string) => Promise<boolean>;
+    /**
+     * On her feet, for a walk or a motion that needs them; true once she stands (at once when she already does). On her
+     * wand, `word`: she sends it away because she has sat long enough (close), or because you had her come down (down),
+     * and may say so
+     */
+    standUp: (why: string, word?: "close" | "down") => Promise<boolean>;
     /**
      * Let go while her legs still hang from sitting (picked up from an edge, not lifted clear of it), her seat comes
      * down on this window's top (screen px; `middle`: her middle, `ground`: the bottom of her screen): would she sit
@@ -253,7 +259,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
     };
     /** She is at the bottom of the screen (on her feet there, or sitting) */
     const atGround = (): boolean => !wandSide && host.perch()?.id === GROUND_ID;
-    const whereNow = (): "window" | "own" | "ground" => (atGround() ? "ground" : ownName() !== null ? "own" : "window");
+    const whereNow = (): "window" | "own" | "ground" | "wand" => (wandSide ? "wand" : atGround() ? "ground" : ownName() !== null ? "own" : "window");
 
     // ---------- a word about it, now and then ----------
 
@@ -275,6 +281,8 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
      */
     let picked = false;
     let putBackAt = 0;
+    /** The way of sitting her page was last told (her happy way on her wand, and back from it, are not a change of mind) */
+    let toldPose: LedgePose | null = null;
     /** Something happened while she sits here: most of the time nothing, sometimes one of her lines (shared/perchTalk.ts) */
     const speak = (zone: PerchZone, again = false): void => {
         if (!host.say || !chatty) return;
@@ -344,12 +352,18 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
             pendingShift = Math.abs(cmd.shift) >= SHIFT_NEAR_PX ? cmd.shift : 0;
             const span = spanOf(on, pendingShift);
             lastSpan = JSON.stringify(span);
+            toldPose = cmd.pose;
             send("ledge:sit", { id: nextId++, pose: cmd.pose, span });
             log(`坐下：${LEDGE_POSE_LABELS[cmd.pose]}${pendingShift ? `（坐下时往${pendingShift > 0 ? "右" : "左"}挪 ${Math.abs(Math.round(pendingShift))} px，离窗口边远一点）` : ""}`);
         } else if (cmd.do === "pose") {
+            const from = toldPose;
+            toldPose = cmd.pose;
             send("ledge:pose", { pose: cmd.pose });
             log(`换个坐法：${LEDGE_POSE_LABELS[cmd.pose]}`);
-            speak("shift");
+            // on her wand: happy, she sits her happy way (a word about that, now and then); when that passes she goes
+            // back to one of the four without one
+            if (cmd.pose === "charm") speak("charm");
+            else if (from !== "charm") speak("shift");
         } else if (cmd.do === "stand") {
             if (host.visiting()) host.endVisit("要站起来");
             send("ledge:stand", { id: nextId++ });
@@ -475,12 +489,17 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         if (report.phase !== "sitting") caughtId = 0;
     };
 
-    const standUp = (why: string): Promise<boolean> => {
+    const standUp = (why: string, word?: "close" | "down"): Promise<boolean> => {
         const pet = host.getPet();
         if (!pet || pet.isDestroyed()) return Promise.resolve(false);
         if (mind.state === "off") return Promise.resolve(true);
         if (mind.state !== "rising") {
             if (host.visiting()) host.endVisit("要站起来");
+            if (word && wandSide && mind.state === "seated") {
+                // off her wand by her own wish, or yours: her little book, and maybe a word as she gives the closing beat
+                host.noteDoing?.({ text: word === "close" ? "在法杖上坐够了，自己收起法杖跳了下来" : "对方让你从法杖上下来，你收起法杖跳了下来", group: "在桌面上" });
+                speak(word);
+            }
             mind.standing(Date.now());
             send("ledge:stand", { id: nextId++ });
             log(`站起来（${why}）`);
@@ -507,6 +526,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         const span = spanOf(on, pendingShift);
         lastSpan = JSON.stringify(span);
         caughtId = nextId++;
+        toldPose = cmd.pose;
         send("ledge:sit", { id: caughtId, pose: cmd.pose, span, caught: true });
         log(`松手时腿还搭在窗口前面：直接坐回窗沿（${LEDGE_POSE_LABELS[cmd.pose]}）`);
         host.rewatch();
@@ -558,7 +578,7 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         if (wandSide) {
             // her wand: called up wherever she is, level in the air beside her
             if (!mind.down || !mind.pose) return [];
-            const how = LEDGE_POSE_LABELS[mind.pose];
+            const how = WAND_POSE_LABELS[mind.pose] ?? LEDGE_POSE_LABELS[mind.pose];
             return [`你现在坐在自己召唤出来的彼岸花法杖上（横在半空，跟着你走，对方拖你时你连杖一起走），坐法是「${how}」，是你自己想坐的。知道就好，不用每次都提。`];
         }
         const p = host.perch();
@@ -662,9 +682,13 @@ export function setupLedge(host: LedgeHost): LedgeFeature {
         pendingShift = 0;
         const span = spanOf(on, 0);
         lastSpan = JSON.stringify(span);
-        send("ledge:sit", { id: nextId++, pose: cmd.pose, span });
-        log(`召唤法杖坐上去：${LEDGE_POSE_LABELS[cmd.pose]}（花在${side > 0 ? "右" : "左"}边）`);
+        const turn = host.wandTurn?.() ?? 0;
+        toldPose = cmd.pose;
+        send("ledge:sit", { id: nextId++, pose: cmd.pose, span, turn });
+        log(`召唤法杖坐上去：${LEDGE_POSE_LABELS[cmd.pose]}（花在${side > 0 ? "右" : "左"}边${turn ? `，转到 ${turn}°` : ""}）`);
         host.rewatch();
+        // (a word as she gives the beat that calls it up, now and then)
+        speak("call");
         return true;
     };
 

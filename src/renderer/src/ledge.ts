@@ -159,6 +159,8 @@ const TURN_EARLY_DEG = 50;
 const TURN_BACK_MAX_SEC = 1.5;
 /** Her turn is hers again this long after that (ms): the turn back settles first and is not saved as a new one */
 const TURN_GRACE_MS = 700;
+/** Turned round on her wand faster than this (radians per second), her clothes swing with it: they are not held at rest */
+const TURNING_PACE = 0.05;
 /** Picked up from sitting and put down, with her window never fitted again: she stands where she stands after this long (s) */
 const HUNG_MAX_SEC = 4;
 /** Walking up to you from where she sits, her legs swing this much more */
@@ -296,6 +298,11 @@ export interface Ledge {
     readonly phase: LedgePhase | "waiting" | "dropping";
     /** On her wand (calling it up, on it, or sending it away): carried, she stays on it */
     readonly onWand: boolean;
+    /**
+     * Sitting on her wand: you may turn her round on it (⌥-drag, two fingers, 转身), and it turns with her, to see her
+     * from all round. That turn is her wand's, kept for the next time she sits on it; her own turn standing is not touched
+     */
+    readonly turnable: boolean;
     poseLayer(ctx: PoseContext): void;
     face(): FaceOverride | null;
     /** How much the pose holds her arms (keeping them out of her body gives way: her hands rest on her own legs) */
@@ -761,8 +768,16 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     dropNode.parent = seatRoot;
     mesh.parent = dropNode;
 
-    // ---- her wand under her seat (renderer/wand.ts): read from her kit once the main process says where it is ----
-    const wand: Wand = attachWand(scene, seatRoot, s);
+    // ---- her wand under her seat (renderer/wand.ts): read from her kit once the main process says where it is. It turns
+    // with her (turnNode): on it you can turn her round like a figure on a turntable, and her wand comes round with her ----
+    const turnNode = new TransformNode("ledge-turn", scene);
+    turnNode.parent = seatRoot;
+    const wand: Wand = attachWand(scene, turnNode, s);
+    /** How far round she sits on her wand (degrees, as her own turn: positive = her face toward the right of the screen) */
+    let wandTurn = 0;
+    /** Her turn in the last frame (radians), to tell when she is being turned round on her wand */
+    let lastYaw = 0;
+    let turnPace = 0;
     api.wand.onKit((dir) => {
         if (dir) void wand.load(dir).then((ok) => api.wand.loaded(ok));
     });
@@ -1067,7 +1082,8 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
             return;
         }
         if (wallBox) wallBox = dropBox(wallBox);
-        rootWorld.copyFrom(seatRoot.computeWorldMatrix(true));
+        // (turned round with her on it: where it is drawn)
+        rootWorld.copyFrom(turnNode.computeWorldMatrix(true));
         const r = shaftRadius() * s;
         const tip = -reachTip() * s;
         const toFlowers = (reachFlowers() - 5.6) * s;
@@ -1363,9 +1379,11 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         offWaited = 0;
     }
 
-    function startSit(id: number, pose: LedgePose, sp: LedgeSpan | null): void {
+    function startSit(id: number, pose: LedgePose, sp: LedgeSpan | null, turn?: number): void {
         reqId = id;
         const rod = !!sp?.wand;
+        // (onto her wand: the way you turned her on it last time)
+        if (rod && typeof turn === "number" && Number.isFinite(turn)) wandTurn = wrapDegrees(turn);
         // (on her wand only the ways her legs hang; her happy way only there)
         if (rod ? placeOf(pose) === "top" : pose === "charm") pose = "side";
         if (phase === "sitting" || phase === "seated") {
@@ -1391,7 +1409,8 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         if (!turning) faced = degreesNow();
         turning = true;
         window.clearTimeout(turnTimer);
-        opts.motion.rotateTo(0);
+        // she faces you to sit on a window; onto her wand she turns the way you left her on it, and calls it up there
+        opts.motion.rotateTo(rod ? wandTurn : 0);
         opts.idle?.sit(true);
         phase = "waiting";
         waited = 0;
@@ -1539,7 +1558,7 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     api.ledge.onSit((m) => {
         if (!isLedgePose(m.pose)) return;
         if (m.caught) startCatch(m.id, m.pose, m.span ?? null);
-        else startSit(m.id, m.pose, m.span ?? null);
+        else startSit(m.id, m.pose, m.span ?? null, m.turn);
     });
     api.ledge.onPose((m) => {
         if (isLedgePose(m.pose)) startChange(m.pose);
@@ -1588,7 +1607,8 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
             const why = refuseNow();
             if (why) return leave(why);
             const room = hasRoom();
-            if (room && (opts.idle?.resting ?? true) && opts.motion.squat < 0.01 && Math.abs(wrapDegrees(degreesNow())) < TURN_NEAR_DEG) begin();
+            const facing = onRod ? wandTurn : 0;
+            if (room && (opts.idle?.resting ?? true) && opts.motion.squat < 0.01 && Math.abs(wrapDegrees(degreesNow() - facing)) < TURN_NEAR_DEG) begin();
             else if (waited > WAIT_SEC) leave(room ? "站姿还没放下来，或还没转到正面" : "窗口没腾出放腿的地方");
             return;
         }
@@ -1683,6 +1703,13 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
     function poseLayer(ctx: PoseContext): void {
         // seated, her clothes feel the window that carries her move gently (see RIDE_FELT_SEC)
         opts.motion.soften(phase === "seated" ? RIDE_FELT_SEC : null);
+        // her wand turns as she does (turned round on it, or turning to you to walk up to you from it). Sent away, it
+        // stays where it was while it falls apart and she hops down; then she turns back to her own turn
+        const yaw = opts.motion.yaw;
+        if (onRod && closeFor === null && (phase === "waiting" || phase === "sitting" || phase === "seated")) turnNode.rotation.y = yaw;
+        const dYaw = Math.atan2(Math.sin(yaw - lastYaw), Math.cos(yaw - lastYaw));
+        turnPace = ctx.dt > 0 ? Math.abs(dYaw) / ctx.dt : 0;
+        lastYaw = yaw;
         if (phase === "off" && !offPending && hung === 0) return;
         step(ctx.dt);
         const c = cur;
@@ -1735,7 +1762,7 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         // change of pose, a seat still coming up under her, her walk up to you). On top of the window too: her skirt
         // lies over her folded legs there, her bag and her other ribbon against her, and none of them comes to rest
         // by itself (measured on her model: the skirt's hem a fifth of a unit to and fro, every frame)
-        const quiet = phase === "seated" && change >= 1 && !caughtSeat && pace < REST_PACE && Math.abs(lean) < 0.02 && grip < 0.02 && visitK < 0.02;
+        const quiet = phase === "seated" && change >= 1 && !caughtSeat && pace < REST_PACE && Math.abs(lean) < 0.02 && grip < 0.02 && visitK < 0.02 && turnPace < TURNING_PACE;
         if (holdOutOn) cloth?.sitting(quiet, -dropNode.position.y);
         else if (c.rod || (c.top && cut)) cloth?.sitting(quiet, null);
 
@@ -1902,6 +1929,9 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
         get onWand(): boolean {
             return onRod;
         },
+        get turnable(): boolean {
+            return onRod && phase === "seated" && closeFor === null;
+        },
         poseLayer,
         face(): FaceOverride | null {
             if (phase === "off" || !cur) return null;
@@ -1974,6 +2004,8 @@ export function attachLedge(stage: Stage, opts: LedgeOptions): Ledge {
                 rod: onRod,
                 calling: callFor,
                 closing: closeFor,
+                wandTurn,
+                turned: Math.round(wrapDegrees((-turnNode.rotation.y * 180) / Math.PI)),
                 wand: wand.debug.state()
             }),
             sit: (pose, sp) => startSit(0, pose, sp ?? null),

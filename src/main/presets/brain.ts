@@ -22,6 +22,7 @@ import {
     notePlayed,
     pick,
     type PickContext,
+    isWandZone,
     type PerchZone,
     type PlayMemory,
     PRESET_GROUPS,
@@ -30,6 +31,7 @@ import {
     type PresetStatus,
     type Reaction,
     type ReactRequest,
+    type WindowZone,
     type RelStage,
     RECENT,
     SILENT,
@@ -551,7 +553,7 @@ function topFeel(w: Weights): Exclude<keyof Weights, typeof SILENT> {
 
 const ROOM_WORDS: Record<string, string> = { study: "书房", bedroom: "卧室", deck: "观景台", washroom: "洗漱间" };
 /** When she said a line about sitting on a window's edge, for her little book */
-const PERCH_WHEN: Record<PerchZone, string> = {
+const PERCH_WHEN: Record<WindowZone, string> = {
     sit: "在窗口上沿坐下时",
     shift: "在窗口上沿换坐法时",
     fling: "坐着的窗口被对方猛甩时",
@@ -559,19 +561,31 @@ const PERCH_WHEN: Record<PerchZone, string> = {
     back: "被对方拎起来又放回窗沿时"
 };
 /** …the same when all of her is on top of the window (put back by hand she is always on its edge) */
-const PERCH_WHEN_TOP: Partial<Record<PerchZone, string>> = { sit: "在窗口顶上坐下时", shift: "在窗口顶上换姿势时" };
+const PERCH_WHEN_TOP: Partial<Record<WindowZone, string>> = { sit: "在窗口顶上坐下时", shift: "在窗口顶上换姿势时" };
 /** …on her own platform (main/platform.ts), not another app's window */
-const PERCH_WHEN_OWN: Record<PerchZone, string> = {
+const PERCH_WHEN_OWN: Record<WindowZone, string> = {
     sit: "在自己的台子边上坐下时",
     shift: "在自己的台子上换坐法时",
     fling: "坐着的台子被对方猛甩时",
     ride: "坐着的台子被对方拖着走时",
     back: "被对方拎起来又放回自己的台子上时"
 };
-const PERCH_WHEN_OWN_TOP: Partial<Record<PerchZone, string>> = { sit: "在自己的台子上坐下时", shift: "在自己的台子上换姿势时" };
+const PERCH_WHEN_OWN_TOP: Partial<Record<WindowZone, string>> = { sit: "在自己的台子上坐下时", shift: "在自己的台子上换姿势时" };
 /** …at the bottom of the screen, where she stands (nothing moves under her there: only sitting down and changing how) */
-const PERCH_WHEN_GROUND: Partial<Record<PerchZone, string>> = { sit: "在屏幕最下沿坐下时", shift: "在屏幕最下沿换坐法时" };
-const PERCH_WHEN_GROUND_TOP: Partial<Record<PerchZone, string>> = { sit: "在屏幕最下面就地坐下时", shift: "在屏幕最下面换姿势时" };
+const PERCH_WHEN_GROUND: Partial<Record<WindowZone, string>> = { sit: "在屏幕最下沿坐下时", shift: "在屏幕最下沿换坐法时" };
+const PERCH_WHEN_GROUND_TOP: Partial<Record<WindowZone, string>> = { sit: "在屏幕最下面就地坐下时", shift: "在屏幕最下面换姿势时" };
+/** …on her lycoris wand (nobody puts her back on it: carried, she goes with it) */
+const PERCH_WHEN_WAND: Record<PerchZone, string> = {
+    sit: "召唤法杖坐上去时",
+    shift: "在法杖上换坐法时",
+    fling: "坐着的法杖被对方猛甩时",
+    ride: "被对方连人带杖拖着飘时",
+    back: "被对方放回法杖上时",
+    call: "召唤法杖时",
+    charm: "在法杖上心情好、撩着头发笑时",
+    close: "自己收起法杖跳下来时",
+    down: "对方让你从法杖上下来时"
+};
 const ARRIVE_WORDS: Record<string, string> = { bed: "对方进卧室时（你在床上）", shower: "对方进洗漱间时（你在淋浴）" };
 
 /**
@@ -605,6 +619,7 @@ export function doingOf(what: Happening, text: string): Omit<Doing, "t"> | null 
             case "invite_no":
                 return "对方请你去别处，你没去时";
             case "perch":
+                if (what.wand || isWandZone(what.zone)) return PERCH_WHEN_WAND[what.zone];
                 if (what.ground) return (what.top ? PERCH_WHEN_GROUND_TOP[what.zone] : PERCH_WHEN_GROUND[what.zone]) ?? PERCH_WHEN[what.zone];
                 if (what.own) return (what.top ? PERCH_WHEN_OWN_TOP[what.zone] : undefined) ?? PERCH_WHEN_OWN[what.zone];
                 return (what.top ? PERCH_WHEN_TOP[what.zone] : undefined) ?? PERCH_WHEN[what.zone];
