@@ -235,6 +235,14 @@ export function bailianSearchCost(spent: Pick<BrowseSpend, "searches" | "extraUs
     return spent.searches * BAILIAN_SEARCH_USD + (spent.extraUsd ?? 0);
 }
 
+/**
+ * The system blocks with every cache breakpoint kept for five minutes: 百炼's Claude-format API is only known to take
+ * those, so her lines from the game (kept an hour on Claude) are cached like the rest here
+ */
+export function fiveMinuteCache(system: SystemBlock[]): SystemBlock[] {
+    return system.map((b) => (b.cache_control?.ttl ? { ...b, cache_control: { type: "ephemeral" } } : b));
+}
+
 /** The messages with a cache breakpoint on the newest block: everything before it is read from the cache next time */
 function cachedTail(messages: { role: "user" | "assistant"; content: unknown }[]): { role: "user" | "assistant"; content: unknown }[] {
     return messages.map((m, i) => {
@@ -264,8 +272,9 @@ export class BailianProvider implements ChatProvider {
             const stream = this.client.messages.stream(
                 {
                     model: req.model,
-                    system: req.system,
-                    // the system blocks carry two breakpoints; her last reply the third (see apiMessages)
+                    system: fiveMinuteCache(req.system),
+                    // the system blocks carry two breakpoints (three with her lines from the game); her last reply one
+                    // more (see apiMessages)
                     messages: apiMessages(req.messages, { cacheLastReply: true }),
                     ...bailianOptions(req.model, "chat")
                 } as unknown as Parameters<Anthropic["messages"]["stream"]>[0],

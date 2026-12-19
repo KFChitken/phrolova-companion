@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildContext, buildSystem, countSentences, describeLength, inLanguage, lifeRules, proactiveNote, RULES, teasingRule } from "../../src/main/chat/prompt";
+import { buildContext, buildSystem, countSentences, describeLength, HER_LINES_NOTE, herLinesBlock, inLanguage, lifeRules, proactiveNote, RULES, teasingRule } from "../../src/main/chat/prompt";
 import { DEFAULT_LIFE } from "../../src/shared/life";
 
 const base = {
@@ -150,5 +150,23 @@ describe("her language", () => {
         const system = buildSystem("人设", memory, null, null, "en");
         expect(system[0]!.text).toContain("用英文说话");
         expect(system[0]!.text).toContain("人设");
+    });
+});
+
+describe("her lines from the game", () => {
+    it("leaves out the user's own note above the first heading, says what the lines are for, keeps them an hour", () => {
+        const file = "# 测试样本\n只给自己看的说明。\n\n## 第一组\n（测试处境）\n> 对方：测试的前一句\n弗洛洛：测试的一句。\n\n## 第二组\n弗洛洛：又一句。\n";
+        const block = herLinesBlock(file)!;
+        expect(block.text).toBe(`${HER_LINES_NOTE}\n\n## 第一组\n（测试处境）\n> 对方：测试的前一句\n弗洛洛：测试的一句。\n\n## 第二组\n弗洛洛：又一句。`);
+        expect(block.text).not.toContain("只给自己看的说明");
+        expect(block.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
+        // no instruction not to bring things up: what she says of it is hers to choose
+        expect(HER_LINES_NOTE).toContain("聊不聊、聊多少由你");
+    });
+
+    it("a file without headings goes whole (Windows line ends too); an empty file or none adds nothing", () => {
+        expect(herLinesBlock("弗洛洛：测试的一句。\r\n弗洛洛：又一句。\r\n")!.text).toBe(`${HER_LINES_NOTE}\n\n弗洛洛：测试的一句。\n弗洛洛：又一句。`);
+        expect(herLinesBlock(null)).toBeNull();
+        expect(herLinesBlock(" \n\n")).toBeNull();
     });
 });

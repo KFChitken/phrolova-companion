@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { addUsage, toUsage } from "../../src/main/chat/provider";
 import { costOf, UsageLedger } from "../../src/main/chat/usage";
 
 describe("costOf", () => {
@@ -14,6 +15,26 @@ describe("costOf", () => {
         expect(costOf("claude-opus-5-5", { input: 1_000_000, cacheWrite: 0, cacheRead: 0, output: 0 })).toBe(4);
         // Fable 5.2 for memory: twice Opus per token
         expect(costOf("claude-fable-5-2", { input: 1_000_000, cacheWrite: 0, cacheRead: 0, output: 1_000_000 })).toBe(48);
+    });
+
+    it("writing the cache for an hour costs twice the input price on Claude, five minutes a quarter more", () => {
+        // 1M written, of which 400K for an hour (her lines from the game) on Opus 5.5: 600K x $5 + 400K x $8
+        expect(costOf("claude-opus-5-5", { input: 0, cacheWrite: 1_000_000, cacheWrite1h: 400_000, cacheRead: 0, output: 0 })).toBeCloseTo(3 + 3.2, 9);
+        expect(costOf("claude-sonnet-5-5", { input: 0, cacheWrite: 1_000_000, cacheWrite1h: 1_000_000, cacheRead: 0, output: 0 })).toBeCloseTo(4, 9);
+        // never more hour-long writes than writes; a model without an hour's price is charged its usual write
+        expect(costOf("claude-opus-5-5", { input: 0, cacheWrite: 100_000, cacheWrite1h: 900_000, cacheRead: 0, output: 0 })).toBeCloseTo(0.8, 9);
+        expect(costOf("qwen3.7-plus", { input: 0, cacheWrite: 1_000_000, cacheWrite1h: 1_000_000, cacheRead: 0, output: 0 })).toBeCloseTo(0.5, 9);
+    });
+
+    it("reads the hour-long writes from the API's usage, through a stream's events, and adds them up", () => {
+        const start = toUsage({ input_tokens: 50, cache_creation_input_tokens: 20_000, cache_creation: { ephemeral_5m_input_tokens: 5_000, ephemeral_1h_input_tokens: 15_000 }, cache_read_input_tokens: 0, output_tokens: 1 });
+        expect(start).toEqual({ input: 50, cacheWrite: 20_000, cacheWrite1h: 15_000, cacheRead: 0, output: 1 });
+        // message_delta: only the output changes; what was written stays
+        const end = toUsage({ output_tokens: 80 }, start);
+        expect(end).toEqual({ ...start, output: 80 });
+        expect(addUsage(end, { input: 1, cacheWrite: 10, cacheRead: 0, output: 0 })).toEqual({ input: 51, cacheWrite: 20_010, cacheWrite1h: 15_000, cacheRead: 0, output: 80 });
+        // usage without hour-long writes looks as it always did
+        expect(toUsage({ input_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 9, output_tokens: 2 })).toEqual({ input: 5, cacheWrite: 0, cacheRead: 9, output: 2 });
     });
 });
 

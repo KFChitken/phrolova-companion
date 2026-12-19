@@ -1,10 +1,11 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type ChatEvent, type ChatSettings, DEFAULT_CHAT_SETTINGS } from "../../src/shared/chat";
+import { type ChatEvent, type ChatSettings, DEFAULT_CHAT_SETTINGS, HER_LINES } from "../../src/shared/chat";
+import { normalizeChatSettings } from "../../src/shared/config";
 import { ChatCore, historyFromLog, IDLE_MS, KEEP_HISTORY, leanContent, LINES, MAX_HISTORY } from "../../src/main/chat/core";
 import { MemoryStore } from "../../src/main/chat/memory";
 import { apiMessages, ChatError, FakeProvider } from "../../src/main/chat/provider";
@@ -123,6 +124,65 @@ describe("a reply", () => {
         const user = req.messages[2]!.content;
         expect(user).toContain("对方这条消息不长（15 个字）");
         expect(user).toContain("你最近几次回复各说了：1 句");
+    });
+
+    it("with her lines from the game in her memory folder: the picked file comes first in every chat, kept an hour", async () => {
+        const t = setup({ replies: ["〔平静〕嗯。", "〔平静〕嗯。", "〔平静〕……", "〔平静〕嗯。", "〔平静〕嗯。", "〔平静〕嗯。"] });
+        expect(t.settings.herLines).toBe("curated");
+        mkdirSync(join(t.dir, "游戏原文"));
+        writeFileSync(join(t.dir, "游戏原文", "她说过的话（精选）.md"), "# 说明\n只给自己看。\n\n## 一组\n弗洛洛：测试的一句。\n", "utf8");
+        writeFileSync(join(t.dir, "游戏原文", "她说过的话（全部）.md"), "## 全部的一组\n弗洛洛：全部里的一句。\n", "utf8");
+        t.memory.writeProfile("# 关于你\n- 名字：Breeze\n");
+        t.core.send("在吗", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const req = t.provider.requests[0]!;
+        expect(req.system).toHaveLength(3);
+        expect(req.system[0]!.text).toMatch(/^这是你在游戏里说过的话/);
+        expect(req.system[0]!.text).toContain("弗洛洛：测试的一句。");
+        expect(req.system[0]!.text).not.toContain("只给自己看");
+        // the hour-long breakpoint first, then the two five-minute ones: the API wants the longer ones in front
+        expect(req.system.map((b) => b.cache_control)).toEqual([{ type: "ephemeral", ttl: "1h" }, { type: "ephemeral" }, { type: "ephemeral" }]);
+        expect(req.system[1]!.text).toContain("测试用的弗洛洛");
+        expect(req.system[2]!.text).toContain("名字：Breeze");
+        // byte for byte the same next time, so it is read from the cache
+        t.core.send("今天好冷", "pet");
+        await waitFor(() => t.ends().length === 2);
+        expect(t.provider.requests[1]!.system[0]).toEqual(req.system[0]);
+        // her speaking first has it too, and so does the phone's pack
+        t.clock.now = new Date("2026-12-06T21:00:00");
+        expect(t.core.proactive({ reason: "startup" })).toBeTypeOf("number");
+        await waitFor(() => t.ends().length === 3);
+        expect(t.provider.requests[2]!.system[0]).toEqual(req.system[0]);
+        expect(t.core.offlinePack().system[0]).toEqual(req.system[0]);
+        // 「全部」 picked in the settings: the fuller file instead
+        t.settings.herLines = "full";
+        t.core.send("换一份", "pet");
+        await waitFor(() => t.ends().length === 4);
+        expect(t.provider.requests[3]!.system).toHaveLength(3);
+        expect(t.provider.requests[3]!.system[0]!.text).toContain("弗洛洛：全部里的一句。");
+        expect(t.provider.requests[3]!.system[0]!.text).not.toContain("测试的一句");
+        // 「不带」: the prompt is as it was without them
+        t.settings.herLines = "off";
+        t.core.send("不带了", "pet");
+        await waitFor(() => t.ends().length === 5);
+        expect(t.provider.requests[4]!.system).toHaveLength(2);
+        expect(t.provider.requests[4]!.system[0]!.text).toContain("测试用的弗洛洛");
+        // picked but taken away: the same
+        t.settings.herLines = "curated";
+        rmSync(join(t.dir, "游戏原文"), { recursive: true });
+        t.core.send("还在吗", "pet");
+        await waitFor(() => t.ends().length === 6);
+        expect(t.provider.requests[5]!.system).toHaveLength(2);
+        expect(t.provider.requests[5]!.system[0]!.text).toContain("测试用的弗洛洛");
+    });
+
+    it("which file of her lines is kept: only the three choices, 精选 by default", () => {
+        expect(DEFAULT_CHAT_SETTINGS.herLines).toBe("curated");
+        expect(normalizeChatSettings({ herLines: "full" }).herLines).toBe("full");
+        expect(normalizeChatSettings({ herLines: "off" }).herLines).toBe("off");
+        expect(normalizeChatSettings({ herLines: "everything" }).herLines).toBe("curated");
+        expect(normalizeChatSettings({}).herLines).toBe("curated");
+        expect(HER_LINES.map((h) => h.file)).toEqual(["她说过的话（精选）.md", "她说过的话（全部）.md", null]);
     });
 
     it("knows her past: the overview always, an entry when the talk touches it, not twice in a row", async () => {

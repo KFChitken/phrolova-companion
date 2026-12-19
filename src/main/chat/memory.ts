@@ -9,6 +9,10 @@
 //   她看到的/YYYY-MM-DD.md    her notes from the web: what she read (written by others) and what she thought
 //   她的过去/                 her own story, shipped with the program: 总览.md is always in mind, the other
 //                             entries come to mind when what is said touches their keywords
+//   游戏原文/她说过的话（精选）.md, 游戏原文/她说过的话（全部）.md
+//                             her lines from the game, when the user puts them there (copied for themselves, never
+//                             in the repository): the one picked in 对话设置 is in front of her in every chat, for how
+//                             she sounds
 //   日记/YYYY-MM-DD.md        her diary, one file per day
 //   聊天记录/YYYY-MM-DD.jsonl  every line said, never rewritten
 //   她做过的事/YYYY-MM-DD.jsonl what she did by herself (walked about, said a pre-made line …): see doings.ts
@@ -18,7 +22,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { LogEntry } from "../../shared/chat";
+import { HER_LINES, type HerLinesChoice, type LogEntry } from "../../shared/chat";
 import { type FlowerPick, flowerAge } from "../../shared/flowers";
 import { rankDocuments } from "./search";
 
@@ -32,6 +36,7 @@ export const FILES = {
     seenDir: "她看到的",
     pastDir: "她的过去",
     pastOverview: "总览.md",
+    gameDir: "游戏原文",
     diaryDir: "日记",
     logDir: "聊天记录",
     backupDir: "备份",
@@ -427,6 +432,17 @@ export class MemoryStore {
         const entries = this.listPastEntries().filter((e) => !opts.exclude.has(e.id));
         const index = entries.map((e) => ({ id: e.id, text: pastIndexText(e.id, e.text), entry: e }));
         return rankDocuments(query, index, opts.limit).map((d) => d.entry);
+    }
+
+    /**
+     * The file of her lines from the game picked in 对话设置 (游戏原文/, see HER_LINES), as the user keeps it, or null
+     * when none is picked or the file isn't there (see herLinesBlock in prompt.ts)
+     */
+    readHerLines(choice: HerLinesChoice): string | null {
+        const file = HER_LINES.find((h) => h.id === choice)?.file;
+        if (!file) return null;
+        const text = this.read(join(FILES.gameDir, file));
+        return text?.trim() ? text : null;
     }
 
     // ---- diary ----

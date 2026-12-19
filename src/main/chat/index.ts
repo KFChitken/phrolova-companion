@@ -494,7 +494,8 @@ export function setupChat(host: ChatHost): ChatFeature {
             monthUsd: ledger.monthUsd(),
             todaySpend: ledger.breakdown(),
             memoryDir,
-            hotkeyOk
+            hotkeyOk,
+            herLinesKept: { curated: memory.readHerLines("curated") !== null, full: memory.readHerLines("full") !== null }
         };
     }
 

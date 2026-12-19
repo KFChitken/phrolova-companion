@@ -208,7 +208,21 @@ export interface ChatSettings {
     inHongKong: boolean;
     /** The models used on 阿里云百炼 */
     bailian: BailianModels;
+    /** Which of her lines from the game she has in front of her in every chat (see HER_LINES) */
+    herLines: HerLinesChoice;
 }
+
+/**
+ * Her lines from the game, for how she sounds: the user keeps them in her memory folder under 游戏原文/ (on their Mac
+ * only, never in the repository), a shorter hand-picked file and a fuller one, and picks one in 对话设置 or none.
+ */
+export type HerLinesChoice = "curated" | "full" | "off";
+
+export const HER_LINES: { id: HerLinesChoice; label: string; file: string | null }[] = [
+    { id: "curated", label: "精选", file: "她说过的话（精选）.md" },
+    { id: "full", label: "全部", file: "她说过的话（全部）.md" },
+    { id: "off", label: "不带", file: null }
+];
 
 /** A change to the chat settings: the 百炼 models can be changed one at a time */
 export type ChatSettingsPatch = Partial<Omit<ChatSettings, "bailian">> & { bailian?: Partial<BailianModels> };
@@ -222,7 +236,8 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
     proactiveJudge: "claude-haiku-5-5",
     provider: "claude",
     inHongKong: false,
-    bailian: { ...DEFAULT_BAILIAN_MODELS }
+    bailian: { ...DEFAULT_BAILIAN_MODELS },
+    herLines: "curated"
 };
 
 /** Whose models are used now: 阿里云百炼 whenever you are in Hong Kong */
@@ -359,6 +374,8 @@ export interface ChatStatus {
     memoryDir: string;
     /** False when the shortcut could not be registered (taken by another app) */
     hotkeyOk: boolean;
+    /** Which of the files of her lines from the game are in her memory folder now (with something in them) */
+    herLinesKept: Record<Exclude<HerLinesChoice, "off">, boolean>;
 }
 
 export function isEmotion(s: string): s is Emotion {

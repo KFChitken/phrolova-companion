@@ -1324,6 +1324,14 @@ try {
     check(readConfig().chat?.proactiveJudge === "off", "thinking it over first can be switched off, and is saved");
     await settingsWin.locator("#judge-model").selectOption("claude-haiku-5-5");
     await sleep(400);
+    // her lines from the game: 精选 picked by default; this memory folder has no such file, and the row says so
+    check((await settingsWin.locator("#her-lines").inputValue()) === "curated", "her lines from the game: 精选 is picked by default");
+    check((await settingsWin.locator("#her-lines-note").textContent())?.includes("还没有"), "…and the row says that file isn't in her memory folder");
+    await settingsWin.locator("#her-lines").selectOption("full");
+    for (let i = 0; i < 50 && readConfig().chat?.herLines !== "full"; i++) await sleep(100);
+    check(readConfig().chat?.herLines === "full", "「全部」 can be picked instead, and is saved to config.json");
+    await settingsWin.locator("#her-lines").selectOption("curated");
+    for (let i = 0; i < 50 && readConfig().chat?.herLines !== "curated"; i++) await sleep(100);
     // 「我在香港」: everything goes to 阿里云百炼, Claude can't be picked, the lists are 百炼's; off again, Claude is back
     check(readConfig().chat?.provider === "claude" && (await settingsWin.locator("#in-hk").isChecked()) === false, "Claude is used by default, 「我在香港」 off");
     await settingsWin.locator("label:has(#in-hk)").click();

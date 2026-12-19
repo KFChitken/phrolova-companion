@@ -51,6 +51,20 @@ describe("talking on the phone while the Mac is away", () => {
         assert.ok(Math.abs(offlineCost({ input: 3, cacheWrite: 3.75, cacheRead: 0.3, output: 15 }, u) - (0.003 + 0.006 + 0.0015)) < 1e-9);
     });
 
+    it("counts the cache written for an hour (her lines from the game) at its own price, as the Mac does", () => {
+        const u = offlineUsage({ input_tokens: 10, cache_creation_input_tokens: 30_000, cache_creation: { ephemeral_5m_input_tokens: 10_000, ephemeral_1h_input_tokens: 20_000 }, output_tokens: 5 });
+        assert.deepEqual(u, { input: 10, cacheWrite: 30_000, cacheWrite1h: 20_000, cacheRead: 0, output: 5 });
+        assert.deepEqual(offlineUsage({ output_tokens: 90 }, u), { ...u, output: 90 });
+        // Opus 5.5: 10K x $5 + 20K x $8 per million
+        const price = { input: 4, cacheWrite: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20 };
+        assert.ok(Math.abs(offlineCost(price, { ...u, input: 0, output: 0 }) - (0.05 + 0.16)) < 1e-9);
+        // an older Mac's price without the hour: the usual write
+        assert.ok(Math.abs(offlineCost({ input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 }, { ...u, input: 0, output: 0 }) - 0.15) < 1e-9);
+        // and handed back to the Mac with the rest
+        const back = validOfflineTurns([{ id: "ffffffff", t: "2026-12-10T20:01:00.000Z", role: "assistant", text: "嗯。", usage: { ...u, cacheWrite1h: 99_999 } }], Date.parse("2026-12-10T21:00:00.000Z"));
+        assert.deepEqual(back[0]!.usage, { input: 10, cacheWrite: 30_000, cacheWrite1h: 30_000, cacheRead: 0, output: 5 });
+    });
+
     it("takes back only well-formed lines, in order", () => {
         const now = Date.parse("2026-12-10T21:00:00.000Z");
         const got = validOfflineTurns(

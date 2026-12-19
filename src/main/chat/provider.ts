@@ -168,22 +168,33 @@ export const EMPTY_USAGE: TokenUsage = { input: 0, cacheWrite: 0, cacheRead: 0, 
 export interface RawUsage {
     input_tokens?: number | null;
     cache_creation_input_tokens?: number | null;
+    /** The same writes by how long they are kept (her lines from the game: an hour, which costs more to write) */
+    cache_creation?: { ephemeral_5m_input_tokens?: number | null; ephemeral_1h_input_tokens?: number | null } | null;
     cache_read_input_tokens?: number | null;
     output_tokens?: number | null;
 }
 
+/** `cacheWrite1h` is only there when some of the writes were for an hour, so usage without any looks as it always did */
+const withHour = (u: TokenUsage, hour: number): TokenUsage => (hour > 0 ? { ...u, cacheWrite1h: hour } : u);
+
 export function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
-    return { input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output };
+    return withHour(
+        { input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output },
+        (a.cacheWrite1h ?? 0) + (b.cacheWrite1h ?? 0)
+    );
 }
 
 export function toUsage(u: RawUsage | undefined, prev: TokenUsage = EMPTY_USAGE): TokenUsage {
     if (!u) return prev;
-    return {
-        input: u.input_tokens ?? prev.input,
-        cacheWrite: u.cache_creation_input_tokens ?? prev.cacheWrite,
-        cacheRead: u.cache_read_input_tokens ?? prev.cacheRead,
-        output: u.output_tokens ?? prev.output
-    };
+    return withHour(
+        {
+            input: u.input_tokens ?? prev.input,
+            cacheWrite: u.cache_creation_input_tokens ?? prev.cacheWrite,
+            cacheRead: u.cache_read_input_tokens ?? prev.cacheRead,
+            output: u.output_tokens ?? prev.output
+        },
+        u.cache_creation?.ephemeral_1h_input_tokens ?? prev.cacheWrite1h ?? 0
+    );
 }
 
 /** Request fields that depend on the model (the phone uses them too, when it talks to her while the Mac is away) */
@@ -311,7 +322,8 @@ export class AnthropicProvider implements ChatProvider {
                 {
                     model: req.model,
                     system: req.system,
-                    // the system blocks carry two breakpoints; her last reply the third (see apiMessages)
+                    // the system blocks carry two breakpoints (three with her lines from the game, the hour-long one
+                    // first); her last reply one more (see apiMessages): four at most, as the API allows
                     messages: apiMessages(req.messages, { cacheLastReply: true }),
                     output_config: { effort: "low" },
                     ...modelOptions(req.model)
