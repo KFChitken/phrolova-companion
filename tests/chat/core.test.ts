@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -123,6 +123,40 @@ describe("a reply", () => {
         const user = req.messages[2]!.content;
         expect(user).toContain("对方这条消息不长（15 个字）");
         expect(user).toContain("你最近几次回复各说了：1 句");
+    });
+
+    it("with her lines from the game in her memory folder: they come first in every chat, kept an hour", async () => {
+        const t = setup({ replies: ["〔平静〕嗯。", "〔平静〕嗯。", "〔平静〕……", "〔平静〕嗯。"] });
+        mkdirSync(join(t.dir, "游戏原文"));
+        writeFileSync(join(t.dir, "游戏原文", "她说过的话.md"), "# 说明\n只给自己看。\n\n## 一组\n弗洛洛：测试的一句。\n", "utf8");
+        t.memory.writeProfile("# 关于你\n- 名字：Breeze\n");
+        t.core.send("在吗", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const req = t.provider.requests[0]!;
+        expect(req.system).toHaveLength(3);
+        expect(req.system[0]!.text).toMatch(/^这是你在游戏里说过的话/);
+        expect(req.system[0]!.text).toContain("弗洛洛：测试的一句。");
+        expect(req.system[0]!.text).not.toContain("只给自己看");
+        // the hour-long breakpoint first, then the two five-minute ones: the API wants the longer ones in front
+        expect(req.system.map((b) => b.cache_control)).toEqual([{ type: "ephemeral", ttl: "1h" }, { type: "ephemeral" }, { type: "ephemeral" }]);
+        expect(req.system[1]!.text).toContain("测试用的弗洛洛");
+        expect(req.system[2]!.text).toContain("名字：Breeze");
+        // byte for byte the same next time, so it is read from the cache
+        t.core.send("今天好冷", "pet");
+        await waitFor(() => t.ends().length === 2);
+        expect(t.provider.requests[1]!.system[0]).toEqual(req.system[0]);
+        // her speaking first has it too, and so does the phone's pack
+        t.clock.now = new Date("2026-12-06T21:00:00");
+        expect(t.core.proactive({ reason: "startup" })).toBeTypeOf("number");
+        await waitFor(() => t.ends().length === 3);
+        expect(t.provider.requests[2]!.system[0]).toEqual(req.system[0]);
+        expect(t.core.offlinePack().system[0]).toEqual(req.system[0]);
+        // taken away, the prompt is as it was
+        rmSync(join(t.dir, "游戏原文"), { recursive: true });
+        t.core.send("还在吗", "pet");
+        await waitFor(() => t.ends().length === 4);
+        expect(t.provider.requests[3]!.system).toHaveLength(2);
+        expect(t.provider.requests[3]!.system[0]!.text).toContain("测试用的弗洛洛");
     });
 
     it("knows her past: the overview always, an entry when the talk touches it, not twice in a row", async () => {

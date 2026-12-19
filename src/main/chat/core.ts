@@ -24,7 +24,7 @@ import { buildJudgeRequest, judged, judgeModel, readVerdict, VERDICT_SCHEMA } fr
 import { dayKey, shiftDay, type MemoryStore } from "./memory";
 import { sunsetsText } from "../../shared/sunset";
 import type { OfflineTurn } from "../../shared/offline";
-import { buildContext, buildSystem, countSentences, formatTime, type ProactiveCue, proactiveNote, type SystemBlock, userContent } from "./prompt";
+import { buildContext, buildSystem, countSentences, formatTime, herLinesBlock, type ProactiveCue, proactiveNote, type SystemBlock, userContent } from "./prompt";
 import { type ChatErrorKind, type ChatMessage, type ChatProvider, ChatError } from "./provider";
 import { cutAt, parseSentence, SentenceSplitter, teasedIn, toSpeakText } from "./text";
 import type { UsageLedger } from "./usage";
@@ -315,9 +315,14 @@ export class ChatCore {
         return !!this.current && !this.current.settled;
     }
 
-    /** Her system prompt: her character card, the rules, her memory (two cached blocks) */
+    /**
+     * Her system prompt: her character card, the rules, her memory (two cached blocks); before them her lines from
+     * the game when the user keeps them in her memory folder (cached for an hour). Every chat request has it: your
+     * messages, her speaking first, looking at a picture, and the phone while the Mac is away.
+     */
     private systemBlocks(): SystemBlock[] {
-        return buildSystem(
+        const lines = herLinesBlock(this.deps.memory.readHerLines());
+        const blocks = buildSystem(
             this.deps.memory.readPersona(),
             {
                 profile: this.deps.memory.readProfile(),
@@ -332,6 +337,7 @@ export class ChatCore {
             this.deps.getLife?.() ?? null,
             this.deps.language?.() ?? "zh"
         );
+        return lines ? [lines, ...blocks] : blocks;
     }
 
     private musicSummary(): string {

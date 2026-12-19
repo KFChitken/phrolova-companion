@@ -214,6 +214,27 @@ describe("talking through 百炼's Claude-format endpoint (local stand-in)", () 
         expect((msgs[2]!.content as { type: string }[])[0]!.type).toBe("image");
     });
 
+    it("her lines from the game go along, cached for five minutes like the rest (an hour is Claude's)", async () => {
+        seen.length = 0;
+        next = () => ({ status: 200, type: "text/event-stream", body: textReply("〔平静〕嗯。", { input_tokens: 300, output_tokens: 3 }) });
+        await provider().stream(
+            {
+                model: "qwen3.7-plus",
+                system: [
+                    { type: "text", text: "原句", cache_control: { type: "ephemeral", ttl: "1h" } },
+                    { type: "text", text: "人设", cache_control: { type: "ephemeral" } }
+                ],
+                messages: [{ role: "user", content: "在吗" }]
+            },
+            () => {},
+            new AbortController().signal
+        );
+        expect(seen[0]!.body["system"]).toEqual([
+            { type: "text", text: "原句", cache_control: { type: "ephemeral" } },
+            { type: "text", text: "人设", cache_control: { type: "ephemeral" } }
+        ]);
+    });
+
     it("a reply stopped by 百炼's content check comes back as a refusal (she changes the subject)", async () => {
         next = () => ({
             status: 400,

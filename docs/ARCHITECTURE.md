@@ -141,7 +141,11 @@ Two kinds of room:
   `bubble.ts`. Types in `shared/chat.ts`. Tests in `tests/chat/` run against a fake model.
 - **Her memory folder** is `userData/弗洛洛的记忆/`: `人设卡.md` (persona; user-editable, updates never overwrite an
   edited one), `她的过去/`, `关于你.md`, `我们的关系.md`, `我的心事.md`, `日记/`, `聊天记录/*.jsonl`,
-  `她做过的事/*.jsonl`, `备份/`. The program never deletes chat logs or diaries.
+  `她做过的事/*.jsonl`, `备份/`. The program never deletes chat logs or diaries. Optionally `游戏原文/她说过的话.md`:
+  the owner's own copy of her lines from the game, never in the repository; when it is there it is the first system
+  block of every chat request (replies, speaking first, pictures, the phone's offline pack), cached for an hour
+  (`herLinesBlock` in `prompt.ts`; 百炼 gets it with the five-minute cache). Not in memory consolidation, the judge,
+  outings or the avatar, which use `characterText` alone.
 - **Her life** `main/life/`: `engine.ts` (bedtime, promises, focus time; the program decides when, she decides what
   to say), `bedtime.ts`, `nights.ts`, `breaks.ts`, `mood.ts`, `outings.ts` (browsing the web and sharing),
   `avatar.ts` + `images.ts`, `reminders.ts`. `shared/life.ts`.

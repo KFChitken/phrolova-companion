@@ -1,7 +1,8 @@
 // Builds what Claude sees. The system prompt is two cached blocks: [character card + overview of her past +
-// reply rules] and [memory]. Things that change every message (the time, pokes, where she is, older diaries
-// and parts of her past that came to mind) go in a <context> block at the start of each user message, so the
-// cached prefix stays the same.
+// reply rules] and [memory]; when the user keeps a file of her lines from the game in her memory folder, a third
+// comes before them (herLinesBlock), cached for an hour. Things that change every message (the time, pokes, where
+// she is, older diaries and parts of her past that came to mind) go in a <context> block at the start of each user
+// message, so the cached prefix stays the same.
 import { type ActionSettings, OWN_COMPUTER_PER_DAY, type OwnMusic } from "../../shared/actions";
 import { ACTIONS, EMOTIONS, WALK_ACTIONS } from "../../shared/chat";
 import { EMOTION_NOTES } from "../../shared/emotionFaces";
@@ -12,7 +13,8 @@ import { activeLayers, type SenseLayer } from "../../shared/sense";
 export interface SystemBlock {
     type: "text";
     text: string;
-    cache_control?: { type: "ephemeral" };
+    /** Five minutes unless `ttl` says an hour (an hour's block must come before the five-minute ones) */
+    cache_control?: { type: "ephemeral"; ttl?: "1h" };
 }
 
 export const RULES = `# 回复格式（程序要解析，必须遵守）
@@ -227,6 +229,23 @@ export interface MemorySnapshot {
     selfView?: string;
     /** Their listening on Spotify, made by the program once a day ("" when not kept) */
     music?: string;
+}
+
+/** What she is told before her lines from the game: they are there for how she sounds, and the choice stays hers */
+export const HER_LINES_NOTE = "这是你在游戏里说过的话，给你找回自己说话的口气。里面的事你都记得，聊不聊、聊多少由你。";
+
+/**
+ * Her lines from the game (游戏原文/她说过的话.md, which the user copied for themselves and keeps only on their Mac),
+ * as the first system block of a chat: what comes before the file's first 「## 」 heading is the user's own note
+ * (a title, where the lines came from) and isn't sent. Cached for an hour: it never changes, and a pause in the
+ * conversation is often longer than five minutes but seldom longer than an hour. null when there is no such file.
+ */
+export function herLinesBlock(file: string | null): SystemBlock | null {
+    const text = file?.replace(/\r\n?/g, "\n") ?? "";
+    const heading = text.search(/^## /m);
+    const lines = (heading >= 0 ? text.slice(heading) : text).trim();
+    if (!lines) return null;
+    return { type: "text", text: `${HER_LINES_NOTE}\n\n${lines}`, cache_control: { type: "ephemeral", ttl: "1h" } };
 }
 
 /** The character card, with the overview of her past (when there is one) */

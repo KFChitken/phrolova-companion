@@ -3,24 +3,30 @@
 // phone hands the conversation over, and it is logged and remembered like any other. Pure code shared by the Mac's
 // phone service, the phone page and the tests: what goes over the wire and the small rules both sides keep.
 
-/** A system block as the Messages API takes it */
+/** A system block as the Messages API takes it (her lines from the game, when there are any, are cached for an hour) */
 export interface OfflineSystemBlock {
     type: "text";
     text: string;
-    cache_control?: { type: "ephemeral" };
+    cache_control?: { type: "ephemeral"; ttl?: "1h" };
 }
 
 /** USD per million tokens */
 export interface OfflinePrice {
     input: number;
+    /** Writing the cache for five minutes */
     cacheWrite: number;
+    /** Writing it for an hour (absent: as for five minutes) */
+    cacheWrite1h?: number;
     cacheRead: number;
     output: number;
 }
 
 export interface OfflineUsage {
     input: number;
+    /** Tokens written to the cache, both kinds */
     cacheWrite: number;
+    /** Of those, the ones kept for an hour; absent when there were none */
+    cacheWrite1h?: number;
     cacheRead: number;
     output: number;
 }
@@ -100,7 +106,9 @@ export function offlineDisplay(raw: string): string {
 }
 
 export function offlineCost(price: OfflinePrice, u: OfflineUsage): number {
-    return (u.input * price.input + u.cacheWrite * price.cacheWrite + u.cacheRead * price.cacheRead + u.output * price.output) / 1_000_000;
+    const hour = Math.min(u.cacheWrite1h ?? 0, u.cacheWrite);
+    const writes = (u.cacheWrite - hour) * price.cacheWrite + hour * (price.cacheWrite1h ?? price.cacheWrite);
+    return (u.input * price.input + writes + u.cacheRead * price.cacheRead + u.output * price.output) / 1_000_000;
 }
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.min(Math.round(v), 10_000_000) : 0);
@@ -128,6 +136,8 @@ export function validOfflineTurns(raw: unknown, now: number): OfflineTurn[] {
             if (u && typeof u === "object") {
                 const x = u as Record<string, unknown>;
                 turn.usage = { input: count(x["input"]), cacheWrite: count(x["cacheWrite"]), cacheRead: count(x["cacheRead"]), output: count(x["output"]) };
+                const hour = count(x["cacheWrite1h"]);
+                if (hour) turn.usage.cacheWrite1h = Math.min(hour, turn.usage.cacheWrite);
             }
         }
         if (!turn.text && !turn.raw) continue;
@@ -179,10 +189,16 @@ export function offlineUsage(u: unknown, prev: OfflineUsage = { input: 0, cacheW
     if (!u || typeof u !== "object") return prev;
     const o = u as Record<string, unknown>;
     const pick = (k: string, p: number): number => (typeof o[k] === "number" ? count(o[k]) : p);
-    return {
+    const usage: OfflineUsage = {
         input: pick("input_tokens", prev.input),
         cacheWrite: pick("cache_creation_input_tokens", prev.cacheWrite),
         cacheRead: pick("cache_read_input_tokens", prev.cacheRead),
         output: pick("output_tokens", prev.output)
     };
+    // the writes kept for an hour (her lines from the game) cost more: the breakdown by how long, when it comes
+    const by = o["cache_creation"];
+    const raw = by && typeof by === "object" ? (by as Record<string, unknown>)["ephemeral_1h_input_tokens"] : undefined;
+    const hour = typeof raw === "number" ? count(raw) : (prev.cacheWrite1h ?? 0);
+    if (hour) usage.cacheWrite1h = hour;
+    return usage;
 }

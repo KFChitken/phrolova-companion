@@ -187,7 +187,8 @@ What keeps going wrong in new tests (each of these has failed a gate before):
 - Comments explain behaviour in plain words from the user's side ("she sits down on its edge", "you drag her"),
   not just mechanics. Keep that style.
 - User-facing text is Chinese. Her character lives in data: the persona card `src/main/chat/persona-default.md`,
-  her backstory `src/main/chat/her-past/`, preset lines `src/main/presets/lines-*.json` (with `-en` twins). Changing
-  how she talks is a content decision for the owner.
+  her backstory `src/main/chat/her-past/`, preset lines `src/main/presets/lines-*.json` (with `-en` twins), and, on
+  the owner's Mac only, their copy of her lines from the game (`弗洛洛的记忆/游戏原文/她说过的话.md`, which never goes
+  into the repository, a test or a PR). Changing how she talks is a content decision for the owner.
 - A model problem (bones, weights, expressions, physics, textures) is fixed at load time in code (see
   `src/shared/physicsRepair.ts`, `src/shared/blushAdapt.ts`), never by shipping an edited model.
