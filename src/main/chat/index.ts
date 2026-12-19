@@ -41,7 +41,7 @@ import type { ProactiveCue } from "./prompt";
 import defaultHobbies from "../life/hobbies-default.md?raw";
 import defaultPersona from "./persona-default.md?raw";
 import { ProactiveScheduler } from "./proactive";
-import { AnthropicProvider, type ChatProvider, FakeProvider, modelOptions, testKey } from "./provider";
+import { AnthropicProvider, type ChatProvider, FakeProvider, replyOptions, testKey } from "./provider";
 import { KeyStore } from "./secrets";
 import { PRICES, UsageLedger } from "./usage";
 import { bailianWeb } from "./web";
@@ -663,7 +663,7 @@ export function setupChat(host: ChatHost): ChatFeature {
                     ok: true,
                     at: new Date().toISOString(),
                     model: s.model,
-                    options: { ...modelOptions(s.model), output_config: { effort: "low" } },
+                    options: { ...replyOptions(s.model), output_config: { effort: "low" } },
                     system,
                     history,
                     note: OFFLINE_NOTE,

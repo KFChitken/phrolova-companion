@@ -136,7 +136,7 @@ export function providerOf(model: ModelId): ProviderId {
 }
 
 export const CHAT_MODELS: { id: ClaudeChatModelId; label: string; note: string }[] = [
-    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5（推荐）", note: "开口最快，中文角色扮演够好" },
+    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5（推荐）", note: "开口快（回之前先想一下），中文角色扮演够好" },
     { id: "claude-opus-5-5", label: "Claude Opus 5.5", note: "更细腻，开口慢一些，费用约 2 倍" },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", note: "最便宜，角色味道弱" }
 ];

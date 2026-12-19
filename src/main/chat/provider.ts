@@ -201,7 +201,8 @@ export function toUsage(u: RawUsage | undefined, prev: TokenUsage = EMPTY_USAGE)
 export function modelOptions(model: ModelId): Record<string, unknown> {
     switch (model) {
         case "claude-sonnet-5-5":
-            // Thinking only between tool calls; with no tools that means none, so the first sentence comes fast
+            // Thinking only between tool calls; with no tools that means none, so the answer comes fast (her own
+            // replies do think a little: see replyOptions)
             return { max_tokens: 2048, thinking: { type: "between_tools" }, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
         case "claude-opus-5-5":
             // Thinking can't be turned off on Opus 5.5; it adapts to the (low) effort, so leave room for it
@@ -215,6 +216,17 @@ export function modelOptions(model: ModelId): Record<string, unknown> {
         default:
             throw new ChatError("bad_request", `${model} is not a Claude model`);
     }
+}
+
+/**
+ * Request fields for her own replies: talking with you, speaking first, looking at a picture, and the phone's pack while
+ * the Mac is away. On Sonnet she thinks a little before she answers (adaptive, at the low effort these requests ask
+ * for), with room for it: in the owner's blind test on their Mac that kept her closer to herself and made up fewer
+ * details than Sonnet answering straight away. Sonnet's other work (quick decisions, memory, outings) doesn't.
+ */
+export function replyOptions(model: ModelId): Record<string, unknown> {
+    if (model === "claude-sonnet-5-5") return { ...modelOptions(model), max_tokens: 8000, thinking: { type: "adaptive" } };
+    return modelOptions(model);
 }
 
 /** Claude is only asked with Claude's models (a 百炼 model reaching here would mean the wrong provider was picked) */
@@ -326,7 +338,7 @@ export class AnthropicProvider implements ChatProvider {
                     // first); her last reply one more (see apiMessages): four at most, as the API allows
                     messages: apiMessages(req.messages, { cacheLastReply: true }),
                     output_config: { effort: "low" },
-                    ...modelOptions(req.model)
+                    ...replyOptions(req.model)
                 } as Parameters<Anthropic["beta"]["messages"]["stream"]>[0],
                 { signal }
             );
