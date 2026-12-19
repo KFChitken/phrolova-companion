@@ -8,7 +8,8 @@
 //   别人眼里的我.md           what she makes of how people online write about her (written after she reads it)
 //   她看到的/YYYY-MM-DD.md    her notes from the web: what she read (written by others) and what she thought
 //   她的过去/                 her own story, shipped with the program: 总览.md is always in mind, the other
-//                             entries come to mind when what is said touches their keywords
+//                             entries come to mind when what is said touches their keywords; an entry a newer
+//                             version drops goes to 备份/ unless the user edited it
 //   游戏原文/她说过的话（精选）.md, 游戏原文/她说过的话（全部）.md
 //                             her lines from the game, when the user puts them there (copied for themselves, never
 //                             in the repository): the one picked in 对话设置 is in front of her in every chat, for how
@@ -19,12 +20,21 @@
 //   备份/                     the previous version of a file each time memory is reorganised
 // A "day" starts at 4 AM local time, so a late-night chat belongs to the evening before.
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+    appendFileSync,
+    copyFileSync,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { HER_LINES, type HerLinesChoice, type LogEntry } from "../../shared/chat";
 import { type FlowerPick, flowerAge } from "../../shared/flowers";
-import { rankDocuments } from "./search";
+import { keywordLine, mentions, rankDocuments } from "./search";
 
 export const FILES = {
     persona: "人设卡.md",
@@ -72,7 +82,7 @@ export const DEFAULT_THOUGHTS = [
  * Hashes of character cards that earlier versions wrote. A 人设卡.md that still matches one of them was
  * never edited, so it is safe to replace with the current default.
  */
-export const LEGACY_PERSONA_HASHES = ["4c062d191956fa54", "f26c580c29fee989"];
+export const LEGACY_PERSONA_HASHES = ["4c062d191956fa54", "f26c580c29fee989", "207a16b1a447b0cf"];
 
 /** Written at the top of each 她看到的 file, and around the notes whenever they are put in front of her */
 /** The line about herself that her hobbies once kept her away from (older versions shipped it) */
@@ -167,12 +177,26 @@ export function contentHash(text: string): string {
     return createHash("sha256").update(text.replace(/\r\n/g, "\n").trim(), "utf8").digest("hex").slice(0, 16);
 }
 
-/** What an entry of her past is matched on: its name, title and 关键词 line, or all of it without one */
-export function pastIndexText(id: string, text: string): string {
-    const keywords = text.match(/^\s*关键词[:：](.*)$/m)?.[1];
-    if (!keywords) return `${id}\n${text}`;
-    const title = text.match(/^#\s*(.*)$/m)?.[1] ?? "";
-    return `${id}\n${title}\n${keywords}`;
+/**
+ * The parts of a diary she can recall one at a time: its paragraphs, and each list item on its own line; headings
+ * (「# 2026-12-08」) left out
+ */
+export function diaryParagraphs(text: string): string[] {
+    const out: string[] = [];
+    for (const block of text.replace(/\r\n/g, "\n").split(/\n\s*\n/)) {
+        let para: string[] = [];
+        const push = (): void => {
+            if (para.join("").trim()) out.push(para.join("\n").trim());
+            para = [];
+        };
+        for (const line of block.split("\n")) {
+            if (/^\s*#/.test(line)) continue;
+            if (/^\s*([-*•]|\d+[.、)])\s+/.test(line)) push();
+            para.push(line);
+        }
+        push();
+    }
+    return out;
 }
 
 /** "人设卡.md" -> "人设卡（新版）.md" */
@@ -249,6 +273,33 @@ export class MemoryStore {
         const hobbies = this.read(FILES.hobbies);
         if (hobbies !== null && hobbies.includes(OLD_SELF_BAN)) this.replace(FILES.hobbies, migrateHobbies(hobbies));
         for (const [name, text] of Object.entries(this.past)) this.syncManaged(join(FILES.pastDir, name), text);
+        this.retireDroppedPast();
+    }
+
+    /**
+     * Entries of her past that an earlier version shipped and this one no longer does: one still as the program
+     * wrote it goes to 备份/ (left there, it would repeat or contradict the new version); one the user edited stays
+     * where it is, theirs from now on. A 「（新版）」 copy once put beside such an entry goes too, if untouched.
+     */
+    private retireDroppedPast(): void {
+        // No shipped past at all (a store made without one) must not read as "every entry was dropped"
+        if (Object.keys(this.past).length === 0) return;
+        const shipped = new Set(Object.keys(this.past));
+        const state = this.readState();
+        const managed = { ...state.managed };
+        const offered = { ...state.offered };
+        let changed = false;
+        for (const rel of Object.keys(managed)) {
+            if (dirname(rel) !== FILES.pastDir || shipped.has(basename(rel))) continue;
+            const current = this.read(rel);
+            if (current !== null && contentHash(current) === managed[rel]) this.moveToBackup(rel);
+            const newer = this.read(newerName(rel));
+            if (newer !== null && contentHash(newer) === offered[rel]) this.moveToBackup(newerName(rel));
+            delete managed[rel];
+            delete offered[rel];
+            changed = true;
+        }
+        if (changed) this.writeState({ ...this.readState(), managed, offered });
     }
 
     /**
@@ -425,13 +476,26 @@ export class MemoryStore {
     }
 
     /**
-     * Entries of her past that what was said touches. Matched on each entry's title and 关键词 line
-     * (the whole text when it has none), so a passing word in a long entry doesn't bring it up.
+     * Entries of her past that what was said touches. An entry with a 关键词 line comes up when one of its keywords is
+     * said as a whole (the more and the longer, the sooner), so neither a passing word in a long entry nor an everyday
+     * title brings it up; one without (an entry the user added) is matched on all of its text, by shared words.
      */
     searchPast(query: string, opts: { exclude: Set<string>; limit: number }): { id: string; text: string }[] {
         const entries = this.listPastEntries().filter((e) => !opts.exclude.has(e.id));
-        const index = entries.map((e) => ({ id: e.id, text: pastIndexText(e.id, e.text), entry: e }));
-        return rankDocuments(query, index, opts.limit).map((d) => d.entry);
+        const keyed: { entry: { id: string; text: string }; score: number }[] = [];
+        const loose: { id: string; text: string; entry: { id: string; text: string } }[] = [];
+        for (const entry of entries) {
+            const keywords = keywordLine(entry.text);
+            if (!keywords) {
+                loose.push({ id: entry.id, text: `${entry.id}\n${entry.text}`, entry });
+                continue;
+            }
+            const score = keywords.filter((k) => mentions(query, k)).reduce((sum, k) => sum + Array.from(k).length, 0);
+            if (score > 0) keyed.push({ entry, score });
+        }
+        keyed.sort((a, b) => b.score - a.score);
+        const others = rankDocuments(query, loose, opts.limit).map((d) => d.entry);
+        return [...keyed.map((k) => k.entry), ...others].slice(0, opts.limit);
     }
 
     /**
@@ -466,12 +530,20 @@ export class MemoryStore {
             .filter((d) => d.text.trim());
     }
 
-    /** Older diaries that share the most words with `query` */
-    searchDiaries(query: string, opts: { exclude: Set<string>; limit: number }): { day: string; text: string }[] {
+    /**
+     * The paragraphs of older diaries that share the most with `query` (see diaryParagraphs), each with an id
+     * 「day#n」: not whole days, so a day's other, unrelated things don't come along. Days in `exclude` and
+     * paragraphs in `skip` (recalled a moment ago) are left out.
+     */
+    searchDiaries(
+        query: string,
+        opts: { exclude: Set<string>; skip?: Set<string>; limit: number }
+    ): { day: string; id: string; text: string }[] {
         const docs = this.listDiaryDays()
             .filter((day) => !opts.exclude.has(day))
-            .map((day) => ({ id: day, text: this.readDiary(day) ?? "" }));
-        return rankDocuments(query, docs, opts.limit).map((d) => ({ day: d.id, text: d.text }));
+            .flatMap((day) => diaryParagraphs(this.readDiary(day) ?? "").map((text, n) => ({ id: `${day}#${n}`, day, text })))
+            .filter((d) => !opts.skip?.has(d.id));
+        return rankDocuments(query, docs, opts.limit).map((d) => ({ day: d.day, id: d.id, text: d.text }));
     }
 
     // ---- chat log ----
@@ -618,15 +690,26 @@ export class MemoryStore {
         const p = join(this.dir, rel);
         if (existsSync(p)) {
             if (readFileSync(p, "utf8") === text) return;
-            const stamp = this.now().toISOString().replace(/[:.]/g, "-");
-            const name = rel.replace(/[\\/]/g, "_").replace(/\.(md|jsonl)$/, "");
-            mkdirSync(join(this.dir, FILES.backupDir), { recursive: true });
-            let backup = join(this.dir, FILES.backupDir, `${name}-${stamp}.md`);
-            for (let i = 2; existsSync(backup); i++) backup = join(this.dir, FILES.backupDir, `${name}-${stamp}-${i}.md`);
-            copyFileSync(p, backup);
+            copyFileSync(p, this.backupPath(rel));
         }
         mkdirSync(dirname(p), { recursive: true });
         writeFileSync(p, text, "utf8");
+    }
+
+    /** Moves a file into 备份/, named like the copies replace() keeps there */
+    private moveToBackup(rel: string): void {
+        const p = join(this.dir, rel);
+        if (existsSync(p)) renameSync(p, this.backupPath(rel));
+    }
+
+    /** A free name in 备份/ for the current version of a file: 她的过去_小镇-<time>.md */
+    private backupPath(rel: string): string {
+        const stamp = this.now().toISOString().replace(/[:.]/g, "-");
+        const name = rel.replace(/[\\/]/g, "_").replace(/\.(md|jsonl)$/, "");
+        mkdirSync(join(this.dir, FILES.backupDir), { recursive: true });
+        let backup = join(this.dir, FILES.backupDir, `${name}-${stamp}.md`);
+        for (let i = 2; existsSync(backup); i++) backup = join(this.dir, FILES.backupDir, `${name}-${stamp}-${i}.md`);
+        return backup;
     }
 
     private listDays(sub: string, ext: string): string[] {

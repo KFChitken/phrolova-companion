@@ -112,6 +112,11 @@ const TOGETHER_LINES = 3;
 const RECENT_PAST = 6;
 /** A day of her web notes that came to mind isn't brought up again for this many messages */
 const RECENT_SEEN = 4;
+/**
+ * A paragraph of an old diary that came to mind isn't brought up again for this many paragraphs: what she made of it
+ * is in her reply and the history by then, and putting it in front of her again and again kept her on that old day
+ */
+const RECENT_DIARY_PARAGRAPHS = 6;
 /** Teasing is counted over this many of her latest replies */
 const TEASE_WINDOW = 10;
 
@@ -184,6 +189,8 @@ export class ChatCore {
     private recentPast: string[] = [];
     /** Days of her web notes already put in a recent message's context */
     private recentSeen: string[] = [];
+    /** Paragraphs of old diaries («day#n») already put in a recent message's context */
+    private recentDiaryParagraphs: string[] = [];
     private lastChatAt: Date | null = null;
     /** When you last sent her a message (epoch ms; 0 = not since the app started) */
     private lastHeardAt = 0;
@@ -830,7 +837,11 @@ export class ChatCore {
     ): string {
         const now = this.now();
         const recentDays = new Set(Array.from({ length: 7 }, (_, i) => shiftDay(this.deps.memory.today(), i)));
-        const oldDiaries = text ? this.deps.memory.searchDiaries(text, { exclude: recentDays, limit: 3 }) : [];
+        const diaryParagraphs = text
+            ? this.deps.memory.searchDiaries(text, { exclude: recentDays, skip: new Set(this.recentDiaryParagraphs), limit: 2 })
+            : [];
+        this.recentDiaryParagraphs = [...this.recentDiaryParagraphs, ...diaryParagraphs.map((p) => p.id)].slice(-RECENT_DIARY_PARAGRAPHS);
+        const oldDiaries = byDay(diaryParagraphs);
         // What she just said counts too, so a question about something she brought up finds it
         const lastReply = [...this.history].reverse().find((m) => m.role === "assistant")?.content.replace(/〔[^〕]*〕/g, "") ?? "";
         const pastEntries = text ? this.deps.memory.searchPast(`${text}\n${lastReply}`, { exclude: new Set(this.recentPast), limit: 2 }) : [];
@@ -1078,6 +1089,20 @@ export class ChatCore {
 
 function tagOf(s: Sentence): string {
     return `〔${s.emotion}${s.action ? `·${s.action}` : ""}〕`;
+}
+
+/** Recalled diary paragraphs as one block per day, oldest day first, each day's paragraphs in their own order */
+export function byDay(paragraphs: { day: string; id: string; text: string }[]): { day: string; text: string }[] {
+    const order = (id: string): number => Number(id.slice(id.lastIndexOf("#") + 1));
+    const days = [...new Set(paragraphs.map((p) => p.day))].sort();
+    return days.map((day) => ({
+        day,
+        text: paragraphs
+            .filter((p) => p.day === day)
+            .sort((a, b) => order(a.id) - order(b.id))
+            .map((p) => p.text)
+            .join("\n\n")
+    }));
 }
 
 /** The tags a sentence starts with, as she wrote them (so 吐槽 and the like survive a cut), or rebuilt */
