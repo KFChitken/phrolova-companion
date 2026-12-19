@@ -135,10 +135,11 @@ Two kinds of room:
   `bailian.ts` (Alibaba Bailian, same Claude-format API; the 「我在香港」 switch sends everything there),
   `prompt.ts` (system prompt and her `<context>`), `text.ts` (sentences, tags in her replies such as actions and
   emotions), `memory.ts` (memory files, a day starts at 04:00), `consolidate.ts` (memory consolidation after a
-  conversation), `search.ts` (old diary entries), `proactive.ts` + `judge.ts` (speaking first, and a cheap model
-  deciding whether to), `usage.ts` (spending ledger and daily cap), `secrets.ts` (encrypted keys), `web.ts` (search
-  and page reading under Bailian), `doings.ts` (her little book of what she did), `hearing.ts` (tone of your voice),
-  `bubble.ts`. Types in `shared/chat.ts`. Tests in `tests/chat/` run against a fake model.
+  conversation), `search.ts` (what comes to mind: old diary paragraphs and web notes by shared rare two-character
+  pieces; entries of her past by whole keywords on their 关键词 line), `proactive.ts` + `judge.ts` (speaking first,
+  and a cheap model deciding whether to), `usage.ts` (spending ledger and daily cap), `secrets.ts` (encrypted keys),
+  `web.ts` (search and page reading under Bailian), `doings.ts` (her little book of what she did), `hearing.ts`
+  (tone of your voice), `bubble.ts`. Types in `shared/chat.ts`. Tests in `tests/chat/` run against a fake model.
 - **Her memory folder** is `userData/弗洛洛的记忆/`: `人设卡.md` (persona; user-editable, updates never overwrite an
   edited one), `她的过去/`, `关于你.md`, `我们的关系.md`, `我的心事.md`, `日记/`, `聊天记录/*.jsonl`,
   `她做过的事/*.jsonl`, `备份/`. The program never deletes chat logs or diaries. Optionally, in `游戏原文/`, the

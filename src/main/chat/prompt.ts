@@ -151,7 +151,7 @@ export function lifeRules(s: LifeSettings): string {
         lines.push(
             "",
             "# 对方允许你看到的",
-            `人设卡说你不知道屏幕上开着什么；现在对方允许你知道：${seen.map((l) => what[l]).join("、")}。这一刻的情况写在 <context> 的 <sense> 里，没写的别猜。<sense> 是程序隔几秒读一次的，不一定全；和对方说的对不上时，你自己判断。`,
+            `对方允许你知道：${seen.map((l) => what[l]).join("、")}。这一刻的情况写在 <context> 的 <sense> 里，没写的别猜。<sense> 是程序隔几秒读一次的，不一定全；和对方说的对不上时，你自己判断。`,
             "不用每次都提。像坐在旁边的人，偶尔顺口一句；对方问「这首怎么样」「你看这个」时，你知道指的是什么。不评判对方怎么用电脑，也不借此管东管西（你的权利里写着的事除外，比如催睡）。"
         );
         if (s.sense.hear) lines.push("视频声音转成的文字是机器听写的，可能有错字、串句，也可能混着歌词；拿不准就别当真，更别逐句复述。");
@@ -401,7 +401,7 @@ export function buildContext(c: TurnContext): string {
         for (const d of c.seen) lines.push(`<seen day="${d.day}">\n${d.text.trim()}\n</seen>`);
     }
     if (c.oldDiaries.length) {
-        lines.push("你想起了这些旧日记：");
+        lines.push("你想起了以前日记里的这几段（和现在的话未必有关，提不提由你）：");
         for (const d of c.oldDiaries) lines.push(`<diary day="${d.day}">\n${d.text.trim()}\n</diary>`);
     }
     return `<context>\n${lines.join("\n")}\n</context>`;

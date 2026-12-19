@@ -206,6 +206,29 @@ describe("a reply", () => {
         expect(t.provider.requests[2]!.messages[4]!.content).not.toContain("<past");
     });
 
+    it("recalls the paragraph of an old diary the talk touches, not the whole day, and not again right after", async () => {
+        const t = setup({ replies: ["〔平静〕记得。", "〔平静〕嗯。", "〔平静〕说过了。"] });
+        t.memory.writeDiary(
+            "2026-11-20",
+            "# 2026-11-20\n\n他今天很晚才回来，说加班到九点。现在想想，他已经连着加班一周了。\n\n他说起小时候学钢琴，老师很凶，后来就不练了。\n\n晚上下了雨，他叫了一声弗洛洛，我在窗边听了很久。\n"
+        );
+        t.core.send("我又想学钢琴了", "pet");
+        await waitFor(() => t.ends().length === 1);
+        const first = String(t.provider.requests[0]!.messages[0]!.content);
+        expect(first).toContain("你想起了以前日记里的这几段（和现在的话未必有关，提不提由你）：");
+        expect(first).toContain('<diary day="2026-11-20">\n他说起小时候学钢琴，老师很凶，后来就不练了。\n</diary>');
+        expect(first).not.toContain("加班");
+        expect(first).not.toContain("下了雨");
+        // Her name and words every diary has don't bring a day back
+        t.core.send("弗洛洛，你现在在干嘛", "pet");
+        await waitFor(() => t.ends().length === 2);
+        expect(String(t.provider.requests[1]!.messages[2]!.content)).not.toContain("<diary");
+        // The same paragraph isn't put in front of her again right away: it is in the conversation already
+        t.core.send("钢琴老师真的很凶", "pet");
+        await waitFor(() => t.ends().length === 3);
+        expect(String(t.provider.requests[2]!.messages[4]!.content)).not.toContain("<diary");
+    });
+
     it("keeps history alternating; older messages keep only the time of their context, changed once", async () => {
         const t = setup({ replies: ["〔平静〕一。", "〔平静〕二。", "〔平静〕三。"] });
         t.core.send("甲", "pet");

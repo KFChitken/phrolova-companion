@@ -259,7 +259,7 @@ describe("her past as shipped", () => {
             "你的声音好好听", "我上课走神了", "你的动作好可爱", "完美", "深夜了还不睡", "我上司又骂我", "我妹妹来了",
             "老师布置了作业", "我不看了", "快递还没来", "我买了新的手机", "交给我吧", "我在家里躺着", "我身边的人都很好",
             "这里的风景真好", "我会的", "我受伤了", "今晚看决赛", "我梦里见过你", "我三天没睡好", "给你买了礼物",
-            "我不知道该怎么选择", "我奶奶住院了"
+            "我不知道该怎么选择", "我奶奶住院了", "弗洛洛你在干嘛", "以前我也学过琴"
         ];
         for (const q of smallTalk) expect(ids(q), q).toEqual([]);
         expect(ids("你的眼罩下面是什么")).toContain("右眼");
@@ -268,8 +268,12 @@ describe("her past as shipped", () => {
         expect(ids("你喜欢吃什么")).toContain("红醋栗");
         expect(ids("主塔上发生了什么")).toContain("主塔的争执");
         expect(ids("特莉丝是谁")).toContain("特莉丝");
-        expect(ids("你家在哪里")).toContain("彼岸里的家");
+        expect(ids("你在彼岸的小屋是什么样的")).toContain("彼岸里的家");
         expect(ids("你记得七丘吗")).toContain("七丘");
+        expect(ids("你会拉琴吗")).toContain("小提琴");
+        // the her who has remembered more: only the whole phrase brings it up, not her name alone
+        expect(ids("以前的弗洛洛去哪了")).toContain("想起来的事");
+        expect(ids("你变了")).toContain("想起来的事");
     });
 });
 

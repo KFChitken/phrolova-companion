@@ -34,7 +34,7 @@ import { basename, dirname, join } from "node:path";
 
 import { HER_LINES, type HerLinesChoice, type LogEntry } from "../../shared/chat";
 import { type FlowerPick, flowerAge } from "../../shared/flowers";
-import { rankDocuments } from "./search";
+import { keywordLine, mentions, rankDocuments } from "./search";
 
 export const FILES = {
     persona: "人设卡.md",
@@ -82,7 +82,7 @@ export const DEFAULT_THOUGHTS = [
  * Hashes of character cards that earlier versions wrote. A 人设卡.md that still matches one of them was
  * never edited, so it is safe to replace with the current default.
  */
-export const LEGACY_PERSONA_HASHES = ["4c062d191956fa54", "f26c580c29fee989"];
+export const LEGACY_PERSONA_HASHES = ["4c062d191956fa54", "f26c580c29fee989", "207a16b1a447b0cf"];
 
 /** Written at the top of each 她看到的 file, and around the notes whenever they are put in front of her */
 /** The line about herself that her hobbies once kept her away from (older versions shipped it) */
@@ -178,12 +178,25 @@ export function contentHash(text: string): string {
 }
 
 /**
- * What an entry of her past is matched on: its 关键词 line alone, or all of it (name included) without one.
- * Not the title: titles like 「后来」「镇上的人」「第一次远行」 are words of everyday talk.
+ * The parts of a diary she can recall one at a time: its paragraphs, and each list item on its own line; headings
+ * (「# 2026-12-08」) left out
  */
-export function pastIndexText(id: string, text: string): string {
-    const keywords = text.match(/^\s*关键词[:：](.*)$/m)?.[1];
-    return keywords?.trim() ? keywords : `${id}\n${text}`;
+export function diaryParagraphs(text: string): string[] {
+    const out: string[] = [];
+    for (const block of text.replace(/\r\n/g, "\n").split(/\n\s*\n/)) {
+        let para: string[] = [];
+        const push = (): void => {
+            if (para.join("").trim()) out.push(para.join("\n").trim());
+            para = [];
+        };
+        for (const line of block.split("\n")) {
+            if (/^\s*#/.test(line)) continue;
+            if (/^\s*([-*•]|\d+[.、)])\s+/.test(line)) push();
+            para.push(line);
+        }
+        push();
+    }
+    return out;
 }
 
 /** "人设卡.md" -> "人设卡（新版）.md" */
@@ -463,13 +476,26 @@ export class MemoryStore {
     }
 
     /**
-     * Entries of her past that what was said touches. Matched on each entry's 关键词 line (the whole text when it
-     * has none), so neither a passing word in a long entry nor an everyday title brings it up.
+     * Entries of her past that what was said touches. An entry with a 关键词 line comes up when one of its keywords is
+     * said as a whole (the more and the longer, the sooner), so neither a passing word in a long entry nor an everyday
+     * title brings it up; one without (an entry the user added) is matched on all of its text, by shared words.
      */
     searchPast(query: string, opts: { exclude: Set<string>; limit: number }): { id: string; text: string }[] {
         const entries = this.listPastEntries().filter((e) => !opts.exclude.has(e.id));
-        const index = entries.map((e) => ({ id: e.id, text: pastIndexText(e.id, e.text), entry: e }));
-        return rankDocuments(query, index, opts.limit).map((d) => d.entry);
+        const keyed: { entry: { id: string; text: string }; score: number }[] = [];
+        const loose: { id: string; text: string; entry: { id: string; text: string } }[] = [];
+        for (const entry of entries) {
+            const keywords = keywordLine(entry.text);
+            if (!keywords) {
+                loose.push({ id: entry.id, text: `${entry.id}\n${entry.text}`, entry });
+                continue;
+            }
+            const score = keywords.filter((k) => mentions(query, k)).reduce((sum, k) => sum + Array.from(k).length, 0);
+            if (score > 0) keyed.push({ entry, score });
+        }
+        keyed.sort((a, b) => b.score - a.score);
+        const others = rankDocuments(query, loose, opts.limit).map((d) => d.entry);
+        return [...keyed.map((k) => k.entry), ...others].slice(0, opts.limit);
     }
 
     /**
@@ -504,12 +530,20 @@ export class MemoryStore {
             .filter((d) => d.text.trim());
     }
 
-    /** Older diaries that share the most words with `query` */
-    searchDiaries(query: string, opts: { exclude: Set<string>; limit: number }): { day: string; text: string }[] {
+    /**
+     * The paragraphs of older diaries that share the most with `query` (see diaryParagraphs), each with an id
+     * 「day#n」: not whole days, so a day's other, unrelated things don't come along. Days in `exclude` and
+     * paragraphs in `skip` (recalled a moment ago) are left out.
+     */
+    searchDiaries(
+        query: string,
+        opts: { exclude: Set<string>; skip?: Set<string>; limit: number }
+    ): { day: string; id: string; text: string }[] {
         const docs = this.listDiaryDays()
             .filter((day) => !opts.exclude.has(day))
-            .map((day) => ({ id: day, text: this.readDiary(day) ?? "" }));
-        return rankDocuments(query, docs, opts.limit).map((d) => ({ day: d.id, text: d.text }));
+            .flatMap((day) => diaryParagraphs(this.readDiary(day) ?? "").map((text, n) => ({ id: `${day}#${n}`, day, text })))
+            .filter((d) => !opts.skip?.has(d.id));
+        return rankDocuments(query, docs, opts.limit).map((d) => ({ day: d.day, id: d.id, text: d.text }));
     }
 
     // ---- chat log ----
