@@ -317,11 +317,11 @@ export class ChatCore {
 
     /**
      * Her system prompt: her character card, the rules, her memory (two cached blocks); before them her lines from
-     * the game when the user keeps them in her memory folder (cached for an hour). Every chat request has it: your
-     * messages, her speaking first, looking at a picture, and the phone while the Mac is away.
+     * the game, the file picked in 对话设置 when the user keeps it in her memory folder (cached for an hour). Every
+     * chat request has it: your messages, her speaking first, looking at a picture, and the phone while the Mac is away.
      */
     private systemBlocks(): SystemBlock[] {
-        const lines = herLinesBlock(this.deps.memory.readHerLines());
+        const lines = herLinesBlock(this.deps.memory.readHerLines(this.deps.getSettings().herLines));
         const blocks = buildSystem(
             this.deps.memory.readPersona(),
             {

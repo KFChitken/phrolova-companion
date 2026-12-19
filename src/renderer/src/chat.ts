@@ -10,6 +10,7 @@ import {
     type ChatSettingsPatch,
     type ChatStatus,
     effectiveChatSettings,
+    HER_LINES,
     JUDGE_MODELS,
     type KeyInfo,
     type LogEntry,
@@ -477,6 +478,14 @@ function setupSettings(): void {
         }
     });
 
+    // ---- her lines from the game: which file, if any ----
+    const herLines = $<HTMLSelectElement>("her-lines");
+    herLines.replaceChildren(...HER_LINES.map((h) => new Option(h.label, h.id)));
+    herLines.addEventListener("change", () => {
+        const id = HER_LINES.find((h) => h.id === herLines.value)?.id;
+        if (id) set({ herLines: id });
+    });
+
     /** What a key's status line says */
     function keyText(info: KeyInfo, provider: ProviderId, s: ChatStatus): string {
         const using = s.provider === provider;
@@ -536,6 +545,8 @@ function setupSettings(): void {
         $("spend").textContent = `今天 $${s.todayUsd.toFixed(2)} · 本月 $${s.monthUsd.toFixed(2)}（按官方价格估算）`;
         judgeSelect.value = used.proactiveJudge;
         $("judge-note").textContent = judgeNote(s);
+        herLines.value = s.settings.herLines;
+        $("her-lines-note").textContent = herLinesNote(s);
         renderSpend($<HTMLTableElement>("spend-detail"), s);
     }
 
@@ -772,6 +783,14 @@ const PRICE_RANK: Record<ModelId, number> = {
 };
 
 /** The line under 「开口前先想一想」: what the choice costs, and whether it does anything with the chat model chosen */
+/** Whether the picked file of her lines is there: without it nothing is sent */
+function herLinesNote(s: ChatStatus): string {
+    const choice = s.settings.herLines;
+    const file = HER_LINES.find((h) => h.id === choice)?.file;
+    if (choice === "off" || !file) return "现在不带。";
+    return s.herLinesKept[choice] ? `现在带的是「${file}」。` : `「游戏原文」里还没有「${file}」，现在什么都没带。`;
+}
+
 function judgeNote(s: ChatStatus): string {
     const used = effectiveChatSettings(s.settings);
     const j = used.proactiveJudge;

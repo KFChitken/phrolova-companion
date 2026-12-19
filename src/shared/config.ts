@@ -10,6 +10,7 @@ import {
     CHAT_MODELS,
     DEFAULT_BAILIAN_MODELS,
     DEFAULT_CHAT_SETTINGS,
+    HER_LINES,
     JUDGE_MODELS,
     MEMORY_MODELS
 } from "./chat.ts";
@@ -243,6 +244,7 @@ export function normalizeChatSettings(raw: unknown): ChatSettings {
         judge: BAILIAN_JUDGE_MODELS.some((m) => m.id === b.judge) ? b.judge! : DEFAULT_BAILIAN_MODELS.judge,
         outingModel: b.outingModel === "qwen3.7-flash" ? "qwen3.7-flash" : DEFAULT_BAILIAN_MODELS.outingModel
     };
+    if (HER_LINES.some((h) => h.id === r.herLines)) out.herLines = r.herLines!;
     return out;
 }
 
