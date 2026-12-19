@@ -8,7 +8,8 @@
 //   别人眼里的我.md           what she makes of how people online write about her (written after she reads it)
 //   她看到的/YYYY-MM-DD.md    her notes from the web: what she read (written by others) and what she thought
 //   她的过去/                 her own story, shipped with the program: 总览.md is always in mind, the other
-//                             entries come to mind when what is said touches their keywords
+//                             entries come to mind when what is said touches their keywords; an entry a newer
+//                             version drops goes to 备份/ unless the user edited it
 //   游戏原文/她说过的话（精选）.md, 游戏原文/她说过的话（全部）.md
 //                             her lines from the game, when the user puts them there (copied for themselves, never
 //                             in the repository): the one picked in 对话设置 is in front of her in every chat, for how
@@ -19,8 +20,17 @@
 //   备份/                     the previous version of a file each time memory is reorganised
 // A "day" starts at 4 AM local time, so a late-night chat belongs to the evening before.
 import { createHash } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+    appendFileSync,
+    copyFileSync,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { HER_LINES, type HerLinesChoice, type LogEntry } from "../../shared/chat";
 import { type FlowerPick, flowerAge } from "../../shared/flowers";
@@ -167,12 +177,13 @@ export function contentHash(text: string): string {
     return createHash("sha256").update(text.replace(/\r\n/g, "\n").trim(), "utf8").digest("hex").slice(0, 16);
 }
 
-/** What an entry of her past is matched on: its name, title and 关键词 line, or all of it without one */
+/**
+ * What an entry of her past is matched on: its 关键词 line alone, or all of it (name included) without one.
+ * Not the title: titles like 「后来」「镇上的人」「第一次远行」 are words of everyday talk.
+ */
 export function pastIndexText(id: string, text: string): string {
     const keywords = text.match(/^\s*关键词[:：](.*)$/m)?.[1];
-    if (!keywords) return `${id}\n${text}`;
-    const title = text.match(/^#\s*(.*)$/m)?.[1] ?? "";
-    return `${id}\n${title}\n${keywords}`;
+    return keywords?.trim() ? keywords : `${id}\n${text}`;
 }
 
 /** "人设卡.md" -> "人设卡（新版）.md" */
@@ -249,6 +260,33 @@ export class MemoryStore {
         const hobbies = this.read(FILES.hobbies);
         if (hobbies !== null && hobbies.includes(OLD_SELF_BAN)) this.replace(FILES.hobbies, migrateHobbies(hobbies));
         for (const [name, text] of Object.entries(this.past)) this.syncManaged(join(FILES.pastDir, name), text);
+        this.retireDroppedPast();
+    }
+
+    /**
+     * Entries of her past that an earlier version shipped and this one no longer does: one still as the program
+     * wrote it goes to 备份/ (left there, it would repeat or contradict the new version); one the user edited stays
+     * where it is, theirs from now on. A 「（新版）」 copy once put beside such an entry goes too, if untouched.
+     */
+    private retireDroppedPast(): void {
+        // No shipped past at all (a store made without one) must not read as "every entry was dropped"
+        if (Object.keys(this.past).length === 0) return;
+        const shipped = new Set(Object.keys(this.past));
+        const state = this.readState();
+        const managed = { ...state.managed };
+        const offered = { ...state.offered };
+        let changed = false;
+        for (const rel of Object.keys(managed)) {
+            if (dirname(rel) !== FILES.pastDir || shipped.has(basename(rel))) continue;
+            const current = this.read(rel);
+            if (current !== null && contentHash(current) === managed[rel]) this.moveToBackup(rel);
+            const newer = this.read(newerName(rel));
+            if (newer !== null && contentHash(newer) === offered[rel]) this.moveToBackup(newerName(rel));
+            delete managed[rel];
+            delete offered[rel];
+            changed = true;
+        }
+        if (changed) this.writeState({ ...this.readState(), managed, offered });
     }
 
     /**
@@ -425,8 +463,8 @@ export class MemoryStore {
     }
 
     /**
-     * Entries of her past that what was said touches. Matched on each entry's title and 关键词 line
-     * (the whole text when it has none), so a passing word in a long entry doesn't bring it up.
+     * Entries of her past that what was said touches. Matched on each entry's 关键词 line (the whole text when it
+     * has none), so neither a passing word in a long entry nor an everyday title brings it up.
      */
     searchPast(query: string, opts: { exclude: Set<string>; limit: number }): { id: string; text: string }[] {
         const entries = this.listPastEntries().filter((e) => !opts.exclude.has(e.id));
@@ -618,15 +656,26 @@ export class MemoryStore {
         const p = join(this.dir, rel);
         if (existsSync(p)) {
             if (readFileSync(p, "utf8") === text) return;
-            const stamp = this.now().toISOString().replace(/[:.]/g, "-");
-            const name = rel.replace(/[\\/]/g, "_").replace(/\.(md|jsonl)$/, "");
-            mkdirSync(join(this.dir, FILES.backupDir), { recursive: true });
-            let backup = join(this.dir, FILES.backupDir, `${name}-${stamp}.md`);
-            for (let i = 2; existsSync(backup); i++) backup = join(this.dir, FILES.backupDir, `${name}-${stamp}-${i}.md`);
-            copyFileSync(p, backup);
+            copyFileSync(p, this.backupPath(rel));
         }
         mkdirSync(dirname(p), { recursive: true });
         writeFileSync(p, text, "utf8");
+    }
+
+    /** Moves a file into 备份/, named like the copies replace() keeps there */
+    private moveToBackup(rel: string): void {
+        const p = join(this.dir, rel);
+        if (existsSync(p)) renameSync(p, this.backupPath(rel));
+    }
+
+    /** A free name in 备份/ for the current version of a file: 她的过去_小镇-<time>.md */
+    private backupPath(rel: string): string {
+        const stamp = this.now().toISOString().replace(/[:.]/g, "-");
+        const name = rel.replace(/[\\/]/g, "_").replace(/\.(md|jsonl)$/, "");
+        mkdirSync(join(this.dir, FILES.backupDir), { recursive: true });
+        let backup = join(this.dir, FILES.backupDir, `${name}-${stamp}.md`);
+        for (let i = 2; existsSync(backup); i++) backup = join(this.dir, FILES.backupDir, `${name}-${stamp}-${i}.md`);
+        return backup;
     }
 
     private listDays(sub: string, ext: string): string[] {
